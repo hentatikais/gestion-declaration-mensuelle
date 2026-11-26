@@ -1,0 +1,61 @@
+# ── Python & caches ───────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.benchmarks/
+.venv/
+venv/
+env/
+
+# ── Environnement & IDE ───────────────────────────────────────
+.env
+.env.*
+.vscode/
+.idea/
+.qwen/
+*.swp
+*~
+Thumbs.db
+.DS_Store
+
+# ── Bases de données & données locales ────────────────────────
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+pgdata/
+backups/
+*.bak
+*.sql
+
+# ── Logs, builds & exécutables ────────────────────────────────
+logs/
+*.log
+dist/
+build/
+*.exe
+*.msi
+scratch/
+
+# ── Exports & fichiers clients à la racine (données sensibles) ─
+/*.xml
+/*.xlsx
+/*.xls
+/*.csv
+/*.pdf
+/*.zip
+/*.json
+!templates/**
+!resources/**
+!assets/**
+
+# ── Scripts temporaires de diagnostic ─────────────────────────
+check_remarques.py
+diag_*.py
+scratch_*.py
+migrate_*.py

@@ -1,0 +1,2033 @@
+# -*- coding: utf-8 -*-
+# contrats_location_dialog_qt.py
+"""
+Gestion des Contrats de Location & Retenues à la source sur loyers (PySide6)
+Permet :
+  1. La gestion complète des locaux et des propriétaires / bailleurs (nom, CIN, matricule fiscal, contact).
+  2. Le suivi des dates de début, durées, loyers initiaux et loyers courants.
+  3. Le suivi et l'application des augmentations de loyer successives (avec historique).
+  4. La génération et mise à jour automatique de la retenue à la source sur loyer
+     (Code DGI 4 ou 5 ou 1, taux légal 15% / 10%) dans la déclaration mensuelle.
+  5. L'export conforme vers TEJ (certificat de retenue sur loyer opération RS1_000002).
+"""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import logging
+import re
+from datetime import datetime, date
+from typing import Optional, List, Dict, Any, Callable
+
+from PySide6.QtWidgets import (
+    QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
+    QLabel, QPushButton, QLineEdit, QTableWidget, QTableWidgetItem,
+    QHeaderView, QAbstractItemView, QCheckBox, QComboBox, QDateEdit,
+    QDoubleSpinBox, QSpinBox, QTextEdit, QGroupBox, QMessageBox,
+    QTabWidget, QSplitter
+)
+from PySide6.QtCore import Qt, QDate, Signal, Slot
+from PySide6.QtGui import QColor, QFont, QBrush
+
+from theme_qt import COLORS
+from msgbox_qt import styled_critical, styled_info, styled_warning
+from models import ContratLocation, AugmentationLoyer, Societe, Tiers, TypeTiers, RetenueSource, RetenueDetail, DeclarationMensuelle
+from constants import CODES_RETENUES
+
+logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def safe_db_session(db_session_or_mgr):
+    """Context manager universel pour DatabaseManager, factory, sessionmaker ou context manager."""
+    if db_session_or_mgr is None:
+        raise RuntimeError("Session de base de données non configurée.")
+    if hasattr(db_session_or_mgr, "get_session"):
+        session = db_session_or_mgr.get_session()
+        if session is None:
+            raise RuntimeError("Impossible d'obtenir une session DB")
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+        return
+
+    if not callable(db_session_or_mgr):
+        raise RuntimeError("Session de base de données non configurée.")
+
+    res = db_session_or_mgr()
+    if hasattr(res, "commit") and hasattr(res, "close"):
+        try:
+            yield res
+            res.commit()
+        except Exception:
+            res.rollback()
+            raise
+        finally:
+            res.close()
+    elif hasattr(res, "__enter__"):
+        with res as session:
+            yield session
+    else:
+        raise RuntimeError("Type de session DB non pris en charge.")
+
+
+class _SessionProxy:
+    """Proxy pour une session SQLAlchemy obtenue via un context manager."""
+    def __init__(self, session, cm=None):
+        self._session = session
+        self._cm = cm
+
+    def __getattr__(self, name):
+        return getattr(self._session, name)
+
+    def close(self):
+        try:
+            self._session.close()
+        finally:
+            if self._cm is not None:
+                try:
+                    self._cm.__exit__(None, None, None)
+                except Exception:
+                    pass
+
+
+class _DbManagerAdapter:
+    """Adaptateur fournissant .get_session() pour compatibilité avec les sous-dialogues."""
+    def __init__(self, factory):
+        self._factory = factory
+
+    def get_session(self):
+        if hasattr(self._factory, "get_session"):
+            return self._factory.get_session()
+        elif callable(self._factory):
+            res = self._factory()
+            if hasattr(res, "__enter__"):
+                session = res.__enter__()
+                return _SessionProxy(session, cm=res)
+            return res
+        return None
+
+
+
+# ── Service Métier : Synchronisation des Loyers dans la Déclaration ──────────
+
+def synchroniser_retenues_loyers(session, declaration_id: Any) -> dict:
+    """
+    Calcule et enregistre les retenues à la source sur loyers pour tous les
+    contrats de location actifs de la société pour le mois/année de la déclaration.
+    """
+    decl = session.query(DeclarationMensuelle).filter_by(id=declaration_id).first()
+    if not decl:
+        raise ValueError("Déclaration introuvable.")
+
+    annee = decl.annee
+    mois = decl.mois
+    mois_str = f"{annee:04d}-{mois:02d}"
+
+    # Récupérer les contrats actifs de la société
+    contrats = session.query(ContratLocation).filter(
+        ContratLocation.societe_id == decl.societe_id,
+        ContratLocation.is_actif == True
+    ).all()
+
+    contrats_traites = []
+    total_loyers = 0.0
+    total_rs = 0.0
+
+    for contrat in contrats:
+        base, taux, montant = contrat.calculer_retenue_mois(annee, mois)
+        if base <= 0:
+            continue
+
+        code_ret = int(contrat.code_retenue or 4)
+        intitule_ret = CODES_RETENUES.get(code_ret, f"Retenue sur loyer (Code {code_ret})")
+
+        # 1. Chercher ou créer la ligne RetenueSource globale
+        rs_obj = session.query(RetenueSource).filter_by(
+            declaration_id=decl.id,
+            code=code_ret
+        ).first()
+
+        if not rs_obj:
+            rs_obj = RetenueSource(
+                declaration_id=decl.id,
+                code=code_ret,
+                intitule=intitule_ret,
+                taux=taux,
+                assiette=0.0,
+                montant=0.0
+            )
+            session.add(rs_obj)
+            session.flush()
+
+        # 2. Chercher si un détail existe déjà pour ce contrat
+        det = session.query(RetenueDetail).filter_by(
+            declaration_id=decl.id,
+            contrat_location_id=contrat.id
+        ).first()
+
+        date_pay_str = f"28/{mois:02d}/{annee}"
+        cert_ref = f"LOYER-{annee}{mois:02d}-{contrat.id:03d}"
+
+        if det:
+            det.retenue_id = rs_obj.id
+            det.base_retenue = base
+            det.taux_retenue = taux
+            det.montant_retenue = montant
+            det.nom_beneficiaire = contrat.bailleur_nom
+            det.cin_beneficiaire = contrat.bailleur_cin
+            det.identifiant_fiscal_beneficiaire = contrat.bailleur_identifiant_fiscal
+            det.date_paiement = date_pay_str
+            det.statut_tej = "Actif"
+        else:
+            det = RetenueDetail(
+                retenue_id=rs_obj.id,
+                declaration_id=decl.id,
+                tiers_id=contrat.bailleur_tiers_id,
+                contrat_location_id=contrat.id,
+                nom_beneficiaire=contrat.bailleur_nom,
+                cin_beneficiaire=contrat.bailleur_cin,
+                identifiant_fiscal_beneficiaire=contrat.bailleur_identifiant_fiscal,
+                code_retenue=code_ret,
+                intitule_retenue=f"Loyer - {contrat.designation_local}",
+                mois=mois,
+                base_retenue=base,
+                taux_retenue=taux,
+                montant_retenue=montant,
+                date_creation=f"01/{mois:02d}/{annee}",
+                date_paiement=date_pay_str,
+                num_cert=cert_ref,
+                statut_tej="Actif"
+            )
+            session.add(det)
+
+        contrats_traites.append({
+            "contrat_id": contrat.id,
+            "local": contrat.designation_local,
+            "bailleur": contrat.bailleur_nom,
+            "base": base,
+            "taux": taux,
+            "montant": montant,
+        })
+        total_loyers += base
+        total_rs += montant
+
+    session.flush()
+
+    # Recalculer toutes les lignes RetenueSource impactées
+    for rs in session.query(RetenueSource).filter_by(declaration_id=decl.id).all():
+        details_actifs = [d for d in rs.details if getattr(d, 'statut_tej', 'Actif') != 'Annulé']
+        if details_actifs:
+            rs.assiette = round(sum(d.base_retenue or 0 for d in details_actifs), 3)
+            rs.montant = round(sum(d.montant_retenue or 0 for d in details_actifs), 3)
+
+    # Recalculer le total de la déclaration
+    decl.calculate_total()
+    session.commit()
+
+    return {
+        "count": len(contrats_traites),
+        "total_loyers": round(total_loyers, 3),
+        "total_rs": round(total_rs, 3),
+        "contrats": contrats_traites
+    }
+
+
+def add_contract_period(d: date, periodicity: str) -> date:
+    """Calcule la date suivante selon la périodicité de la clause d'augmentation."""
+    import calendar
+    per = (periodicity or "").lower()
+    if "semestr" in per or "6" in per:
+        m = d.month + 6
+        y = d.year + (m - 1) // 12
+        m = ((m - 1) % 12) + 1
+    elif "2" in per:
+        y = d.year + 2
+        m = d.month
+    elif "3" in per or "trienn" in per:
+        y = d.year + 3
+        m = d.month
+    elif "5" in per:
+        y = d.year + 5
+        m = d.month
+    else:  # Par défaut : Annuelle (1 an)
+        y = d.year + 1
+        m = d.month
+
+    max_days = calendar.monthrange(y, m)[1]
+    return date(y, m, min(d.day, max_days))
+
+
+def generer_historique_augmentations_auto(session: Any, contrat: Any, date_cible: Optional[date] = None) -> List[AugmentationLoyer]:
+    """
+    Génère automatiquement l'historique des augmentations échues pour un ancien contrat de location.
+    - Calcule chaque échéance (annuelle, semestrielle, etc.) depuis la date de début jusqu'à date_cible (par défaut aujourd'hui).
+    - Crée les enregistrements AugmentationLoyer manquants selon le taux d'augmentation.
+    - Met à jour le loyer_mensuel_ht en vigueur et la date_prochaine_augmentation sur le contrat.
+    Retourne la liste des augmentations créées.
+    """
+    c: Any = contrat
+    taux_val = getattr(c, 'taux_augmentation', 0.0) or 0.0
+    taux = float(taux_val)
+    per_val = getattr(c, 'periodicite_augmentation', None) or "Annuelle (1 an)"
+    per = str(per_val)
+    if taux <= 0 or "sans" in per.lower():
+        return []
+
+    d_deb_val = getattr(c, 'date_debut', None)
+    if not d_deb_val:
+        return []
+    d_deb_str = str(d_deb_val)
+
+    try:
+        d_deb = datetime.strptime(d_deb_str, "%Y-%m-%d").date()
+    except Exception:
+        return []
+
+    if date_cible is None:
+        date_cible = date.today()
+
+    date_fin_val = getattr(c, 'date_fin', None)
+    if date_fin_val:
+        try:
+            d_fin = datetime.strptime(str(date_fin_val), "%Y-%m-%d").date()
+            if d_fin < date_cible:
+                date_cible = d_fin
+        except Exception:
+            pass
+
+    # Déterminer la date de la première augmentation
+    date_deb_aug_val = getattr(c, 'date_debut_augmentation', None)
+    if date_deb_aug_val:
+        try:
+            d_deb_aug = datetime.strptime(str(date_deb_aug_val), "%Y-%m-%d").date()
+            if d_deb_aug > d_deb:
+                cur_echeance = d_deb_aug
+            else:
+                cur_echeance = add_contract_period(d_deb, per)
+        except Exception:
+            cur_echeance = add_contract_period(d_deb, per)
+    else:
+        cur_echeance = add_contract_period(d_deb, per)
+
+    # Récupérer les augmentations existantes pour ce contrat
+    existing_augs = session.query(AugmentationLoyer).filter_by(contrat_id=c.id).order_by(AugmentationLoyer.date_effet.asc()).all()
+    existing_by_date = {str(a.date_effet): a for a in existing_augs}
+
+    init_val = getattr(c, 'loyer_initial_ht', None) or getattr(c, 'loyer_mensuel_ht', None) or 0.0
+    cur_loyer = float(init_val)
+    created: List[AugmentationLoyer] = []
+
+    # Boucle sur les échéances jusqu'à la date cible
+    while cur_echeance <= date_cible:
+        echeance_str = cur_echeance.strftime("%Y-%m-%d")
+        if echeance_str in existing_by_date:
+            cur_loyer = float(existing_by_date[echeance_str].nouveau_loyer or cur_loyer)
+        else:
+            nouv_loyer = round(cur_loyer * (1.0 + (taux / 100.0)), 3)
+            aug = AugmentationLoyer(
+                contrat_id=c.id,
+                date_effet=echeance_str,
+                ancien_loyer=cur_loyer,
+                nouveau_loyer=nouv_loyer,
+                taux_pourcentage=taux,
+                motif=f"Augmentation contractuelle auto ({taux:.1f}%)"
+            )
+            session.add(aug)
+            created.append(aug)
+            existing_by_date[echeance_str] = aug
+            cur_loyer = nouv_loyer
+
+        cur_echeance = add_contract_period(cur_echeance, per)
+
+    # Mettre à jour le loyer en vigueur et la prochaine échéance sur le contrat
+    c.loyer_mensuel_ht = cur_loyer
+    c.date_prochaine_augmentation = cur_echeance.strftime("%Y-%m-%d")
+
+    return created
+
+
+# ── Dialogue d'Édition / Création de Contrat ──────────────────────────────────
+
+class ContratEditDialogQt(QDialog):
+    """Création ou modification d'un contrat de location organisée en 2 onglets thématiques."""
+
+    def __init__(self, parent: Optional[QWidget] = None, db_session_factory: Optional[Callable] = None,
+                 societe_id: Any = 0, contrat_id: Optional[int] = None):
+        super().__init__(parent)
+        self.db_session = (lambda s=db_session_factory: safe_db_session(s))
+        self.societe_id = societe_id
+        self.contrat_id = contrat_id
+
+        self.db_manager: Any = None
+        if hasattr(db_session_factory, "get_session"):
+            self.db_manager = db_session_factory
+        elif parent is not None and hasattr(parent, "db_manager"):
+            self.db_manager = parent.db_manager
+        if self.db_manager is None:
+            self.db_manager = _DbManagerAdapter(db_session_factory)
+
+        self.setWindowTitle("Nouveau Contrat de Location" if not contrat_id else "Modifier le Contrat de Location")
+        self.resize(780, 580)
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
+        self._build_ui()
+        if self.contrat_id:
+            self._load_contrat()
+
+    @contextmanager
+    def _get_session(self):
+        """Fournit une session de base de données sécurisée."""
+        with safe_db_session(self.db_session) as session:
+            yield session
+
+    def _build_ui(self):
+        vl = QVBoxLayout(self)
+        vl.setContentsMargins(14, 14, 14, 14)
+        vl.setSpacing(12)
+
+        # ── Conteneur d'Onglets ───────────────────────────────────────
+        self._tabs = QTabWidget()
+        self._tabs.setStyleSheet(f"""
+            QTabWidget::pane {{
+                border: 1px solid {COLORS['border']};
+                background: {COLORS['surface']};
+                border-radius: 6px;
+                padding: 10px;
+            }}
+            QTabBar::tab {{
+                background: {COLORS.get('surface_hover', '#1e293b')};
+                color: {COLORS['text_secondary']};
+                border: 1px solid {COLORS['border']};
+                border-bottom: none;
+                border-top-left-radius: 6px;
+                border-top-right-radius: 6px;
+                padding: 10px 24px;
+                margin-right: 6px;
+                font-weight: 600;
+                font-size: 10pt;
+            }}
+            QTabBar::tab:selected {{
+                background: {COLORS['surface']};
+                color: {COLORS['primary']};
+                border-bottom: 3px solid {COLORS['primary']};
+                font-weight: 700;
+            }}
+            QTabBar::tab:hover:!selected {{
+                background: {COLORS.get('sidebar_hover', '#334155')};
+                color: {COLORS['text_primary']};
+            }}
+        """)
+
+        # ═════════════════════════════════════════════════════════════
+        # ── ONGLET 1 : 🏢 Local & Propriétaire (Bailleur) ─────────────
+        # ═════════════════════════════════════════════════════════════
+        tab_1 = QWidget()
+        vl_1 = QVBoxLayout(tab_1)
+        vl_1.setContentsMargins(8, 8, 8, 8)
+        vl_1.setSpacing(12)
+
+        # 1.1 Local / Immeuble loué
+        gb_local = QGroupBox("📍 Local / Immeuble loué")
+        fl_local = QFormLayout(gb_local)
+        fl_local.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        fl_local.setSpacing(10)
+
+        self._txt_designation = QLineEdit()
+        self._txt_designation.setPlaceholderText("Ex: Siège social, Bureau N° 4, Dépôt Charguia...")
+        fl_local.addRow("Désignation du local * :", self._txt_designation)
+
+        self._txt_adresse_local = QLineEdit()
+        self._txt_adresse_local.setPlaceholderText("Adresse complète du local loué")
+        fl_local.addRow("Adresse du local :", self._txt_adresse_local)
+
+        vl_1.addWidget(gb_local)
+
+        # 1.2 Propriétaire (Bailleur)
+        gb_bailleur = QGroupBox("👤 Propriétaire (Bailleur)")
+        vl_bailleur = QVBoxLayout(gb_bailleur)
+        vl_bailleur.setSpacing(8)
+
+        bar_tiers = QHBoxLayout()
+        btn_pick_tiers = QPushButton("🔍 Choisir parmi les Tiers...")
+        btn_pick_tiers.setStyleSheet(f"background:{COLORS['primary']}; color:white; font-weight:600; padding:5px 12px; border-radius:4px;")
+        btn_pick_tiers.clicked.connect(self._pick_tiers)
+        bar_tiers.addWidget(btn_pick_tiers)
+
+        btn_edit_tiers = QPushButton("✏️ Fiche Tiers Bailleur")
+        btn_edit_tiers.setToolTip("Ouvrir la fiche Tiers complète du propriétaire pour la consulter ou la modifier (Remarque 15)")
+        btn_edit_tiers.setStyleSheet(f"background:{COLORS.get('surface_alt', '#f1f5f9')}; color:{COLORS['text_primary']}; border:1px solid {COLORS['border']}; font-weight:600; padding:5px 12px; border-radius:4px;")
+        btn_edit_tiers.clicked.connect(self._edit_or_create_bailleur_tiers)
+        bar_tiers.addWidget(btn_edit_tiers)
+
+        bar_tiers.addStretch()
+        vl_bailleur.addLayout(bar_tiers)
+
+        fl_bailleur = QFormLayout()
+        fl_bailleur.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        fl_bailleur.setSpacing(8)
+
+        self._selected_tiers_id: Optional[int] = None
+        self._txt_nom_bailleur = QLineEdit()
+        self._txt_nom_bailleur.setPlaceholderText("Nom complet ou Raison sociale du propriétaire")
+        fl_bailleur.addRow("Nom / Raison Sociale * :", self._txt_nom_bailleur)
+
+        h_id = QHBoxLayout()
+        self._txt_cin_bailleur = QLineEdit()
+        self._txt_cin_bailleur.setPlaceholderText("8 chiffres (Personne physique)")
+        self._txt_mf_bailleur = QLineEdit()
+        self._txt_mf_bailleur.setPlaceholderText("Ex: 1234567/A/M/000 (Personne morale)")
+        h_id.addWidget(QLabel("CIN :"))
+        h_id.addWidget(self._txt_cin_bailleur)
+        h_id.addWidget(QLabel("Matricule Fiscal :"))
+        h_id.addWidget(self._txt_mf_bailleur)
+        fl_bailleur.addRow("Identifiant fiscal / CIN :", h_id)
+
+        h_contact = QHBoxLayout()
+        self._txt_tel_bailleur = QLineEdit()
+        self._txt_tel_bailleur.setPlaceholderText("Téléphone")
+        self._txt_email_bailleur = QLineEdit()
+        self._txt_email_bailleur.setPlaceholderText("Email")
+        h_contact.addWidget(QLabel("Tél :"))
+        h_contact.addWidget(self._txt_tel_bailleur)
+        h_contact.addWidget(QLabel("Email :"))
+        h_contact.addWidget(self._txt_email_bailleur)
+        fl_bailleur.addRow("Contact :", h_contact)
+
+        self._txt_adresse_bailleur = QLineEdit()
+        self._txt_adresse_bailleur.setPlaceholderText("Adresse du propriétaire")
+        fl_bailleur.addRow("Adresse propriétaire :", self._txt_adresse_bailleur)
+
+        # ── Rubrique Retenue à la source sur loyer du bailleur ──
+        h_rs_info = QHBoxLayout()
+        self._lbl_rs_bailleur_info = QLabel("Rubrique DGI : Code 4 (PP) — Taux légal 15.0% (Certificat TEJ RS1_000002)")
+        self._lbl_rs_bailleur_info.setStyleSheet(f"""
+            QLabel {{
+                background-color: {COLORS.get('surface_alt', '#f1f5f9')};
+                border: 1px solid {COLORS['border']};
+                border-radius: 5px;
+                padding: 5px 12px;
+                font-weight: 600;
+                color: #0369a1;
+            }}
+        """)
+        h_rs_info.addWidget(self._lbl_rs_bailleur_info, stretch=1)
+        fl_bailleur.addRow("Retenue Source Loyer :", h_rs_info)
+
+        vl_bailleur.addLayout(fl_bailleur)
+        vl_1.addWidget(gb_bailleur)
+        vl_1.addStretch()
+
+        self._tabs.addTab(tab_1, "🏢 Local & Propriétaire")
+
+        # ═════════════════════════════════════════════════════════════
+        # ── ONGLET 2 : 💰 Conditions Financières & Augmentations ──────
+        # ═════════════════════════════════════════════════════════════
+        tab_2 = QWidget()
+        vl_2 = QVBoxLayout(tab_2)
+        vl_2.setContentsMargins(8, 8, 8, 8)
+        vl_2.setSpacing(12)
+
+        # 2.1 Conditions Financières & Fiscales (Retenue TEJ)
+        gb_finance = QGroupBox("💰 Conditions Financières & Fiscales (Retenue TEJ)")
+        fl_finance = QFormLayout(gb_finance)
+        fl_finance.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        fl_finance.setSpacing(10)
+
+        # Dates début / fin
+        h_dates = QHBoxLayout()
+        self._date_debut = QDateEdit(QDate.currentDate())
+        self._date_debut.setCalendarPopup(True)
+        self._date_debut.setDisplayFormat("dd/MM/yyyy")
+        self._date_debut.dateChanged.connect(self._on_date_debut_changed)
+        h_dates.addWidget(self._date_debut)
+
+        self._chk_duree_indeterminee = QCheckBox("Durée indéterminée / Tacite reconduction")
+        self._chk_duree_indeterminee.setChecked(True)
+
+        self._date_fin = QDateEdit(QDate.currentDate().addYears(1))
+        self._date_fin.setCalendarPopup(True)
+        self._date_fin.setDisplayFormat("dd/MM/yyyy")
+        self._date_fin.setEnabled(False)
+        self._chk_duree_indeterminee.toggled.connect(lambda chk: self._date_fin.setEnabled(not chk))
+
+        h_dates.addWidget(QLabel("au"))
+        h_dates.addWidget(self._date_fin)
+        h_dates.addWidget(self._chk_duree_indeterminee)
+        h_dates.addStretch()
+        fl_finance.addRow("Période de contrat * :", h_dates)
+
+        # Loyers
+        h_loyers = QHBoxLayout()
+        self._spin_loyer_init = QDoubleSpinBox()
+        self._spin_loyer_init.setRange(0.0, 999999.0)
+        self._spin_loyer_init.setDecimals(3)
+        self._spin_loyer_init.setSuffix(" DT HT")
+        self._spin_loyer_init.setValue(1000.0)
+
+        self._spin_loyer_actuel = QDoubleSpinBox()
+        self._spin_loyer_actuel.setRange(0.0, 999999.0)
+        self._spin_loyer_actuel.setDecimals(3)
+        self._spin_loyer_actuel.setSuffix(" DT HT")
+        self._spin_loyer_actuel.setValue(1000.0)
+
+        self._spin_loyer_init.valueChanged.connect(self._on_loyer_init_changed)
+
+        h_loyers.addWidget(QLabel("Initial :"))
+        h_loyers.addWidget(self._spin_loyer_init)
+        h_loyers.addSpacing(15)
+        h_loyers.addWidget(QLabel("Actuel en vigueur :"))
+        h_loyers.addWidget(self._spin_loyer_actuel)
+        h_loyers.addStretch()
+        fl_finance.addRow("Loyer mensuel HT * :", h_loyers)
+
+        # Taux de Retenue & Code DGI
+        h_ret = QHBoxLayout()
+        self._combo_taux_rs = QComboBox()
+        self._combo_taux_rs.addItem("15.0 % — Taux légal standard (Personnes physiques / Loyers)", 0.15)
+        self._combo_taux_rs.addItem("10.0 % — Taux conventionnel / Régime spécifique", 0.10)
+        self._combo_taux_rs.addItem("5.0 % — Personnes morales / Sociétés réelles", 0.05)
+        self._combo_taux_rs.addItem("Autre taux personnalisé...", -1)
+        self._combo_taux_rs.currentIndexChanged.connect(self._on_taux_changed)
+
+        self._spin_taux_custom = QDoubleSpinBox()
+        self._spin_taux_custom.setRange(0.0, 100.0)
+        self._spin_taux_custom.setDecimals(2)
+        self._spin_taux_custom.setSuffix(" %")
+        self._spin_taux_custom.setValue(15.0)
+        self._spin_taux_custom.setEnabled(False)
+
+        h_ret.addWidget(self._combo_taux_rs)
+        h_ret.addWidget(self._spin_taux_custom)
+        h_ret.addStretch()
+        fl_finance.addRow("Taux Retenue Source :", h_ret)
+
+        h_dgi = QHBoxLayout()
+        self._combo_code_dgi = QComboBox()
+        self._combo_code_dgi.addItem("Code 4 — Commissions, courtages, loyers (PP)", 4)
+        self._combo_code_dgi.addItem("Code 5 — Commissions, courtages, loyers (PM)", 5)
+        self._combo_code_dgi.addItem("Code 1 — Loyers servis à des résidents établis (TEJ RS1_000002)", 1)
+        self._combo_code_dgi.addItem("Code 11 — Loyers d'hôtels (TEJ RS1_000001)", 11)
+        h_dgi.addWidget(self._combo_code_dgi)
+        h_dgi.addStretch()
+        fl_finance.addRow("Code DGI / TEJ :", h_dgi)
+
+        # Synchronisation de la rubrique Retenue Source du bailleur
+        self._combo_code_dgi.currentIndexChanged.connect(self._sync_bailleur_rs_info)
+        self._spin_taux_custom.valueChanged.connect(self._sync_bailleur_rs_info)
+        self._txt_cin_bailleur.textChanged.connect(self._on_bailleur_id_changed)
+        self._txt_mf_bailleur.textChanged.connect(self._on_bailleur_id_changed)
+
+        vl_2.addWidget(gb_finance)
+
+        # 2.2 Clause d'Augmentation Contractuelle & Statut
+        gb_aug = QGroupBox("📈 Clause d'Augmentation Contractuelle & Statut")
+        fl_aug = QFormLayout(gb_aug)
+        fl_aug.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        fl_aug.setSpacing(10)
+
+        # Taux et Périodicité
+        h_aug_p = QHBoxLayout()
+        self._spin_taux_aug = QDoubleSpinBox()
+        self._spin_taux_aug.setRange(0.0, 100.0)
+        self._spin_taux_aug.setDecimals(2)
+        self._spin_taux_aug.setSuffix(" %")
+        self._spin_taux_aug.setValue(5.0)
+
+        self._combo_periodicite_aug = QComboBox()
+        self._combo_periodicite_aug.addItems([
+            "Annuelle (1 an)",
+            "Tous les 2 ans",
+            "Tous les 3 ans (Triennale)",
+            "Tous les 5 ans",
+            "Semestrielle (6 mois)",
+            "Sans augmentation"
+        ])
+        self._combo_periodicite_aug.currentIndexChanged.connect(self._recalculer_prochaine_echeance)
+
+        h_aug_p.addWidget(self._spin_taux_aug)
+        h_aug_p.addSpacing(15)
+        h_aug_p.addWidget(QLabel("Périodicité :"))
+        h_aug_p.addWidget(self._combo_periodicite_aug)
+        h_aug_p.addStretch()
+        fl_aug.addRow("Taux & Périodicité :", h_aug_p)
+
+        # Début des augmentations
+        h_deb_aug = QHBoxLayout()
+        self._date_debut_aug = QDateEdit(QDate.currentDate())
+        self._date_debut_aug.setCalendarPopup(True)
+        self._date_debut_aug.setDisplayFormat("dd/MM/yyyy")
+        self._date_debut_aug.dateChanged.connect(self._recalculer_prochaine_echeance)
+
+        btn_recalc = QPushButton("🔄 Recalculer échéance")
+        btn_recalc.setStyleSheet("background:#334155;color:white;padding:4px 10px;border-radius:4px;font-size:8.5pt;")
+        btn_recalc.clicked.connect(self._recalculer_prochaine_echeance)
+
+        h_deb_aug.addWidget(self._date_debut_aug)
+        h_deb_aug.addSpacing(10)
+        h_deb_aug.addWidget(btn_recalc)
+        h_deb_aug.addStretch()
+        fl_aug.addRow("Début des augmentations * :", h_deb_aug)
+
+        # Prochaine échéance prévue
+        h_prochaine = QHBoxLayout()
+        self._date_prochaine_aug = QDateEdit(QDate.currentDate().addYears(1))
+        self._date_prochaine_aug.setCalendarPopup(True)
+        self._date_prochaine_aug.setDisplayFormat("dd/MM/yyyy")
+        h_prochaine.addWidget(self._date_prochaine_aug)
+        h_prochaine.addStretch()
+        fl_aug.addRow("Prochaine échéance prévue :", h_prochaine)
+
+        # Remplissage automatique pour ancien contrat
+        self._chk_auto_gen_historique = QCheckBox("⚡ Remplir automatiquement l'historique des augmentations échues jusqu'à aujourd'hui")
+        self._chk_auto_gen_historique.setToolTip(
+            "Si ce contrat a débuté il y a plus d'un an, calcule et enregistre automatiquement\n"
+            "chaque palier d'augmentation échu dans l'historique et actualise le loyer en vigueur."
+        )
+        self._chk_auto_gen_historique.setStyleSheet(f"color: {COLORS['primary']}; font-weight: 600;")
+        fl_aug.addRow("Historique auto :", self._chk_auto_gen_historique)
+
+        # Statut & Notes
+        h_statut_notes = QHBoxLayout()
+        self._chk_actif = QCheckBox("Contrat actif (déclarations mensuelles & TEJ)")
+        self._chk_actif.setChecked(True)
+        h_statut_notes.addWidget(self._chk_actif)
+        fl_aug.addRow("Statut :", h_statut_notes)
+
+        self._txt_notes = QLineEdit()
+        self._txt_notes.setPlaceholderText("Notes, référence contrat, clauses particulières...")
+        fl_aug.addRow("Notes :", self._txt_notes)
+
+        vl_2.addWidget(gb_aug)
+        vl_2.addStretch()
+
+        self._tabs.addTab(tab_2, "💰 Conditions Financières & Augmentations")
+
+        # Ajout du tab widget à la fenêtre
+        vl.addWidget(self._tabs)
+
+        # ── Boutons Enregistrer / Annuler ─────────────────────────────
+        bar_btn = QHBoxLayout()
+        bar_btn.addStretch()
+
+        btn_cancel = QPushButton("Annuler")
+        btn_cancel.setStyleSheet("padding:7px 16px; border-radius:4px;")
+        btn_cancel.clicked.connect(self.reject)
+
+        btn_save = QPushButton("💾 Enregistrer le Contrat")
+        btn_save.setStyleSheet(f"background:{COLORS['success']};color:white;font-weight:bold;padding:7px 20px;border-radius:4px;")
+        btn_save.clicked.connect(self._save_contrat)
+
+        bar_btn.addWidget(btn_cancel)
+        bar_btn.addWidget(btn_save)
+        vl.addLayout(bar_btn)
+
+        self._sync_bailleur_rs_info()
+
+    def _on_loyer_init_changed(self, val: float):
+        if not self.contrat_id:
+            self._spin_loyer_actuel.setValue(val)
+
+    def _on_date_debut_changed(self, qd: QDate):
+        if not self.contrat_id and hasattr(self, '_date_debut_aug'):
+            self._date_debut_aug.setDate(qd)
+            self._recalculer_prochaine_echeance()
+            if hasattr(self, '_chk_auto_gen_historique'):
+                is_old = qd <= QDate.currentDate().addMonths(-11)
+                self._chk_auto_gen_historique.setChecked(is_old)
+
+    def _recalculer_prochaine_echeance(self):
+        if not hasattr(self, '_date_debut_aug') or not hasattr(self, '_combo_periodicite_aug'):
+            return
+        qd_base = self._date_debut_aug.date()
+        per = self._combo_periodicite_aug.currentText()
+        if "sans" in per.lower():
+            return
+        if "2" in per:
+            next_d = qd_base.addYears(2)
+        elif "3" in per or "trienn" in per.lower():
+            next_d = qd_base.addYears(3)
+        elif "5" in per:
+            next_d = qd_base.addYears(5)
+        elif "semestr" in per.lower() or "6" in per:
+            next_d = qd_base.addMonths(6)
+        else:
+            next_d = qd_base.addYears(1)
+        self._date_prochaine_aug.setDate(next_d)
+
+    def _on_taux_changed(self, idx: int):
+        val = self._combo_taux_rs.currentData()
+        if val == -1:
+            self._spin_taux_custom.setEnabled(True)
+        else:
+            self._spin_taux_custom.setEnabled(False)
+            self._spin_taux_custom.setValue(val * 100)
+        self._sync_bailleur_rs_info()
+
+    def _sync_bailleur_rs_info(self, *args):
+        if not hasattr(self, '_lbl_rs_bailleur_info'):
+            return
+        val = self._combo_taux_rs.currentData()
+        if val == -1:
+            taux_val = self._spin_taux_custom.value()
+            taux_str = f"{taux_val:.1f}%"
+        else:
+            taux_val = float(val) * 100
+            taux_str = f"{taux_val:.1f}%"
+
+        c_dgi = self._combo_code_dgi.currentData()
+        code_dgi = int(c_dgi) if c_dgi is not None else 4
+
+        if code_dgi == 4:
+            type_str = "PP (Personne Physique)"
+            cert_tej = "RS1_000002"
+        elif code_dgi == 5:
+            type_str = "PM (Personne Morale)"
+            cert_tej = "RS1_000002"
+        elif code_dgi == 11:
+            type_str = "Loyers d'hôtels"
+            cert_tej = "RS1_000001"
+        elif code_dgi == 1:
+            type_str = "Résidents établis"
+            cert_tej = "RS1_000002"
+        else:
+            type_str = f"Code {code_dgi}"
+            cert_tej = "RS1"
+
+        self._lbl_rs_bailleur_info.setText(
+            f"Rubrique DGI : Code {code_dgi} — {type_str} | Taux {taux_str} (Certificat TEJ {cert_tej})"
+        )
+
+    def _on_bailleur_id_changed(self, *args):
+        """Ajuste automatiquement le Code DGI (PP vs PM) selon les identifiants saisis."""
+        if self.contrat_id:
+            self._sync_bailleur_rs_info()
+            return
+        cin = self._txt_cin_bailleur.text().strip()
+        mf = self._txt_mf_bailleur.text().strip()
+        if mf and not cin:
+            idx = self._combo_code_dgi.findData(5)
+            if idx >= 0 and self._combo_code_dgi.currentIndex() != idx:
+                self._combo_code_dgi.setCurrentIndex(idx)
+        elif cin and not mf:
+            idx = self._combo_code_dgi.findData(4)
+            if idx >= 0 and self._combo_code_dgi.currentIndex() != idx:
+                self._combo_code_dgi.setCurrentIndex(idx)
+        self._sync_bailleur_rs_info()
+
+    def _sync_from_tiers(self, t):
+        if not t:
+            return
+        rs_code = getattr(t, 'rs_defaut_code', None) or getattr(t, 'code_retenue_source', None)
+        if rs_code:
+            idx = self._combo_code_dgi.findData(int(rs_code))
+            if idx >= 0:
+                self._combo_code_dgi.setCurrentIndex(idx)
+        else:
+            tp = getattr(t, 'type_personne', None)
+            tp_val = getattr(tp, 'value', str(tp or ''))
+            if tp_val == 'PM' or (t.identifiant_fiscal and not t.cin):
+                idx = self._combo_code_dgi.findData(5)
+                if idx >= 0:
+                    self._combo_code_dgi.setCurrentIndex(idx)
+            else:
+                idx = self._combo_code_dgi.findData(4)
+                if idx >= 0:
+                    self._combo_code_dgi.setCurrentIndex(idx)
+
+        rs_taux = getattr(t, 'rs_defaut_taux', None) or getattr(t, 'taux_retenue_source', None)
+        if rs_taux is not None and float(rs_taux) > 0:
+            taux_f = float(rs_taux)
+            idx_t = self._combo_taux_rs.findData(taux_f)
+            if idx_t >= 0:
+                self._combo_taux_rs.setCurrentIndex(idx_t)
+            else:
+                idx_c = self._combo_taux_rs.findData(-1)
+                if idx_c >= 0:
+                    self._combo_taux_rs.setCurrentIndex(idx_c)
+                self._spin_taux_custom.setValue(taux_f * 100)
+
+        self._sync_bailleur_rs_info()
+
+    def _pick_tiers(self):
+        """Sélectionne un tiers existant pour remplir les données du bailleur."""
+        with self._get_session() as session:
+            tiers_list = session.query(Tiers).all()
+            if not tiers_list:
+                styled_warning(self, "Tiers", "Aucun tiers enregistré dans la base.")
+                return
+
+            dlg = QDialog(self)
+            dlg.setWindowTitle("Sélectionner le Propriétaire (Tiers)")
+            dlg.resize(600, 400)
+            dl_v = QVBoxLayout(dlg)
+            t_w = QTableWidget(len(tiers_list), 4)
+            t_w.setHorizontalHeaderLabels(["Nom / Raison Sociale", "CIN", "Matricule Fiscal", "Type"])
+            t_w.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+            t_w.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+            t_w.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+
+            for r, t in enumerate(tiers_list):
+                t_w.setItem(r, 0, QTableWidgetItem(t.nom or ""))
+                t_w.setItem(r, 1, QTableWidgetItem(t.cin or ""))
+                t_w.setItem(r, 2, QTableWidgetItem(t.identifiant_fiscal or ""))
+                type_name = getattr(t.type_tiers, 'value', str(t.type_tiers or ""))
+                t_w.setItem(r, 3, QTableWidgetItem(type_name))
+
+            dl_v.addWidget(t_w)
+            btn_box = QHBoxLayout()
+            btn_box.addStretch()
+            b_ok = QPushButton("Sélectionner")
+            b_cancel = QPushButton("Annuler")
+            btn_box.addWidget(b_cancel)
+            btn_box.addWidget(b_ok)
+            dl_v.addLayout(btn_box)
+
+            b_cancel.clicked.connect(dlg.reject)
+
+            def on_sel():
+                r = t_w.currentRow()
+                if r >= 0:
+                    selected_t = tiers_list[r]
+                    self._selected_tiers_id = selected_t.id
+                    self._txt_nom_bailleur.setText(selected_t.nom or "")
+                    self._txt_cin_bailleur.setText(selected_t.cin or "")
+                    self._txt_mf_bailleur.setText(selected_t.identifiant_fiscal or "")
+                    self._txt_tel_bailleur.setText(selected_t.telephone or "")
+                    self._txt_email_bailleur.setText(selected_t.email or "")
+                    self._txt_adresse_bailleur.setText(selected_t.adresse or "")
+                    self._sync_from_tiers(selected_t)
+                    dlg.accept()
+                else:
+                    styled_warning(dlg, "Sélection", "Veuillez sélectionner une ligne.")
+
+            b_ok.clicked.connect(on_sel)
+            t_w.doubleClicked.connect(on_sel)
+            dlg.exec()
+
+    def _edit_or_create_bailleur_tiers(self):
+        """Ouvre la fiche Tiers complète du bailleur pour consultation ou modification (Remarque 15)."""
+        from tiers_dialogs_qt import TiersCreateDialogQt
+        from models import TypeTiers
+        nom = self._txt_nom_bailleur.text().strip()
+        dlg = TiersCreateDialogQt(
+            self, self.db_manager,
+            type_tiers=TypeTiers.FOURNISSEUR,
+            tiers_id=self._selected_tiers_id,
+            societe_id=self.societe_id,
+            default_nom=nom
+        )
+        if dlg.exec() == TiersCreateDialogQt.DialogCode.Accepted and dlg.created_tiers:
+            t = dlg.created_tiers
+            self._selected_tiers_id = t.id
+            self._txt_nom_bailleur.setText(t.nom or "")
+            self._txt_cin_bailleur.setText(t.cin or "")
+            self._txt_mf_bailleur.setText(t.identifiant_fiscal or "")
+            self._txt_tel_bailleur.setText(t.telephone or "")
+            self._txt_email_bailleur.setText(t.email or "")
+            self._txt_adresse_bailleur.setText(t.adresse or "")
+            self._sync_from_tiers(t)
+
+    def _load_contrat(self):
+        with self._get_session() as session:
+            c = session.query(ContratLocation).filter_by(id=self.contrat_id).first()
+            if not c:
+                return
+            self._txt_designation.setText(c.designation_local or "")
+            self._txt_adresse_local.setText(c.adresse_local or "")
+            self._txt_nom_bailleur.setText(c.bailleur_nom or "")
+            self._txt_cin_bailleur.setText(c.bailleur_cin or "")
+            self._txt_mf_bailleur.setText(c.bailleur_identifiant_fiscal or "")
+            self._txt_tel_bailleur.setText(c.bailleur_telephone or "")
+            self._txt_email_bailleur.setText(c.bailleur_email or "")
+            self._txt_adresse_bailleur.setText(c.bailleur_adresse or "")
+            self._selected_tiers_id = c.bailleur_tiers_id
+
+            if c.date_debut:
+                qd = QDate.fromString(c.date_debut, "yyyy-MM-dd")
+                if qd.isValid():
+                    self._date_debut.setDate(qd)
+
+            if c.date_fin:
+                qd_fin = QDate.fromString(c.date_fin, "yyyy-MM-dd")
+                if qd_fin.isValid():
+                    self._date_fin.setDate(qd_fin)
+                    self._chk_duree_indeterminee.setChecked(False)
+            else:
+                self._chk_duree_indeterminee.setChecked(True)
+
+            self._spin_loyer_init.setValue(float(c.loyer_initial_ht or 0))
+            self._spin_loyer_actuel.setValue(float(c.loyer_mensuel_ht or c.loyer_initial_ht or 0))
+
+            t_val = float(c.taux_retenue or 0.15)
+            idx = self._combo_taux_rs.findData(t_val)
+            if idx >= 0:
+                self._combo_taux_rs.setCurrentIndex(idx)
+            else:
+                self._combo_taux_rs.setCurrentIndex(self._combo_taux_rs.findData(-1))
+                self._spin_taux_custom.setValue(t_val * 100)
+
+            c_dgi = int(c.code_retenue or 4)
+            idx_dgi = self._combo_code_dgi.findData(c_dgi)
+            if idx_dgi >= 0:
+                self._combo_code_dgi.setCurrentIndex(idx_dgi)
+
+            self._spin_taux_aug.setValue(float(c.taux_augmentation or 0))
+
+            per_aug = getattr(c, 'periodicite_augmentation', 'Annuelle (1 an)') or "Annuelle (1 an)"
+            idx_per = self._combo_periodicite_aug.findText(per_aug)
+            if idx_per >= 0:
+                self._combo_periodicite_aug.setCurrentIndex(idx_per)
+            else:
+                for i in range(self._combo_periodicite_aug.count()):
+                    txt = self._combo_periodicite_aug.itemText(i)
+                    if per_aug.lower() in txt.lower():
+                        self._combo_periodicite_aug.setCurrentIndex(i)
+                        break
+
+            date_deb_aug = getattr(c, 'date_debut_augmentation', None)
+            if date_deb_aug:
+                qd_deb_a = QDate.fromString(date_deb_aug, "yyyy-MM-dd")
+                if qd_deb_a.isValid():
+                    self._date_debut_aug.setDate(qd_deb_a)
+            elif c.date_debut:
+                qd_deb = QDate.fromString(c.date_debut, "yyyy-MM-dd")
+                if qd_deb.isValid():
+                    self._date_debut_aug.setDate(qd_deb)
+
+            if c.date_prochaine_augmentation:
+                qd_p = QDate.fromString(c.date_prochaine_augmentation, "yyyy-MM-dd")
+                if qd_p.isValid():
+                    self._date_prochaine_aug.setDate(qd_p)
+
+            self._chk_actif.setChecked(bool(c.is_actif))
+            self._txt_notes.setText(c.notes or "")
+            self._sync_bailleur_rs_info()
+
+    def _save_contrat(self):
+        designation = self._txt_designation.text().strip()
+        bailleur = self._txt_nom_bailleur.text().strip()
+        if not designation:
+            styled_warning(self, "Validation", "Veuillez renseigner la désignation du local.")
+            self._tabs.setCurrentIndex(0)
+            self._txt_designation.setFocus()
+            return
+        if not bailleur:
+            styled_warning(self, "Validation", "Veuillez renseigner le nom du propriétaire (bailleur).")
+            self._tabs.setCurrentIndex(0)
+            self._txt_nom_bailleur.setFocus()
+            return
+
+        loyer_init = self._spin_loyer_init.value()
+        loyer_actuel = self._spin_loyer_actuel.value()
+        if loyer_init <= 0:
+            styled_warning(self, "Validation", "Le montant du loyer initial doit être supérieur à zéro.")
+            self._tabs.setCurrentIndex(1)
+            self._spin_loyer_init.setFocus()
+            return
+
+        taux_data = self._combo_taux_rs.currentData()
+        if taux_data == -1:
+            taux_rs = self._spin_taux_custom.value() / 100.0
+        else:
+            taux_rs = float(taux_data)
+
+        code_dgi = int(self._combo_code_dgi.currentData() or 4)
+
+        d_deb = self._date_debut.date().toString("yyyy-MM-dd")
+        d_fin = None if self._chk_duree_indeterminee.isChecked() else self._date_fin.date().toString("yyyy-MM-dd")
+        d_p_aug = self._date_prochaine_aug.date().toString("yyyy-MM-dd")
+
+        try:
+            with self._get_session() as session:
+                if self.contrat_id:
+                    c_target = session.query(ContratLocation).filter_by(id=self.contrat_id).first()
+                else:
+                    c_target = ContratLocation(societe_id=self.societe_id)
+
+                if not c_target:
+                    return
+
+                c: Any = c_target
+                c.designation_local = designation
+                c.adresse_local = self._txt_adresse_local.text().strip() or None
+                c.bailleur_nom = bailleur
+                c.bailleur_cin = self._txt_cin_bailleur.text().strip() or None
+                c.bailleur_identifiant_fiscal = self._txt_mf_bailleur.text().strip() or None
+                c.bailleur_telephone = self._txt_tel_bailleur.text().strip() or None
+                c.bailleur_email = self._txt_email_bailleur.text().strip() or None
+                c.bailleur_adresse = self._txt_adresse_bailleur.text().strip() or None
+                c.bailleur_tiers_id = self._selected_tiers_id
+                c.date_debut = d_deb
+                c.date_fin = d_fin
+                c.loyer_initial_ht = loyer_init
+                c.loyer_mensuel_ht = loyer_actuel
+                c.taux_retenue = taux_rs
+                c.code_retenue = code_dgi
+                c.taux_augmentation = self._spin_taux_aug.value()
+                c.periodicite_augmentation = self._combo_periodicite_aug.currentText()
+                c.date_debut_augmentation = self._date_debut_aug.date().toString("yyyy-MM-dd")
+                c.date_prochaine_augmentation = d_p_aug
+                c.is_actif = self._chk_actif.isChecked()
+                c.notes = self._txt_notes.text().strip() or None
+
+                # Synchronisation automatique de la fiche Tiers du bailleur (Remarque 15)
+                from models import Tiers, TypeTiers
+                import re as _re, unicodedata as _ud
+                t_bailleur: Any = None
+                if self._selected_tiers_id:
+                    t_bailleur = session.query(Tiers).filter_by(id=self._selected_tiers_id).first()
+                elif bailleur:
+                    def _norm_b_name(v):
+                        s = _ud.normalize("NFKD", v or "").encode("ascii", "ignore").decode("utf-8")
+                        return _re.sub(r"[^a-z0-9]", "", s.lower())
+                    def _norm_b_mf(v):
+                        return _re.sub(r"[^A-Z0-9]", "", (v or "").upper())[:8]
+                    def _norm_b_cin(v):
+                        d = _re.sub(r"\D", "", v or "")
+                        return d.zfill(8) if len(d) in (7, 8) else d
+
+                    cin_search = _norm_b_cin(self._txt_cin_bailleur.text().strip())
+                    mf_search = _norm_b_mf(self._txt_mf_bailleur.text().strip())
+                    nom_search = _norm_b_name(bailleur)
+
+                    candidats = session.query(Tiers).filter(
+                        (Tiers.societe_id == self.societe_id) | (Tiers.societe_id.is_(None))
+                    ).all()
+                    for cand in candidats:
+                        if mf_search and len(mf_search) >= 7 and _norm_b_mf(cand.identifiant_fiscal) == mf_search:
+                            t_bailleur = cand
+                            break
+                        if cin_search and len(cin_search) == 8 and _norm_b_cin(cand.cin) == cin_search:
+                            t_bailleur = cand
+                            break
+                    if t_bailleur is None and nom_search:
+                        for cand in candidats:
+                            if _norm_b_name(cand.nom) == nom_search:
+                                t_bailleur = cand
+                                break
+
+                if t_bailleur:
+                    t_bailleur.nom = bailleur
+                    cin_b = self._txt_cin_bailleur.text().strip() or None
+                    if cin_b:
+                        t_bailleur.cin = cin_b
+                        t_bailleur.type_personne = "PP"
+                    mf_b = self._txt_mf_bailleur.text().strip() or None
+                    if mf_b:
+                        t_bailleur.identifiant_fiscal = mf_b
+                    t_bailleur.telephone = self._txt_tel_bailleur.text().strip() or None
+                    t_bailleur.email = self._txt_email_bailleur.text().strip() or None
+                    t_bailleur.adresse = self._txt_adresse_bailleur.text().strip() or None
+                    c.bailleur_tiers_id = t_bailleur.id
+                elif bailleur:
+                    new_t = Tiers(
+                        nom=bailleur,
+                        type_tiers=TypeTiers.FOURNISSEUR,
+                        societe_id=self.societe_id,
+                        cin=self._txt_cin_bailleur.text().strip() or None,
+                        identifiant_fiscal=self._txt_mf_bailleur.text().strip() or None,
+                        telephone=self._txt_tel_bailleur.text().strip() or None,
+                        email=self._txt_email_bailleur.text().strip() or None,
+                        adresse=self._txt_adresse_bailleur.text().strip() or None,
+                        type_personne="PP" if self._txt_cin_bailleur.text().strip() else "PM",
+                        rs_applicable=True,
+                        rs_defaut_taux=taux_rs,
+                        rs_defaut_code=code_dgi
+                    )
+                    session.add(new_t)
+                    session.flush()
+                    c.bailleur_tiers_id = new_t.id
+
+                if not self.contrat_id:
+                    session.add(c)
+                session.flush()
+
+                # Si demandé, générer l'historique des augmentations échues
+                if hasattr(self, '_chk_auto_gen_historique') and self._chk_auto_gen_historique.isChecked():
+                    generer_historique_augmentations_auto(session, c)
+
+                session.commit()
+            self.accept()
+        except Exception as e:
+            logger.error(f"Erreur enregistrement contrat : {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Impossible d'enregistrer le contrat : {e}")
+
+
+# ── Dialogue d'Augmentation de Loyer ──────────────────────────────────────────
+
+class AugmentationLoyerDialogQt(QDialog):
+    """Enregistre une augmentation de loyer avec calcul automatique et historique."""
+
+    def __init__(self, parent: QWidget, db_session_factory: Callable, contrat_id: int):
+        super().__init__(parent)
+        self.db_session = (lambda s=db_session_factory: safe_db_session(s))
+        self.contrat_id = contrat_id
+
+        self.setWindowTitle("📈 Appliquer une Augmentation de Loyer")
+        self.resize(520, 360)
+        self._build_ui()
+        self._load_contrat_info()
+
+    def _build_ui(self):
+        vl = QVBoxLayout(self)
+        vl.setSpacing(12)
+
+        fl = QFormLayout()
+        fl.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+
+        self._lbl_contrat = QLabel("Chargement...")
+        self._lbl_contrat.setStyleSheet("font-weight:bold; color:#0d6efd;")
+        fl.addRow("Contrat :", self._lbl_contrat)
+
+        self._lbl_loyer_actuel = QLabel("0.000 DT HT")
+        self._lbl_loyer_actuel.setStyleSheet("font-weight:bold; font-size:11pt; color:#166534;")
+        fl.addRow("Loyer actuel :", self._lbl_loyer_actuel)
+
+        self._date_effet = QDateEdit(QDate.currentDate())
+        self._date_effet.setCalendarPopup(True)
+        self._date_effet.setDisplayFormat("dd/MM/yyyy")
+        fl.addRow("Date d'effet * :", self._date_effet)
+
+        h_calc = QHBoxLayout()
+        self._spin_pct = QDoubleSpinBox()
+        self._spin_pct.setRange(0.0, 100.0)
+        self._spin_pct.setDecimals(2)
+        self._spin_pct.setSuffix(" %")
+        self._spin_pct.setValue(5.0)
+        self._spin_pct.valueChanged.connect(self._recalc_nouveau_loyer)
+
+        self._spin_nouveau_loyer = QDoubleSpinBox()
+        self._spin_nouveau_loyer.setRange(0.0, 999999.0)
+        self._spin_nouveau_loyer.setDecimals(3)
+        self._spin_nouveau_loyer.setSuffix(" DT HT")
+        self._spin_nouveau_loyer.valueChanged.connect(self._on_nouveau_loyer_changed)
+
+        h_calc.addWidget(QLabel("Taux : +"))
+        h_calc.addWidget(self._spin_pct)
+        h_calc.addSpacing(10)
+        h_calc.addWidget(QLabel("→ Nouveau montant :"))
+        h_calc.addWidget(self._spin_nouveau_loyer)
+        fl.addRow("Calcul augmentation :", h_calc)
+
+        self._txt_motif = QLineEdit("Augmentation contractuelle annuelle")
+        fl.addRow("Motif / Référence :", self._txt_motif)
+
+        self._chk_update_prochaine = QCheckBox("Avancer automatiquement la date de prochaine augmentation (+1 an)")
+        self._chk_update_prochaine.setChecked(True)
+        fl.addRow("", self._chk_update_prochaine)
+
+        vl.addLayout(fl)
+
+        bar_btn = QHBoxLayout()
+        bar_btn.addStretch()
+        btn_cancel = QPushButton("Annuler")
+        btn_cancel.clicked.connect(self.reject)
+
+        btn_save = QPushButton("✅ Valider l'Augmentation")
+        btn_save.setStyleSheet(f"background:{COLORS['success']};color:white;font-weight:bold;padding:6px 14px;border-radius:4px;")
+        btn_save.clicked.connect(self._save_augmentation)
+
+        bar_btn.addWidget(btn_cancel)
+        bar_btn.addWidget(btn_save)
+        vl.addLayout(bar_btn)
+
+    def _load_contrat_info(self):
+        with self.db_session() as session:
+            c = session.query(ContratLocation).filter_by(id=self.contrat_id).first()
+            if not c:
+                return
+            self._loyer_actuel = float(c.loyer_mensuel_ht or c.loyer_initial_ht or 0.0)
+            self._lbl_contrat.setText(f"{c.designation_local} (Bailleur : {c.bailleur_nom})")
+            self._lbl_loyer_actuel.setText(f"{self._loyer_actuel:.3f} DT HT")
+
+            # Init avec le taux prévu du contrat
+            pct = float(c.taux_augmentation or 5.0)
+            self._spin_pct.setValue(pct)
+            self._recalc_nouveau_loyer()
+
+    def _recalc_nouveau_loyer(self):
+        pct = self._spin_pct.value()
+        nouv = round(self._loyer_actuel * (1.0 + pct / 100.0), 3)
+        self._spin_nouveau_loyer.blockSignals(True)
+        self._spin_nouveau_loyer.setValue(nouv)
+        self._spin_nouveau_loyer.blockSignals(False)
+
+    def _on_nouveau_loyer_changed(self, nouv: float):
+        if self._loyer_actuel > 0:
+            pct = round(((nouv - self._loyer_actuel) / self._loyer_actuel) * 100.0, 2)
+            self._spin_pct.blockSignals(True)
+            self._spin_pct.setValue(pct)
+            self._spin_pct.blockSignals(False)
+
+    def _save_augmentation(self):
+        nouv = self._spin_nouveau_loyer.value()
+        if nouv <= self._loyer_actuel:
+            if QMessageBox.question(
+                self, "Confirmation",
+                f"Le nouveau loyer ({nouv:.3f} DT) n'est pas supérieur à l'ancien ({self._loyer_actuel:.3f} DT).\nVoulez-vous continuer ?",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            ) != QMessageBox.StandardButton.Yes:
+                return
+
+        d_effet = self._date_effet.date().toString("yyyy-MM-dd")
+        motif = self._txt_motif.text().strip() or "Augmentation loyer"
+
+        try:
+            with self.db_session() as session:
+                c = session.query(ContratLocation).filter_by(id=self.contrat_id).first()
+                if not c:
+                    return
+
+                aug = AugmentationLoyer(
+                    contrat_id=c.id,
+                    date_effet=d_effet,
+                    ancien_loyer=self._loyer_actuel,
+                    nouveau_loyer=nouv,
+                    taux_pourcentage=self._spin_pct.value(),
+                    motif=motif
+                )
+                session.add(aug)
+
+                # Mettre à jour le loyer actuel en vigueur sur le contrat
+                c_any: Any = c
+                c_any.loyer_mensuel_ht = nouv
+                if self._chk_update_prochaine.isChecked():
+                    per = str(getattr(c, 'periodicite_augmentation', 'Annuelle') or "")
+                    qd_eff = self._date_effet.date()
+                    if "2" in per:
+                        next_d = qd_eff.addYears(2)
+                    elif "3" in per or "trienn" in per.lower():
+                        next_d = qd_eff.addYears(3)
+                    elif "5" in per:
+                        next_d = qd_eff.addYears(5)
+                    elif "semestr" in per.lower() or "6" in per:
+                        next_d = qd_eff.addMonths(6)
+                    else:
+                        next_d = qd_eff.addYears(1)
+                    c_any.date_prochaine_augmentation = next_d.toString("yyyy-MM-dd")
+
+                session.commit()
+            styled_info(self, "Augmentation Validée", f"Le loyer a été mis à jour avec succès : {nouv:.3f} DT HT.")
+            self.accept()
+        except Exception as e:
+            logger.error(f"Erreur application augmentation : {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Impossible d'enregistrer l'augmentation : {e}")
+
+
+# ── Dialogue de Correction d'une Augmentation (Remarque 6) ───────────────────
+
+class AugmentationEditDialogQt(QDialog):
+    """Permet de corriger une augmentation de loyer existante (Remarque 6)."""
+
+    def __init__(self, parent: QWidget, db_session_factory: Callable, aug_id: int):
+        super().__init__(parent)
+        self.db_session = (lambda s=db_session_factory: safe_db_session(s))
+        self.aug_id = aug_id
+
+        self.setWindowTitle("✏️ Corriger une Augmentation de Loyer")
+        self.resize(520, 350)
+        self._build_ui()
+        self._load_data()
+
+    def _build_ui(self):
+        vl = QVBoxLayout(self)
+        vl.setSpacing(12)
+
+        fl = QFormLayout()
+        fl.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+
+        self._lbl_contrat = QLabel("—")
+        self._lbl_contrat.setStyleSheet("font-weight:bold; color:#0d6efd;")
+        fl.addRow("Contrat :", self._lbl_contrat)
+
+        self._date_effet = QDateEdit()
+        self._date_effet.setCalendarPopup(True)
+        self._date_effet.setDisplayFormat("dd/MM/yyyy")
+        fl.addRow("Date d'effet * :", self._date_effet)
+
+        self._spin_ancien = QDoubleSpinBox()
+        self._spin_ancien.setRange(0.0, 999999.0)
+        self._spin_ancien.setDecimals(3)
+        self._spin_ancien.setSuffix(" DT HT")
+        self._spin_ancien.valueChanged.connect(self._recalc_taux)
+        fl.addRow("Ancien loyer :", self._spin_ancien)
+
+        h_calc = QHBoxLayout()
+        self._spin_pct = QDoubleSpinBox()
+        self._spin_pct.setRange(-100.0, 500.0)
+        self._spin_pct.setDecimals(2)
+        self._spin_pct.setSuffix(" %")
+        self._spin_pct.valueChanged.connect(self._on_pct_changed)
+
+        self._spin_nouveau = QDoubleSpinBox()
+        self._spin_nouveau.setRange(0.0, 999999.0)
+        self._spin_nouveau.setDecimals(3)
+        self._spin_nouveau.setSuffix(" DT HT")
+        self._spin_nouveau.valueChanged.connect(self._on_nouveau_changed)
+
+        h_calc.addWidget(QLabel("Taux : +"))
+        h_calc.addWidget(self._spin_pct)
+        h_calc.addSpacing(10)
+        h_calc.addWidget(QLabel("→ Nouveau montant :"))
+        h_calc.addWidget(self._spin_nouveau)
+        fl.addRow("Nouveau loyer :", h_calc)
+
+        self._txt_motif = QLineEdit()
+        fl.addRow("Motif :", self._txt_motif)
+
+        self._chk_sync_contrat = QCheckBox("Mettre à jour le loyer actuel du contrat si c'est la dernière augmentation")
+        self._chk_sync_contrat.setChecked(True)
+        fl.addRow("", self._chk_sync_contrat)
+
+        vl.addLayout(fl)
+
+        bar_btn = QHBoxLayout()
+        bar_btn.addStretch()
+        btn_cancel = QPushButton("Annuler")
+        btn_cancel.clicked.connect(self.reject)
+
+        btn_save = QPushButton("💾 Enregistrer les modifications")
+        btn_save.setStyleSheet(f"background:{COLORS['success']};color:white;font-weight:bold;padding:6px 14px;border-radius:4px;")
+        btn_save.clicked.connect(self._save_data)
+
+        bar_btn.addWidget(btn_cancel)
+        bar_btn.addWidget(btn_save)
+        vl.addLayout(bar_btn)
+
+    def _load_data(self):
+        with self.db_session() as session:
+            aug = session.query(AugmentationLoyer).filter_by(id=self.aug_id).first()
+            if not aug:
+                styled_warning(self, "Erreur", "Augmentation introuvable.")
+                self.reject()
+                return
+
+            c = session.query(ContratLocation).filter_by(id=aug.contrat_id).first()
+            if c:
+                self._lbl_contrat.setText(f"{c.designation_local} ({c.bailleur_nom})")
+
+            qd = QDate.fromString(str(aug.date_effet or ""), "yyyy-MM-dd")
+            if qd.isValid():
+                self._date_effet.setDate(qd)
+
+            self._spin_ancien.setValue(float(aug.ancien_loyer or 0.0))
+            self._spin_nouveau.setValue(float(aug.nouveau_loyer or 0.0))
+            self._spin_pct.setValue(float(aug.taux_pourcentage or 0.0))
+            self._txt_motif.setText(aug.motif or "")
+
+    def _recalc_taux(self):
+        anc = self._spin_ancien.value()
+        nouv = self._spin_nouveau.value()
+        if anc > 0:
+            pct = round(((nouv - anc) / anc) * 100.0, 2)
+            self._spin_pct.blockSignals(True)
+            self._spin_pct.setValue(pct)
+            self._spin_pct.blockSignals(False)
+
+    def _on_pct_changed(self, pct: float):
+        anc = self._spin_ancien.value()
+        if anc > 0:
+            nouv = round(anc * (1.0 + pct / 100.0), 3)
+            self._spin_nouveau.blockSignals(True)
+            self._spin_nouveau.setValue(nouv)
+            self._spin_nouveau.blockSignals(False)
+
+    def _on_nouveau_changed(self, nouv: float):
+        anc = self._spin_ancien.value()
+        if anc > 0:
+            pct = round(((nouv - anc) / anc) * 100.0, 2)
+            self._spin_pct.blockSignals(True)
+            self._spin_pct.setValue(pct)
+            self._spin_pct.blockSignals(False)
+
+    def _save_data(self):
+        d_effet = self._date_effet.date().toString("yyyy-MM-dd")
+        anc = self._spin_ancien.value()
+        nouv = self._spin_nouveau.value()
+        pct = self._spin_pct.value()
+        motif = self._txt_motif.text().strip() or "Augmentation loyer"
+
+        try:
+            with self.db_session() as session:
+                aug = session.query(AugmentationLoyer).filter_by(id=self.aug_id).first()
+                if not aug:
+                    return
+                aug.date_effet = d_effet
+                aug.ancien_loyer = anc
+                aug.nouveau_loyer = nouv
+                aug.taux_pourcentage = pct
+                aug.motif = motif
+
+                if self._chk_sync_contrat.isChecked():
+                    c = session.query(ContratLocation).filter_by(id=aug.contrat_id).first()
+                    if c:
+                        latest = session.query(AugmentationLoyer).filter_by(contrat_id=c.id)\
+                                        .order_by(AugmentationLoyer.date_effet.desc()).first()
+                        if latest and latest.id == aug.id:
+                            c.loyer_mensuel_ht = nouv
+
+                session.commit()
+            styled_info(self, "Succès", "L'augmentation a été modifiée avec succès.")
+            self.accept()
+        except Exception as e:
+            styled_critical(self, "Erreur", f"Impossible d'enregistrer les modifications : {e}")
+
+
+# ── Dialogue Historique des Augmentations ─────────────────────────────────────
+
+class HistoriqueAugmentationsDialogQt(QDialog):
+    """Affiche la chronologie des augmentations pour un contrat avec correction et impression (Remarque 6)."""
+
+    def __init__(self, parent: QWidget, db_session_factory: Callable, contrat_id: int):
+        super().__init__(parent)
+        self.db_session = (lambda s=db_session_factory: safe_db_session(s))
+        self.contrat_id = contrat_id
+
+        self.setWindowTitle("📜 Historique des Augmentations de Loyer")
+        self.resize(760, 460)
+        self._build_ui()
+        self._load_table()
+
+    def _build_ui(self):
+        vl = QVBoxLayout(self)
+        vl.setSpacing(10)
+
+        self._lbl_header = QLabel("Historique des révisions du contrat")
+        self._lbl_header.setStyleSheet("font-weight:bold; font-size:11pt; color:#1e293b;")
+        vl.addWidget(self._lbl_header)
+
+        self._table = QTableWidget(0, 6)
+        self._table.setHorizontalHeaderLabels([
+            "Date d'effet", "Ancien Loyer", "Nouveau Loyer", "Hausse (%)", "Motif", "Date Saisie"
+        ])
+        self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._table.horizontalHeader().setStretchLastSection(True)
+        self._table.cellDoubleClicked.connect(lambda r, c: self._edit_augmentation())
+        vl.addWidget(self._table)
+
+        bar_btn = QHBoxLayout()
+
+        btn_auto = QPushButton("⚡ Remplir l'historique auto")
+        btn_auto.setToolTip("Générer automatiquement toutes les augmentations échues depuis le début du contrat")
+        btn_auto.setStyleSheet(f"background:#0d9488;color:white;font-weight:600;padding:6px 14px;border-radius:4px;")
+        btn_auto.clicked.connect(self._auto_fill_history)
+        bar_btn.addWidget(btn_auto)
+
+        btn_edit = QPushButton("✏️ Modifier / Corriger")
+        btn_edit.setToolTip("Corriger l'augmentation sélectionnée (date d'effet, montants, taux, motif)")
+        btn_edit.setStyleSheet(f"background:{COLORS.get('warning', '#f59e0b')};color:white;font-weight:600;padding:6px 14px;border-radius:4px;")
+        btn_edit.clicked.connect(self._edit_augmentation)
+        bar_btn.addWidget(btn_edit)
+
+        btn_del = QPushButton("🗑 Supprimer")
+        btn_del.setToolTip("Supprimer l'augmentation sélectionnée")
+        btn_del.setStyleSheet(f"background:{COLORS.get('error', '#dc3545')};color:white;font-weight:600;padding:6px 14px;border-radius:4px;")
+        btn_del.clicked.connect(self._del_augmentation)
+        bar_btn.addWidget(btn_del)
+
+        btn_print = QPushButton("🖨️ Imprimer l'historique")
+        btn_print.setToolTip("Imprimer ou exporter en PDF la chronologie des augmentations du contrat")
+        btn_print.setStyleSheet(f"background:{COLORS.get('primary', '#2563eb')};color:white;font-weight:600;padding:6px 14px;border-radius:4px;")
+        btn_print.clicked.connect(self._print_historique)
+        bar_btn.addWidget(btn_print)
+
+        bar_btn.addStretch()
+
+        btn_close = QPushButton("Fermer")
+        btn_close.clicked.connect(self.accept)
+        bar_btn.addWidget(btn_close)
+        vl.addLayout(bar_btn)
+
+    def _load_table(self):
+        with self.db_session() as session:
+            c = session.query(ContratLocation).filter_by(id=self.contrat_id).first()
+            if not c:
+                return
+            self._lbl_header.setText(f"Contrat : {c.designation_local} — Bailleur : {c.bailleur_nom}")
+            augs = session.query(AugmentationLoyer).filter_by(contrat_id=self.contrat_id)\
+                          .order_by(AugmentationLoyer.date_effet.desc()).all()
+
+            self._table.setRowCount(len(augs))
+            for r, a in enumerate(augs):
+                it_date = QTableWidgetItem(str(a.date_effet or ""))
+                it_date.setData(Qt.ItemDataRole.UserRole, a.id)
+                self._table.setItem(r, 0, it_date)
+                self._table.setItem(r, 1, QTableWidgetItem(f"{float(a.ancien_loyer or 0):.3f} DT"))
+                self._table.setItem(r, 2, QTableWidgetItem(f"{float(a.nouveau_loyer or 0):.3f} DT"))
+                self._table.setItem(r, 3, QTableWidgetItem(f"+{float(a.taux_pourcentage or 0):.2f} %"))
+                self._table.setItem(r, 4, QTableWidgetItem(a.motif or ""))
+                dt_str = a.created_at.strftime("%d/%m/%Y %H:%M") if a.created_at else "—"
+                self._table.setItem(r, 5, QTableWidgetItem(dt_str))
+
+    def _auto_fill_history(self):
+        """Génère automatiquement les augmentations échues depuis la date de début du contrat."""
+        with self.db_session() as session:
+            c = session.query(ContratLocation).filter_by(id=self.contrat_id).first()
+            if not c:
+                return
+            taux = float(c.taux_augmentation or 0)
+            per = c.periodicite_augmentation or "Annuelle (1 an)"
+            if taux <= 0 or "sans" in per.lower():
+                styled_warning(self, "Augmentations", "Ce contrat n'a pas de clause d'augmentation active (taux à 0% ou sans augmentation).")
+                return
+
+            reply = QMessageBox.question(
+                self, "Génération automatique de l'historique",
+                f"Voulez-vous générer automatiquement toutes les augmentations échues pour ce contrat ?\n\n"
+                f"• Début du contrat : {c.date_debut}\n"
+                f"• Loyer initial : {float(c.loyer_initial_ht or 0):.3f} DT HT\n"
+                f"• Clause : +{taux:.2f}% ({per})\n\n"
+                f"Chaque palier échu sera calculé et ajouté à l'historique,\n"
+                f"et le loyer actuel du contrat sera actualisé.",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            )
+            if reply != QMessageBox.StandardButton.Yes:
+                return
+
+            creees = generer_historique_augmentations_auto(session, c)
+            session.commit()
+
+        if creees:
+            styled_info(self, "Historique généré", f"{len(creees)} augmentation(s) ont été générées automatiquement.\nLe loyer actuel du contrat a été mis à jour.")
+        else:
+            styled_info(self, "Information", "Toutes les augmentations échues sont déjà présentes dans l'historique.")
+        self._load_table()
+
+    def _edit_augmentation(self):
+        """Ouvre le dialogue de modification de l'augmentation sélectionnée."""
+        r = self._table.currentRow()
+        if r < 0:
+            styled_warning(self, "Sélection", "Veuillez sélectionner une augmentation à modifier.")
+            return
+        it = self._table.item(r, 0)
+        if not it:
+            return
+        aug_id = it.data(Qt.ItemDataRole.UserRole)
+        dlg = AugmentationEditDialogQt(self, self.db_session, aug_id)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._load_table()
+
+    def _del_augmentation(self):
+        r = self._table.currentRow()
+        if r < 0:
+            styled_warning(self, "Sélection", "Veuillez sélectionner une augmentation à supprimer.")
+            return
+        it = self._table.item(r, 0)
+        if not it:
+            return
+        aug_id = it.data(Qt.ItemDataRole.UserRole)
+        if QMessageBox.question(
+            self, "Confirmation", "Voulez-vous vraiment supprimer cet enregistrement d'augmentation ?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        ) != QMessageBox.StandardButton.Yes:
+            return
+
+        with self.db_session() as session:
+            aug = session.query(AugmentationLoyer).filter_by(id=aug_id).first()
+            if aug:
+                cid = aug.contrat_id
+                session.delete(aug)
+                session.commit()
+                # Recalculer le loyer_mensuel_ht du contrat selon la dernière augmentation restante
+                c = session.query(ContratLocation).filter_by(id=cid).first()
+                if c:
+                    latest = session.query(AugmentationLoyer).filter_by(contrat_id=cid)\
+                                    .order_by(AugmentationLoyer.date_effet.desc()).first()
+                    c.loyer_mensuel_ht = latest.nouveau_loyer if latest else (c.loyer_initial_ht or 0.0)
+                    session.commit()
+        self._load_table()
+
+    def _print_historique(self):
+        """Imprime ou exporte l'historique des augmentations en PDF (Remarque 6)."""
+        from PySide6.QtGui import QTextDocument, QPageLayout
+        from PySide6.QtPrintSupport import QPrinter, QPrintPreviewDialog
+
+        with self.db_session() as session:
+            c = session.query(ContratLocation).filter_by(id=self.contrat_id).first()
+            if not c:
+                return
+            augs = session.query(AugmentationLoyer).filter_by(contrat_id=self.contrat_id)\
+                          .order_by(AugmentationLoyer.date_effet.asc()).all()
+
+            html = f"""
+            <html>
+            <head>
+                <style>
+                    body {{ font-family: 'Segoe UI', Arial, sans-serif; margin: 25px; color: #1e293b; }}
+                    h2 {{ color: #0f172a; border-bottom: 2px solid #cbd5e1; padding-bottom: 8px; margin-bottom: 15px; }}
+                    .box {{ background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 12px; margin-bottom: 20px; }}
+                    .grid {{ width: 100%; border-collapse: collapse; margin-bottom: 8px; }}
+                    .grid td {{ padding: 4px 8px; font-size: 10pt; }}
+                    .label {{ font-weight: bold; color: #475569; width: 25%; }}
+                    table.data {{ width: 100%; border-collapse: collapse; margin-top: 15px; }}
+                    table.data th {{ background-color: #f1f5f9; color: #334155; font-weight: bold; border: 1px solid #cbd5e1; padding: 8px; text-align: left; font-size: 10pt; }}
+                    table.data td {{ border: 1px solid #cbd5e1; padding: 7px 8px; font-size: 9.5pt; }}
+                    table.data tr:nth-child(even) {{ background-color: #f8fafc; }}
+                    .text-right {{ text-align: right; }}
+                    .text-center {{ text-align: center; }}
+                    .footer {{ margin-top: 30px; font-size: 8.5pt; color: #94a3b8; text-align: right; }}
+                </style>
+            </head>
+            <body>
+                <h2>📜 Historique des Augmentations de Loyer</h2>
+                <div class="box">
+                    <table class="grid">
+                        <tr>
+                            <td class="label">Local loué :</td>
+                            <td><b>{c.designation_local}</b> ({c.adresse_local or '—'})</td>
+                            <td class="label">Date début bail :</td>
+                            <td>{c.date_debut}</td>
+                        </tr>
+                        <tr>
+                            <td class="label">Bailleur / Propriétaire :</td>
+                            <td><b>{c.bailleur_nom}</b> (CIN/MF : {c.bailleur_cin or c.bailleur_identifiant_fiscal or '—'})</td>
+                            <td class="label">Loyer initial HT :</td>
+                            <td><b>{float(c.loyer_initial_ht or 0):.3f} DT</b></td>
+                        </tr>
+                        <tr>
+                            <td class="label">Périodicité d'augmentation :</td>
+                            <td>{c.periodicite_augmentation or 'Annuelle'} (+{float(c.taux_augmentation or 0):.1f}%)</td>
+                            <td class="label">Loyer actuel HT :</td>
+                            <td><b style="color:#166534;">{float(c.loyer_mensuel_ht or 0):.3f} DT</b></td>
+                        </tr>
+                    </table>
+                </div>
+
+                <table class="data">
+                    <thead>
+                        <tr>
+                            <th class="text-center" style="width: 40px;">#</th>
+                            <th style="width: 110px;">Date d'effet</th>
+                            <th class="text-right" style="width: 120px;">Ancien Loyer</th>
+                            <th class="text-right" style="width: 120px;">Nouveau Loyer</th>
+                            <th class="text-center" style="width: 90px;">Variation</th>
+                            <th>Motif / Référence</th>
+                            <th style="width: 120px;">Date saisie</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+            """
+            for idx, a in enumerate(augs, 1):
+                dt_str = a.created_at.strftime("%d/%m/%Y") if a.created_at else "—"
+                html += f"""
+                        <tr>
+                            <td class="text-center">{idx}</td>
+                            <td><b>{a.date_effet}</b></td>
+                            <td class="text-right">{float(a.ancien_loyer or 0):.3f} DT</td>
+                            <td class="text-right"><b>{float(a.nouveau_loyer or 0):.3f} DT</b></td>
+                            <td class="text-center" style="color:#166534; font-weight:bold;">+{float(a.taux_pourcentage or 0):.2f}%</td>
+                            <td>{a.motif or '—'}</td>
+                            <td>{dt_str}</td>
+                        </tr>
+                """
+            if not augs:
+                html += '<tr><td colspan="7" class="text-center" style="padding:15px; color:#64748b;">Aucune augmentation enregistrée pour ce contrat.</td></tr>'
+
+            from datetime import datetime
+            html += f"""
+                    </tbody>
+                </table>
+                <div class="footer">
+                    Document généré le {datetime.now().strftime("%d/%m/%Y à %H:%M")}
+                </div>
+            </body>
+            </html>
+            """
+
+        doc = QTextDocument()
+        doc.setHtml(html)
+
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        printer.setPageOrientation(QPageLayout.Orientation.Portrait)
+        preview = QPrintPreviewDialog(printer, self)
+        preview.setWindowTitle("🖨️ Aperçu de l'Historique des Augmentations de Loyer")
+        preview.paintRequested.connect(doc.print_)
+        preview.exec()
+
+
+# ── Dialogue Principal : Gestion des Contrats de Location ─────────────────────
+
+class ContratsLocationDialogQt(QDialog):
+    """
+    Gestionnaire central des contrats de location :
+    - Vue d'ensemble des locaux loués et propriétaires
+    - Création, modification, archivage
+    - Application des augmentations de loyer
+    - Synchronisation avec la déclaration mensuelle (Retenue Source)
+    """
+
+    contrats_updated = Signal()
+
+    def __init__(self, parent: QWidget, db_session_factory: Callable,
+                 societe_id: int, current_declaration_id: Optional[int] = None):
+        super().__init__(parent)
+        self.db_session = (lambda s=db_session_factory: safe_db_session(s))
+        self.societe_id = societe_id
+        self.current_declaration_id = current_declaration_id
+
+        self.db_manager: Any = None
+        if hasattr(db_session_factory, "get_session"):
+            self.db_manager = db_session_factory
+        elif parent is not None and hasattr(parent, "db_manager"):
+            self.db_manager = parent.db_manager
+        if self.db_manager is None:
+            self.db_manager = _DbManagerAdapter(db_session_factory)
+
+        self.setWindowTitle("🏢 Gestion des Contrats de Location & Retenues sur Loyers")
+        self.resize(1150, 680)
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
+        self._build_ui()
+        self._load_contrats()
+
+    def _build_ui(self):
+        vl = QVBoxLayout(self)
+        vl.setContentsMargins(12, 12, 12, 12)
+        vl.setSpacing(10)
+
+        # ── 1. En-tête Récapitulatif ──────────────────────────────────
+        header_widget = QWidget()
+        header_widget.setStyleSheet(
+            "background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px;"
+        )
+        hl = QHBoxLayout(header_widget)
+        self._lbl_soc_info = QLabel("Société...")
+        self._lbl_soc_info.setStyleSheet("font-weight: bold; font-size: 11pt; color: #1e293b;")
+        hl.addWidget(self._lbl_soc_info)
+        hl.addStretch()
+
+        self._lbl_kpi = QLabel("0 contrat(s) | Loyers mensuels : 0.000 DT | Retenue mensuelle : 0.000 DT")
+        self._lbl_kpi.setStyleSheet("font-weight: 600; font-size: 10pt; color: #0369a1;")
+        hl.addWidget(self._lbl_kpi)
+        vl.addWidget(header_widget)
+
+        # ── 2. Barre d'outils ─────────────────────────────────────────
+        bar = QHBoxLayout()
+        self._btn_add = QPushButton("➕ Nouveau Contrat")
+        self._btn_add.setStyleSheet(f"background:{COLORS['success']};color:white;font-weight:bold;padding:6px 14px;border-radius:4px;")
+        self._btn_add.clicked.connect(self._on_add_contrat)
+
+        self._btn_edit = QPushButton("✏️ Modifier")
+        self._btn_edit.setStyleSheet(f"background:{COLORS['primary']};color:white;padding:6px 14px;border-radius:4px;")
+        self._btn_edit.clicked.connect(self._on_edit_contrat)
+
+        self._btn_aug = QPushButton("📈 Appliquer Augmentation")
+        self._btn_aug.setStyleSheet("background:#7c3aed;color:white;font-weight:600;padding:6px 14px;border-radius:4px;")
+        self._btn_aug.clicked.connect(self._on_appliquer_augmentation)
+
+        self._btn_hist = QPushButton("📜 Historique Augmentations")
+        self._btn_hist.setStyleSheet("background:#475569;color:white;padding:6px 12px;border-radius:4px;")
+        self._btn_hist.clicked.connect(self._on_historique_augmentations)
+
+        self._btn_del = QPushButton("🗑 Supprimer")
+        self._btn_del.setStyleSheet(f"background:{COLORS.get('error', '#dc3545')};color:white;padding:6px 12px;border-radius:4px;")
+        self._btn_del.clicked.connect(self._on_del_contrat)
+
+        self._btn_sync = QPushButton("⚡ Mettre à jour Retenue Loyer dans la Déclaration")
+        self._btn_sync.setStyleSheet("background:#0284c7;color:white;font-weight:bold;padding:6px 16px;border-radius:4px;")
+        self._btn_sync.setToolTip(
+            "Génère et synchronise automatiquement les retenues à la source sur loyers (Code DGI 4/5/1)\n"
+            "dans la déclaration mensuelle active pour l'export TEJ."
+        )
+        self._btn_sync.clicked.connect(self._on_sync_declaration)
+
+        bar.addWidget(self._btn_add)
+        bar.addWidget(self._btn_edit)
+        bar.addWidget(self._btn_aug)
+        bar.addWidget(self._btn_hist)
+        bar.addWidget(self._btn_del)
+        bar.addSpacing(15)
+        bar.addWidget(self._btn_sync)
+        bar.addStretch()
+        vl.addLayout(bar)
+
+        # ── 3. Tableau des Contrats ───────────────────────────────────
+        self._table = QTableWidget(0, 11)
+        headers = [
+            "Local / Désignation", "Bailleur (Propriétaire)", "Identifiant (CIN / MF)",
+            "Date Début", "Date Fin", "Loyer Mensuel HT", "Taux RS", "Montant RS",
+            "Prochaine Échéance Augm.", "Clause Augm.", "Statut"
+        ]
+        self._table.setHorizontalHeaderLabels(headers)
+        self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._table.setAlternatingRowColors(True)
+        self._table.horizontalHeader().setStretchLastSection(True)
+        self._table.doubleClicked.connect(self._on_edit_contrat)
+        vl.addWidget(self._table, stretch=1)
+
+        # ── 4. Barre Inférieure ───────────────────────────────────────
+        bar_bot = QHBoxLayout()
+        lbl_hint = QLabel("💡 Astuce : Double-cliquez sur un contrat pour le modifier rapidement.")
+        lbl_hint.setStyleSheet("color:#64748b; font-style:italic;")
+        bar_bot.addWidget(lbl_hint)
+        bar_bot.addStretch()
+
+        btn_close = QPushButton("Fermer")
+        btn_close.clicked.connect(self.accept)
+        bar_bot.addWidget(btn_close)
+        vl.addLayout(bar_bot)
+
+    def _load_contrats(self):
+        with self.db_session() as session:
+            soc = session.query(Societe).filter_by(id=self.societe_id).first()
+            if soc:
+                self._lbl_soc_info.setText(f"Société : {soc.raison_sociale} (MF : {soc.identifiant_fiscal or '—'})")
+
+            contrats = session.query(ContratLocation).filter_by(societe_id=self.societe_id)\
+                              .order_by(ContratLocation.is_actif.desc(), ContratLocation.date_debut.desc()).all()
+
+            self._table.setRowCount(len(contrats))
+            tot_loyers = 0.0
+            tot_rs = 0.0
+
+            for r, c in enumerate(contrats):
+                loyer = float(c.loyer_mensuel_ht or c.loyer_initial_ht or 0.0)
+                taux = float(c.taux_retenue or 0.15)
+                rs = round(loyer * taux, 3)
+
+                if c.is_actif:
+                    tot_loyers += loyer
+                    tot_rs += rs
+
+                it_local = QTableWidgetItem(c.designation_local or "")
+                it_local.setData(Qt.ItemDataRole.UserRole, c.id)
+
+                ident = c.bailleur_identifiant_fiscal or c.bailleur_cin or "—"
+                d_deb = c.date_debut or "—"
+                d_fin = c.date_fin or "Indéterminée"
+                p_aug = c.date_prochaine_augmentation or "—"
+                per_str = getattr(c, 'periodicite_augmentation', 'Annuelle') or "Annuelle"
+                deb_aug = getattr(c, 'date_debut_augmentation', None)
+                if c.taux_augmentation:
+                    aug_info = f"+{c.taux_augmentation:.1f} % ({per_str})"
+                    if deb_aug:
+                        aug_info += f" dès {deb_aug}"
+                else:
+                    aug_info = "Non définie"
+                statut_str = "Actif" if c.is_actif else "Inactif / Résilié"
+
+                self._table.setItem(r, 0, it_local)
+                self._table.setItem(r, 1, QTableWidgetItem(c.bailleur_nom or ""))
+                self._table.setItem(r, 2, QTableWidgetItem(ident))
+                self._table.setItem(r, 3, QTableWidgetItem(d_deb))
+                self._table.setItem(r, 4, QTableWidgetItem(d_fin))
+
+                it_l = QTableWidgetItem(f"{loyer:.3f} DT")
+                it_l.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self._table.setItem(r, 5, it_l)
+
+                it_t = QTableWidgetItem(f"{taux * 100:.1f} %")
+                it_t.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                self._table.setItem(r, 6, it_t)
+
+                it_rs = QTableWidgetItem(f"{rs:.3f} DT")
+                it_rs.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                it_rs.setForeground(QBrush(QColor("#047857")))
+                self._table.setItem(r, 7, it_rs)
+
+                self._table.setItem(r, 8, QTableWidgetItem(p_aug))
+                self._table.setItem(r, 9, QTableWidgetItem(aug_info))
+
+                it_st = QTableWidgetItem(statut_str)
+                it_st.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if c.is_actif:
+                    it_st.setForeground(QBrush(QColor("#166534")))
+                else:
+                    it_st.setForeground(QBrush(QColor("#94a3b8")))
+                self._table.setItem(r, 10, it_st)
+
+            self._lbl_kpi.setText(
+                f"{len(contrats)} contrat(s) ({sum(1 for c in contrats if c.is_actif)} actif(s)) | "
+                f"Loyers mensuels : {tot_loyers:.3f} DT HT | Retenue mensuelle : {tot_rs:.3f} DT"
+            )
+
+    def _selected_contrat_id(self) -> Optional[int]:
+        r = self._table.currentRow()
+        if r < 0:
+            return None
+        it = self._table.item(r, 0)
+        return it.data(Qt.ItemDataRole.UserRole) if it else None
+
+    def _on_add_contrat(self):
+        dlg = ContratEditDialogQt(self, self.db_session, self.societe_id)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._load_contrats()
+            self.contrats_updated.emit()
+
+    def _on_edit_contrat(self):
+        cid = self._selected_contrat_id()
+        if not cid:
+            styled_warning(self, "Sélection", "Veuillez sélectionner un contrat à modifier.")
+            return
+        dlg = ContratEditDialogQt(self, self.db_session, self.societe_id, contrat_id=cid)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._load_contrats()
+            self.contrats_updated.emit()
+
+    def _on_appliquer_augmentation(self):
+        cid = self._selected_contrat_id()
+        if not cid:
+            styled_warning(self, "Sélection", "Veuillez sélectionner un contrat auquel appliquer une augmentation.")
+            return
+        dlg = AugmentationLoyerDialogQt(self, self.db_session, cid)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._load_contrats()
+            self.contrats_updated.emit()
+
+    def _on_historique_augmentations(self):
+        cid = self._selected_contrat_id()
+        if not cid:
+            styled_warning(self, "Sélection", "Veuillez sélectionner un contrat pour consulter son historique.")
+            return
+        dlg = HistoriqueAugmentationsDialogQt(self, self.db_session, cid)
+        dlg.exec()
+        self._load_contrats()
+
+    def _on_del_contrat(self):
+        cid = self._selected_contrat_id()
+        if not cid:
+            styled_warning(self, "Sélection", "Veuillez sélectionner un contrat à supprimer.")
+            return
+        if QMessageBox.question(
+            self, "Confirmation", "Voulez-vous vraiment supprimer ce contrat de location et ses augmentations associées ?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        ) != QMessageBox.StandardButton.Yes:
+            return
+
+        with self.db_session() as session:
+            c = session.query(ContratLocation).filter_by(id=cid).first()
+            if c:
+                session.delete(c)
+                session.commit()
+        self._load_contrats()
+        self.contrats_updated.emit()
+
+    def _on_sync_declaration(self):
+        if not self.current_declaration_id:
+            styled_warning(self, "Déclaration requise", "Veuillez d'abord ouvrir ou charger une déclaration mensuelle.")
+            return
+
+        try:
+            with self.db_session() as session:
+                res = synchroniser_retenues_loyers(session, self.current_declaration_id)
+
+            if res["count"] == 0:
+                styled_info(self, "Synchronisation Retenues", "Aucun contrat de location actif trouvé pour ce mois.")
+            else:
+                styled_info(
+                    self, "Retenues sur Loyers Mises à Jour",
+                    f"✅ {res['count']} contrat(s) de location synchronisé(s) dans la déclaration !\n\n"
+                    f"• Total Loyers HT : {res['total_loyers']:.3f} DT\n"
+                    f"• Total Retenue Source : {res['total_rs']:.3f} DT\n\n"
+                    "Les certificats TEJ correspondants sont prêts pour l'export."
+                )
+            self.contrats_updated.emit()
+        except Exception as e:
+            logger.error(f"Erreur synchronisation retenues loyers : {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Échec de la mise à jour des retenues : {e}")

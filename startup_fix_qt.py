@@ -1,0 +1,845 @@
+# -*- coding: utf-8 -*-
+# startup_fix_qt.py
+"""
+Point d'entrée PySide6 de GestionDeclarations.
+VERSION SÉCURISÉE & OPTIMISÉE (Lead QA Refactored) :
+  - Splash screen réactif sans spinlock CPU ni blocage d'event loop
+  - Initialisation DB sécurisée en QThread avec gestion de timeout et terminaison propre
+  - LazyTabLoader robuste : file d'attente interruptible, chargement à la demande (anti-écran blanc),
+    gestion du déchargement (None) sans contamination croisée de données
+  - Patch subprocess Windows sécurisé (préservation des arguments positionnels et bitwise flags)
+  - Gestion étanche des sessions SQLAlchemy et du changement de mot de passe obligatoire
+  - Contrôle anti-fraude de la période d'essai (détection des retours en arrière d'horloge)
+  - Sécurisation des types sur les signaux Qt (RectificativeDialog, data_refreshed)
+"""
+from __future__ import annotations
+import sys
+import os
+import platform
+import logging
+from typing import Optional, Dict, Any
+from PySide6.QtCore import QDate, QSettings
+
+from msgbox_qt import styled_critical
+
+# ── SQLAlchemy Python 3.14 Compatibility Patch ──────────────────────────────
+if sys.version_info >= (3, 14):
+    try:
+        import importlib.util
+        if importlib.util.find_spec("sqlalchemy") is not None:
+            from importlib.abc import MetaPathFinder
+            from importlib.util import find_spec as _find_spec
+
+            class SQLAlchemyPatchHook(MetaPathFinder):
+                def find_spec(self, fullname, path, target=None):
+                    if fullname == "sqlalchemy.util.langhelpers":
+                        try:
+                            sys.meta_path.remove(self)
+                        except ValueError:
+                            pass
+                        spec = _find_spec(fullname, path)
+                        if spec is not None and spec.loader is not None:
+                            orig_exec_module = spec.loader.exec_module
+
+                            def patched_exec_module(module):
+                                orig_exec_module(module)
+
+                                def patched_init_subclass(cls, *args, **kwargs):
+                                    if issubclass(cls, module.TypingOnly):
+                                        super(module.TypingOnly, cls).__init_subclass__(*args, **kwargs)
+                                module.TypingOnly.__init_subclass__ = classmethod(patched_init_subclass)
+
+                                orig_meta_init = module._IntFlagMeta.__init__
+
+                                def patched_meta_init(cls, classname, bases, dict_, **kw):
+                                    dict_.pop("__firstlineno__", None)
+                                    dict_.pop("__static_attributes__", None)
+                                    return orig_meta_init(cls, classname, bases, dict_, **kw)
+                                module._IntFlagMeta.__init__ = patched_meta_init
+
+                            spec.loader.exec_module = patched_exec_module
+                            return spec
+                    return None
+
+            sys.meta_path.insert(0, SQLAlchemyPatchHook())
+    except Exception:
+        pass
+# ─────────────────────────────────────────────────────────────────────────────
+
+if __name__ == "__main__":
+    import multiprocessing
+    multiprocessing.freeze_support()
+
+# --- BUILD MARKER ---
+IS_TRIAL_VERSION = False
+# --------------------
+
+# ── Patch console Windows sécurisé ──────────────────────────────────────────
+if platform.system() == "Windows":
+    import subprocess
+    CREATE_NO_WINDOW = 0x08000000
+    _orig_popen = subprocess.Popen
+
+    class _PatchedPopen(_orig_popen):
+        """Wrapper Popen sécurisé combinant les drapeaux de création sans conflit."""
+        def __init__(self, *args, **kwargs):
+            # Évite le conflit si creationflags est passé en argument positionnel ou mot-clé
+            flags = kwargs.get('creationflags', 0)
+            kwargs['creationflags'] = flags | CREATE_NO_WINDOW
+            super().__init__(*args, **kwargs)
+
+    subprocess.Popen = _PatchedPopen
+
+    if getattr(sys, 'frozen', False):
+        try:
+            # Redirection propre avec encodage explicite anti-crash
+            sys.stdout = open(os.devnull, 'w', encoding='utf-8', errors='replace')
+            sys.stderr = open(os.devnull, 'w', encoding='utf-8', errors='replace')
+            sys.stdin  = open(os.devnull, 'r', encoding='utf-8', errors='replace')
+        except OSError:
+            pass
+
+PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
+if PROJECT_DIR not in sys.path:
+    sys.path.insert(0, PROJECT_DIR)
+
+logging.basicConfig(level=logging.WARNING,
+                    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+                    datefmt="%H:%M:%S")
+logger = logging.getLogger(__name__)
+
+# Variables GPU (lecture seule, pas de calcul)
+os.environ.setdefault("QT_OPENGL",                       "angle")
+os.environ.setdefault("QT_ANGLE_PLATFORM",               "d3d11")
+os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING",       "1")
+os.environ.setdefault("QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough")
+os.environ.setdefault("QSG_RHI_BACKEND",                 "d3d11")
+os.environ.setdefault("QSG_RENDER_LOOP",                 "threaded")
+
+from PySide6.QtWidgets import QApplication, QSplashScreen, QDialog
+from PySide6.QtCore    import Qt, QTimer, QThread, Signal, QObject, QEventLoop, QDate, QSettings
+from PySide6.QtGui     import QPixmap, QFont, QColor, QPainter, QSurfaceFormat
+
+
+def _make_splash():
+    """Génère un splash screen centré et stylisé."""
+    px = QPixmap(480, 260)
+    px.fill(QColor("#1a1a2e"))
+    p = QPainter(px)
+    p.setPen(QColor("#4fc3f7"))
+    p.setFont(QFont("Segoe UI", 22, QFont.Weight.Bold))
+    p.drawText(px.rect(), Qt.AlignmentFlag.AlignCenter, "GestionDeclarations")
+    p.setPen(QColor("#90caf9"))
+    p.setFont(QFont("Segoe UI", 11))
+    p.drawText(0, 190, 480, 40, Qt.AlignmentFlag.AlignCenter, "Chargement en cours…")
+    p.end()
+    return QSplashScreen(px, Qt.WindowType.WindowStaysOnTopHint)
+
+
+def _configure_gpu():
+    """Configure le profil OpenGL de façon optimisée pour Windows D3D11."""
+    try:
+        fmt = QSurfaceFormat()
+        fmt.setRenderableType(QSurfaceFormat.RenderableType.OpenGLES)
+        fmt.setVersion(3, 0)
+        fmt.setSamples(4)
+        fmt.setDepthBufferSize(24)
+        fmt.setStencilBufferSize(8)
+        fmt.setSwapBehavior(QSurfaceFormat.SwapBehavior.DoubleBuffer)
+        fmt.setSwapInterval(1)
+        QSurfaceFormat.setDefaultFormat(fmt)
+    except Exception as e:
+        logger.warning(f"GPU config: {e}")
+
+
+class DBInitWorker(QObject):
+    """
+    Exécute les opérations d'analyse et d'initialisation de la base de données
+    dans un thread dédié sans bloquer le rendu du splash screen.
+    """
+    finished    = Signal(bool, str, object)
+    progress    = Signal(str)
+    needs_setup = Signal()   # Émis si c'est une nouvelle installation (aucune DB valide)
+
+    def run(self):
+        try:
+            self.progress.emit("Connexion à la base de données…")
+            from database_pg import DatabaseManager, APP_DIR
+            import json
+            settings_path = APP_DIR / "settings.json"
+            config = {}
+            if settings_path.exists():
+                try:
+                    config = json.loads(settings_path.read_text(encoding="utf-8"))
+                except (json.JSONDecodeError, OSError) as e:
+                    logger.warning(f"settings.json illisible: {e}")
+
+            db_type = config.get("db_type")
+            db_mode = config.get("db_mode", "autonome")
+            db_path = str(APP_DIR / "declarations.db")
+
+            if not db_type:
+                pgdata = APP_DIR / "pgdata"
+                sqlite = APP_DIR / "declarations.db"
+                sqlite_exists = sqlite.exists() and sqlite.stat().st_size > 1024
+                # pgdata valide = PG_VERSION présent (cluster initialisé)
+                pgdata_valid  = (pgdata / "PG_VERSION").exists()
+
+                # ── Nouvelle installation / cluster absent ──────────────────
+                if (not pgdata.exists() and not sqlite_exists) or (not pgdata_valid and not sqlite_exists):
+                    logger.info("Nouvelle installation ou pgdata invalide → assistant de configuration")
+                    self.needs_setup.emit()
+                    return
+
+                # Installation existante : auto-détecter le type
+                db_type = "postgres" if pgdata_valid else "sqlite"
+                config.update({"db_type": db_type, "db_mode": db_mode})
+                try:
+                    settings_path.write_text(json.dumps(config, indent=4), encoding="utf-8")
+                except OSError as e:
+                    logger.warning(f"settings.json non sauvegardé: {e}")
+
+            # ── Valider intégrité pgdata si db_type=postgres ────────
+            if db_type == "postgres":
+                pgdata = APP_DIR / "pgdata"
+                if pgdata.exists() and not (pgdata / "PG_VERSION").exists():
+                    logger.warning(f"pgdata corrompu ({pgdata}) → assistant de configuration")
+                    self.needs_setup.emit()
+                    return
+
+            self.progress.emit(f"Démarrage {db_type}…")
+            db = DatabaseManager(db_path=db_path, db_mode=db_mode, db_type=db_type)
+            s = db.get_session()
+            if s:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+                self.finished.emit(True, "", db)
+            else:
+                self.finished.emit(False, "Impossible d'ouvrir une session avec la base de données.", None)
+        except Exception as e:
+            logger.error(f"DBInitWorker.run: {e}", exc_info=True)
+            self.finished.emit(False, str(e), None)
+
+
+class LazyTabLoader(QObject):
+    """
+    Charge les onglets de manière asynchrone et ordonnée :
+      - Interruptible : annule immédiatement les requêtes obsolètes si l'utilisateur change de déclaration
+      - Anti-écran blanc : permet le chargement instantané à la demande (ensure_tab_loaded)
+      - État propre : gère le déchargement (declaration=None) sans fuite de données
+    """
+    def __init__(self, main_win, legacy_db):
+        super().__init__(main_win if isinstance(main_win, QObject) else None)
+        self._mw = main_win
+        self._db = legacy_db
+        self._cache: Dict[str, Any] = {}
+        self._queue: list[tuple[str, str, Any]] = []
+        self._loading: bool = False
+        self._current_declaration: Any = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.timeout.connect(self._next)
+
+    def _create(self, name: str):
+        """Instancie un onglet et le substitue dans la pile d'onglets de MainWindowQt."""
+        if name in self._cache:
+            return self._cache[name]
+        mw  = self._mw
+        db  = self._db
+        get = lambda: mw.current_declaration
+        ref = lambda: mw.bridge.data_refreshed.emit()
+        try:
+            w = None
+            if name == "contrats":
+                from tabs_qt.contrats_location_tab_qt import ContratsLocationTabQt
+                w = ContratsLocationTabQt(db_manager=db, current_declaration_callback=get,
+                                          refresh_callback=ref, parent=mw)
+                mw.set_tab_widget("Contrats de location", w)
+            elif name == "factures":
+                from tabs_qt.factures_tab_qt import FacturesTabQt
+                w = FacturesTabQt(db_manager=db, current_declaration_callback=get,
+                                  refresh_callback=ref, parent=mw)
+                mw.set_tab_widget("Factures", w)
+            elif name == "tva":
+                from tabs_qt.tva_tab_qt import TVATabQt
+                w = TVATabQt(db_manager=db, current_declaration_callback=get,
+                             refresh_callback=ref, parent=mw)
+                mw.set_tab_widget("TVA", w)
+            elif name == "retenues":
+                from tabs_qt.retenue_source_tab_qt import RetenueSourceTabQt
+                w = RetenueSourceTabQt(db_manager=db, current_declaration_callback=get,
+                                       refresh_callback=ref, parent=mw)
+                mw.set_tab_widget("Retenues à la source", w)
+            elif name == "tfp":
+                from tabs_qt.tfp_foprolos_tab_qt import TFPFoprolosTabQt
+                w = TFPFoprolosTabQt(db_manager=db, current_declaration_callback=get,
+                                     refresh_callback=ref, parent=mw)
+                mw.set_tab_widget("TFP / FOPROLOS", w)
+            elif name == "droit_conso":
+                from tabs_qt.droit_conso_tab_qt import DroitConsoTabQt
+                w = DroitConsoTabQt(db_manager=db, current_declaration_callback=get,
+                                    refresh_callback=ref, parent=mw)
+                mw.set_tab_widget("Droit de consommation", w)
+            elif name == "autres_taxes":
+                from tabs_qt.autres_taxes_tab_qt import AutresTaxesTabQt
+                w = AutresTaxesTabQt(db_manager=db, current_declaration_callback=get,
+                                     refresh_callback=ref, parent=mw)
+                mw.set_tab_widget("Autres taxes CA", w)
+            elif name == "taxes_mun":
+                from tabs_qt.taxes_municipales_tab_qt import TaxesMunicipalesTabQt
+                w = TaxesMunicipalesTabQt(db_manager=db, current_declaration_callback=get,
+                                          refresh_callback=ref, parent=mw)
+                mw.set_tab_widget("Taxes municipales", w)
+            elif name == "recap":
+                from tabs_qt.recap_tab_qt import RecapTabQt
+                w = RecapTabQt(db_manager=db, current_declaration_callback=get, parent=mw)
+                mw.set_tab_widget("Récapitulatif", w)
+
+            if w:
+                self._cache[name] = w
+            return w
+        except Exception as e:
+            logger.error(f"Tab '{name}' création échouée : {e}", exc_info=True)
+            return None
+
+    def ensure_tab_loaded(self, name: str):
+        """Garantit qu'un onglet est immédiatement instancié et synchronisé à l'affichage."""
+        w = self._create(name)
+        if w and hasattr(w, "load_data") and self._current_declaration:
+            try:
+                w.load_data(self._current_declaration)
+            except Exception as e:
+                logger.warning(f"ensure_tab_loaded({name}): {e}")
+        return w
+
+    def on_declaration_loaded(self, declaration: Any):
+        """
+        Déclenché lors du chargement ou du basculement d'une déclaration.
+        Interrompt tout chargement précédent pour garantir la cohérence des données.
+        """
+        # Arrêter tout traitement en cours de l'ancienne déclaration
+        self._timer.stop()
+        self._queue.clear()
+        self._loading = False
+        self._current_declaration = declaration
+
+        if not declaration:
+            # Réinitialiser tous les onglets déjà en cache pour éviter la contamination
+            for name, w in self._cache.items():
+                if hasattr(w, "load_data"):
+                    try:
+                        w.load_data(None)
+                    except Exception as e:
+                        logger.warning(f"Reset tab '{name}': {e}")
+            return
+
+        self._loading = True
+        self._queue = [
+            ("contrats",     "load_data",            declaration),
+            ("factures",     "load_data",            declaration),
+            ("tva",          "load_data",            declaration),
+            ("tva",          "_recalc_from_factures", True),
+            ("retenues",     "load_data",            declaration),
+            ("tfp",          "load_data",            declaration),
+            ("droit_conso",  "load_data",            declaration),
+            ("autres_taxes", "load_data",            declaration),
+            ("taxes_mun",    "load_data",            declaration),
+            ("recap",        "load_data",            declaration),
+        ]
+        self._next()
+
+    def _next(self):
+        if not self._queue:
+            self._loading = False
+            return
+        name, method, arg = self._queue.pop(0)
+        w = self._create(name)
+        if w and hasattr(w, method):
+            try:
+                if arg is not None:
+                    getattr(w, method)(arg)
+                else:
+                    getattr(w, method)()
+            except Exception as e:
+                logger.warning(f"Tab '{name}'.{method}: {e}")
+        if self._queue:
+            self._timer.start(50)
+        else:
+            self._loading = False
+
+
+def init_database() -> tuple[bool, str, Any]:
+    """Initialisation synchrone après passage par l'assistant de configuration."""
+    try:
+        from database_pg import DatabaseManager, APP_DIR
+        import json
+        settings_path = APP_DIR / "settings.json"
+        config = {}
+        if settings_path.exists():
+            try:
+                config = json.loads(settings_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError) as e:
+                logger.warning(f"settings.json illisible: {e}")
+        db_type = config.get("db_type")
+        db_mode = config.get("db_mode", "autonome")
+        db_path = str(APP_DIR / "declarations.db")
+        if not db_type:
+            pgdata = APP_DIR / "pgdata"
+            sqlite = APP_DIR / "declarations.db"
+            db_type = ("postgres" if pgdata.exists()
+                       else "sqlite" if (sqlite.exists() and sqlite.stat().st_size > 1024)
+                       else "postgres")
+            logger.warning(f"init_database: db_type déduit automatiquement → {db_type}")
+        logger.info(f"init_database: type={db_type} mode={db_mode}")
+        db = DatabaseManager(db_path=db_path, db_mode=db_mode, db_type=db_type)
+        s = db.get_session()
+        if s:
+            try:
+                s.close()
+            except Exception:
+                pass
+            return True, "", db
+        return False, "Session DB indisponible.", None
+    except Exception as e:
+        logger.error(f"init_database: {e}", exc_info=True)
+        return False, str(e), None
+
+
+def _force_password_change(parent, db_manager, current_user) -> bool:
+    """
+    Force l'utilisateur à définir un nouveau mot de passe sécurisé.
+    Gère la session DB de manière hermétique (commit, rollback, finally close).
+    """
+    from PySide6.QtWidgets import QDialog, QFormLayout, QDialogButtonBox, QVBoxLayout, QLabel, QLineEdit
+    from PySide6.QtCore import Qt as _Qt
+    from msgbox_qt import styled_warning, styled_critical, styled_info
+
+    while True:
+        dlg = QDialog(parent)
+        dlg.setWindowTitle("🔒 Changement de mot de passe obligatoire")
+        dlg.setFixedSize(420, 270)
+        dlg.setWindowFlags(dlg.windowFlags() & ~_Qt.WindowType.WindowContextHelpButtonHint)
+        layout = QVBoxLayout(dlg)
+        layout.setContentsMargins(20, 20, 20, 16)
+        info = QLabel(
+            "Pour des raisons de sécurité, vous devez définir un nouveau\n"
+            "mot de passe avant de continuer."
+        )
+        info.setWordWrap(True)
+        layout.addWidget(info)
+        form = QFormLayout()
+        pwd_new = QLineEdit()
+        pwd_new.setEchoMode(QLineEdit.EchoMode.Password)
+        pwd_new.setPlaceholderText("8 caractères minimum")
+        pwd_cfm = QLineEdit()
+        pwd_cfm.setEchoMode(QLineEdit.EchoMode.Password)
+        form.addRow("Nouveau mot de passe :", pwd_new)
+        form.addRow("Confirmer :", pwd_cfm)
+        layout.addLayout(form)
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        layout.addWidget(btns)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return False
+
+        new_p = pwd_new.text()
+        cfm_p = pwd_cfm.text()
+
+        if len(new_p.strip()) < 8:
+            styled_warning(parent, "Erreur", "Le mot de passe doit contenir au moins 8 caractères non vides.")
+            continue
+        if new_p != cfm_p:
+            styled_warning(parent, "Erreur", "Les deux mots de passe ne correspondent pas.")
+            continue
+
+        # Mise à jour du hash via le gestionnaire DB
+        ok, msg = db_manager.update_user(current_user.id, new_password=new_p)
+        if not ok:
+            styled_critical(parent, "Erreur", msg)
+            continue
+
+        # Réinitialisation sécurisée du flag must_change_password avec rollback & finally close
+        session = db_manager.get_session() if hasattr(db_manager, 'get_session') else None
+        if session:
+            try:
+                from models import User
+                u = session.query(User).filter_by(id=current_user.id).first()
+                if u:
+                    u.must_change_password = False
+                    session.commit()
+            except Exception as e:
+                session.rollback()
+                logger.error(f"_force_password_change: clear flag échoué: {e}")
+                styled_critical(parent, "Erreur", f"Erreur lors de la validation du mot de passe: {e}")
+                continue
+            finally:
+                session.close()
+
+        current_user.must_change_password = False
+        styled_info(parent, "✅ Mot de passe défini", "Votre nouveau mot de passe a été enregistré.")
+        return True
+
+
+def _verify_trial_period(today: Optional[QDate] = None, settings: Optional[QSettings] = None) -> None:
+    """
+    Vérifie la période d'essai de 60 jours de manière étanche :
+      - Détecte l'expiration normale (days > 60)
+      - Détecte les tentatives de fraude par recul de la date d'horloge (days < 0 ou recul de date)
+    """
+    import startup_fix_qt
+    if not startup_fix_qt.IS_TRIAL_VERSION:
+        return
+    if settings is None:
+        settings = QSettings("CinqEtoiles", "GestionDeclarations")
+    if today is None:
+        today = QDate.currentDate()
+    first_run = settings.value("first_run_date")
+    last_run  = settings.value("last_run_date")
+
+    try:
+        if not first_run:
+            today_str = today.toString("yyyy-MM-dd")
+            settings.setValue("first_run_date", today_str)
+            settings.setValue("last_run_date", today_str)
+            return
+
+        fr_date = QDate.fromString(str(first_run), "yyyy-MM-dd")
+        if not fr_date.isValid():
+            styled_critical(None, "Erreur d'intégrité", "Données de licence invalides.")
+            sys.exit(1)
+
+        # Vérification anti-recul de l'horloge
+        if last_run:
+            lr_date = QDate.fromString(str(last_run), "yyyy-MM-dd")
+            if lr_date.isValid() and today < lr_date:
+                styled_critical(None, "Erreur horloge système",
+                                "La date de votre système a été modifiée vers le passé.\n"
+                                "Veuillez rétablir l'heure exacte pour utiliser l'application.")
+                sys.exit(1)
+
+        days_passed = fr_date.daysTo(today)
+        if days_passed < 0 or days_passed > 60:
+            styled_critical(None, "Période d'essai expirée",
+                            "Votre période d'essai de 60 jours a expiré.\n\n"
+                            "Veuillez procéder à l'achat de la version complète pour continuer.")
+            sys.exit(0)
+
+        # Mettre à jour le marqueur de dernière exécution valide
+        settings.setValue("last_run_date", today.toString("yyyy-MM-dd"))
+    except Exception as e:
+        logger.error(f"Erreur vérification version d'essai: {e}")
+        styled_critical(None, "Erreur de licence", f"Impossible de valider la licence d'essai : {e}")
+        sys.exit(1)
+
+
+def main():
+    """Point d'entrée principal de l'application."""
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseOpenGLES)
+    QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
+    app = QApplication(sys.argv)
+    app.setApplicationName("GestionDeclarations")
+    app.setApplicationVersion("5.0.0.4")
+    app.setOrganizationName("CinqEtoiles")
+    app.setStyle("Fusion")
+    app.setFont(QFont("Segoe UI", 10))
+    _configure_gpu()
+
+    import config_manager
+    from theme_qt import apply_theme
+    apply_theme(app, config_manager.get_theme())
+
+    # Correction globale pour tous les QMessageBox
+    from msgbox_qt import patch_qmessagebox
+    patch_qmessagebox()
+
+    # Contrôle de licence étanche
+    _verify_trial_period()
+
+    # Splash immédiat
+    splash = _make_splash()
+    splash.show()
+    app.processEvents()
+
+    ALIGN_BL = Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft
+    MSG_COLOR = QColor("#90caf9")
+
+    def splash_msg(msg: str):
+        splash.showMessage(f"  {msg}", ALIGN_BL, MSG_COLOR)
+        app.processEvents()
+
+    # Initialisation DB en QThread avec boucle d'attente saine (EventLoop avec timeout)
+    splash_msg("Connexion à la base de données…")
+    worker = DBInitWorker()
+    thread = QThread()
+    worker.moveToThread(thread)
+    _r: Dict[str, Any] = {}
+
+    loop = QEventLoop()
+    timeout_timer = QTimer()
+    timeout_timer.setSingleShot(True)
+
+    def on_done(ok: bool, msg: str, db: Any):
+        _r.update({"ok": ok, "msg": msg, "db": db})
+        if loop.isRunning():
+            loop.quit()
+
+    def on_needs_setup():
+        _r["needs_setup"] = True
+        if loop.isRunning():
+            loop.quit()
+
+    def on_timeout():
+        _r.update({"ok": False, "msg": "Délai d'attente dépassé lors de la connexion à la base de données (timeout 45s)."})
+        if loop.isRunning():
+            loop.quit()
+
+    worker.finished.connect(on_done)
+    worker.progress.connect(splash_msg)
+    worker.needs_setup.connect(on_needs_setup)
+    thread.started.connect(worker.run)
+    timeout_timer.timeout.connect(on_timeout)
+
+    thread.start()
+    timeout_timer.start(45000)  # Timeout de sécurité 45 secondes
+    loop.exec()
+    timeout_timer.stop()
+
+    # Arrêt et nettoyage propre du thread d'initialisation
+    thread.quit()
+    thread.wait(3000)
+    worker.deleteLater()
+    thread.deleteLater()
+
+    # ── Nouvelle installation : assistant de configuration ──────────────────
+    if _r.get("needs_setup"):
+        splash.close()
+        from db_setup_qt import DatabaseSetupDialog
+        dlg = DatabaseSetupDialog(None)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            sys.exit(0)
+        dlg.save_settings()
+        splash = _make_splash()
+        splash.show()
+        splash_msg("Initialisation de la base de données…")
+        app.processEvents()
+        ok, msg, db = init_database()
+        if not ok:
+            splash.close()
+            styled_critical(None, "Erreur", f"Impossible d'initialiser la base de données :\n\n{msg}")
+            sys.exit(1)
+        _r.update({"ok": ok, "msg": msg, "db": db})
+
+    if not _r.get("ok"):
+        splash.close()
+        err_msg = _r.get("msg", "")
+        if "not a database cluster" in err_msg or "initdb" in err_msg.lower():
+            detail = (
+                "Le répertoire de données PostgreSQL est corrompu ou vide.\n\n"
+                "Solutions :\n"
+                "  1. Supprimez le dossier pgdata/ dans le répertoire de l'application\n"
+                "  2. Relancez l'application pour exécuter l'assistant d'installation\n\n"
+                f"Détail technique : {err_msg}"
+            )
+        elif "pgserver" in err_msg.lower() or "pg_ctl" in err_msg.lower():
+            detail = (
+                "Impossible de démarrer le moteur PostgreSQL.\n\n"
+                f"{err_msg}\n\n"
+                "Vérifiez que PostgreSQL/pgserver est correctement installé."
+            )
+        else:
+            detail = (
+                f"Impossible d'initialiser la base de données.\n\n{err_msg}\n\n"
+                "Vérifiez votre configuration dans settings.json."
+            )
+        styled_critical(None, "Erreur de connexion", detail)
+        sys.exit(1)
+
+    legacy_db = _r["db"]
+
+    # Imports post-DB
+    splash_msg("Chargement de l'interface…")
+    from compat_bridge import QtDBManager
+    from app_qt import MainWindowQt
+    db_manager = QtDBManager(legacy_db)
+
+    # Authentification
+    splash_msg("Authentification…")
+    try:
+        from login_users_qt import LoginDialog
+    except Exception as e:
+        splash.close()
+        styled_critical(None, "Erreur", f"Impossible d'importer LoginDialog :\n{e}")
+        sys.exit(1)
+
+    splash.close()
+
+    login_dlg = LoginDialog(None, db_manager)
+    geom   = login_dlg.geometry()
+    screen = app.primaryScreen().availableGeometry()
+    login_dlg.move((screen.width() - geom.width()) // 2,
+                   (screen.height() - geom.height()) // 2)
+    if login_dlg.exec() != QDialog.DialogCode.Accepted:
+        sys.exit(0)
+
+    current_user = login_dlg.logged_user
+
+    # Changement obligatoire du mot de passe temporaire
+    if getattr(current_user, 'must_change_password', False):
+        if not _force_password_change(None, db_manager, current_user):
+            sys.exit(0)
+
+    settings_manager = None
+    try:
+        from settings_qt import SettingsDialog
+        settings_manager = SettingsDialog
+    except ImportError:
+        pass
+
+    # Fenêtre principale
+    main_win = MainWindowQt(legacy_db, settings_manager, current_user=current_user)
+
+    # Onglet Sociétés chargé immédiatement
+    try:
+        from tabs_qt.societes_tab_qt import SocietesTabQt
+        main_win.set_tab_widget("Sociétés", SocietesTabQt(legacy_db))
+    except Exception as e:
+        logger.warning(f"Tab Sociétés : {e}")
+
+    # Chargeur paresseux d'onglets
+    loader = LazyTabLoader(main_win, legacy_db)
+    main_win.declaration_loaded.connect(loader.on_declaration_loaded)
+    main_win.bridge.data_refreshed.connect(
+        lambda: loader.on_declaration_loaded(main_win.current_declaration))
+
+    # Connexion du chargement immédiat au changement de vue latérale (anti-écran blanc)
+    orig_nav_to = main_win._nav_to
+
+    def safe_nav_to(nav_id: str):
+        from app_qt import ID_TO_TAB
+        tab_name = ID_TO_TAB.get(nav_id)
+        # Mappage interne du nom d'onglet vers le nom de code loader
+        tab_code_map = {
+            "Contrats de location": "contrats",
+            "Factures": "factures",
+            "TVA": "tva",
+            "Retenues à la source": "retenues",
+            "TFP / FOPROLOS": "tfp",
+            "Droit de consommation": "droit_conso",
+            "Autres taxes CA": "autres_taxes",
+            "Taxes municipales": "taxes_mun",
+            "Récapitulatif": "recap",
+        }
+        if tab_name and tab_name in tab_code_map:
+            w = loader.ensure_tab_loaded(tab_code_map[tab_name])
+            if tab_name == "Contrats de location" and w and hasattr(w, "_load_contrats"):
+                w._load_contrats()
+        orig_nav_to(nav_id)
+
+    main_win._nav_to = safe_nav_to
+
+    # Barre d'actions du workflow
+    _setup_workflow_bar(main_win, legacy_db, current_user)
+
+    main_win.show()
+    main_win.raise_()
+    main_win.activateWindow()
+    main_win.show_status(f"Bienvenue {getattr(current_user, 'username', 'visiteur')}", 3000)
+    sys.exit(app.exec())
+
+
+def _setup_workflow_bar(main_win, legacy_db, current_user):
+    """Installe et relie les actions de la barre de workflow déclaratif."""
+    try:
+        from tabs_qt.workflow_bar_qt import WorkflowBarQt
+        bar = WorkflowBarQt(parent=main_win)
+        try:
+            from workflow_dialogs_qt import ValidationDialog, PaiementDialog, RectificativeDialog
+            has_dlg = True
+        except ImportError:
+            has_dlg = False
+
+        def _save():
+            main_win.save_current_declaration()
+
+        def _validate():
+            if not main_win.current_declaration or not has_dlg:
+                return
+            try:
+                d = ValidationDialog(main_win, legacy_db, main_win.current_declaration, current_user=current_user)
+                if d.exec() == QDialog.DialogCode.Accepted:
+                    main_win.bridge.declaration_changed.emit(main_win.current_declaration.id)
+                    main_win.bridge.status_message.emit("Déclaration validée ✅")
+            except Exception as e:
+                styled_critical(main_win, "Erreur", str(e))
+
+        def _pay():
+            if not main_win.current_declaration or not has_dlg:
+                return
+            try:
+                d = PaiementDialog(main_win, legacy_db, main_win.current_declaration, current_user=current_user)
+                if d.exec() == QDialog.DialogCode.Accepted:
+                    main_win.bridge.declaration_changed.emit(main_win.current_declaration.id)
+                    main_win.bridge.status_message.emit("Paiement enregistré 💳")
+            except Exception as e:
+                styled_critical(main_win, "Erreur", str(e))
+
+        def _rectify():
+            if not main_win.current_declaration or not has_dlg:
+                return
+            try:
+                d = RectificativeDialog(main_win, legacy_db, main_win.current_declaration, current_user=current_user)
+                # Sécurisation stricte du type int sur le signal Qt
+                if d.exec() == QDialog.DialogCode.Accepted:
+                    new_id = getattr(d, 'created_id', None)
+                    if isinstance(new_id, int):
+                        main_win.bridge.declaration_changed.emit(new_id)
+                        main_win.bridge.status_message.emit("Rectificative créée 📝")
+            except Exception as e:
+                styled_critical(main_win, "Erreur", str(e))
+
+        def _print():
+            if not main_win.current_declaration:
+                return
+            try:
+                from export_pdf import print_preview_pdf
+                main_win.bridge.status_message.emit("Génération PDF…")
+                ok = print_preview_pdf(main_win, main_win.current_declaration, legacy_db)
+                main_win.bridge.status_message.emit("PDF OK ✅" if ok else "Erreur PDF ❌")
+            except Exception as e:
+                styled_critical(main_win, "Erreur PDF", str(e))
+
+        bar.save_requested.connect(_save)
+        bar.validate_requested.connect(_validate)
+        bar.pay_requested.connect(_pay)
+        bar.rectify_requested.connect(_rectify)
+        bar.print_requested.connect(_print)
+        bar.refresh_requested.connect(lambda: main_win.bridge.data_refreshed.emit())
+        main_win.declaration_loaded.connect(bar.update_status)
+
+        # Insertion robuste de la barre dans le layout principal
+        central = main_win.centralWidget()
+        if central and central.layout():
+            layout = central.layout()
+            # Chercher le layout vertical principal contenant le header et la pile d'onglets
+            target_layout = None
+            for i in range(layout.count()):
+                item = layout.itemAt(i)
+                if item and item.layout() and hasattr(item.layout(), "insertWidget"):
+                    target_layout = item.layout()
+                    break
+
+            if target_layout:
+                # Inséré juste après le header (index 1)
+                target_layout.insertWidget(1, bar)
+            else:
+                logger.warning("Workflow bar : impossible de localiser le layout cible pour l'insertion.")
+    except Exception as e:
+        logger.warning(f"Workflow bar : {e}", exc_info=True)
+
+
+if __name__ == "__main__":
+    main()

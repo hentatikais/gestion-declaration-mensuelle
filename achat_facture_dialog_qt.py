@@ -1,0 +1,1398 @@
+# -- coding: utf-8 --
+# dialogs_qt/achat_facture_dialog_qt.py
+"""
+Dialog Facture d'Achat — PySide6
+Remplace dialogs/achat_facture_dialog.py (Tkinter)
+
+Fonctionnalités :
+  - Saisie fournisseur (recherche Tiers ou texte libre)
+  - Taux 0% (exo/sus), 7%, 13%, 19% avec calcul auto TVA
+  - Timbre, totaux HT/TVA/TTC en temps réel
+  - Ordre auto-incrémenté, lecture seule
+  - Validation complète avant sauvegarde
+
+NOTE (Option 3 — évitement DetachedInstanceError) :
+  Le tiers fournisseur n'est PAS conservé comme objet ORM attaché à une
+  session fermée. À la place :
+    • on stocke uniquement self._fournisseur_tiers_id (scalaire)
+    • toute lecture d'attribut passe par _get_fournisseur_frais() qui
+      recharge le tiers dans une session fraîche EN LECTURE SEULE
+      (pas de commit → attributs non expirés après close()).
+"""
+
+from __future__ import annotations
+from contextlib import contextmanager
+import logging
+from datetime import datetime
+from typing import Optional, Callable, Any
+
+from PySide6.QtWidgets import (
+    QDialog, QWidget, QTabWidget, QVBoxLayout, QHBoxLayout,
+    QFormLayout, QGridLayout, QGroupBox, QLabel, QLineEdit,
+    QComboBox, QPushButton, QDoubleSpinBox, QDateEdit,
+    QFrame, QCheckBox, QRadioButton, QButtonGroup,
+    QCompleter, QMessageBox
+)
+from PySide6.QtCore import Qt, Signal, Slot, QDate, QModelIndex, QSize
+from PySide6.QtGui import QFont, QStandardItemModel, QStandardItem
+
+from base_dialog_qt import BaseDialogQt
+from theme_qt import apply_calendar_style, COLORS
+from calculatrice_qt import get_calculator_icon
+
+logger = logging.getLogger(__name__)
+
+# ── Types d'achat ────────────────────────────────────────────────────────────
+TYPE_ACHAT_CHOICES = [
+    ("autres_locaux",        "Autres achats locaux"),
+    ("autres_importes",      "Autres achats importés"),
+    ("equipements_locaux",   "Équipements locaux"),
+    ("equipements_importes", "Équipements importés"),
+    ("immobilisations",      "Immobilisations"),
+]
+
+
+class AchatFactureDialogQt(BaseDialogQt):
+    """
+    Dialog de création / modification d'une facture d'achat.
+
+    Args:
+        parent          : QWidget parent
+        db_manager      : QtDBManager
+        declaration_id  : int
+        facture         : objet FactureAchat existant (None = création)
+        callback_save   : appelé avec le dict résultat après sauvegarde
+    """
+
+    saved = Signal(dict)   # émis après sauvegarde réussie
+
+    def __init__(
+        self,
+        parent: Optional[QWidget],
+        db_manager,
+        declaration_id: int,
+        facture=None,
+        callback_save: Optional[Callable] = None,
+        factures_list: Optional[list] = None,
+        current_index: int = 0,
+    ):
+        self.declaration_id   = declaration_id
+        self.facture          = facture
+        self._callback_save   = callback_save
+        # ── Option 3 : on ne stocke plus l'objet ORM comme source de vérité,
+        #    uniquement son identifiant. Toute lecture d'attribut passera par
+        #    _get_fournisseur_frais() qui recharge dans une session fraîche.
+        self._fournisseur_tiers      = None   # cache éphémère (ne pas s'y fier)
+        self._fournisseur_tiers_id   = None   # ← source de vérité
+        self._societe_id             = None
+        self._is_dirty               = False
+        self._loading                = False
+
+        # Navigation ◄/► entre factures
+        self._factures_list  = factures_list or []
+        self._current_index  = current_index
+
+        # Récupérer societe_id depuis la déclaration
+        self._societe_id = self._fetch_societe_id(db_manager, declaration_id)
+
+        title = "Facture d'achat" + (" (Modification)" if facture else " (Nouvelle)")
+        super().__init__(parent, db_manager, title, modal=True)
+
+        self.setMinimumSize(700, 520)
+        self.resize(760, 590)
+        self._center_on_parent()
+
+        if facture:
+            self._load_facture()
+        else:
+            self._set_next_ordre()
+        self._is_dirty = False
+
+    # ── Sessions DB ──────────────────────────────────────────────────────────
+    @contextmanager
+    def _db_session(self):
+        """Context manager DB : commit auto, rollback si exception."""
+        session = self.db_manager.get_session()
+        if session is None:
+            raise RuntimeError("Impossible d'obtenir une session DB")
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    @contextmanager
+    def _db_readonly_session(self):
+        """
+        Session de LECTURE SEULE (Option 3).
+
+        On ne fait ni commit ni rollback : ainsi les objets chargés ne sont
+        pas expirés et leurs attributs (colonnes) restent accessibles après
+        la fermeture de la session. Les relations lazy NON chargées ne
+        seront en revanche pas accessibles (c'est voulu : on ne s'en sert pas).
+        """
+        session = self.db_manager.get_session()
+        if session is None:
+            raise RuntimeError("Impossible d'obtenir une session DB")
+        try:
+            yield session
+        finally:
+            session.close()
+
+    # ── Récupération fraîche du tiers (Option 3) ─────────────────────────────
+    def _get_fournisseur_frais(self):
+        """
+        Recharge le tiers fournisseur depuis la base dans une session fraîche.
+
+        Retourne l'objet Tiers détaché (attributs chargés) ou None.
+        À utiliser à CHAQUE fois qu'on a besoin de lire un attribut du tiers.
+        """
+        tiers_id = getattr(self, '_fournisseur_tiers_id', None)
+        if not tiers_id:
+            return None
+        try:
+            from models import Tiers
+            with self._db_readonly_session() as session:
+                return session.query(Tiers).filter_by(id=tiers_id).first()
+        except Exception as e:
+            logger.error(f"_get_fournisseur_frais (id={tiers_id}): {e}")
+            return None
+
+    # ── Construction UI ──────────────────────────────────────────────────────
+    def build_ui(self):
+        """Construit l'interface utilisateur du dialog."""
+        self._tabs = QTabWidget()
+        self._root_layout.addWidget(self._tabs, stretch=1)
+
+        # ── Onglet Général ────────────────────────────────────────────────
+        gen_widget = QWidget()
+        gen_layout = QFormLayout(gen_widget)
+        gen_layout.setRowWrapPolicy(QFormLayout.RowWrapPolicy.WrapLongRows)
+        gen_layout.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
+        gen_layout.setContentsMargins(16, 12, 16, 12)
+        gen_layout.setSpacing(10)
+
+        # Ordre (lecture seule)
+        self._ordre_lbl = QLabel("1")
+        self._ordre_lbl.setFrameShape(QFrame.Shape.StyledPanel)
+        self._ordre_lbl.setFixedWidth(60)
+        gen_layout.addRow("Ordre :", self._ordre_lbl)
+
+        # Fournisseur
+        fourn_widget = QWidget()
+        fourn_layout = QHBoxLayout(fourn_widget)
+        fourn_layout.setContentsMargins(0, 0, 0, 0)
+        fourn_layout.setSpacing(6)
+        self._fourn_display = QLineEdit()
+        self._fourn_display.setPlaceholderText("<Sélectionner ou saisir>")
+        self._fourn_display.setMinimumWidth(220)
+        self._btn_choose_fourn = QPushButton("🔍 Rechercher")
+        self._btn_choose_fourn.setStyleSheet(
+            f"QPushButton {{ background-color: {COLORS['primary']}; color: {COLORS['text_on_primary']}; padding: 5px 12px; border-radius: 4px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background-color: {COLORS['primary_dark']}; }}"
+        )
+        self._btn_choose_fourn.setToolTip("Rechercher dans les tiers")
+        self._btn_choose_fourn.clicked.connect(self._choose_fournisseur)
+
+        self._btn_edit_fourn = QPushButton("✏️ Modifier")
+        self._btn_edit_fourn.setStyleSheet(
+            f"QPushButton {{ background-color: {COLORS['warning']}; color: #ffffff; padding: 5px 12px; border-radius: 4px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background-color: {COLORS.get('warning_hover', COLORS['warning'])}; }}"
+            f"QPushButton:disabled {{ background-color: {COLORS['border']}; color: {COLORS['text_hint']}; }}"
+        )
+        self._btn_edit_fourn.setToolTip("Modifier le fournisseur sélectionné")
+        self._btn_edit_fourn.clicked.connect(self._edit_fournisseur)
+        self._btn_edit_fourn.setEnabled(False)  # Désactivé par défaut
+
+        self._btn_new_fourn = QPushButton("➕ Créer")
+        self._btn_new_fourn.setStyleSheet(
+            f"QPushButton {{ background-color: {COLORS['success']}; color: {COLORS['text_on_primary']}; padding: 5px 12px; border-radius: 4px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background-color: {COLORS.get('success_hover', COLORS['success'])}; }}"
+        )
+        self._btn_new_fourn.setToolTip("Créer un nouveau fournisseur")
+        self._btn_new_fourn.clicked.connect(self._create_fournisseur)
+
+        fourn_layout.addWidget(self._fourn_display, stretch=1)
+        fourn_layout.addWidget(self._btn_choose_fourn)
+        fourn_layout.addWidget(self._btn_edit_fourn)
+        fourn_layout.addWidget(self._btn_new_fourn)
+        gen_layout.addRow("Fournisseur * :", fourn_widget)
+
+        self._fourn_rs_lbl = QLabel("")
+        self._fourn_rs_lbl.setStyleSheet("color:#0284c7;font-size:8.5pt;font-weight:600;padding-left:2px;")
+        self._fourn_rs_lbl.setVisible(False)
+        gen_layout.addRow("", self._fourn_rs_lbl)
+
+        self._setup_fourn_completer()
+
+        # N° Facture
+        self._facture_no = QLineEdit()
+        self._facture_no.setPlaceholderText("Ex : FAC-2024-001")
+        gen_layout.addRow("N° Facture * :", self._facture_no)
+
+        # Date — la date minimale (sentinelle) sert d'état "vide"
+        _DATE_SENTINEL = QDate(2000, 1, 1)
+        self._date_edit = QDateEdit(QDate.currentDate())
+        self._date_edit.setDisplayFormat("dd/MM/yyyy")
+        self._date_edit.setCalendarPopup(True)
+        self._date_edit.setMinimumDate(_DATE_SENTINEL)
+        self._date_edit.setSpecialValueText("(date vide — obligatoire)")
+        self._date_edit.setFixedWidth(200)
+        apply_calendar_style(self._date_edit)
+        gen_layout.addRow("Date * :", self._date_edit)
+
+        # Type achat
+        self._type_combo = QComboBox()
+        for val, label in TYPE_ACHAT_CHOICES:
+            self._type_combo.addItem(label, userData=val)
+        gen_layout.addRow("Type d'achat :", self._type_combo)
+
+        # Type facture (Normal / Avoir)
+        self._type_facture_combo = QComboBox()
+        self._type_facture_combo.wheelEvent = lambda e: e.ignore()
+        for val, label in [("Normal", "Facture normale"), ("Avoir", "Facture d'avoir")]:
+            self._type_facture_combo.addItem(label, userData=val)
+        gen_layout.addRow("Type facture :", self._type_facture_combo)
+
+        # Case à cocher Remarque 9 : rattachement à la marge N-1
+        self._chk_n1 = QCheckBox("📅 Rattacher à la marge N-1 (exercice précédent)")
+        self._chk_n1.setToolTip(
+            "Cochez si cette facture date de l'année précédente (N-1) mais est saisie dans N.\n"
+            "Elle sera exclue de la marge brute de N et rattachée à l'exercice N-1."
+        )
+        self._chk_n1.setStyleSheet("color: #f59e0b; font-weight: 600;")
+        self._chk_n1.stateChanged.connect(self._on_n1_changed)
+        gen_layout.addRow("Exercice :", self._chk_n1)
+        self._lbl_n1_warning = QLabel("")
+        self._lbl_n1_warning.setStyleSheet("color: #f59e0b; font-size: 8.5pt;")
+        self._lbl_n1_warning.setVisible(False)
+        gen_layout.addRow("", self._lbl_n1_warning)
+
+        # Timbre
+        self._timbre_spin = self._make_spin(0, 9999, 3)
+        self._timbre_spin.setValue(1.0)
+        self._timbre_spin.setFixedWidth(130)
+        self._timbre_spin.valueChanged.connect(self._recalc)
+        gen_layout.addRow("Timbre (D) :", self._timbre_spin)
+
+        self._tabs.addTab(gen_widget, "Général")
+
+        # ── Onglet Taux ───────────────────────────────────────────────────
+        taux_widget = QWidget()
+        taux_layout = QVBoxLayout(taux_widget)
+        taux_layout.setContentsMargins(16, 12, 16, 12)
+
+        taux_grid = QGridLayout()
+        taux_grid.setColumnStretch(1, 1)
+        taux_grid.setSpacing(10)
+
+        for col, txt in enumerate(["Taux", "Base HT (D)", "TVA (D)"]):
+            lbl = QLabel(txt)
+            lbl.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            taux_grid.addWidget(lbl, 0, col)
+
+        self._base_0_spin  = self._make_spin(0, 999999999, 3)
+
+        # Groupe exclusif : Non assujetti / Exonéré / Suspension
+        self._grp_statut_tva = QButtonGroup(self)
+        self._grp_statut_tva.setExclusive(True)
+
+        self._rb_non_assujetti = QRadioButton("Non assujetti")
+        self._rb_non_assujetti.setChecked(True)
+        self._rb_non_assujetti.setToolTip(
+            "Fournisseur non assujetti à la TVA (achat à 0%)\n"
+            "→ totalisé dans les achats fournisseurs non assujettis (info. complémentaire page 6)"
+        )
+        self._rb_exonere = QRadioButton("Exonéré")
+        self._chk_exonere = self._rb_exonere  # Alias rétro-compatible QCheckBox -> QRadioButton
+        self._rb_exonere.setToolTip(
+            "Achat exonéré de TVA (0%)\n"
+            "→ totalisé dans les achats exonérés (info. complémentaire page 6)"
+        )
+        self._rb_suspension = QRadioButton("Suspension")
+        self._rb_suspension.setToolTip(
+            "Achat en suspension de TVA (0%)\n"
+            "→ totalisé dans les achats en suspension (info. complémentaire page 6)"
+        )
+        self._grp_statut_tva.addButton(self._rb_non_assujetti, 0)
+        self._grp_statut_tva.addButton(self._rb_exonere,       1)
+        self._grp_statut_tva.addButton(self._rb_suspension,    2)
+
+        self._base_7_spin  = self._make_spin(0, 999999999, 3)
+        self._base_13_spin = self._make_spin(0, 999999999, 3)
+        self._base_19_spin = self._make_spin(0, 999999999, 3)
+
+        self._tva_7_lbl  = self._make_result_label()
+        self._tva_13_lbl = self._make_result_label()
+        self._tva_19_lbl = self._make_result_label()
+
+        self._chk_tva_7_nd  = QCheckBox()
+        self._chk_tva_7_nd.setToolTip("TVA 7% non déductible\n→ exclue du total TVA récupérable")
+        self._chk_tva_13_nd = QCheckBox()
+        self._chk_tva_13_nd.setToolTip("TVA 13% non déductible\n→ exclue du total TVA récupérable")
+        self._chk_tva_19_nd = QCheckBox()
+        self._chk_tva_19_nd.setToolTip("TVA 19% non déductible\n→ exclue du total TVA récupérable")
+
+        rows = [
+            ("0%  (Exo/Sus)", self._base_0_spin,  None,             None),
+            ("7%",            self._base_7_spin,  self._tva_7_lbl,  self._chk_tva_7_nd),
+            ("13%",           self._base_13_spin, self._tva_13_lbl, self._chk_tva_13_nd),
+            ("19%",           self._base_19_spin, self._tva_19_lbl, self._chk_tva_19_nd),
+        ]
+        nd_label = QLabel("N.Déd.")
+        nd_label.setToolTip("TVA non déductible")
+        taux_grid.addWidget(nd_label, 0, 3, alignment=Qt.AlignmentFlag.AlignCenter)
+
+        for r, (label, spin, tva_lbl, chk_nd) in enumerate(rows, start=1):
+            taux_grid.addWidget(QLabel(label), r, 0,
+                                alignment=Qt.AlignmentFlag.AlignRight)
+            taux_grid.addWidget(spin, r, 1)
+            if tva_lbl:
+                taux_grid.addWidget(tva_lbl, r, 2)
+            elif r == 1:
+                _box = QWidget()
+                _hbl = QHBoxLayout(_box)
+                _hbl.setContentsMargins(0, 0, 0, 0)
+                _hbl.setSpacing(6)
+                _hbl.addWidget(self._rb_non_assujetti)
+                _hbl.addWidget(self._rb_exonere)
+                _hbl.addWidget(self._rb_suspension)
+                taux_grid.addWidget(_box, r, 2)
+            else:
+                taux_grid.addWidget(QLabel("—"), r, 2,
+                                    alignment=Qt.AlignmentFlag.AlignCenter)
+            if chk_nd:
+                taux_grid.addWidget(chk_nd, r, 3,
+                                    alignment=Qt.AlignmentFlag.AlignCenter)
+            elif r == 1:
+                taux_grid.addWidget(QLabel(""), r, 3)
+            spin.valueChanged.connect(self._recalc)
+
+            btn_calc = QPushButton()
+            btn_calc.setIcon(get_calculator_icon(20))
+            btn_calc.setIconSize(QSize(18, 18))
+            btn_calc.setFixedSize(28, 28)
+            btn_calc.setToolTip("Ouvrir la calculatrice")
+            btn_calc.setStyleSheet(
+                "QPushButton { border: 1px solid #ced4da; border-radius: 4px; "
+                "background: transparent; padding: 2px; }"
+                "QPushButton:hover { background: #e9ecef; border-color: #3b82f6; }"
+            )
+            btn_calc.clicked.connect(lambda checked, s=spin: self._open_calc(s))
+            taux_grid.addWidget(btn_calc, r, 4,
+                                alignment=Qt.AlignmentFlag.AlignCenter)
+
+        taux_layout.addLayout(taux_grid)
+        taux_layout.addStretch()
+        self._tabs.addTab(taux_widget, "Taux")
+
+        # ── Onglet Règlement (Sprint 2 — #4) ──────────────────────────────
+        regl_widget = QWidget()
+        regl_layout = QFormLayout(regl_widget)
+        regl_layout.setContentsMargins(16, 14, 16, 14)
+        regl_layout.setSpacing(10)
+
+        self._chk_reglee = QCheckBox("Facture entièrement réglée (remplit le montant payé = Total TTC)")
+        self._chk_reglee.toggled.connect(self._on_reglee_toggled)
+        regl_layout.addRow("Statut :", self._chk_reglee)
+
+        self._montant_paye_spin = self._make_spin(0, 999_999_999, 3)
+        self._montant_paye_spin.valueChanged.connect(self._mark_dirty)
+        regl_layout.addRow("Montant payé (D) :", self._montant_paye_spin)
+
+        self._mode_paiement_combo = QComboBox()
+        self._mode_paiement_combo.wheelEvent = lambda e: e.ignore()
+        self._mode_paiement_combo.addItem("— Non défini —", userData=None)
+        for mp in ("Virement", "Chèque", "Espèces", "Traite", "Carte"):
+            self._mode_paiement_combo.addItem(mp, userData=mp)
+        self._mode_paiement_combo.currentIndexChanged.connect(self._mark_dirty)
+        regl_layout.addRow("Mode paiement :", self._mode_paiement_combo)
+
+        ech_row = QHBoxLayout()
+        self._chk_has_echeance = QCheckBox("Définir")
+        self._date_echeance_edit = QDateEdit()
+        self._date_echeance_edit.setCalendarPopup(True)
+        self._date_echeance_edit.setDisplayFormat("dd/MM/yyyy")
+        self._date_echeance_edit.setDate(QDate.currentDate())
+        self._date_echeance_edit.setEnabled(False)
+        apply_calendar_style(self._date_echeance_edit)
+        self._chk_has_echeance.toggled.connect(self._date_echeance_edit.setEnabled)
+        self._chk_has_echeance.toggled.connect(self._mark_dirty)
+        self._date_echeance_edit.dateChanged.connect(self._mark_dirty)
+        ech_row.addWidget(self._chk_has_echeance)
+        ech_row.addWidget(self._date_echeance_edit)
+        ech_row.addStretch()
+        regl_layout.addRow("Date échéance :", ech_row)
+
+        pay_row = QHBoxLayout()
+        self._chk_has_paiement = QCheckBox("Définir")
+        self._date_paiement_edit = QDateEdit()
+        self._date_paiement_edit.setCalendarPopup(True)
+        self._date_paiement_edit.setDisplayFormat("dd/MM/yyyy")
+        self._date_paiement_edit.setDate(QDate.currentDate())
+        self._date_paiement_edit.setEnabled(False)
+        apply_calendar_style(self._date_paiement_edit)
+        self._chk_has_paiement.toggled.connect(self._date_paiement_edit.setEnabled)
+        self._chk_has_paiement.toggled.connect(self._mark_dirty)
+        self._date_paiement_edit.dateChanged.connect(self._mark_dirty)
+        pay_row.addWidget(self._chk_has_paiement)
+        pay_row.addWidget(self._date_paiement_edit)
+        pay_row.addStretch()
+        regl_layout.addRow("Date paiement :", pay_row)
+
+        self._tabs.addTab(regl_widget, "💳 Règlement")
+
+        # ── Zone totaux ───────────────────────────────────────────────────
+        totaux_box = QGroupBox("Totaux")
+        totaux_grid = QGridLayout(totaux_box)
+        totaux_grid.setSpacing(8)
+
+        self._total_ht_lbl  = self._make_result_label(big=True)
+        self._total_tva_lbl = self._make_result_label(big=True)
+        self._total_ttc_lbl = self._make_result_label(big=True, danger=True)
+
+        for col, (lbl_txt, widget) in enumerate([
+            ("Total HT :",  self._total_ht_lbl),
+            ("Total TVA :", self._total_tva_lbl),
+            ("Total TTC :", self._total_ttc_lbl),
+        ]):
+            totaux_grid.addWidget(QLabel(lbl_txt), 0, col * 2,
+                                  alignment=Qt.AlignmentFlag.AlignRight)
+            totaux_grid.addWidget(widget, 0, col * 2 + 1)
+
+        self._root_layout.addWidget(totaux_box)
+
+        # ── Barre de navigation ◄ / ► ─────────────────────────────────────
+        if self._factures_list:
+            nav_bar = QHBoxLayout()
+            self._btn_prev = QPushButton("◄ Précédent")
+            self._btn_prev.setMinimumWidth(110)
+            self._btn_prev.setStyleSheet(
+                "QPushButton { background:#6c757d; color:white; border-radius:4px; padding:5px 14px; }"
+                "QPushButton:hover { background:#5a6268; }"
+                "QPushButton:disabled { background:#ced4da; color:#6c757d; }")
+            self._btn_prev.clicked.connect(lambda: self._navigate(-1))
+
+            self._nav_lbl = QLabel()
+            self._nav_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._nav_lbl.setStyleSheet("color:#495057; font-weight:bold; min-width:90px;")
+
+            self._btn_next = QPushButton("Suivant ►")
+            self._btn_next.setMinimumWidth(110)
+            self._btn_next.setStyleSheet(
+                "QPushButton { background:#6c757d; color:white; border-radius:4px; padding:5px 14px; }"
+                "QPushButton:hover { background:#5a6268; }"
+                "QPushButton:disabled { background:#ced4da; color:#6c757d; }")
+            self._btn_next.clicked.connect(lambda: self._navigate(+1))
+
+            nav_bar.addWidget(self._btn_prev)
+            nav_bar.addStretch()
+            nav_bar.addWidget(self._nav_lbl)
+            nav_bar.addStretch()
+            nav_bar.addWidget(self._btn_next)
+
+            nav_widget = QWidget()
+            nav_widget.setLayout(nav_bar)
+            self._root_layout.addWidget(nav_widget)
+            self._update_nav_buttons()
+
+        # ── Boutons principaux ───────────────────────────────────────────
+        btn_label = "✏️ Modifier" if self.facture else "➕ Créer"
+        self._root_layout.addWidget(
+            self.make_button_bar(btn_label, "Annuler",
+                                 self._on_save, self.reject)
+        )
+
+        # ── Suivi des modifications ──────────────────────────────────────
+        self._facture_no.textChanged.connect(self._mark_dirty)
+        self._date_edit.dateChanged.connect(self._mark_dirty)
+        self._type_combo.currentIndexChanged.connect(self._mark_dirty)
+        self._type_facture_combo.currentIndexChanged.connect(self._mark_dirty)
+        self._chk_tva_7_nd.toggled.connect(self._mark_dirty)
+        self._chk_tva_13_nd.toggled.connect(self._mark_dirty)
+        self._chk_tva_19_nd.toggled.connect(self._mark_dirty)
+        self._rb_non_assujetti.toggled.connect(self._mark_dirty)
+        self._rb_exonere.toggled.connect(self._mark_dirty)
+        self._rb_suspension.toggled.connect(self._mark_dirty)
+
+        self._recalc()
+
+    # ── Helpers widgets ──────────────────────────────────────────────────────
+    @staticmethod
+    def _make_spin(minimum: float, maximum: float, decimals: int) -> QDoubleSpinBox:
+        s = QDoubleSpinBox()
+        s.setMinimum(minimum)
+        s.setMaximum(maximum)
+        s.setDecimals(decimals)
+        s.setValue(0.0)
+        s.setGroupSeparatorShown(False)
+        s.setMinimumWidth(130)
+        return s
+
+    @staticmethod
+    def _make_result_label(big: bool = False, danger: bool = False) -> QLabel:
+        lbl = QLabel("0.000 D")
+        lbl.setFrameShape(QFrame.Shape.StyledPanel)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        lbl.setMinimumWidth(120)
+        if big:
+            f = QFont("Segoe UI", 10, QFont.Weight.Bold)
+            lbl.setFont(f)
+        if danger:
+            lbl.setStyleSheet("color: #dc3545; font-weight: bold; font-size: 11pt;")
+        return lbl
+
+    # ── Calcul temps réel ────────────────────────────────────────────────────
+    def _open_calc(self, spin):
+        try:
+            from calculatrice_qt import CalculatriceDialog
+            dlg = CalculatriceDialog(self, valeur_initiale=spin.value())
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                spin.setValue(dlg.result_value)
+        except Exception as e:
+            logger.error(f"Erreur ouverture calculatrice : {e}")
+
+    @Slot()
+    def _recalc(self):
+        if not getattr(self, '_loading', False):
+            self._is_dirty = True
+        b0  = self._base_0_spin.value()
+        b7  = self._base_7_spin.value()
+        b13 = self._base_13_spin.value()
+        b19 = self._base_19_spin.value()
+
+        t7  = round(b7  * 0.07, 3)
+        t13 = round(b13 * 0.13, 3)
+        t19 = round(b19 * 0.19, 3)
+
+        ht  = round(b0 + b7 + b13 + b19, 3)
+        tva = round(t7 + t13 + t19, 3)
+        timbre = self._timbre_spin.value()
+        ttc = round(ht + tva + timbre, 3)
+
+        self._tva_7_lbl.setText(f"{t7:.3f} D")
+        self._tva_13_lbl.setText(f"{t13:.3f} D")
+        self._tva_19_lbl.setText(f"{t19:.3f} D")
+
+        self._total_ht_lbl.setText(f"{ht:.3f} D")
+        self._total_tva_lbl.setText(f"{tva:.3f} D")
+        self._total_ttc_lbl.setText(f"{ttc:.3f} D")
+
+    # ── Fournisseur & Autocomplétion ─────────────────────────────────────────
+    def _setup_fourn_completer(self):
+        """Configure l'autocomplétion sur le champ fournisseur."""
+        self._fourn_model = QStandardItemModel(self)
+        self._fourn_completer = QCompleter(self._fourn_model, self)
+        self._fourn_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self._fourn_completer.setFilterMode(Qt.MatchFlag.MatchContains)
+        self._fourn_completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+
+        popup = self._fourn_completer.popup()
+        if popup:
+            popup.setMinimumWidth(360)
+            popup.setStyleSheet(f"""
+                QListView {{
+                    background-color: {COLORS['surface']};
+                    color: {COLORS['text_primary']};
+                    border: 2px solid {COLORS['border_focus']};
+                    border-radius: 8px;
+                    padding: 4px;
+                    font-size: 10pt;
+                }}
+                QListView::item {{
+                    padding: 8px 12px;
+                    min-height: 28px;
+                    color: {COLORS['text_primary']};
+                    border-radius: 4px;
+                }}
+                QListView::item:hover {{
+                    background-color: {COLORS['surface_hover']};
+                    color: {COLORS['text_primary']};
+                }}
+                QListView::item:selected {{
+                    background-color: {COLORS['primary']};
+                    color: {COLORS['text_on_primary']};
+                    font-weight: bold;
+                }}
+            """)
+
+        self._fourn_display.setCompleter(self._fourn_completer)
+        act_sig: Any = self._fourn_completer.activated
+        act_sig[QModelIndex].connect(self._on_fourn_completer_activated)
+        self._fourn_display.textEdited.connect(self._on_fourn_text_edited)
+        self._fourn_display.returnPressed.connect(self._on_fourn_return_pressed)
+
+        self._refresh_fourn_completer()
+
+    def _refresh_fourn_completer(self):
+        """Recharge les tiers fournisseurs depuis la base de données."""
+        if not hasattr(self, '_fourn_model'):
+            return
+        self._fourn_model.clear()
+        try:
+            from models import Tiers, TypeTiers, Societe
+            from sqlalchemy import or_
+            with self._db_readonly_session() as session:
+                q = session.query(Tiers)
+                q = q.filter(Tiers.type_tiers == TypeTiers.FOURNISSEUR)
+                if self._societe_id is not None:
+                    q = q.filter(or_(
+                        Tiers.societe_id == self._societe_id,
+                        Tiers.societe_id == None,
+                        Tiers.societes_associees.any(Societe.id == self._societe_id)
+                    ))
+                tiers_list = q.order_by(Tiers.nom).all()
+
+                # On extrait tout de suite les valeurs scalaires nécessaires :
+                # aucune référence ORM n'est conservée au-delà du `with`.
+                for t in tiers_list:
+                    label = t.nom or ""
+                    if t.identifiant_fiscal:
+                        label += f" (IF: {t.identifiant_fiscal})"
+                    elif t.cin:
+                        label += f" (CIN: {t.cin})"
+                    item = QStandardItem(label)
+                    item.setData(t.id, Qt.ItemDataRole.UserRole)
+                    item.setData(t.nom, Qt.ItemDataRole.UserRole + 1)
+                    self._fourn_model.appendRow(item)
+        except Exception as e:
+            logger.debug(f"Erreur chargement auto-complétion fournisseurs: {e}")
+
+    @Slot(QModelIndex)
+    def _on_fourn_completer_activated(self, index: QModelIndex):
+        tiers_id = index.data(Qt.ItemDataRole.UserRole)
+        if tiers_id:
+            # Option 3 : on mémorise l'ID puis on recharge frais
+            self._fournisseur_tiers_id = tiers_id
+            tiers = self._get_fournisseur_frais()
+            if tiers:
+                self._set_fourn_display(tiers)
+            else:
+                self._fournisseur_tiers_id = None
+
+    @Slot(str)
+    def _on_fourn_text_edited(self, text: str):
+        # Option 3 : on recharge frais pour lire nom / IF sans risque de détachement
+        tiers = self._get_fournisseur_frais()
+        if not tiers:
+            return
+        nom_actuel = tiers.nom or ""
+        info_actuelle = nom_actuel
+        if getattr(tiers, 'identifiant_fiscal', None):
+            info_actuelle += f" (IF: {tiers.identifiant_fiscal})"
+        if text != nom_actuel and text != info_actuelle:
+            self._fournisseur_tiers = None
+            self._fournisseur_tiers_id = None
+            if hasattr(self, '_btn_edit_fourn'):
+                self._btn_edit_fourn.setEnabled(False)
+            if hasattr(self, '_fourn_rs_lbl'):
+                self._fourn_rs_lbl.setVisible(False)
+
+    @Slot()
+    def _on_fourn_return_pressed(self):
+        self._check_or_prompt_fournisseur()
+
+    def _check_or_prompt_fournisseur(self) -> bool:
+        """
+        Vérifie si le fournisseur saisi existe. S'il existe, l'associe.
+        Sinon, propose à l'utilisateur de choisir entre créer un nouveau tiers et non.
+        """
+        raw_text = self._fourn_display.text().strip()
+        if not raw_text:
+            return False
+
+        # Option 3 : on recharge frais pour lire nom
+        tiers = self._get_fournisseur_frais()
+        if tiers:
+            nom = tiers.nom or ""
+            if raw_text == nom or raw_text.startswith(nom):
+                return True
+
+        search_nom = raw_text.split(" (IF:")[0].split(" (CIN:")[0].strip()
+        if not search_nom:
+            return False
+
+        try:
+            from models import Tiers, TypeTiers, Societe
+            from sqlalchemy import or_, func
+            with self._db_readonly_session() as session:
+                q = session.query(Tiers).filter(
+                    or_(
+                        Tiers.societe_id == self._societe_id,
+                        Tiers.societe_id == None,
+                        Tiers.societes_associees.any(Societe.id == self._societe_id)
+                    ),
+                    func.lower(Tiers.nom) == search_nom.lower(),
+                    Tiers.type_tiers == TypeTiers.FOURNISSEUR
+                )
+                matching = q.first()
+                if matching:
+                    # On mémorise l'ID et on recharge frais (par cohérence d'option 3)
+                    self._fournisseur_tiers_id = matching.id
+                    fresh = self._get_fournisseur_frais()
+                    if fresh:
+                        self._set_fourn_display(fresh)
+                    else:
+                        self._fournisseur_tiers_id = None
+                    return True
+        except Exception as e:
+            logger.error(f"Erreur recherche fournisseur auto: {e}")
+
+        if hasattr(self, '_last_prompted_fourn') and self._last_prompted_fourn == raw_text:
+            return False
+
+        self._last_prompted_fourn = raw_text
+        res = QMessageBox.question(
+            self,
+            "Fournisseur non trouvé",
+            f"Le fournisseur « {search_nom} » n'existe pas dans la base de données.\n\n"
+            "Voulez-vous créer une fiche pour ce tiers ?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes
+        )
+
+        if res == QMessageBox.StandardButton.Yes:
+            self._create_fournisseur(default_nom=search_nom)
+            return self._fournisseur_tiers_id is not None
+
+        return False
+
+    def _choose_fournisseur(self):
+        try:
+            from models import TypeTiers
+            from tiers_dialogs_qt import TiersSearchDialogQt
+            dlg = TiersSearchDialogQt(self, self.db_manager,
+                                      type_tiers=TypeTiers.FOURNISSEUR,
+                                      title="Rechercher un fournisseur",
+                                      societe_id=self._societe_id)
+            if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_tiers:
+                # Option 3 : on mémorise l'ID puis on recharge frais
+                sel_id = getattr(dlg.selected_tiers, 'id', None)
+                if sel_id:
+                    self._fournisseur_tiers_id = sel_id
+                    fresh = self._get_fournisseur_frais()
+                    if fresh:
+                        self._set_fourn_display(fresh)
+                    else:
+                        self._fournisseur_tiers_id = None
+                        self.show_info("Impossible de recharger le tiers sélectionné.")
+                        return
+                self._refresh_fourn_completer()
+        except Exception as e:
+            logger.warning(f"TiersSearchDialogQt: {e}")
+            self.show_info("Saisissez le nom du fournisseur directement.")
+
+    def _create_fournisseur(self, default_nom: str = ""):
+        try:
+            from models import TypeTiers
+            from tiers_dialogs_qt import TiersCreateDialogQt
+            nom_init = default_nom or self._fourn_display.text().strip()
+            if " (IF:" in nom_init:
+                nom_init = nom_init.split(" (IF:")[0].strip()
+            if " (CIN:" in nom_init:
+                nom_init = nom_init.split(" (CIN:")[0].strip()
+            dlg = TiersCreateDialogQt(self, self.db_manager,
+                                      type_tiers=TypeTiers.FOURNISSEUR,
+                                      title="Nouveau fournisseur",
+                                      societe_id=self._societe_id,
+                                      default_nom=nom_init)
+            if dlg.exec() == QDialog.DialogCode.Accepted and dlg.created_tiers:
+                # Option 3 : on mémorise l'ID puis on recharge frais
+                new_id = getattr(dlg.created_tiers, 'id', None)
+                if new_id:
+                    self._fournisseur_tiers_id = new_id
+                    fresh = self._get_fournisseur_frais()
+                    if fresh:
+                        self._set_fourn_display(fresh)
+                    else:
+                        self._fournisseur_tiers_id = None
+                        return
+                self._refresh_fourn_completer()
+        except Exception as e:
+            logger.warning(f"TiersCreateDialogQt: {e}")
+            self.show_info("Saisissez le nom du fournisseur directement.")
+
+    def _edit_fournisseur(self):
+        # Option 3 : on lit l'ID depuis l'attribut scalaire, pas depuis l'objet ORM
+        tiers_id = getattr(self, '_fournisseur_tiers_id', None)
+        if not tiers_id:
+            return
+        try:
+            from models import TypeTiers
+            from tiers_dialogs_qt import TiersCreateDialogQt
+            dlg = TiersCreateDialogQt(self, self.db_manager,
+                                      type_tiers=TypeTiers.FOURNISSEUR,
+                                      title="Modifier le fournisseur",
+                                      tiers_id=tiers_id,
+                                      societe_id=self._societe_id)
+            if dlg.exec() == QDialog.DialogCode.Accepted and dlg.created_tiers:
+                # On recharge frais pour être sûr
+                self._fournisseur_tiers_id = getattr(dlg.created_tiers, 'id', tiers_id)
+                fresh = self._get_fournisseur_frais()
+                if fresh:
+                    self._set_fourn_display(fresh)
+                self._refresh_fourn_completer()
+        except Exception as e:
+            logger.warning(f"TiersCreateDialogQt (edit): {e}")
+
+    def _set_fourn_display(self, tiers):
+        """
+        Renseigne l'affichage du fournisseur à partir d'un objet tiers
+        (qui peut être détaché — ses attributs scalaires restent lisibles).
+
+        Option 3 : on ne conserve PAS cet objet comme source de vérité ;
+        seul self._fournisseur_tiers_id compte. `_get_fournisseur_frais()`
+        rechargera l'objet à la demande.
+        """
+        # On mémorise l'ID (source de vérité)
+        tiers_id = getattr(tiers, 'id', None)
+        if tiers_id is not None:
+            self._fournisseur_tiers_id = tiers_id
+
+        self._fournisseur_tiers = tiers  # cache éphémère uniquement pour l'affichage
+
+        # Lecture des attributs scalaires — sûre car la session n'a pas commité
+        nom  = getattr(tiers, 'nom', '') or ''
+        info = nom
+        if getattr(tiers, 'identifiant_fiscal', None):
+            info += f" (IF: {tiers.identifiant_fiscal})"
+        self._fourn_display.setText(info)
+        self._last_prompted_fourn = info
+        if hasattr(self, '_btn_edit_fourn'):
+            self._btn_edit_fourn.setEnabled(True)
+
+        # Info RS
+        if hasattr(self, '_fourn_rs_lbl'):
+            if getattr(tiers, 'rs_applicable', False) and getattr(tiers, 'rs_defaut_taux', None) is not None:
+                taux_pct = tiers.rs_defaut_taux * 100
+                code_txt = f" (Case {tiers.rs_defaut_code})" if getattr(tiers, 'rs_defaut_code', None) else ""
+                self._fourn_rs_lbl.setText(f"ℹ️ Fournisseur assujetti RS : {taux_pct:.1f}%{code_txt}")
+                self._fourn_rs_lbl.setVisible(True)
+            elif getattr(tiers, 'rs_applicable', False):
+                self._fourn_rs_lbl.setText("ℹ️ Fournisseur assujetti à la Retenue à la Source")
+                self._fourn_rs_lbl.setVisible(True)
+            else:
+                self._fourn_rs_lbl.setText("")
+                self._fourn_rs_lbl.setVisible(False)
+
+        # Appliquer TVA par défaut
+        taux_def = getattr(tiers, 'tva_defaut_taux', None)
+        regime_def = getattr(tiers, 'tva_defaut_regime', None)
+        if taux_def is not None:
+            if taux_def == 0.0:
+                if regime_def == 'non_assujetti' and hasattr(self, '_rb_non_assujetti'):
+                    self._rb_non_assujetti.setChecked(True)
+                elif regime_def == 'exonere' and hasattr(self, '_rb_exonere'):
+                    self._rb_exonere.setChecked(True)
+                elif regime_def == 'suspension' and hasattr(self, '_rb_suspension'):
+                    self._rb_suspension.setChecked(True)
+            elif taux_def in (7.0, 13.0, 19.0):
+                is_nd = (regime_def == 'non_deductible')
+                if taux_def == 7.0 and hasattr(self, '_chk_tva_7_nd'):
+                    self._chk_tva_7_nd.setChecked(is_nd)
+                elif taux_def == 13.0 and hasattr(self, '_chk_tva_13_nd'):
+                    self._chk_tva_13_nd.setChecked(is_nd)
+                elif taux_def == 19.0 and hasattr(self, '_chk_tva_19_nd'):
+                    self._chk_tva_19_nd.setChecked(is_nd)
+
+        if not getattr(self, '_loading', False):
+            self._is_dirty = True
+
+    # ── Navigation ◄ / ► ─────────────────────────────────────────────────────
+    def _update_nav_buttons(self):
+        """Met à jour le compteur et l'état des boutons de navigation."""
+        total = len(self._factures_list)
+        if total == 0:
+            return
+        self._nav_lbl.setText(f"{self._current_index + 1} / {total}")
+        self._btn_prev.setEnabled(self._current_index > 0)
+        self._btn_next.setEnabled(self._current_index < total - 1)
+
+    def _on_reglee_toggled(self, checked: bool):
+        """Pré-remplit le montant payé (= Total TTC) et la date de paiement quand on coche 'Facture réglée'."""
+        if getattr(self, '_loading', False):
+            return
+        if checked:
+            try:
+                ttc_val = float(self._total_ttc_lbl.text().replace(" D", "").replace(" ", "").replace(",", "."))
+            except ValueError:
+                ttc_val = 0.0
+            self._montant_paye_spin.setValue(ttc_val)
+            if not self._chk_has_paiement.isChecked():
+                self._chk_has_paiement.setChecked(True)
+                self._date_paiement_edit.setDate(QDate.currentDate())
+        else:
+            self._montant_paye_spin.setValue(0.0)
+        self._mark_dirty()
+
+    def _on_n1_changed(self, state: int):
+        """Affiche un avertissement si la facture est marquée comme N-1."""
+        is_n1 = bool(state)
+        self._lbl_n1_warning.setText(
+            "⚠ Cette facture sera exclue de la marge brute de l'exercice N." if is_n1 else ""
+        )
+        self._lbl_n1_warning.setVisible(is_n1)
+        self._mark_dirty()
+
+    def _mark_dirty(self):
+        """Marque le formulaire comme modifié si hors chargement."""
+        if not getattr(self, '_loading', False):
+            self._is_dirty = True
+
+    def _navigate(self, direction: int):
+        """Navigue vers la facture précédente (-1) ou suivante (+1)."""
+        new_index = self._current_index + direction
+        if not (0 <= new_index < len(self._factures_list)):
+            return
+
+        if getattr(self, '_is_dirty', False):
+            box = QMessageBox(self)
+            box.setWindowTitle("Modifications en attente")
+            box.setText("Des modifications n'ont pas été enregistrées.\nVoulez-vous les enregistrer avant de continuer ?")
+            btn_save   = box.addButton("Enregistrer", QMessageBox.ButtonRole.AcceptRole)
+            btn_ignore = box.addButton("Ignorer",     QMessageBox.ButtonRole.DestructiveRole)
+            btn_cancel = box.addButton("Annuler",     QMessageBox.ButtonRole.RejectRole)
+            box.setDefaultButton(btn_save)
+            box.exec()
+            clicked = box.clickedButton()
+            if clicked == btn_cancel:
+                return
+            if clicked == btn_save:
+                try:
+                    self._on_save(silent=True)
+                except Exception:
+                    pass
+        self._is_dirty = False
+
+        self._current_index = new_index
+        self.facture = self._factures_list[new_index]
+
+        # Option 3 : on réinitialise complètement l'état fournisseur
+        self._fournisseur_tiers = None
+        self._fournisseur_tiers_id = None
+        self._load_facture()
+        self._update_nav_buttons()
+
+        f = self.facture
+        num = getattr(f, 'facture_numero', '') or ''
+        self.setWindowTitle(f"Facture d'achat (Modification) — {num}" if num
+                            else "Facture d'achat (Modification)")
+
+    # ── Ordre auto ───────────────────────────────────────────────────────────
+    def _set_next_ordre(self):
+        try:
+            from models import FactureAchat
+            with self._db_readonly_session() as session:
+                last = (session.query(FactureAchat)
+                        .filter_by(declaration_id=self.declaration_id)
+                        .order_by(FactureAchat.ordre.desc())
+                        .first())
+                ordre = (last.ordre or 0) + 1 if last else 1
+        except (AttributeError, TypeError, Exception) as e:
+            logger.debug(f"_set_next_ordre achat: {e}")
+            ordre = 1
+        self._ordre_lbl.setText(str(ordre))
+
+    # ── societe_id ───────────────────────────────────────────────────────────
+    def _fetch_societe_id(self, db_manager, declaration_id: int) -> Optional[int]:
+        try:
+            from models import DeclarationMensuelle
+            session = db_manager.get_session()
+            if not session:
+                return None
+            try:
+                decl = session.query(DeclarationMensuelle).filter_by(id=declaration_id).first()
+                return decl.societe_id if decl else None
+            finally:
+                session.close()
+        except Exception as e:
+            logger.error(f"_fetch_societe_id: {e}")
+            return None
+
+    def _load_facture(self):
+        self._loading = True
+        try:
+            f = self.facture
+            if not f:
+                return
+            self._ordre_lbl.setText(str(f.ordre or 1))
+
+            # Option 3 : on mémorise l'ID puis on recharge frais
+            loaded_tiers = False
+            tiers_id = getattr(f, 'fournisseur_tiers_id', None)
+            if tiers_id:
+                self._fournisseur_tiers_id = tiers_id
+                fresh = self._get_fournisseur_frais()
+                if fresh is not None:
+                    self._set_fourn_display(fresh)
+                    loaded_tiers = True
+                else:
+                    self._fournisseur_tiers_id = None
+
+            if not loaded_tiers:
+                self._fourn_display.setText(f.fournisseur or "")
+
+            self._facture_no.setText(f.facture_numero or "")
+
+            if f.date_facture:
+                d = f.date_facture
+                y = getattr(d, 'year', None)
+                m = getattr(d, 'month', None)
+                day_val = getattr(d, 'day', None)
+                if y and m and day_val:
+                    self._date_edit.setDate(QDate(y, m, day_val))
+
+            for i in range(self._type_combo.count()):
+                if self._type_combo.itemData(i) == (f.type_achat or "autres_locaux"):
+                    self._type_combo.setCurrentIndex(i)
+                    break
+
+            tf = getattr(f, 'type_facture', 'Normal') or 'Normal'
+            for i in range(self._type_facture_combo.count()):
+                if self._type_facture_combo.itemData(i) == tf:
+                    self._type_facture_combo.setCurrentIndex(i)
+                    break
+
+            self._chk_tva_7_nd.setChecked(bool(getattr(f, 'tva_7_non_ded',  False)))
+            self._chk_tva_13_nd.setChecked(bool(getattr(f, 'tva_13_non_ded', False)))
+            self._chk_tva_19_nd.setChecked(bool(getattr(f, 'tva_19_non_ded', False)))
+
+            if getattr(f, 'is_exonere', False):
+                self._rb_exonere.setChecked(True)
+                self._chk_exonere.setChecked(True)
+            elif getattr(f, 'is_suspension', False):
+                self._rb_suspension.setChecked(True)
+            else:
+                self._rb_non_assujetti.setChecked(True)
+
+            self._timbre_spin.setValue(f.timbre or 0)
+            self._base_0_spin.setValue(getattr(f, 'base_0', 0) or 0)
+            self._base_7_spin.setValue(f.base_7 or 0)
+            self._base_13_spin.setValue(f.base_13 or 0)
+            self._base_19_spin.setValue(f.base_19 or 0)
+            self._recalc()
+            # Charger flag N-1
+            if hasattr(self, '_chk_n1'):
+                self._chk_n1.setChecked(bool(getattr(f, 'is_facture_n1', False)))
+            # Charger suivi règlements (Sprint 2)
+            if hasattr(self, '_montant_paye_spin'):
+                mp_val = float(getattr(f, 'montant_paye', 0.0) or 0.0)
+                self._montant_paye_spin.setValue(mp_val)
+                ttc_cur = float(getattr(f, 'total_ttc', 0.0) or 0.0)
+                self._chk_reglee.setChecked(ttc_cur > 0 and mp_val >= ttc_cur - 0.005)
+                mode_p = getattr(f, 'mode_paiement', None)
+                idx_mp = self._mode_paiement_combo.findData(mode_p)
+                self._mode_paiement_combo.setCurrentIndex(idx_mp if idx_mp >= 0 else 0)
+                d_ech = getattr(f, 'date_echeance', None)
+                self._chk_has_echeance.setChecked(d_ech is not None)
+                if d_ech is not None:
+                    self._date_echeance_edit.setDate(QDate(d_ech.year, d_ech.month, d_ech.day))
+                d_pay = getattr(f, 'date_paiement', None)
+                self._chk_has_paiement.setChecked(d_pay is not None)
+                if d_pay is not None:
+                    self._date_paiement_edit.setDate(QDate(d_pay.year, d_pay.month, d_pay.day))
+        finally:
+            self._loading = False
+            self._is_dirty = False
+
+    # ── Validation ───────────────────────────────────────────────────────────
+    def _validate(self) -> bool:
+        fourn = self._fourn_display.text().strip()
+        num = self._facture_no.text().strip()
+
+        if not fourn:
+            self.show_warning("Veuillez saisir le nom du fournisseur.")
+            self._tabs.setCurrentIndex(0)
+            self._fourn_display.setFocus()
+            return False
+
+        # Option 3 : si l'ID n'est pas défini, on tente de résoudre par nom
+        if not self._fournisseur_tiers_id:
+            self._check_or_prompt_fournisseur()
+
+        if not num:
+            self.show_warning("Veuillez saisir le numéro de facture.")
+            self._tabs.setCurrentIndex(0)
+            self._facture_no.setFocus()
+            return False
+
+        _DATE_SENTINEL = QDate(2000, 1, 1)
+        if not self._date_edit.date().isValid() or self._date_edit.date() == _DATE_SENTINEL:
+            self.show_warning("La date de la facture est obligatoire. Veuillez saisir une date valide.")
+            self._tabs.setCurrentIndex(0)
+            self._date_edit.setFocus()
+            return False
+
+        # Date ≤ fin du mois de déclaration
+        try:
+            from models import DeclarationMensuelle
+            import calendar
+            with self._db_readonly_session() as session:
+                decl = session.query(DeclarationMensuelle).filter_by(id=self.declaration_id).first()
+                if decl and decl.annee and decl.mois:
+                    annee, mois = decl.annee, decl.mois
+                    _, last_day = calendar.monthrange(annee, mois)
+                    decl_last_date = QDate(annee, mois, last_day)
+                    if self._date_edit.date() > decl_last_date:
+                        self.show_warning(
+                            f"La date de la facture ({self._date_edit.date().toString('dd/MM/yyyy')}) "
+                            f"dépasse la fin du mois de déclaration ({last_day:02d}/{mois:02d}/{annee}).\n"
+                            f"Seules les factures dont la date ne dépasse pas le {last_day:02d}/{mois:02d}/{annee} sont acceptées."
+                        )
+                        self._tabs.setCurrentIndex(0)
+                        self._date_edit.setFocus()
+                        return False
+        except Exception as e:
+            logger.error(f"Erreur lors de la vérification de la date : {e}")
+
+        # Vérification des doublons
+        clean_fourn = fourn
+        if " (IF:" in clean_fourn:
+            clean_fourn = clean_fourn.split(" (IF:")[0].strip()
+        if " (CIN:" in clean_fourn:
+            clean_fourn = clean_fourn.split(" (CIN:")[0].strip()
+
+        try:
+            from models import FactureAchat
+            from sqlalchemy import or_, func
+            fourn_conds = [func.upper(func.trim(FactureAchat.fournisseur)) == clean_fourn.upper()]
+            if self._fournisseur_tiers_id:
+                fourn_conds.append(FactureAchat.fournisseur_tiers_id == self._fournisseur_tiers_id)
+
+            with self._db_readonly_session() as session:
+                query = session.query(FactureAchat).filter(
+                    FactureAchat.societe_id == self._societe_id,
+                    func.upper(func.trim(FactureAchat.facture_numero)) == num.upper(),
+                    or_(*fourn_conds)
+                )
+                if self.facture:
+                    query = query.filter(FactureAchat.id != self.facture.id)
+
+                duplicate = query.first()
+                if duplicate:
+                    date_str = duplicate.date_facture.strftime("%d/%m/%Y") if duplicate.date_facture else "Inconnue"
+                    if not self.ask_confirmation(
+                        "Facture possiblement en double",
+                        f"Une facture identique existe déjà :\n"
+                        f"• Fournisseur : {clean_fourn}\n"
+                        f"• N° Facture : {num}\n"
+                        f"• Date : {date_str}\n\n"
+                        "Voulez-vous quand même enregistrer cette facture ?"
+                    ):
+                        return False
+        except Exception as e:
+            logger.error(f"Erreur lors de la vérification des doublons : {e}")
+
+        b0  = self._base_0_spin.value()
+        b7  = self._base_7_spin.value()
+        b13 = self._base_13_spin.value()
+        b19 = self._base_19_spin.value()
+        if b0 == 0 and b7 == 0 and b13 == 0 and b19 == 0:
+            if not self.ask_confirmation(
+                "Confirmation",
+                "Aucune base saisie. Enregistrer quand même ?"
+            ):
+                return False
+        return True
+
+    # ── Collecte données ─────────────────────────────────────────────────────
+    def _collect_data(self) -> dict:
+        b0  = self._base_0_spin.value()
+        b7  = self._base_7_spin.value()
+        b13 = self._base_13_spin.value()
+        b19 = self._base_19_spin.value()
+        t7  = round(b7  * 0.07, 3)
+        t13 = round(b13 * 0.13, 3)
+        t19 = round(b19 * 0.19, 3)
+        ht  = round(b0 + b7 + b13 + b19, 3)
+        tva = round(t7 + t13 + t19, 3)
+        timbre = round(self._timbre_spin.value(), 3)
+        qd = self._date_edit.date()
+
+        # Option 3 : recharger le tiers frais pour lire son nom, ou fallback texte
+        tiers = self._get_fournisseur_frais()
+        if tiers is not None:
+            fourn_nom = tiers.nom or ""
+            fournisseur_tiers_id = tiers.id
+        else:
+            fourn_nom = self._fourn_display.text().strip()
+            fournisseur_tiers_id = None
+        # Nettoyer les suffixes IF/CIN éventuels
+        if " (IF:" in fourn_nom:
+            fourn_nom = fourn_nom.split(" (IF:")[0].strip()
+        if " (CIN:" in fourn_nom:
+            fourn_nom = fourn_nom.split(" (CIN:")[0].strip()
+
+        return {
+            'ordre':              int(self._ordre_lbl.text()),
+            'fournisseur':        fourn_nom,
+            'fournisseur_tiers_id': fournisseur_tiers_id,
+            'facture_numero':     self._facture_no.text().strip(),
+            'date_facture':       datetime(qd.year(), qd.month(), qd.day()),
+            'type_achat':         self._type_combo.currentData(),
+            'type_facture':       self._type_facture_combo.currentData(),
+            'is_facture_n1':      self._chk_n1.isChecked() if hasattr(self, '_chk_n1') else False,
+            'montant_paye':       round(self._montant_paye_spin.value(), 3) if hasattr(self, '_montant_paye_spin') else 0.0,
+            'mode_paiement':      self._mode_paiement_combo.currentData() if hasattr(self, '_mode_paiement_combo') else None,
+            'date_echeance':      (self._date_echeance_edit.date().toPython()
+                                   if hasattr(self, '_chk_has_echeance') and self._chk_has_echeance.isChecked() else None),
+            'date_paiement':      (self._date_paiement_edit.date().toPython()
+                                   if hasattr(self, '_chk_has_paiement') and self._chk_has_paiement.isChecked() else None),
+            'is_exonere':         self._rb_exonere.isChecked(),
+            'is_suspension':      self._rb_suspension.isChecked(),
+            'is_non_assujetti':   self._rb_non_assujetti.isChecked(),
+            'tva_7_non_ded':      self._chk_tva_7_nd.isChecked(),
+            'tva_13_non_ded':     self._chk_tva_13_nd.isChecked(),
+            'tva_19_non_ded':     self._chk_tva_19_nd.isChecked(),
+            'timbre':             timbre,
+            'base_0':             round(b0, 3),
+            'base_7':             round(b7, 3),  'tva_7':  t7,
+            'base_13':            round(b13, 3), 'tva_13': t13,
+            'base_19':            round(b19, 3), 'tva_19': t19,
+            'total_ht':           ht,
+            'total_tva':          tva,
+            'total_ttc':          round(ht + tva + timbre, 3),
+            'societe_id':         self._societe_id,
+        }
+
+    # ── Sauvegarde ───────────────────────────────────────────────────────────
+    @Slot()
+    def _on_save(self, silent: bool = False):
+        if not self._validate():
+            return
+        data = self._collect_data()
+        try:
+            with self._db_session() as session:
+                from models import FactureAchat
+                if self.facture:
+                    f = session.query(FactureAchat).filter_by(id=self.facture.id).first()
+                    if not f:
+                        self.show_error("Facture introuvable en base.")
+                        return
+                    action = "modifiée"
+                else:
+                    f = FactureAchat(declaration_id=self.declaration_id)
+                    session.add(f)
+                    action = "ajoutée"
+
+                f.ordre                = data['ordre']
+                f.fournisseur          = data['fournisseur']
+                f.fournisseur_tiers_id = data['fournisseur_tiers_id']
+                f.facture_numero       = data['facture_numero']
+                f.date_facture         = data['date_facture']
+                f.type_achat           = data['type_achat']
+                f.type_facture         = data.get('type_facture', 'Normal')
+                f.is_exonere           = data.get('is_exonere', False)
+                f.is_suspension        = data.get('is_suspension', False)
+                f.is_non_assujetti     = data.get('is_non_assujetti', True)
+                f.tva_7_non_ded        = data.get('tva_7_non_ded',   False)
+                f.tva_13_non_ded       = data.get('tva_13_non_ded',  False)
+                f.tva_19_non_ded       = data.get('tva_19_non_ded',  False)
+                f.timbre               = data['timbre']
+                f.base_7               = data['base_7'];  f.tva_7  = data['tva_7']
+                f.base_13              = data['base_13']; f.tva_13 = data['tva_13']
+                f.base_19              = data['base_19']; f.tva_19 = data['tva_19']
+                f.total_ht             = data['total_ht']
+                f.total_tva            = data['total_tva']
+                f.total_ttc            = data['total_ttc']
+                f.societe_id           = data['societe_id']
+                if hasattr(f, 'base_0'):
+                    f.base_0 = data['base_0']
+                if hasattr(f, 'is_facture_n1'):
+                    f.is_facture_n1 = data.get('is_facture_n1', False)
+                for regl_attr in ('montant_paye', 'mode_paiement', 'date_echeance', 'date_paiement'):
+                    if hasattr(f, regl_attr):
+                        setattr(f, regl_attr, data.get(regl_attr))
+
+            result = {**data, 'action': action}
+            self.saved.emit(result)
+            if self._callback_save:
+                self._callback_save(result)
+            if not silent:
+                self._is_dirty = False
+                if action == "ajoutée":
+                    box = QMessageBox(self)
+                    box.setWindowTitle("Facture enregistrée")
+                    box.setIcon(QMessageBox.Icon.Information)
+                    box.setText("✔ Facture enregistrée avec succès !\n\nQue souhaitez-vous faire ?")
+
+                    btn_new  = box.addButton("➕ Nouvelle facture", QMessageBox.ButtonRole.AcceptRole)
+                    btn_done = box.addButton("✅ Terminer",          QMessageBox.ButtonRole.RejectRole)
+                    box.setDefaultButton(btn_done)
+
+                    box.setStyleSheet(f"""
+                        QMessageBox {{
+                            background-color: {COLORS['surface']};
+                            color: {COLORS['text_primary']};
+                        }}
+                        QMessageBox QLabel {{
+                            color: {COLORS['text_primary']};
+                            font-size: 10pt;
+                        }}
+                        QMessageBox QPushButton {{
+                            min-width: 150px;
+                            min-height: 32px;
+                            padding: 6px 16px;
+                            border-radius: 4px;
+                            font-weight: 600;
+                            color: #ffffff;
+                            background-color: {COLORS['primary']};
+                        }}
+                        QMessageBox QPushButton:last-child {{
+                            background-color: {COLORS['success']};
+                        }}
+                    """)
+                    # Garde les couleurs distinctes si les boutons sont valides
+                    if btn_new is not None:
+                        btn_new.setStyleSheet(
+                            f"QPushButton {{ background-color: {COLORS['primary']}; color: #ffffff; "
+                            f"padding: 6px 16px; border-radius: 4px; font-weight: 600; min-width: 150px; }}"
+                            f"QPushButton:hover {{ background-color: {COLORS['primary_dark']}; }}"
+                        )
+                    if btn_done is not None:
+                        btn_done.setStyleSheet(
+                            f"QPushButton {{ background-color: {COLORS['success']}; color: #ffffff; "
+                            f"padding: 6px 16px; border-radius: 4px; font-weight: 600; min-width: 150px; }}"
+                            f"QPushButton:hover {{ background-color: {COLORS.get('success_hover', COLORS['success'])}; }}"
+                        )
+
+                    box.exec()
+                    if box.clickedButton() == btn_new:
+                        # Reset complet (Option 3 : on remet aussi _fournisseur_tiers_id à None)
+                        self.facture = None
+                        self._fournisseur_tiers = None
+                        self._fournisseur_tiers_id = None
+                        self._fourn_display.clear()
+                        self._facture_no.clear()
+                        self._date_edit.setDate(QDate.currentDate())
+                        if hasattr(self, '_type_facture_combo'):
+                            self._type_facture_combo.setCurrentIndex(0)
+                        if hasattr(self, '_type_combo'):
+                            self._type_combo.setCurrentIndex(0)
+                        self._base_0_spin.setValue(0); self._base_7_spin.setValue(0)
+                        self._base_13_spin.setValue(0); self._base_19_spin.setValue(0)
+                        if hasattr(self, '_chk_tva_7_nd'):
+                            self._chk_tva_7_nd.setChecked(False)
+                            self._chk_tva_13_nd.setChecked(False)
+                            self._chk_tva_19_nd.setChecked(False)
+                        if hasattr(self, '_rb_non_assujetti'):
+                            self._rb_non_assujetti.setChecked(True)
+                        self._timbre_spin.setValue(1.0)
+                        self._set_next_ordre()
+                        self._recalc()
+                        self._tabs.setCurrentIndex(0)
+                        self._fourn_display.setFocus()
+                        self._is_dirty = False
+                        return
+                    else:
+                        self.accept()
+                else:
+                    self.accept()
+
+        except Exception as e:
+            logger.error(f"Sauvegarde facture achat : {e}")
+            self.show_error(f"Erreur lors de la sauvegarde :\n{e}")

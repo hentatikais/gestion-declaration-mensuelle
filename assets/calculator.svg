@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48">
+  <defs>
+    <linearGradient id="calcGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3b82f6"/>
+      <stop offset="100%" stop-color="#1d4ed8"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="120%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2" flood-opacity="0.25"/>
+    </filter>
+  </defs>
+  <!-- Main Body -->
+  <rect x="6" y="4" width="36" height="40" rx="8" ry="8" fill="url(#calcGrad)" filter="url(#shadow)"/>
+  <!-- Screen -->
+  <rect x="11" y="9" width="26" height="9" rx="3" ry="3" fill="#ffffff" opacity="0.95"/>
+  <rect x="12" y="10" width="24" height="7" rx="2" ry="2" fill="#0f172a" opacity="0.1"/>
+  <!-- Screen numbers display -->
+  <rect x="27" y="12" width="8" height="3" rx="1" fill="#0f172a"/>
+  <!-- Keys Grid -->
+  <!-- Row 1 -->
+  <circle cx="15" cy="24" r="2.8" fill="#ffffff" opacity="0.9"/>
+  <circle cx="24" cy="24" r="2.8" fill="#ffffff" opacity="0.9"/>
+  <circle cx="33" cy="24" r="2.8" fill="#f59e0b"/>
+  <!-- Row 2 -->
+  <circle cx="15" cy="31" r="2.8" fill="#ffffff" opacity="0.9"/>
+  <circle cx="24" cy="31" r="2.8" fill="#ffffff" opacity="0.9"/>
+  <circle cx="33" cy="31" r="2.8" fill="#f59e0b"/>
+  <!-- Row 3 -->
+  <circle cx="15" cy="38" r="2.8" fill="#ffffff" opacity="0.9"/>
+  <circle cx="24" cy="38" r="2.8" fill="#ffffff" opacity="0.9"/>
+  <rect x="30.2" y="35.2" width="5.6" height="5.6" rx="2.8" fill="#10b981"/>
+</svg>

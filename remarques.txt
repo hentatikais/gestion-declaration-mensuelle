@@ -1,0 +1,18 @@
+1- Le pointage automatique ne se fait qu'avec correspondance du N° Facture et N° tej 
+2- Le montant du loyer et la retenue a la source est selon le montant du loyer par rapport au mois courant et non le loyer courant
+3- La date d'effet est la date contractuelle d'augmentation et non la date du jour
+4- Ajouter la possibilité d'une augmentation automatique des loyers 
+5- Ajouter la possibilité de remplir l'historique des augmentation des loyers automatiquement.
+6- Ajouter la possibilité de corriger l'historique des augmentations de loyers et impression
+7- La marge nette annuelle est calculé jusqu'au mois courant
+8- Ajouter en cliquant sur marge brute ou nette une fenêtre de détail s'affiche
+9- pour les factures d'une année N-1 saisie dans N donnez la possibilité du calcul dans la marge brutte et nette N ou N-1
+10- Ajouter la liste des factures accessible depuis la fiche tier avec filtre.
+11- Ajouter la liste des factures avec tiers non enregistré
+12- les retenues a la source pour tiers avec cin demande date de naissance
+13- Ajouter la Validation de la clé du matricule fiscal dans la fiche tier.
+14- Ajouter a la fiche Tier 
+    * Si PP (Personne Physique) - CIN + Date de naissance
+                                - Matricule fiscale code TVA Code catégorie (spécifique au personnes physique)
+    * Si PM (Personne Morale) Matricule Fiscale code tva et code Catégorie ( Spécifique au PP)
+15- Mettre a jour fiche bailleur contrat de location

@@ -1,0 +1,1049 @@
+# -*- coding: utf-8 -*-
+# tabs_qt/societes_tab_qt.py
+"""
+Onglet Sociétés — PySide6
+Remplace l'onglet Sociétés Tkinter.
+
+Fonctionnalités :
+  - Liste des sociétés avec recherche rapide
+  - Ajouter / Modifier / Supprimer
+  - Panneau détail à droite (infos + liste déclarations)
+  - Double-clic sur une déclaration → charge la déclaration dans l'app
+"""
+from __future__ import annotations
+from msgbox_qt import styled_critical, styled_warning, styled_info
+import sys
+import os
+import logging
+# Ajout du dossier parent au path pour les imports (theme_qt, models, etc.)
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from contextlib import contextmanager
+from typing import Optional, Any
+
+from PySide6.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSplitter,
+    QGroupBox, QLabel, QPushButton, QLineEdit,
+    QTableWidget, QTableWidgetItem, QAbstractItemView,
+    QDialog, QFormLayout, QComboBox, QCheckBox,
+    QMessageBox, QSizePolicy, QFileDialog, QTextEdit
+)
+from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtGui import QColor
+
+from compat_bridge import QtSignalBridge, require_write
+
+logger = logging.getLogger(__name__)
+
+
+class NumericSortItem(QTableWidgetItem):
+    """QTableWidgetItem avec valeur de tri personnalisée (numérique ou tuple)."""
+    def __init__(self, display_text: str, sort_val, align=Qt.AlignmentFlag.AlignCenter):
+        super().__init__(display_text)
+        self.sort_val = sort_val
+        self.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+        self.setFlags(self.flags() & ~Qt.ItemFlag.ItemIsEditable)
+
+    def __lt__(self, other):
+        if hasattr(other, 'sort_val'):
+            return self.sort_val < other.sort_val
+        return super().__lt__(other)
+
+
+SOC_COLS = [
+    ("ID",              40,  Qt.AlignmentFlag.AlignCenter),
+    ("Raison sociale", 220,  Qt.AlignmentFlag.AlignLeft),
+    ("Identifiant fiscal", 130, Qt.AlignmentFlag.AlignLeft),
+    ("Ville",           90,  Qt.AlignmentFlag.AlignLeft),
+    ("Activité",       160,  Qt.AlignmentFlag.AlignLeft),
+    ("Actif",           50,  Qt.AlignmentFlag.AlignCenter),
+]
+
+DECL_COLS = [
+    ("ID",     40,  Qt.AlignmentFlag.AlignCenter),
+    ("Année",  60,  Qt.AlignmentFlag.AlignCenter),
+    ("Mois",  130,  Qt.AlignmentFlag.AlignLeft),
+    ("Statut", 90,  Qt.AlignmentFlag.AlignLeft),
+    ("Total", 100,  Qt.AlignmentFlag.AlignRight),
+    ("📝",     30,  Qt.AlignmentFlag.AlignCenter),
+]
+
+from constants import MOIS_NOMS
+
+
+class SocietesTabQt(QWidget):
+    """Widget liste + détail des sociétés."""
+
+    declaration_selected = Signal(int)   # ID déclaration sélectionnée
+
+    def __init__(self, db_manager, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.db_manager = db_manager
+        self.bridge     = QtSignalBridge.instance()
+        self._current_societe_id: Optional[int] = None
+        self._build_ui()
+        self.load_societes()
+
+    def load_data(self):
+        """Méthode requise par l'interface des onglets. Recharge la liste des sociétés."""
+        self.load_societes()
+
+    # ── Construction ─────────────────────────────────────────────────────────
+    def _build_ui(self):
+        vl = QVBoxLayout(self)
+        vl.setContentsMargins(8, 8, 8, 8)
+        vl.setSpacing(8)
+
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        vl.addWidget(splitter)
+
+        # ── Panneau gauche : liste ────────────────────────────────────────
+        left = QWidget()
+        ll   = QVBoxLayout(left)
+        ll.setContentsMargins(0, 0, 4, 0)
+
+        # Barre outils
+        bar = QHBoxLayout()
+        self._btn_add_soc = QPushButton("➕ Ajouter")
+        self._apply_btn_style(self._btn_add_soc, "success")
+        self._btn_add_soc.clicked.connect(self._add)
+        
+        self._btn_mod = QPushButton("✏️ Modifier")
+        self._apply_btn_style(self._btn_mod, "primary")
+        self._btn_mod.clicked.connect(self._edit)
+        
+        self._btn_del = QPushButton("🗑 Supprimer")
+        self._apply_btn_style(self._btn_del, "danger")
+        self._btn_del.clicked.connect(self._delete)
+
+        self._btn_backup_soc = QPushButton("💾 Exporter")
+        self._apply_btn_style(self._btn_backup_soc, "secondary")
+        self._btn_backup_soc.setToolTip("Sauvegarder complètement la société sélectionnée (déclarations, factures, tiers, Sage 100)")
+        self._btn_backup_soc.clicked.connect(self._backup_selected_soc)
+
+        self._btn_restore_soc = QPushButton("📥 Importer")
+        self._apply_btn_style(self._btn_restore_soc, "secondary")
+        self._btn_restore_soc.setToolTip("Restaurer une société complète depuis un fichier de sauvegarde")
+        self._btn_restore_soc.clicked.connect(self._restore_soc)
+
+        for b in [self._btn_add_soc, self._btn_mod, self._btn_del, self._btn_backup_soc, self._btn_restore_soc]:
+            bar.addWidget(b)
+        bar.addStretch()
+        ll.addLayout(bar)
+
+        # Recherche
+        self._search = QLineEdit()
+        self._search.setPlaceholderText("🔍  Rechercher…")
+        self._search.textChanged.connect(self._filter)
+        ll.addWidget(self._search)
+
+        # Tableau
+        self._soc_table = self._make_table(SOC_COLS)
+        self._soc_table.selectionModel().currentRowChanged.connect(
+        lambda current, previous: self._on_soc_select(current.row())
+        )
+        self._soc_table.doubleClicked.connect(self._edit)
+        ll.addWidget(self._soc_table)
+        splitter.addWidget(left)
+
+        # ── Panneau droit : détail ────────────────────────────────────────
+        right = QWidget()
+        rl    = QVBoxLayout(right)
+        rl.setContentsMargins(4, 0, 0, 0)
+
+        info_box = QGroupBox("Informations")
+        ig = QGridLayout(info_box)
+        ig.setSpacing(8)
+
+        self._detail_fields: dict[str, QLabel] = {}
+        for r, (lbl, key) in enumerate([
+            ("Raison sociale :",       "raison_sociale"),
+            ("Identifiant fiscal :",   "identifiant_fiscal"),
+            ("Identifiant TVA :",      "identifiant_tva"),
+            ("Code catégorie :",       "code_categorie"),
+            ("Registre commerce :",    "registre_commerce"),
+            ("Téléphone :",            "telephone"),
+            ("Email :",                "email"),
+            ("Adresse :",              "adresse"),
+            ("Ville :",                "ville"),
+            ("Activité :",             "activite"),
+            ("Type activité :",        "type_activite"),
+        ]):
+            ig.addWidget(QLabel(lbl), r, 0,
+                         alignment=Qt.AlignmentFlag.AlignRight)
+            val_lbl = QLabel("—")
+            val_lbl.setWordWrap(True)
+            self._detail_fields[key] = val_lbl
+            ig.addWidget(val_lbl, r, 1)
+
+        info_box.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        rl.addWidget(info_box)
+
+        decl_box = QGroupBox("Déclarations")
+        dl = QVBoxLayout(decl_box)
+
+        decl_bar = QHBoxLayout()
+        self._btn_new_decl = QPushButton("➕ Nouvelle déclaration")
+        self._apply_btn_style(self._btn_new_decl, "primary")
+        self._btn_new_decl.clicked.connect(self._new_declaration)
+        decl_bar.addWidget(self._btn_new_decl)
+
+        self._btn_contrats = QPushButton("🏢 Contrats de location")
+        self._apply_btn_style(self._btn_contrats, "secondary")
+        self._btn_contrats.clicked.connect(self._open_contrats_location)
+        decl_bar.addWidget(self._btn_contrats)
+
+        self._btn_decl_notes = QPushButton("📝 Notes")
+        self._apply_btn_style(self._btn_decl_notes, "secondary")
+        self._btn_decl_notes.setToolTip("Afficher ou modifier les notes de la déclaration sélectionnée")
+        self._btn_decl_notes.clicked.connect(self._edit_declaration_notes)
+        decl_bar.addWidget(self._btn_decl_notes)
+
+        decl_bar.addStretch()
+        dl.addLayout(decl_bar)
+
+        self._decl_table = self._make_table(DECL_COLS)
+        self._decl_table.doubleClicked.connect(self._load_declaration)
+        dl.addWidget(self._decl_table, stretch=1)
+        rl.addWidget(decl_box, stretch=1)
+
+        splitter.addWidget(right)
+        splitter.setSizes([420, 500])
+
+    # ── Helpers UI ────────────────────────────────────────────────────────────
+    # (Mécanisme de style centralisé remplacé par _apply_btn_style)
+
+    @staticmethod
+    def _make_table(cols, height: int = 0) -> QTableWidget:
+        t = QTableWidget(0, len(cols))
+        t.setHorizontalHeaderLabels([c[0] for c in cols])
+        t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        t.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        t.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        t.setAlternatingRowColors(True)
+        t.verticalHeader().setVisible(False)
+        t.setSortingEnabled(True)
+        t.horizontalHeader().setStretchLastSection(True)
+        for i, (_, w, _) in enumerate(cols):
+            t.setColumnWidth(i, w)
+        if height:
+            t.setFixedHeight(height)
+        return t
+
+    @staticmethod
+    def _item(text, align=Qt.AlignmentFlag.AlignLeft):
+        item = QTableWidgetItem(str(text))
+        item.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        return item
+
+    @staticmethod
+    def _num_item(numeric_val, display_text, align=Qt.AlignmentFlag.AlignCenter):
+        """Item avec valeur numérique pour tri correct via NumericSortItem."""
+        return NumericSortItem(display_text, numeric_val, align)
+
+    # ── Chargement sociétés ───────────────────────────────────────────────────
+    # (Doublon de load_data supprimé pour cohérence)
+
+    def load_societes(self):
+        """Charge les données dans le widget."""
+        try:
+            from models import Societe
+            with self._db_session() as session:
+                socs = session.query(Societe).order_by(
+                    Societe.raison_sociale).all()
+                self._populate_soc(socs)
+        except Exception as e:
+            logger.error(f"load_societes: {e}")
+
+    def _populate_soc(self, socs):
+        t = self._soc_table
+        t.setSortingEnabled(False)
+        t.setUpdatesEnabled(False)
+        t.blockSignals(True)
+        try:
+            t.setRowCount(0)
+            for s in socs:
+                r = t.rowCount()
+                t.insertRow(r)
+                vals = [str(s.id), s.raison_sociale or "",
+                        s.identifiant_fiscal or "",
+                        s.ville or "", s.activite or "",
+                        "✅" if s.is_active else "❌"]
+                for c, (v, (_, _, align)) in enumerate(zip(vals, SOC_COLS)):
+                    item = self._item(v, align)
+                    if not s.is_active:
+                        item.setForeground(QColor("#adb5bd"))
+                    t.setItem(r, c, item)
+                it0 = t.item(r, 0)
+                if it0 is not None:
+                    it0.setData(Qt.ItemDataRole.UserRole, s.id)
+        finally:
+            t.setSortingEnabled(True)
+            t.blockSignals(False)
+            t.setUpdatesEnabled(True)
+
+    # ── Filtre recherche ──────────────────────────────────────────────────────
+    @Slot(str)
+    def _filter(self, text: str):
+        text = text.lower()
+        for row in range(self._soc_table.rowCount()):
+            match = False
+            for c in range(self._soc_table.columnCount()):
+                item = self._soc_table.item(row, c)
+                if item and text in item.text().lower():
+                    match = True
+                    break
+            self._soc_table.setRowHidden(row, not match)
+
+    # ── Système de thème ──────────────────────────────────────────────────────
+    def refresh_theme(self):
+        """Mise à jour dynamique des styles de l'onglet."""
+        # Rafraîchir les boutons personnalisés
+        for btn in [self._btn_add_soc, self._btn_mod, self._btn_del, self._btn_new_decl]:
+            if hasattr(btn, "_style_type"):
+                self._apply_btn_style(btn, btn._style_type)
+        
+        # Forcer le rafraîchissement des tableaux (alternance de lignes)
+        self._soc_table.viewport().update()
+        self._decl_table.viewport().update()
+        
+        # Recalculer le style des conteneurs
+        self.style().unpolish(self)
+        self.style().polish(self)
+        self.update()
+
+    def _apply_btn_style(self, btn, style_type):
+        """Applique le style Material aux boutons selon le thème actuel."""
+        from theme_qt import COLORS
+        colors = {
+            "success": (COLORS.get('success', '#198754'), COLORS.get('success_hover', '#157347')),
+            "primary": (COLORS['primary'], COLORS['primary_dark']),
+            "danger":  (COLORS.get('error', '#dc3545'), COLORS.get('error_hover', '#b02a37')),
+        }
+        bg, hv = colors.get(style_type, (COLORS['border'], COLORS['surface_hover']))
+        btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {bg}; color: white; border-radius: 6px;
+                padding: 6px 16px; font-weight: 600; border: none;
+            }}
+            QPushButton:hover {{ background: {hv}; }}
+        """)
+        btn._style_type = style_type
+    @Slot(int)
+    def _on_soc_select(self, row):
+        if row < 0:
+            return
+        it = self._soc_table.item(row, 0)
+        soc_id = it.data(Qt.ItemDataRole.UserRole) if it else None
+        if not soc_id:
+            return
+        self._current_societe_id = soc_id
+        try:
+            from models import Societe
+            from sqlalchemy.orm import selectinload
+            with self._db_session() as session:
+                s = (session.query(Societe)
+                     .options(selectinload(Societe.declarations))
+                     .filter_by(id=soc_id).first())
+                if not s:
+                    return
+                # Mettre à jour la société courante de l'application
+                p: Any = self.window()
+                if hasattr(p, 'current_societe'):
+                    session.expunge(s)
+                    p.current_societe = s
+                # Détail
+                for key, lbl in self._detail_fields.items():
+                    val = getattr(s, key, None) or "—"
+                    lbl.setText(str(val))
+                # Déclarations
+                self._populate_decl(s.declarations)
+        except Exception as e:
+            logger.error(f"_on_soc_select: {e}")
+
+    def _populate_decl(self, decls):
+        t = self._decl_table
+        t.setSortingEnabled(False)
+        t.setUpdatesEnabled(False)
+        t.blockSignals(True)
+        try:
+            t.setRowCount(0)
+
+            # Tri primaire : année desc, secondaire : mois desc
+            for d in sorted(decls, key=lambda x: (x.annee or 0, x.mois or 0), reverse=True):
+                r = t.rowCount()
+                t.insertRow(r)
+                statut = getattr(d.statut, 'value', str(d.statut)) \
+                    if d.statut else "—"
+                # Nom du mois en français
+                try:
+                    from constants import MOIS_NOMS
+                    mois_nom = MOIS_NOMS.get(d.mois, str(d.mois)) if d.mois else "—"
+                except Exception:
+                    mois_nom = str(d.mois) if d.mois else "—"
+
+                annee_val = int(d.annee or 0)
+                mois_val = int(d.mois or 0)
+                # Clé chronologique composite: année * 100 + mois (ex: 202609)
+                chrono_key = annee_val * 100 + mois_val
+
+                # Colonne 0 : ID (numérique)
+                id_item = NumericSortItem(str(d.id), int(d.id or 0), Qt.AlignmentFlag.AlignCenter)
+                id_item.setData(Qt.ItemDataRole.UserRole, d.id)
+                t.setItem(r, 0, id_item)
+
+                # Colonne 1 : Année (tri par chrono_key pour conserver l'ordre des mois)
+                t.setItem(r, 1, NumericSortItem(str(annee_val or ""), chrono_key, Qt.AlignmentFlag.AlignCenter))
+
+                # Colonne 2 : Mois (tri par chrono_key également pour garder la cohérence chronologique)
+                t.setItem(r, 2, NumericSortItem(f"{mois_val:02d} – {mois_nom}", chrono_key, Qt.AlignmentFlag.AlignLeft))
+
+                # Colonne 3 : Statut
+                t.setItem(r, 3, self._item(statut, Qt.AlignmentFlag.AlignLeft))
+
+                # Colonne 4 : Total (tri numérique par montant)
+                t.setItem(r, 4, NumericSortItem(f"{d.montant_total or 0:.3f} D", float(d.montant_total or 0.0), Qt.AlignmentFlag.AlignRight))
+
+                # Colonne 5 : Notes (Sprint 1 — #11)
+                note_txt = (getattr(d, 'notes', None) or "").strip()
+                note_item = self._item("📝" if note_txt else "", Qt.AlignmentFlag.AlignCenter)
+                if note_txt:
+                    note_item.setToolTip(note_txt)
+                t.setItem(r, 5, note_item)
+        finally:
+            t.setSortingEnabled(True)
+            t.blockSignals(False)
+            t.setUpdatesEnabled(True)
+
+        # Tri par défaut : Année desc (avec mois desc garanti par chrono_key)
+        t.sortItems(1, Qt.SortOrder.DescendingOrder)
+
+    # ── Charger déclaration ───────────────────────────────────────────────────
+    @Slot()
+    def _load_declaration(self):
+        row = self._decl_table.currentRow()
+        if row < 0:
+            logger.warning("_load_declaration: No row selected")
+            return
+        it = self._decl_table.item(row, 0)
+        decl_id = it.data(Qt.ItemDataRole.UserRole) if it else None
+        logger.info(f"_load_declaration: Emitting declaration_changed for ID={decl_id}")
+        if decl_id:
+            self.bridge.declaration_changed.emit(decl_id)
+            self.bridge.status_message.emit(
+                f"Déclaration {decl_id} chargée")
+        else:
+            logger.warning("_load_declaration: decl_id is None")
+
+    # ── Notes sur déclaration (Sprint 1 — #11) ───────────────────────────────
+    @Slot()
+    def _edit_declaration_notes(self):
+        """Affiche et permet d'éditer les notes libres de la déclaration sélectionnée."""
+        if not require_write(self):
+            return
+        row = self._decl_table.currentRow()
+        if row < 0:
+            styled_warning(self, "Attention", "Sélectionnez une déclaration dans le tableau.")
+            return
+        it = self._decl_table.item(row, 0)
+        decl_id = it.data(Qt.ItemDataRole.UserRole) if it else None
+        if not decl_id:
+            return
+        try:
+            from models import DeclarationMensuelle
+            with self._db_session() as session:
+                d = session.get(DeclarationMensuelle, decl_id)
+                if not d:
+                    styled_warning(self, "Attention", "Déclaration introuvable.")
+                    return
+                current_notes = getattr(d, 'notes', None) or ""
+                titre = f"Notes — Déclaration {d.mois:02d}/{d.annee}"
+
+            dlg = QDialog(self)
+            dlg.setWindowTitle(titre)
+            dlg.setMinimumSize(460, 280)
+            vlay = QVBoxLayout(dlg)
+            vlay.addWidget(QLabel("Notes / commentaires libres sur cette déclaration :"))
+            txt = QTextEdit()
+            txt.setPlainText(current_notes)
+            txt.setPlaceholderText("Saisissez une note, un rappel ou une observation…")
+            vlay.addWidget(txt, stretch=1)
+
+            btn_bar = QHBoxLayout()
+            btn_bar.addStretch()
+            btn_save = QPushButton("💾 Enregistrer")
+            self._apply_btn_style(btn_save, "primary")
+            btn_save.clicked.connect(dlg.accept)
+            btn_cancel = QPushButton("Annuler")
+            self._apply_btn_style(btn_cancel, "secondary")
+            btn_cancel.clicked.connect(dlg.reject)
+            btn_bar.addWidget(btn_save)
+            btn_bar.addWidget(btn_cancel)
+            vlay.addLayout(btn_bar)
+
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                new_notes = txt.toPlainText().strip()
+                with self._db_session() as session:
+                    d = session.get(DeclarationMensuelle, decl_id)
+                    if d:
+                        d.notes = new_notes or None
+                        session.commit()
+                # Mettre à jour l'icône et le tooltip dans la ligne courante
+                note_item = self._item("📝" if new_notes else "", Qt.AlignmentFlag.AlignCenter)
+                if new_notes:
+                    note_item.setToolTip(new_notes)
+                self._decl_table.setItem(row, 5, note_item)
+        except Exception as e:
+            logger.error(f"_edit_declaration_notes: {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Impossible d'enregistrer les notes :\n{e}")
+
+    # ── Nouvelle déclaration ──────────────────────────────────────────────────
+    @Slot()
+    def _new_declaration(self):
+        if not require_write(self):
+            return
+        if not self._current_societe_id:
+            styled_warning(self, "Attention", "Sélectionnez une société.")
+            return
+        dlg = NewDeclarationDialog(self, self.db_manager,
+                                   self._current_societe_id)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._on_soc_select(self._soc_table.currentRow())
+            if dlg.created_id:
+                self.bridge.declaration_changed.emit(dlg.created_id)
+
+    @Slot()
+    def _open_contrats_location(self):
+        soc_id = self._current_societe_id
+        if not soc_id:
+            styled_warning(self, "Attention", "Sélectionnez d'abord une société.")
+            return
+        mw = self.window()
+        if mw and hasattr(mw, "_nav_to"):
+            mw._nav_to("contrats")
+            return
+        from contrats_location_dialog_qt import ContratsLocationDialogQt
+        dlg = ContratsLocationDialogQt(self, self._db_session, societe_id=soc_id)
+        dlg.exec()
+
+    def refresh_current_selection(self):
+        """Rafraîchit le panneau de détail (infos + liste des déclarations)
+        pour la société actuellement sélectionnée dans cet onglet. À appeler
+        depuis l'extérieur (ex: navigation mois à mois dans l'en-tête) après
+        la création d'une déclaration, pour que la nouvelle ligne apparaisse
+        sans qu'il soit nécessaire de re-cliquer sur la société."""
+        row = self._soc_table.currentRow()
+        if row >= 0:
+            self._on_soc_select(row)
+
+    # ── CRUD Société ──────────────────────────────────────────────────────────
+    @Slot()
+    def _add(self):
+        if not require_write(self):
+            return
+        dlg = SocieteDialog(self, self.db_manager)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.load_societes()
+
+    @Slot()
+    def _edit(self):
+        if not require_write(self):
+            return
+        row = self._soc_table.currentRow()
+        if row < 0:
+            styled_warning(self, "Attention", "Sélectionnez une société.")
+            return
+        it = self._soc_table.item(row, 0)
+        soc_id = it.data(Qt.ItemDataRole.UserRole) if it else None
+        try:
+            from models import Societe
+            with self._db_session() as session:
+                s = session.query(Societe).filter_by(id=soc_id).first()
+            if s:
+                dlg = SocieteDialog(self, self.db_manager, societe=s)
+                if dlg.exec() == QDialog.DialogCode.Accepted:
+                    self.load_societes()
+                    self._on_soc_select(row)
+        except Exception as e:
+            styled_critical(self, "Erreur", str(e))
+
+    @Slot()
+    def _delete(self):
+        if not require_write(self):
+            return
+        row = self._soc_table.currentRow()
+        if row < 0:
+            styled_warning(self, "Attention", "Sélectionnez une société.")
+            return
+        it = self._soc_table.item(row, 0)
+        soc_id = it.data(Qt.ItemDataRole.UserRole) if it else None
+        if QMessageBox.question(
+            self, "Confirmation",
+            "Supprimer cette société et toutes ses déclarations ?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            from models import Societe
+            with self._db_session() as session:
+                s = session.query(Societe).filter_by(id=soc_id).first()
+                if s:
+                    session.delete(s)
+            self.load_societes()
+        except Exception as e:
+            styled_critical(self, "Erreur", str(e))
+
+    @Slot()
+    def _backup_selected_soc(self):
+        row = self._soc_table.currentRow()
+        if row < 0:
+            styled_warning(self, "Attention", "Sélectionnez une société à sauvegarder.")
+            return
+        it = self._soc_table.item(row, 0)
+        soc_id = it.data(Qt.ItemDataRole.UserRole) if it else None
+        if not soc_id:
+            return
+        try:
+            from datetime import datetime
+            from models import Societe
+            with self._db_session() as session:
+                s = session.query(Societe).filter_by(id=soc_id).first()
+                if not s:
+                    styled_warning(self, "Attention", "Société introuvable.")
+                    return
+                nom = (s.raison_sociale or "societe").replace(" ", "_")[:40]
+            
+            ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+            path, _ = QFileDialog.getSaveFileName(
+                self, "Sauvegarde complète de la société",
+                f"societe_{nom}_{ts}.gdbackup",
+                "Sauvegarde Gestion Déclarations (*.gdbackup *.json);;JSON (*.json)")
+            if not path:
+                return
+            
+            from societe_backup_manager import export_societe_complete
+            res = export_societe_complete(self.db_manager, soc_id, path)
+            stats = res.get("stats", {})
+            msg = (
+                f"✅ Sauvegarde complète réussie !\n\n"
+                f"Société : {res.get('raison_sociale')}\n"
+                f"Déclarations : {stats.get('declarations', 0)}\n"
+                f"Factures vente : {stats.get('factures_vente', 0)}\n"
+                f"Factures achat : {stats.get('factures_achat', 0)}\n"
+                f"Tiers : {stats.get('tiers', 0)}\n\n"
+                f"Fichier sauvegardé avec succès :\n{path}"
+            )
+            styled_info(self, "Sauvegarde terminée", msg)
+        except Exception as e:
+            logger.error(f"Erreur export société: {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Échec de la sauvegarde : {e}")
+
+    @Slot()
+    def _restore_soc(self):
+        if not require_write(self):
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Restaurer une société complète", "",
+            "Sauvegarde Gestion Déclarations (*.gdbackup *.json);;JSON (*.json);;Tous (*.*)")
+        if not path:
+            return
+        try:
+            from societe_backup_manager import (
+                inspect_societe_backup,
+                check_societe_exists,
+                restore_societe_complete,
+                RestoreSocieteDialog
+            )
+            info = inspect_societe_backup(path)
+            mf = info.get("identifiant_fiscal")
+            existing = check_societe_exists(self.db_manager, mf) if mf else None
+            db_type = getattr(self.db_manager, "db_type", "sqlite")
+            
+            dlg = RestoreSocieteDialog(self, info, existing, target_db_type=db_type)
+            if dlg.exec() != QDialog.DialogCode.Accepted:
+                return
+            
+            res = restore_societe_complete(
+                self.db_manager,
+                info["raw_data"],
+                mode=dlg.choice_mode,
+                copy_mf=dlg.copy_mf,
+                copy_nom=dlg.copy_nom
+            )
+            stats = res.get("stats", {})
+            mode_lbl = "Création" if res.get("mode") == "new" else ("Remplacement" if res.get("mode") == "replace" else "Copie")
+            msg = (
+                f"✅ Restauration réussie ({mode_lbl}) !\n\n"
+                f"Société : {res.get('raison_sociale')}\n"
+                f"Matricule : {res.get('identifiant_fiscal')}\n"
+                f"Déclarations restaurées : {stats.get('declarations', 0)}\n"
+                f"Factures vente : {stats.get('factures_vente', 0)}\n"
+                f"Factures achat : {stats.get('factures_achat', 0)}\n"
+                f"Tiers : {stats.get('tiers', 0)}"
+            )
+            styled_info(self, "Restauration terminée", msg)
+            self.load_societes()
+        except Exception as e:
+            logger.error(f"Erreur restauration société: {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Échec de la restauration : {e}")
+
+    @contextmanager
+    def _db_session(self):
+        session = self.db_manager.get_session()
+        if not session:
+            raise RuntimeError("Impossible d'obtenir une session DB")
+        try:
+            yield session; session.commit()
+        except Exception:
+            session.rollback(); raise
+        finally:
+            session.close()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Dialog : Ajouter / Modifier une société
+# ─────────────────────────────────────────────────────────────────────────────
+class SocieteDialog(QDialog):
+    def __init__(self, parent, db_manager, societe=None):
+        super().__init__(parent)
+        self.db_manager = db_manager
+        self.societe    = societe
+        self.setWindowTitle("Société" + (" (Modification)" if societe else " (Nouvelle)"))
+        self.setModal(True)
+        self.setMinimumWidth(480)
+        self._build()
+        if societe:
+            self._load()
+
+    @contextmanager
+    def _db_session(self):
+        """Context manager DB : commit auto, rollback si exception."""
+        session = self.db_manager.get_session()
+        if session is None:
+            raise RuntimeError("Impossible d'obtenir une session DB")
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+
+    def _build(self):
+        vl = QVBoxLayout(self)
+        fl = QFormLayout(); fl.setSpacing(10)
+
+        self._fields: dict[str, QLineEdit] = {}
+        for key, label, required in [
+            ("raison_sociale",     "Raison sociale *",       True),
+            ("identifiant_fiscal", "Identifiant fiscal *",   True),
+            ("identifiant_tva",    "Identifiant TVA",        False),
+            ("code_categorie",     "Code catégorie",         False),
+            ("registre_commerce",  "Registre de commerce",   False),
+            ("telephone",          "Téléphone",              False),
+            ("email",              "Email",                  False),
+            ("adresse",            "Adresse",                False),
+            ("code_postal",        "Code postal",            False),
+            ("ville",              "Ville",                  False),
+            ("activite",           "Activité",               False),
+        ]:
+            field = QLineEdit()
+            if required:
+                field.setPlaceholderText("(obligatoire)")
+            self._fields[key] = field
+            fl.addRow(label + " :", field)
+
+        self._type_combo = QComboBox()
+        for t in ["", "Industrie", "Commerce", "Services", "Agriculture", "Tourisme", "Totalement exportatrice", "Éducation / Enseignement"]:
+            self._type_combo.addItem(t)
+        fl.addRow("Type d'activité :", self._type_combo)
+
+        self._active_check = QCheckBox("Société active")
+        self._active_check.setChecked(True)
+        fl.addRow("", self._active_check)
+
+        vl.addLayout(fl)
+
+        bar = QHBoxLayout()
+        ok = QPushButton("💾 Enregistrer")
+        ok.setStyleSheet("background:#198754;color:white;padding:6px 18px;"
+                         "border-radius:4px;")
+        ok.clicked.connect(self._save)
+        ca = QPushButton("Annuler"); ca.clicked.connect(self.reject)
+        bar.addStretch(); bar.addWidget(ok); bar.addWidget(ca)
+        vl.addLayout(bar)
+
+    def _load(self):
+        s = self.societe
+        if not s:
+            return
+        for key, field in self._fields.items():
+            field.setText(getattr(s, key, "") or "")
+        idx = self._type_combo.findText(getattr(s, 'type_activite', '') or "")
+        if idx >= 0:
+            self._type_combo.setCurrentIndex(idx)
+        is_act = bool(s.is_active) if s.is_active is not None else True
+        self._active_check.setChecked(is_act)
+
+    def _save(self):
+        rs = self._fields["raison_sociale"].text().strip()
+        if_ = self._fields["identifiant_fiscal"].text().strip()
+        if not rs or not if_:
+            styled_warning(self, "Attention", "Raison sociale et identifiant fiscal obligatoires.")
+            return
+        try:
+            from models import Societe
+            with self._db_session() as session:
+                if self.societe:
+                    s = session.query(Societe).filter_by(id=self.societe.id).first()
+                else:
+                    s = Societe()
+                    session.add(s)
+                for key, field in self._fields.items():
+                    setattr(s, key, field.text().strip() or None)
+                setattr(s, 'type_activite', self._type_combo.currentText() or "")
+                setattr(s, 'is_active', self._active_check.isChecked())
+                session.commit()
+            self.accept()
+        except Exception as e:
+            styled_critical(self, "Erreur", str(e))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Dialog : Nouvelle déclaration
+# ─────────────────────────────────────────────────────────────────────────────
+class NewDeclarationDialog(QDialog):
+    def __init__(self, parent, db_manager, societe_id: int,
+                 mois: Optional[int] = None, annee: Optional[int] = None,
+                 taxes_preset: Optional[set] = None):
+        super().__init__(parent)
+        self.db_manager   = db_manager
+        self.societe_id   = societe_id
+        self._mois_preset  = mois
+        self._annee_preset = annee
+        self._taxes_preset = taxes_preset
+        self._info_reprise: str = ""
+
+        # Déterminer la dernière déclaration existante pour cette société
+        # afin de proposer le mois suivant et de reprendre les cases choisies
+        if self._mois_preset is None or self._annee_preset is None or self._taxes_preset is None:
+            try:
+                with self._db_session() as session:
+                    from models import DeclarationMensuelle
+                    all_decls = session.query(
+                        DeclarationMensuelle.mois,
+                        DeclarationMensuelle.annee,
+                        DeclarationMensuelle.tax_selection
+                    ).filter_by(
+                        societe_id=self.societe_id
+                    ).order_by(
+                        DeclarationMensuelle.annee.desc(),
+                        DeclarationMensuelle.mois.desc()
+                    ).all()
+
+                    if all_decls:
+                        last_m, last_y, last_taxes = all_decls[0]
+                        # 1. Période suggérée : mois suivant de la dernière déclaration
+                        if self._mois_preset is None or self._annee_preset is None:
+                            existing_set = {(d[0], d[1]) for d in all_decls}
+                            next_m = 1 if last_m == 12 else last_m + 1
+                            next_y = last_y + 1 if last_m == 12 else last_y
+                            # Avancer si cette période existe déjà
+                            while (next_m, next_y) in existing_set:
+                                next_m, next_y = (1, next_y + 1) if next_m == 12 else (next_m + 1, next_y)
+                            self._mois_preset = next_m
+                            self._annee_preset = next_y
+
+                        # 2. Reprendre les cases choisies dans la déclaration précédente
+                        if self._taxes_preset is None and last_taxes:
+                            self._taxes_preset = set(last_taxes.split(","))
+
+                        self._info_reprise = f"Mois suivant suggéré d'après {last_m:02d}/{last_y} (taxes reprises)"
+            except Exception as e:
+                logger.debug(f"NewDeclarationDialog init lookup: {e}")
+
+        # Si aucune déclaration précédente n'existe pour cette société :
+        if self._mois_preset is None or self._annee_preset is None:
+            from datetime import datetime
+            now = datetime.now()
+            if now.month == 1:
+                self._mois_preset = 12
+                self._annee_preset = now.year - 1
+            else:
+                self._mois_preset = now.month - 1
+                self._annee_preset = now.year
+
+        self.created_id: Optional[int] = None
+        self.setWindowTitle("Nouvelle déclaration")
+        self.setModal(True)
+        self.setMinimumWidth(400)
+        self._build()
+
+    @contextmanager
+    def _db_session(self):
+        """Context manager DB : commit auto, rollback si exception."""
+        session = self.db_manager.get_session()
+        if session is None:
+            raise RuntimeError("Impossible d'obtenir une session DB")
+        try:
+            yield session
+            session.commit()
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def _build(self):
+        from datetime import datetime
+        vl = QVBoxLayout(self)
+        fl = QFormLayout(); fl.setSpacing(10)
+
+        if self._info_reprise:
+            lbl_rep = QLabel(f"ℹ️ {self._info_reprise}")
+            lbl_rep.setStyleSheet("color:#0d6efd; font-size:9pt; font-weight:600; padding-bottom:2px;")
+            vl.addWidget(lbl_rep)
+
+        self._mois_combo = QComboBox()
+        for m, n in MOIS_NOMS.items():
+            self._mois_combo.addItem(f"{m:02d} — {n}", userData=m)
+        idx_m = self._mois_combo.findData(self._mois_preset)
+        self._mois_combo.setCurrentIndex(idx_m if idx_m >= 0 else 0)
+        fl.addRow("Mois :", self._mois_combo)
+
+        self._annee_combo = QComboBox()
+        cur_year = datetime.now().year
+        preset_y = self._annee_preset or cur_year
+        low_y = min(cur_year - 5, preset_y - 1)
+        high_y = max(cur_year + 3, preset_y + 2)
+        for y in range(low_y, high_y + 1):
+            self._annee_combo.addItem(str(y), userData=y)
+        idx_y = self._annee_combo.findData(preset_y)
+        if idx_y >= 0:
+            self._annee_combo.setCurrentIndex(idx_y)
+        else:
+            self._annee_combo.setCurrentText(str(preset_y))
+        fl.addRow("Année :", self._annee_combo)
+
+        vl.addLayout(fl)
+
+        # ── Sélection des taxes applicables ──
+        tax_group = QGroupBox("Taxes applicables")
+        tax_vl = QVBoxLayout(tax_group)
+        tax_vl.setSpacing(4)
+
+        TAXES = [
+            ("retenues",  "Retenues à la source (الخصم من المورد)"),
+            ("tfp",       "TFP — Formation professionnelle (الأداء على التكوين المهني)"),
+            ("foprolos",  "FOPROLOS — Logement (المساهمة في صندوق النهوض بالمسكن)"),
+            ("dc",        "Droit de consommation (المعلوم على الاستهلاك)"),
+            ("tva",       "TVA (الأداء على القيمة المضافة)"),
+            ("autres_ca", "Autres taxes CA / FODEC (معاليم أخرى على رقم المعاملات)"),
+            ("tcl",       "TCL — Taxes municipales (المعاليم الراجعة للجماعات المحلية)"),
+            ("hotel",     "Taxe hôtelière (معلوم النزل)"),
+            ("licence",   "Droit de licence (معلوم رخصة بيع المشروبات)"),
+            ("timbre",    "Timbre fiscal (معلوم الطابع الجبائي)"),
+        ]
+
+        self._tax_checks: dict[str, QCheckBox] = {}
+        for key, label in TAXES:
+            cb = QCheckBox(label)
+            # Reprend les cases choisies dans la déclaration précédente
+            cb.setChecked(key in self._taxes_preset if self._taxes_preset is not None else True)
+            self._tax_checks[key] = cb
+            tax_vl.addWidget(cb)
+
+        vl.addWidget(tax_group)
+
+        bar = QHBoxLayout()
+        ok = QPushButton("✅ Créer")
+        ok.setStyleSheet("background:#0d6efd;color:white;padding:6px 18px;"
+                         "border-radius:4px;")
+        ok.clicked.connect(self._create)
+        ca = QPushButton("Annuler"); ca.clicked.connect(self.reject)
+        bar.addStretch(); bar.addWidget(ok); bar.addWidget(ca)
+        vl.addLayout(bar)
+
+    def _create(self):
+        mois  = self._mois_combo.currentData()
+        annee = self._annee_combo.currentData()
+        try:
+            from models import (DeclarationMensuelle, RetenueSource, TFP,
+                                FOPROLOS, TVA, DroitConsommation,
+                                AutresTaxesCA, TaxesMunicipales, Societe)
+            with self._db_session() as session:
+                existing = session.query(DeclarationMensuelle).filter_by(
+                    societe_id=self.societe_id, mois=mois, annee=annee).first()
+                if existing:
+                    styled_warning(
+                        self, "Attention",
+                        f"Une déclaration {mois:02d}/{annee} existe déjà.")
+                    return
+                # Construire la liste des taxes sélectionnées
+                selected = [k for k, cb in self._tax_checks.items() if cb.isChecked()]
+                selected_set = set(selected)
+                d = DeclarationMensuelle(
+                    societe_id=self.societe_id,
+                    mois=mois, annee=annee,
+                    tax_selection=",".join(selected))
+                session.add(d)
+                session.flush()  # Obtenir d.id avant d'ajouter les sous-objets
+
+                # ── Peupler les sous-objets selon les taxes sélectionnées ──
+
+                # Retenues à la source
+                if 'retenues' in selected_set:
+                    from constants import CODES_RETENUES as _CR_all
+                    DEFAULT_RETENUES = list(_CR_all.items())  # 49 codes officiels DGI
+                    for code, intitule in DEFAULT_RETENUES:
+                        session.add(RetenueSource(
+                            declaration_id=d.id, code=code,
+                            intitule=intitule, assiette=0, taux=0, montant=0))
+
+                # TFP (Taux & Exonération liés à l'activité de la société - Point 6)
+                if 'tfp' in selected_set:
+                    from constants import detect_tfp_regime
+                    soc_obj = session.query(Societe).filter_by(id=self.societe_id).first()
+                    taux_tfp, exo_tfp, _ = detect_tfp_regime(soc_obj)
+                    session.add(TFP(
+                        declaration_id=d.id, base_imposition=0,
+                        taux=taux_tfp, taxe_due=0, societe_exoneree=exo_tfp))
+
+                # FOPROLOS
+                if 'foprolos' in selected_set:
+                    session.add(FOPROLOS(
+                        declaration_id=d.id, base_contribution=0,
+                        taux=0.01, contribution_due=0))
+
+                # TVA
+                if 'tva' in selected_set:
+                    session.add(TVA(declaration_id=d.id))
+
+                # Droit de consommation
+                if 'dc' in selected_set:
+                    session.add(DroitConsommation(declaration_id=d.id))
+
+                # Autres taxes CA (FODEC + codes standards)
+                if 'autres_ca' in selected_set:
+                    from constants import CODES_AUTRES_TAXES
+                    for code, (intitule, taux, unite) in sorted(CODES_AUTRES_TAXES.items()):
+                        session.add(AutresTaxesCA(
+                            declaration_id=d.id, code=code,
+                            intitule=intitule, base=0, taux=taux,
+                            unite=unite, montant=0))
+
+                # Taxes municipales (TCL, Hotel, Licence)
+                if any(k in selected_set for k in ['tcl', 'hotel', 'licence']):
+                    session.add(TaxesMunicipales(declaration_id=d.id))
+
+                session.commit()
+                session.refresh(d)
+                d_any: Any = d
+                self.created_id = d_any.id
+                logger.info(f"Déclaration créée: id={d.id}, taxes={selected}, "
+                            f"sous-objets initialisés")
+            self.accept()
+        except Exception as e:
+            styled_critical(self, "Erreur", str(e))

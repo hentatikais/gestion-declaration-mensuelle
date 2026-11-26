@@ -1,0 +1,893 @@
+# -*- coding: utf-8 -*-
+"""
+societe_backup_manager.py
+=========================
+Gestionnaire de Sauvegarde Complète et Restauration d'une Société.
+
+Fonctionnalités :
+  1. Sauvegarde Complète (Export) :
+     - Métadonnées de la société (table societes)
+     - Paramètres comptables Sage 100 (achats, ventes, retenues)
+     - Tiers rattachés (clients, fournisseurs, salariés)
+     - Toutes les Déclarations Mensuelles de la société
+     - Toutes les sous-tables fiscales :
+       * TVA
+       * TFP
+       * FOPROLOS
+       * Droit de Consommation
+       * Autres Taxes CA (FODEC, etc.)
+       * Timbre Fiscal
+       * Taxes Municipales (TCL, etc.)
+       * Retenues à la source & Détails (certificats TEJ)
+     - Factures d'achat et Factures de vente
+     - Historique de soumission TEJ (TejSubmissionLog)
+     - Métadonnées d'export (date, version schéma, type de base source : SQLite / PostgreSQL)
+
+  2. Restauration Complète (Import) :
+     - Vérification de l'existence préalable de la société dans la base cible
+     - Prise en compte de la nature de la base :
+       * PostgreSQL : gestion fine des types natifs (DateTime), respect strict des séquences SERIAL
+         (aucun conflit d'ID, réassignation dynamique des clés primaires et réassociation des clés étrangères)
+       * SQLite : respect de l'intégrité référentielle (PRAGMA foreign_keys), ordre de suppression/insertion
+       * Interopérabilité totale : permet de restaurer une sauvegarde SQLite vers PostgreSQL et vice-versa
+     - Mode "Remplacer" (écrase déclarations/factures en préservant l'intégrité)
+     - Mode "Copier" (crée une société distincte avec nouveau matricule/nom)
+     - Mode "Nouveau" (création si inexistante)
+
+  3. Dialogue Utilisateur PyQt/PySide :
+     - Restauration interactive avec affichage détaillé (statistiques, comparaison base source vs cible,
+       avertissement si la société existe déjà avec options Remplacer / Copier / Annuler).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, date
+from decimal import Decimal
+from enum import Enum
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple, cast
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QFont
+from PySide6.QtWidgets import (
+    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
+    QGroupBox, QRadioButton, QButtonGroup, QLineEdit,
+    QMessageBox, QScrollArea, QWidget, QFrame
+)
+
+from models import (
+    Societe, DeclarationMensuelle, TVA, TFP, FOPROLOS, DroitConsommation,
+    AutresTaxesCA, TimbreFiscal, TaxesMunicipales, RetenueSource,
+    RetenueDetail, FactureAchat, FactureVente, Tiers, TejSubmissionLog,
+    StatutDeclaration, tiers_societes
+)
+from theme_qt import COLORS
+from msgbox_qt import styled_info, styled_warning, styled_critical
+
+logger = logging.getLogger("societe_backup")
+BACKUP_SCHEMA_VERSION = "2.0"
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 1. UTILITAIRES DE SÉRIALISATION / DÉSÉRIALISATION
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _serialize_val(val: Any) -> Any:
+    """Convertit les types non sérialisables JSON (dates, Decimal, Enum) en types standard."""
+    if val is None:
+        return None
+    if isinstance(val, (datetime, date)):
+        return val.isoformat()
+    if isinstance(val, Decimal):
+        return float(val)
+    if isinstance(val, Enum):
+        return val.name
+    return val
+
+
+def _deserialize_datetime(val: Any) -> Optional[datetime]:
+    if not val:
+        return None
+    if isinstance(val, datetime):
+        return val
+    try:
+        return datetime.fromisoformat(str(val))
+    except Exception:
+        return None
+
+
+def _deserialize_date(val: Any) -> Optional[date]:
+    if not val:
+        return None
+    if isinstance(val, date):
+        return val
+    if isinstance(val, datetime):
+        return val.date()
+    try:
+        return date.fromisoformat(str(val)[:10])
+    except Exception:
+        return None
+
+
+def _model_to_dict(obj: Any, exclude_cols: Tuple[str, ...] = ("id",)) -> Dict[str, Any]:
+    """Sérialise un objet SQLAlchemy en dictionnaire sans les colonnes exclues."""
+    if obj is None:
+        return {}
+    res = {}
+    for col in obj.__table__.columns:
+        if col.name not in exclude_cols:
+            res[col.name] = _serialize_val(getattr(obj, col.name, None))
+    return res
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 2. EXPORTATION COMPLÈTE (SAUVEGARDE)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict[str, Any]:
+    """
+    Exporte une société et toutes ses données dans un fichier JSON portable.
+    """
+    session = db_manager.get_session()
+    if session is None:
+        raise RuntimeError("Impossible d'obtenir une session de base de données.")
+
+    try:
+        soc = session.query(Societe).filter_by(id=societe_id).first()
+        if not soc:
+            raise ValueError(f"Société introuvable (ID: {societe_id})")
+
+        source_db_type = getattr(db_manager, "db_type", "sqlite")
+        logger.info(f"Début sauvegarde complète société '{soc.raison_sociale}' (Base: {source_db_type})")
+
+        # 1. Fiche société
+        soc_data = _model_to_dict(soc, exclude_cols=("id",))
+
+        # 2. Paramètres Sage 100
+        from config_manager import (
+            get_sage100_vente_params, get_sage100_achat_params, get_sage100_rs_params
+        )
+        sage_params = {
+            "vente": get_sage100_vente_params(societe_id),
+            "achat": get_sage100_achat_params(societe_id),
+            "rs": get_sage100_rs_params(societe_id),
+        }
+
+        # 3. Tiers rattachés (propriétaires ou associés)
+        # On leur attribue un _backup_tier_id pour le remapping
+        tiers_list = []
+        tier_to_bkid: Dict[int, int] = {}
+        all_tiers = session.query(Tiers).filter(
+            (Tiers.societe_id == societe_id) | (Tiers.societes_associees.any(id=societe_id))
+        ).all()
+
+        for idx, t in enumerate(all_tiers, start=1):
+            tier_to_bkid[t.id] = idx
+            td = _model_to_dict(t, exclude_cols=("id", "societe_id"))
+            td["_backup_tier_id"] = idx
+            tiers_list.append(td)
+
+        # 4. Déclarations mensuelles et toute leur arborescence
+        decls_list = []
+        declarations = session.query(DeclarationMensuelle).filter_by(
+            societe_id=societe_id
+        ).order_by(DeclarationMensuelle.annee, DeclarationMensuelle.mois).all()
+
+        nb_fa = 0
+        nb_fv = 0
+        nb_rs_det = 0
+        nb_tej_logs = 0
+
+        # Mappage local pour rapprocher factures et retenues
+        fa_to_bkid: Dict[int, int] = {}
+        rd_to_bkid: Dict[int, int] = {}
+
+        global_fa_idx = 1
+        global_rd_idx = 1
+
+        for d_idx, d in enumerate(declarations, start=1):
+            decl_dict = _model_to_dict(d, exclude_cols=("id", "societe_id", "declaration_originale_id"))
+            decl_dict["_backup_decl_id"] = d_idx
+
+            # Sous-tables 1-to-1
+            decl_dict["tva"] = _model_to_dict(d.tva, exclude_cols=("id", "declaration_id")) if d.tva else None
+            decl_dict["tfp"] = _model_to_dict(d.tfp, exclude_cols=("id", "declaration_id")) if d.tfp else None
+            decl_dict["foprolos"] = _model_to_dict(d.foprolos, exclude_cols=("id", "declaration_id")) if d.foprolos else None
+            decl_dict["droit_consommation"] = _model_to_dict(d.droit_consommation, exclude_cols=("id", "declaration_id")) if d.droit_consommation else None
+            decl_dict["taxes_municipales"] = _model_to_dict(d.taxes_municipales, exclude_cols=("id", "declaration_id")) if d.taxes_municipales else None
+
+            # Sous-tables 1-to-N
+            decl_dict["autres_taxes_ca"] = [
+                _model_to_dict(tx, exclude_cols=("id", "declaration_id"))
+                for tx in (d.autres_taxes_ca or [])
+            ]
+            decl_dict["timbre_fiscal"] = [
+                _model_to_dict(tf, exclude_cols=("id", "declaration_id"))
+                for tf in (getattr(d, "timbre_fiscal", None) or session.query(TimbreFiscal).filter_by(declaration_id=d.id).all())
+            ]
+
+            # Retenues à la source et détails
+            rs_list = []
+            for rs in (d.retenue_source or []):
+                rs_d = _model_to_dict(rs, exclude_cols=("id", "declaration_id"))
+                details_list = []
+                for det in (rs.details or []):
+                    rd_d = _model_to_dict(det, exclude_cols=("id", "retenue_id", "declaration_id", "tiers_id", "facture_achat_id"))
+                    rd_d["_backup_rd_id"] = global_rd_idx
+                    rd_to_bkid[det.id] = global_rd_idx
+                    if det.tiers_id in tier_to_bkid:
+                        rd_d["_backup_tier_id"] = tier_to_bkid[det.tiers_id]
+                    if det.facture_achat_id:
+                        rd_d["_orig_fa_id"] = det.facture_achat_id
+                    details_list.append(rd_d)
+                    global_rd_idx += 1
+                    nb_rs_det += 1
+                rs_d["details"] = details_list
+                rs_list.append(rs_d)
+            decl_dict["retenues_source"] = rs_list
+
+            # Factures d'achat
+            fa_list = []
+            for fa in (d.factures_achat or []):
+                fa_d = _model_to_dict(fa, exclude_cols=("id", "declaration_id", "societe_id", "fournisseur_tiers_id", "rapprochement_decl_id", "retenue_detail_id"))
+                fa_d["_backup_fa_id"] = global_fa_idx
+                fa_to_bkid[fa.id] = global_fa_idx
+                if fa.fournisseur_tiers_id in tier_to_bkid:
+                    fa_d["_backup_tier_id"] = tier_to_bkid[fa.fournisseur_tiers_id]
+                if fa.retenue_detail_id:
+                    fa_d["_orig_rd_id"] = fa.retenue_detail_id
+                fa_list.append(fa_d)
+                global_fa_idx += 1
+                nb_fa += 1
+            decl_dict["factures_achat"] = fa_list
+
+            # Factures de vente
+            fv_list = []
+            for fv in (d.factures_vente or []):
+                fv_d = _model_to_dict(fv, exclude_cols=("id", "declaration_id", "societe_id", "client_tiers_id"))
+                if fv.client_tiers_id in tier_to_bkid:
+                    fv_d["_backup_tier_id"] = tier_to_bkid[fv.client_tiers_id]
+                fv_list.append(fv_d)
+                nb_fv += 1
+            decl_dict["factures_vente"] = fv_list
+
+            # TEJ logs
+            tej_list = []
+            for tl in (d.tej_submissions or []):
+                tl_d = _model_to_dict(tl, exclude_cols=("id", "declaration_id", "societe_id"))
+                tej_list.append(tl_d)
+                nb_tej_logs += 1
+            decl_dict["tej_submissions"] = tej_list
+
+            decls_list.append(decl_dict)
+
+        # Mettre à jour les références croisées FA <-> RD dans l'export
+        for dec in decls_list:
+            for fa_d in dec["factures_achat"]:
+                orig_rd = fa_d.pop("_orig_rd_id", None)
+                if orig_rd and orig_rd in rd_to_bkid:
+                    fa_d["_backup_rd_id"] = rd_to_bkid[orig_rd]
+            for rs_d in dec["retenues_source"]:
+                for rd_d in rs_d["details"]:
+                    orig_fa = rd_d.pop("_orig_fa_id", None)
+                    if orig_fa and orig_fa in fa_to_bkid:
+                        rd_d["_backup_fa_id"] = fa_to_bkid[orig_fa]
+
+        stats = {
+            "nb_declarations": len(decls_list),
+            "nb_tiers": len(tiers_list),
+            "nb_factures_achat": nb_fa,
+            "nb_factures_vente": nb_fv,
+            "nb_certificats_tej": nb_rs_det,
+            "nb_tej_logs": nb_tej_logs,
+            "declarations": len(decls_list),
+            "tiers": len(tiers_list),
+            "factures_achat": nb_fa,
+            "factures_vente": nb_fv,
+        }
+
+        full_backup = {
+            "backup_version": BACKUP_SCHEMA_VERSION,
+            "backup_type": "complete_company",
+            "created_at": datetime.now().isoformat(),
+            "source_db_type": source_db_type,
+            "societe": soc_data,
+            "sage100_params": sage_params,
+            "tiers": tiers_list,
+            "declarations": decls_list,
+            "stats": stats,
+        }
+
+        # Écriture fichier JSON
+        out_path = Path(file_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(out_path, "w", encoding="utf-8") as f:
+            json.dump(full_backup, f, ensure_ascii=False, indent=2)
+
+        logger.info(f"✅ Sauvegarde complète réussie ({out_path}) : {stats}")
+        return {
+            "success": True,
+            "identifiant_fiscal": soc.identifiant_fiscal,
+            "raison_sociale": soc.raison_sociale,
+            "file_path": str(out_path),
+            "stats": stats,
+        }
+    finally:
+        session.close()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 3. INSPECTION DE FICHIER DE SAUVEGARDE
+# ─────────────────────────────────────────────────────────────────────────────
+
+def inspect_societe_backup(file_path: str) -> Dict[str, Any]:
+    """
+    Lit et valide un fichier de sauvegarde, et extrait les informations récapitulatives.
+    """
+    p = Path(file_path)
+    if not p.exists() or not p.is_file():
+        raise FileNotFoundError(f"Le fichier '{file_path}' n'existe pas.")
+
+    with open(p, "r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    if not isinstance(data, dict):
+        raise ValueError("Format de fichier invalide (pas un objet JSON).")
+
+    soc = data.get("societe")
+    if not soc or not isinstance(soc, dict):
+        raise ValueError("Le fichier ne contient pas de données de société valides.")
+
+    mf = soc.get("identifiant_fiscal") or ""
+    rs = soc.get("raison_sociale") or "Société sans nom"
+    stats = data.get("stats", {})
+    if not stats:
+        # Calculer les stats si non présentes
+        decls = data.get("declarations", [])
+        stats = {
+            "nb_declarations": len(decls),
+            "nb_tiers": len(data.get("tiers", [])),
+            "nb_factures_achat": sum(len(d.get("factures_achat", [])) for d in decls),
+            "nb_factures_vente": sum(len(d.get("factures_vente", [])) for d in decls),
+            "nb_certificats_tej": sum(
+                sum(len(r.get("details", [])) for r in d.get("retenues_source", []))
+                for d in decls
+            ),
+        }
+    if "declarations" not in stats and "nb_declarations" in stats:
+        stats["declarations"] = stats["nb_declarations"]
+    if "tiers" not in stats and "nb_tiers" in stats:
+        stats["tiers"] = stats["nb_tiers"]
+    if "factures_achat" not in stats and "nb_factures_achat" in stats:
+        stats["factures_achat"] = stats["nb_factures_achat"]
+    if "factures_vente" not in stats and "nb_factures_vente" in stats:
+        stats["factures_vente"] = stats["nb_factures_vente"]
+
+    return {
+        "raison_sociale": rs,
+        "identifiant_fiscal": mf,
+        "created_at": data.get("created_at", ""),
+        "source_db_type": data.get("source_db_type", "inconnu"),
+        "backup_version": data.get("backup_version", "1.0"),
+        "schema_version": data.get("backup_version", "1.0"),
+        "stats": stats,
+        "raw_data": data,
+    }
+
+
+def check_societe_exists(db_manager, identifiant_fiscal: str) -> Optional[Dict[str, Any]]:
+    """Vérifie si une société existe déjà dans la base avec cet identifiant fiscal."""
+    if not identifiant_fiscal:
+        return None
+    session = db_manager.get_session()
+    if session is None:
+        return None
+    try:
+        clean_mf = identifiant_fiscal.strip().upper()
+        soc = session.query(Societe).filter(
+            (Societe.identifiant_fiscal == clean_mf) |
+            (Societe.identifiant_fiscal == identifiant_fiscal.strip())
+        ).first()
+        if soc:
+            nb_decls = session.query(DeclarationMensuelle).filter_by(societe_id=soc.id).count()
+            return {
+                "id": soc.id,
+                "raison_sociale": soc.raison_sociale,
+                "identifiant_fiscal": soc.identifiant_fiscal,
+                "nb_declarations": nb_decls,
+            }
+        return None
+    finally:
+        session.close()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 4. RESTAURATION COMPLÈTE (AVEC PRISE EN COMPTE DE LA NATURE DE LA BD)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def restore_societe_complete(
+    db_manager,
+    backup_data: Dict[str, Any],
+    mode: str = "replace",  # "replace" | "copy" | "new"
+    copy_mf: Optional[str] = None,
+    copy_nom: Optional[str] = None
+) -> Dict[str, Any]:
+    """
+    Restaure l'intégralité d'une société et de toutes ses déclarations/factures.
+    Prend en compte la nature de la base (SQLite / PostgreSQL) :
+    - N'impose pas de PK dures (laisse auto-increment / SERIAL agir naturellement)
+    - Remappe dynamiquement en mémoire toutes les clés étrangères
+    - Gère l'ordre d'insertion pour satisfaire les FK et la transaction atomique
+    """
+    target_db_type = getattr(db_manager, "db_type", "sqlite")
+    session = db_manager.get_session()
+    if session is None:
+        raise RuntimeError("Impossible d'obtenir une session de base de données.")
+
+    try:
+        soc_dict = dict(backup_data.get("societe", {}))
+        clean_mf = (soc_dict.get("identifiant_fiscal") or "").strip().upper()
+
+        if mode == "copy":
+            if copy_mf:
+                soc_dict["identifiant_fiscal"] = copy_mf.strip().upper()
+            else:
+                soc_dict["identifiant_fiscal"] = f"{clean_mf}_COP"
+            if copy_nom:
+                soc_dict["raison_sociale"] = copy_nom.strip()
+            else:
+                soc_dict["raison_sociale"] = f"{soc_dict.get('raison_sociale', '')} (Copie)"
+            existing_target = None
+        else:
+            existing_target = session.query(Societe).filter(
+                (Societe.identifiant_fiscal == clean_mf) |
+                (Societe.identifiant_fiscal == soc_dict.get("identifiant_fiscal", "").strip())
+            ).first()
+
+        # ── Cas 1 : Remplacement d'une société existante ────────────────────
+        if existing_target and mode == "replace":
+            target_soc_id = existing_target.id
+            logger.info(f"Remplacement société existante ID {target_soc_id} ({existing_target.raison_sociale})")
+
+            # 1. Mise à jour de la fiche société
+            for k, v in soc_dict.items():
+                if hasattr(existing_target, k) and k != "id":
+                    if k == "date_creation":
+                        setattr(existing_target, k, _deserialize_datetime(v) or datetime.now())
+                    else:
+                        setattr(existing_target, k, v)
+
+            # 2. Suppression propre de l'arborescence existante (cascade manuelle respectant l'ordre FK)
+            decl_ids = [d.id for d in session.query(DeclarationMensuelle.id).filter_by(societe_id=target_soc_id).all()]
+            if decl_ids:
+                # Détacher d'abord les liaisons croisées entre factures et certificats TEJ
+                session.query(FactureAchat).filter(FactureAchat.declaration_id.in_(decl_ids)).update(
+                    {FactureAchat.retenue_detail_id: None, FactureAchat.rapprochement_decl_id: None},
+                    synchronize_session=False
+                )
+                session.query(RetenueDetail).filter(RetenueDetail.declaration_id.in_(decl_ids)).update(
+                    {RetenueDetail.facture_achat_id: None},
+                    synchronize_session=False
+                )
+                # Supprimer les détails et factures
+                session.query(RetenueDetail).filter(RetenueDetail.declaration_id.in_(decl_ids)).delete(synchronize_session=False)
+                session.query(FactureAchat).filter(FactureAchat.declaration_id.in_(decl_ids)).delete(synchronize_session=False)
+                session.query(FactureVente).filter(FactureVente.declaration_id.in_(decl_ids)).delete(synchronize_session=False)
+                session.query(TejSubmissionLog).filter(TejSubmissionLog.declaration_id.in_(decl_ids)).delete(synchronize_session=False)
+                # Supprimer les tables de taxes 1-to-1 et 1-to-N
+                session.query(TVA).filter(TVA.declaration_id.in_(decl_ids)).delete(synchronize_session=False)
+                session.query(TFP).filter(TFP.declaration_id.in_(decl_ids)).delete(synchronize_session=False)
+                session.query(FOPROLOS).filter(FOPROLOS.declaration_id.in_(decl_ids)).delete(synchronize_session=False)
+                session.query(DroitConsommation).filter(DroitConsommation.declaration_id.in_(decl_ids)).delete(synchronize_session=False)
+                session.query(AutresTaxesCA).filter(AutresTaxesCA.declaration_id.in_(decl_ids)).delete(synchronize_session=False)
+                session.query(TimbreFiscal).filter(TimbreFiscal.declaration_id.in_(decl_ids)).delete(synchronize_session=False)
+                session.query(TaxesMunicipales).filter(TaxesMunicipales.declaration_id.in_(decl_ids)).delete(synchronize_session=False)
+                session.query(RetenueSource).filter(RetenueSource.declaration_id.in_(decl_ids)).delete(synchronize_session=False)
+                # Supprimer les déclarations
+                session.query(DeclarationMensuelle).filter(DeclarationMensuelle.id.in_(decl_ids)).delete(synchronize_session=False)
+
+            # Détacher les liaisons de tiers
+            session.execute(tiers_societes.delete().where(tiers_societes.c.societe_id == target_soc_id))
+            session.flush()
+            target_soc = existing_target
+
+        # ── Cas 2 : Création d'une nouvelle société (ou mode Copie) ─────────
+        else:
+            logger.info(f"Création nouvelle société '{soc_dict.get('raison_sociale')}' (MF: {soc_dict.get('identifiant_fiscal')})")
+            soc_kwargs = {}
+            for k, v in soc_dict.items():
+                if hasattr(Societe, k) and k != "id":
+                    if k == "date_creation":
+                        soc_kwargs[k] = _deserialize_datetime(v) or datetime.now()
+                    else:
+                        soc_kwargs[k] = v
+            target_soc = Societe(**soc_kwargs)
+            session.add(target_soc)
+            session.flush()
+            target_soc_id = target_soc.id
+
+        # ── Restauration des Paramètres Sage 100 ─────────────────────────────
+        sage_params = backup_data.get("sage100_params", {})
+        if sage_params:
+            from config_manager import (
+                set_sage100_vente_params, set_sage100_achat_params, set_sage100_rs_params
+            )
+            if "vente" in sage_params:
+                set_sage100_vente_params(target_soc_id, sage_params["vente"])
+            if "achat" in sage_params:
+                set_sage100_achat_params(target_soc_id, sage_params["achat"])
+            if "rs" in sage_params:
+                set_sage100_rs_params(target_soc_id, sage_params["rs"])
+
+        # ── Restauration des Tiers & Réassignation ID ────────────────────────
+        # backup_tier_id -> new_db_tier_id
+        tier_id_map: Dict[int, int] = {}
+
+        for td in backup_data.get("tiers", []):
+            bkid = td.get("_backup_tier_id")
+            clean_mf_tier = (td.get("identifiant_fiscal") or "").strip().upper()
+            clean_cin = (td.get("cin") or "").strip()
+            clean_nom = (td.get("nom") or "").strip()
+
+            # Vérifier si ce tiers existe déjà dans la base
+            existing_tier = None
+            if clean_mf_tier:
+                existing_tier = session.query(Tiers).filter_by(identifiant_fiscal=clean_mf_tier).first()
+            if not existing_tier and clean_cin:
+                existing_tier = session.query(Tiers).filter_by(cin=clean_cin).first()
+            if not existing_tier and clean_nom:
+                existing_tier = session.query(Tiers).filter_by(nom=clean_nom).first()
+
+            if existing_tier:
+                # Lier le tiers existant à notre société
+                if target_soc not in existing_tier.societes_associees:
+                    existing_tier.societes_associees.append(target_soc)
+                if bkid:
+                    tier_id_map[bkid] = cast(Any, existing_tier).id
+            else:
+                # Créer le tiers
+                t_kwargs = {}
+                for k, v in td.items():
+                    if hasattr(Tiers, k) and k not in ("id", "_backup_tier_id"):
+                        if k == "created_at":
+                            t_kwargs[k] = _deserialize_datetime(v) or datetime.now()
+                        else:
+                            t_kwargs[k] = v
+                t_kwargs["societe_id"] = target_soc_id
+                new_tier = Tiers(**t_kwargs)
+                new_tier.societes_associees.append(target_soc)
+                session.add(new_tier)
+                session.flush()
+                if bkid:
+                    tier_id_map[bkid] = cast(Any, new_tier).id
+
+        # ── Restauration des Déclarations Mensuelles ──────────────────────────
+        # backup_fa_id -> new_db_fa_id
+        fa_id_map: Dict[int, int] = {}
+        # backup_rd_id -> new_db_rd_id
+        rd_id_map: Dict[int, int] = {}
+        # Liaisons croisées à faire en seconde passe (fa_id -> backup_rd_id)
+        fa_to_reconcile: List[Tuple[Any, int]] = []
+
+        total_restored_decls = 0
+        total_restored_fa = 0
+        total_restored_fv = 0
+
+        decl_cols = {c.name for c in DeclarationMensuelle.__table__.columns}
+        for dec_data in backup_data.get("declarations", []):
+            d_kwargs = {}
+            for k, v in dec_data.items():
+                if k in decl_cols and k not in ("id", "societe_id", "declaration_originale_id"):
+                    if k in ("date_validation", "date_paiement", "date_creation", "date_modification"):
+                        d_kwargs[k] = _deserialize_datetime(v)
+                    elif k == "statut":
+                        if isinstance(v, StatutDeclaration):
+                            d_kwargs[k] = v
+                        elif isinstance(v, str):
+                            v_clean = v.strip().upper()
+                            try:
+                                d_kwargs[k] = StatutDeclaration[v_clean]
+                            except KeyError:
+                                try:
+                                    d_kwargs[k] = StatutDeclaration(v.strip().lower())
+                                except Exception:
+                                    d_kwargs[k] = StatutDeclaration.BROUILLON
+                        else:
+                            d_kwargs[k] = StatutDeclaration.BROUILLON
+                    else:
+                        d_kwargs[k] = v
+
+            d_kwargs["societe_id"] = target_soc_id
+            new_decl = DeclarationMensuelle(**d_kwargs)
+            session.add(new_decl)
+            session.flush()
+            new_decl_id = new_decl.id
+            total_restored_decls += 1
+
+            # Sous-tables 1-to-1
+            if dec_data.get("tva"):
+                session.add(TVA(declaration_id=new_decl_id, **dec_data["tva"]))
+            if dec_data.get("tfp"):
+                session.add(TFP(declaration_id=new_decl_id, **dec_data["tfp"]))
+            if dec_data.get("foprolos"):
+                session.add(FOPROLOS(declaration_id=new_decl_id, **dec_data["foprolos"]))
+            if dec_data.get("droit_consommation"):
+                dc_kwargs = dict(dec_data["droit_consommation"])
+                dc_kwargs["date_creation"] = _deserialize_datetime(dc_kwargs.get("date_creation")) or datetime.now()
+                dc_kwargs["date_modification"] = _deserialize_datetime(dc_kwargs.get("date_modification")) or datetime.now()
+                session.add(DroitConsommation(declaration_id=new_decl_id, **dc_kwargs))
+            if dec_data.get("taxes_municipales"):
+                tm_kwargs = dict(dec_data["taxes_municipales"])
+                tm_kwargs["created_at"] = _deserialize_datetime(tm_kwargs.get("created_at")) or datetime.now()
+                tm_kwargs["updated_at"] = _deserialize_datetime(tm_kwargs.get("updated_at")) or datetime.now()
+                session.add(TaxesMunicipales(declaration_id=new_decl_id, **tm_kwargs))
+
+            # Sous-tables 1-to-N
+            for tx in dec_data.get("autres_taxes_ca", []):
+                session.add(AutresTaxesCA(declaration_id=new_decl_id, **tx))
+            for tf in dec_data.get("timbre_fiscal", []):
+                session.add(TimbreFiscal(declaration_id=new_decl_id, **tf))
+
+            # Factures d'achat (Passe 1 : sans retenue_detail_id pour éviter cycle FK)
+            for fa_d in dec_data.get("factures_achat", []):
+                bkid_fa = fa_d.get("_backup_fa_id")
+                bkid_rd = fa_d.get("_backup_rd_id")
+                bkid_tier = fa_d.get("_backup_tier_id")
+
+                fa_kwargs = {}
+                for k, v in fa_d.items():
+                    if hasattr(FactureAchat, k) and not k.startswith("_"):
+                        if k == "date_facture":
+                            fa_kwargs[k] = _deserialize_date(v)
+                        else:
+                            fa_kwargs[k] = v
+
+                fa_kwargs["declaration_id"] = new_decl_id
+                fa_kwargs["societe_id"] = target_soc_id
+                if bkid_tier and bkid_tier in tier_id_map:
+                    fa_kwargs["fournisseur_tiers_id"] = tier_id_map[bkid_tier]
+
+                new_fa = FactureAchat(**fa_kwargs)
+                session.add(new_fa)
+                session.flush()
+
+                if bkid_fa:
+                    fa_id_map[bkid_fa] = cast(Any, new_fa).id
+                if bkid_rd:
+                    fa_to_reconcile.append((new_fa, bkid_rd))
+                total_restored_fa += 1
+
+            # Retenues à la source & détails
+            for rs_d in dec_data.get("retenues_source", []):
+                details = rs_d.get("details", [])
+                rs_clean = {k: v for k, v in rs_d.items() if hasattr(RetenueSource, k)}
+                new_rs = RetenueSource(declaration_id=new_decl_id, **rs_clean)
+                session.add(new_rs)
+                session.flush()
+
+                for rd_d in details:
+                    bkid_rd = rd_d.get("_backup_rd_id")
+                    bkid_tier = rd_d.get("_backup_tier_id")
+                    bkid_fa = rd_d.get("_backup_fa_id")
+
+                    rd_kwargs = {}
+                    for k, v in rd_d.items():
+                        if hasattr(RetenueDetail, k) and not k.startswith("_"):
+                            rd_kwargs[k] = v
+
+                    rd_kwargs["declaration_id"] = new_decl_id
+                    rd_kwargs["retenue_id"] = new_rs.id
+                    if bkid_tier and bkid_tier in tier_id_map:
+                        rd_kwargs["tiers_id"] = tier_id_map[bkid_tier]
+                    if bkid_fa and bkid_fa in fa_id_map:
+                        rd_kwargs["facture_achat_id"] = fa_id_map[bkid_fa]
+
+                    new_rd = RetenueDetail(**rd_kwargs)
+                    session.add(new_rd)
+                    session.flush()
+                    if bkid_rd:
+                        rd_id_map[bkid_rd] = cast(Any, new_rd).id
+
+            # Factures de vente
+            for fv_d in dec_data.get("factures_vente", []):
+                bkid_tier = fv_d.get("_backup_tier_id")
+                fv_kwargs = {}
+                for k, v in fv_d.items():
+                    if hasattr(FactureVente, k) and not k.startswith("_"):
+                        if k == "date_facture":
+                            fv_kwargs[k] = _deserialize_date(v)
+                        else:
+                            fv_kwargs[k] = v
+                fv_kwargs["declaration_id"] = new_decl_id
+                fv_kwargs["societe_id"] = target_soc_id
+                if bkid_tier and bkid_tier in tier_id_map:
+                    fv_kwargs["client_tiers_id"] = tier_id_map[bkid_tier]
+                session.add(FactureVente(**fv_kwargs))
+                total_restored_fv += 1
+
+            # TEJ logs
+            for tl_d in dec_data.get("tej_submissions", []):
+                tl_kwargs = {}
+                for k, v in tl_d.items():
+                    if hasattr(TejSubmissionLog, k):
+                        if k == "date_soumission":
+                            tl_kwargs[k] = _deserialize_datetime(v) or datetime.now()
+                        else:
+                            tl_kwargs[k] = v
+                tl_kwargs["declaration_id"] = new_decl_id
+                tl_kwargs["societe_id"] = target_soc_id
+                session.add(TejSubmissionLog(**tl_kwargs))
+
+        # Passe 2 : finaliser les rapprochements FactureAchat -> RetenueDetail
+        for fa_obj, bkid_rd in fa_to_reconcile:
+            if bkid_rd in rd_id_map:
+                fa_obj.retenue_detail_id = rd_id_map[bkid_rd]
+
+        session.commit()
+        logger.info(
+            f"✅ Restauration complète terminée pour société '{target_soc.raison_sociale}' : "
+            f"{total_restored_decls} déclarations, {total_restored_fa} achats, {total_restored_fv} ventes"
+        )
+
+        return {
+            "success": True,
+            "mode": mode,
+            "societe_id": target_soc_id,
+            "raison_sociale": target_soc.raison_sociale,
+            "identifiant_fiscal": target_soc.identifiant_fiscal,
+            "stats": {
+                "declarations": total_restored_decls,
+                "factures_achat": total_restored_fa,
+                "factures_vente": total_restored_fv,
+                "tiers": len(tier_id_map),
+            },
+            "nb_declarations": total_restored_decls,
+            "nb_factures_achat": total_restored_fa,
+            "nb_factures_vente": total_restored_fv,
+            "nb_tiers": len(tier_id_map),
+            "target_db_type": target_db_type,
+        }
+    except Exception as e:
+        session.rollback()
+        logger.error(f"❌ Échec de la restauration : {e}", exc_info=True)
+        raise
+    finally:
+        session.close()
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 5. DIALOGUE INTERACTIF DE RESTAURATION
+# ─────────────────────────────────────────────────────────────────────────────
+
+class RestoreSocieteDialog(QDialog):
+    """
+    Dialogue de vérification et de confirmation lors de la restauration.
+    Alerte clairement l'utilisateur si la société existe déjà et offre les options :
+      - Remplacer (Écraser)
+      - Créer une copie
+      - Annuler
+    """
+    def __init__(self, parent, backup_info: Dict[str, Any], existing_info: Optional[Dict[str, Any]], target_db_type: str = "sqlite", db_type: Optional[str] = None):
+        super().__init__(parent)
+        self.backup_info = backup_info
+        self.existing_info = existing_info
+        self.target_db_type = db_type or target_db_type
+        self.choice_mode = "cancel"
+        self.copy_mf = ""
+        self.copy_nom = ""
+
+        self.setWindowTitle("📥 Restauration de Société — Vérification")
+        self.setFixedSize(560, 480)
+        self.setModal(True)
+        self._build_ui()
+
+    def _build_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setSpacing(14)
+        layout.setContentsMargins(20, 20, 20, 20)
+
+        # En-tête
+        title = QLabel("Restauration Complète de Société")
+        title.setStyleSheet(f"font-size: 14pt; font-weight: bold; color: {COLORS.get('primary_dark', '#1e3a8a')};")
+        layout.addWidget(title)
+
+        # Résumé sauvegarde
+        stats = self.backup_info.get("stats", {})
+        src_db = self.backup_info.get("source_db_type", "inconnu").upper()
+        tgt_db = self.target_db_type.upper()
+
+        box_src = QGroupBox("📦 Fichier de sauvegarde sélectionné")
+        box_src.setStyleSheet("QGroupBox { font-weight: bold; border: 1px solid #cbd5e1; border-radius: 6px; margin-top: 6px; padding: 10px; }")
+        l_src = QVBoxLayout(box_src)
+        l_src.addWidget(QLabel(f"<b>Société :</b> {self.backup_info.get('raison_sociale')}"))
+        l_src.addWidget(QLabel(f"<b>Matricule fiscal :</b> {self.backup_info.get('identifiant_fiscal')}"))
+        l_src.addWidget(QLabel(
+            f"<b>Contenu :</b> {stats.get('nb_declarations', 0)} déclarations  |  "
+            f"{stats.get('nb_factures_achat', 0)} achats  |  "
+            f"{stats.get('nb_factures_vente', 0)} ventes  |  "
+            f"{stats.get('nb_tiers', 0)} tiers"
+        ))
+        compat_text = f"Source : <b>{src_db}</b>  ➔  Cible : <b>{tgt_db}</b>"
+        if src_db != tgt_db:
+            compat_text += "  <span style='color:#059669;'><i>(Conversion automatique inter-bases gérée)</i></span>"
+        l_src.addWidget(QLabel(compat_text))
+        layout.addWidget(box_src)
+
+        # Avertissement si la société existe déjà
+        if self.existing_info:
+            warn_box = QGroupBox("⚠️ Conflit détecté : La société existe déjà en base")
+            warn_box.setStyleSheet("QGroupBox { font-weight: bold; color: #b91c1c; border: 1.5px solid #ef4444; border-radius: 6px; margin-top: 6px; padding: 10px; background: #fef2f2; }")
+            l_warn = QVBoxLayout(warn_box)
+            l_warn.addWidget(QLabel(
+                f"La société <b>{self.existing_info.get('raison_sociale')}</b> "
+                f"(MF: {self.existing_info.get('identifiant_fiscal')}) existe déjà dans la base actuelle "
+                f"avec <b>{self.existing_info.get('nb_declarations', 0)} déclaration(s)</b>."
+            ))
+
+            self.group = QButtonGroup(self)
+            self.rad_replace = QRadioButton("🔄 Remplacer (Écraser les déclarations existantes par la sauvegarde)")
+            self.rad_replace.setChecked(True)
+            self.rad_copy = QRadioButton("📋 Créer une copie (Conserver l'existante et restaurer sous un nouveau matricule)")
+
+            self.group.addButton(self.rad_replace)
+            self.group.addButton(self.rad_copy)
+
+            l_warn.addWidget(self.rad_replace)
+            l_warn.addWidget(self.rad_copy)
+
+            # Champs pour mode copie
+            self.copy_fields = QWidget()
+            cf_layout = QHBoxLayout(self.copy_fields)
+            cf_layout.setContentsMargins(20, 4, 4, 4)
+            self.txt_copy_mf = QLineEdit(f"{self.backup_info.get('identifiant_fiscal')}-COP")
+            self.txt_copy_mf.setPlaceholderText("Nouveau matricule")
+            cf_layout.addWidget(QLabel("Nouveau MF :"))
+            cf_layout.addWidget(self.txt_copy_mf)
+            self.copy_fields.setVisible(False)
+            l_warn.addWidget(self.copy_fields)
+
+            self.rad_copy.toggled.connect(self._toggle_copy_fields)
+
+            layout.addWidget(warn_box)
+        else:
+            ok_box = QLabel("✅ Cette société n'existe pas encore dans votre base. Elle sera créée intégralement.")
+            ok_box.setStyleSheet("color: #047857; font-weight: 500; font-size: 10pt; padding: 6px;")
+            layout.addWidget(ok_box)
+
+        layout.addStretch()
+
+        # Boutons d'action
+        btn_layout = QHBoxLayout()
+        btn_layout.addStretch()
+
+        btn_cancel = QPushButton("Annuler")
+        btn_cancel.setStyleSheet("padding: 7px 16px; border-radius: 4px; background: #64748b; color: white;")
+        btn_cancel.clicked.connect(self.reject)
+
+        self.btn_confirm = QPushButton("🚀 Démarrer la restauration")
+        self.btn_confirm.setStyleSheet("padding: 7px 20px; border-radius: 4px; background: #2563eb; color: white; font-weight: bold;")
+        self.btn_confirm.clicked.connect(self._on_confirm)
+
+        btn_layout.addWidget(btn_cancel)
+        btn_layout.addWidget(self.btn_confirm)
+        layout.addLayout(btn_layout)
+
+    def _toggle_copy_fields(self, checked: bool):
+        if hasattr(self, "copy_fields"):
+            self.copy_fields.setVisible(checked)
+
+    def _on_confirm(self):
+        if self.existing_info:
+            if self.rad_copy.isChecked():
+                self.choice_mode = "copy"
+                self.copy_mf = self.txt_copy_mf.text().strip().upper()
+                if not self.copy_mf:
+                    styled_warning(self, "Attention", "Veuillez indiquer un nouveau matricule fiscal pour la copie.")
+                    return
+            else:
+                self.choice_mode = "replace"
+        else:
+            self.choice_mode = "new"
+        self.accept()

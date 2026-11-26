@@ -1,0 +1,2776 @@
+# -*- coding: utf-8 -*-
+# export_tej.py
+"""
+Module d'exportation des certificats de retenue à la source au format officiel TEJ (XML).
+========================================================================================
+Conforme au cahier des charges officiel de la plateforme TEJ (Ministère des Finances) :
+"CAHIER DES CHARGES RELATIF AU DEPOT DE FICHIER DES CERTIFICATS DE RETENUES A LA SOURCE"
+(Version Schéma 1.0 — Septembre 2026).
+
+Fonctionnalités :
+  - Génération de la structure XML complète <DeclarationsRS VersionSchema="1.0">
+  - Bloc <Declarant> : Identification par Matricule Fiscal (7 chiffres + 1 clé) et Catégorie (PM / PP)
+  - Bloc <ReferenceDeclaration> : Acte de dépôt (0: Initial, 1: Rectificatif), Année et Mois (01..12)
+  - Bloc <AjouterCertificats> :
+      * Regroupement des retenues par bénéficiaire (certificat unique ou multi-opérations)
+      * Identification du bénéficiaire : Matricule Fiscal, CIN ou Passeport
+      * Normalisation et nettoyage des chaînes selon les contraintes TEJ (interdiction de certains caractères)
+      * Encodage des montants en millimes (entiers arrondis, ex: 100.000 DT -> 100000)
+      * Mappage automatique des codes de retenue DGI vers les balises IdTypeOperation (RS1_... à RS11_...)
+      * Gestion des taxes additionnelles (RSTVA25, RSTVA100)
+      * Totaux de contrôle par certificat
+  - Interface interactive PyQt6 / PySide6 (TejExportDialog) avec prévisualisation et validation.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import subprocess
+import sys
+import unicodedata
+import webbrowser
+import xml.etree.ElementTree as ET
+from datetime import datetime, date
+from typing import Any, Dict, List, Optional, Tuple
+from xml.dom import minidom
+
+from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtGui import QColor
+from PySide6.QtWidgets import (
+    QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
+    QPushButton, QRadioButton, QButtonGroup, QTableWidget, QTableWidgetItem,
+    QHeaderView, QTextEdit, QFileDialog, QMessageBox, QGroupBox, QTabWidget,
+    QProgressBar, QSplitter, QCheckBox, QDoubleSpinBox, QAbstractItemView,
+    QLineEdit, QComboBox
+)
+
+from constants import CODES_RETENUES, MOIS_NOMS
+from msgbox_qt import styled_critical, styled_info, styled_warning
+from theme_qt import COLORS
+from utils_math import near_zero
+
+logger = logging.getLogger(__name__)
+
+# ── Mappage officiel des codes DGI / taux vers IdTypeOperation TEJ ──────────
+# Selon Cahier des charges TEJ (pages 37 à 45)
+DGI_TO_TEJ_OPERATION: Dict[int, str] = {
+    # Loyers
+    1:  "RS1_000002",  # Loyers servis à des résidents établis (10%)
+    4:  "RS1_000002",  # Loyers servis aux personnes physiques (Code DGI 4)
+    5:  "RS1_000002",  # Loyers servis aux personnes morales (Code DGI 5)
+    11: "RS1_000001",  # Loyers d'hôtels (Code DGI 11)
+    # Rémunérations activités non commerciales (Honoraires, commissions...)
+    8:  "RS2_000001",  # Honoraires BNC forfait d'assiette (10%)
+    9:  "RS2_000002",  # Honoraires BNC régime réel résidents établis (3%)
+    10: "RS2_000004",  # Rémunérations artistes / créateurs (5%)
+    # Revenus de capitaux mobiliers
+    14: "RS3_000001",  # Revenus capitaux mobiliers soumis (20%)
+    15: "RS3_000002",  # Revenus capitaux mobiliers non soumis (25%)
+    # Cessions valeurs mobilières
+    16: "RS4_000001",  # Plus-value cession actions / parts (15%)
+    # Dividendes
+    17: "RS5_000001",  # Dividendes personnes physiques résidentes (10%)
+    # Cessions fonds de commerce / immeubles
+    18: "RS6_000001",  # Cession fonds de commerce (2.5%)
+    19: "RS6_000002",  # Cession immeubles personnes résidentes (2.5%)
+    # Acquisitions de marchandises, matériel, équipements et services (>= 1000 DT TTC)
+    29: "RS7_000002",  # Achats >= 1000 D auprès de sociétés à l'IS au taux de 15% (taux 1.0%)
+    30: "RS7_000003",  # Achats >= 1000 D auprès de sociétés à l'IS au taux de 10% (taux 0.5%)
+    32: "RS7_000001",  # Achats >= 1000 D auprès des personnes au taux autre que 15% et 10% (taux 1.5%)
+    # Jetons de présence
+    12: "RS8_000001",  # Jetons de présence / tantièmes résidents (20%)
+    # Rémunérations non-résidents
+    35: "RS9_000001",  # Rémunérations servies à des non-résidents non établis (15%)
+    # Traitements, salaires, travail occasionnel
+    24: "RS10_000004", # Rémunérations travail occasionnel / accidentel (15%)
+    # Jeux de pari et loterie
+    25: "RS11_000001", # Jeux et loteries (25%)
+}
+
+# Fallback basé sur le taux appliqué si le code DGI n'est pas direct
+TAUX_TO_TEJ_OPERATION = [
+    (0.005, "RS7_000003"),  # 0.5%
+    (0.010, "RS7_000002"),  # 1.0%
+    (0.015, "RS7_000001"),  # 1.5%
+    (0.025, "RS6_000001"),  # 2.5%
+    (0.030, "RS2_000002"),  # 3.0%
+    (0.050, "RS2_000004"),  # 5.0%
+    (0.100, "RS2_000001"),  # 10.0%
+    (0.150, "RS10_000004"), # 15.0%
+    (0.200, "RS3_000001"),  # 20.0%
+    (0.250, "RS3_000002"),  # 25.0%
+]
+
+
+def sanitize_tej_text(val: Any, max_len: int = 150) -> str:
+    """Nettoie une chaîne de texte selon les restrictions strictes du cahier des charges TEJ :
+    - Retrait des caractères interdits (&, <, >, ;, *, etc.)
+    - Suppression des caractères de contrôle et balises
+    - Normalisation des espaces
+    """
+    if val is None:
+        return ""
+    s = str(val).strip()
+    if not s:
+        return ""
+
+    # Normalisation Unicode pour retirer les accents si nécessaire ou garder lisible
+    nfkd = unicodedata.normalize('NFKD', s)
+    no_accents = "".join(c for c in nfkd if not unicodedata.combining(c))
+
+    # Supprimer les caractères strictement interdits par le CDC TEJ (page 64)
+    # L'utilisation de ;, *, &, --, /*, &#, 'OR, 'AND est interdite
+    forbidden_pattern = re.compile(r"[;*&<>'\"/\\]|--|/\*|&#", re.IGNORECASE)
+    cleaned = forbidden_pattern.sub(" ", no_accents)
+
+    # Réduire les espaces multiples
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned[:max_len]
+
+
+def parse_matricule_fiscal(raw: Any) -> Tuple[Optional[str], Optional[str]]:
+    r"""Extrait le numéro matricule fiscal (7 chiffres) et la clé (1 lettre alphabétique).
+    Format officiel : \d{7}[A-Z]
+    Ex: '1234567/A/M/000' -> ('1234567A', '1234567')
+    Retourne (mf_complet, num_7_chiffres) ou (None, None).
+    """
+    if not raw:
+        return None, None
+    s = str(raw).strip().upper()
+    digits = re.findall(r"\d", s)
+    letters = re.findall(r"[A-Z]", s)
+
+    if len(digits) >= 7 and letters:
+        num7 = "".join(digits[:7])
+        cle = letters[0]
+        return f"{num7}{cle}", num7
+    # Alternative : regex directe
+    m = re.search(r"(\d{7})\s*([A-Z])", s)
+    if m:
+        return f"{m.group(1)}{m.group(2)}", m.group(1)
+    return None, None
+
+
+def parse_cin_number(raw: Any) -> Optional[str]:
+    """Extrait un numéro de CIN tunisien (8 chiffres)."""
+    if not raw:
+        return None
+    s = re.sub(r"\D", "", str(raw))
+    if len(s) == 8:
+        return s
+    elif 1 <= len(s) < 8:
+        return s.zfill(8)
+    return None
+
+
+def to_millimes(val: Any) -> int:
+    """Convertit un montant en Dinars (float) en millimes entiers pour TEJ.
+
+    Utilise la troncature (int) et non l'arrondi mathématique, conformément
+    au comportement officiel de la plateforme TEJ (ex : 193.884 DT → 193884 mm → 1938 mm/100).
+    """
+    if val is None:
+        return 0
+    try:
+        f = float(val)
+        # Troncature vers le bas : conforme plateforme TEJ
+        return int(f * 1000)
+    except (ValueError, TypeError):
+        return 0
+
+
+class TejXmlExporter:
+    """Générateur de fichier XML officiel pour la plateforme TEJ."""
+
+    def __init__(self, db_manager):
+        self.db_manager = db_manager
+
+    def load_invoices_for_tej(
+        self,
+        declaration_id: int,
+        seuil_ttc: float = 1000.0,
+        include_under_threshold: bool = True,
+        include_previous_months: bool = False
+    ) -> List[Dict[str, Any]]:
+        """Charge les factures d'achat de la déclaration pour peupler les retenues TEJ.
+        
+        Args:
+            declaration_id: ID de la déclaration mensuelle
+            seuil_ttc: Seuil légal par défaut (1000 DT TTC)
+            include_under_threshold: Si True, inclut aussi les factures < 1000 DT
+            include_previous_months: Si True, recherche et inclut également les factures d'achat
+                                     des mois précédents sans retenue à la source
+            
+        Returns:
+            Liste de dictionnaires représentant chaque facture d'achat et sa retenue calculée.
+        """
+        from models import DeclarationMensuelle, FactureAchat, Tiers
+        from sqlalchemy.orm import joinedload
+
+        invoices: List[Dict[str, Any]] = []
+        session = self.db_manager.get_session()
+        if not session:
+            return invoices
+
+        try:
+            decl = session.query(DeclarationMensuelle).filter_by(id=declaration_id).first()
+            if not decl:
+                return invoices
+
+            # 1. Factures d'achat du mois courant
+            q = (
+                session.query(FactureAchat)
+                .options(joinedload(FactureAchat.tiers_fournisseur))
+                .filter(FactureAchat.declaration_id == declaration_id)
+                .order_by(FactureAchat.date_facture.asc(), FactureAchat.id.asc())
+            )
+            factures_current = [(fa, False, f"{decl.mois:02d}/{decl.annee}") for fa in q.all()]
+
+            # 2. Factures d'achat des mois précédents sans retenue à la source (si demandé)
+            factures_prev = []
+            if include_previous_months and decl.societe_id:
+                from sqlalchemy import or_, and_
+                from models import RetenueDetail
+
+                # Requête des factures déjà liées à un RetenueDetail
+                subq_rd_fa = (
+                    session.query(RetenueDetail.facture_achat_id)
+                    .filter(RetenueDetail.facture_achat_id.isnot(None))
+                )
+
+                # Numéros de facture déjà certifiés pour cette société
+                existing_cert_nums = set(
+                    row[0] for row in (
+                        session.query(RetenueDetail.num_cert)
+                        .join(DeclarationMensuelle, RetenueDetail.declaration_id == DeclarationMensuelle.id)
+                        .filter(DeclarationMensuelle.societe_id == decl.societe_id)
+                        .filter(RetenueDetail.num_cert.isnot(None))
+                        .all()
+                    ) if row[0]
+                )
+
+                curr_date_start = datetime(decl.annee, decl.mois, 1)
+                q_prev = (
+                    session.query(FactureAchat)
+                    .options(joinedload(FactureAchat.tiers_fournisseur), joinedload(FactureAchat.declaration))
+                    .outerjoin(DeclarationMensuelle, FactureAchat.declaration_id == DeclarationMensuelle.id)
+                    .filter(
+                        FactureAchat.societe_id == decl.societe_id,
+                        FactureAchat.declaration_id != declaration_id,
+                        FactureAchat.retenue_detail_id.is_(None),
+                        FactureAchat.id.notin_(subq_rd_fa),
+                        or_(
+                            FactureAchat.type_facture.is_(None),
+                            FactureAchat.type_facture != 'Avoir'
+                        ),
+                        or_(
+                            # Liée à une déclaration antérieure
+                            and_(
+                                DeclarationMensuelle.id.isnot(None),
+                                or_(
+                                    DeclarationMensuelle.annee < decl.annee,
+                                    and_(
+                                        DeclarationMensuelle.annee == decl.annee,
+                                        DeclarationMensuelle.mois < decl.mois
+                                    )
+                                )
+                            ),
+                            # Ou date de facture antérieure au mois courant
+                            and_(
+                                FactureAchat.date_facture.isnot(None),
+                                FactureAchat.date_facture < curr_date_start
+                            )
+                        )
+                    )
+                    .order_by(FactureAchat.date_facture.asc(), FactureAchat.id.asc())
+                )
+
+                for fa in q_prev.all():
+                    if fa.facture_numero and fa.facture_numero.strip() in existing_cert_nums:
+                        continue
+                    per_str = ""
+                    if fa.declaration:
+                        per_str = f"{fa.declaration.mois:02d}/{fa.declaration.annee}"
+                    elif fa.date_facture and hasattr(fa.date_facture, "strftime"):
+                        per_str = fa.date_facture.strftime("%m/%Y")
+                    else:
+                        per_str = "Antérieur"
+                    factures_prev.append((fa, True, per_str))
+
+            factures_tuples = factures_current + factures_prev
+
+            # Cache des tiers par nom si non lié par foreign key
+            tiers_by_name: Dict[str, Tiers] = {}
+            try:
+                all_tiers = session.query(Tiers).all()
+                for t in all_tiers:
+                    if t.nom:
+                        tiers_by_name[t.nom.strip().lower()] = t
+            except Exception:
+                pass
+
+            for fa, is_previous_month, periode_origine in factures_tuples:
+                ht = float(fa.total_ht or 0.0)
+                tva = float(fa.total_tva or 0.0)
+                timbre = float(fa.timbre or 0.0)
+                ttc = float(fa.total_ttc or (ht + tva + timbre))
+                if ttc <= 0.0:
+                    ttc = ht + tva + timbre
+
+                is_ge_1000 = (ttc >= seuil_ttc)
+
+                # ── Tiers fournisseur associé (Point 3 : import correct des données de la base tiers) ──
+                tiers = getattr(fa, 'tiers_fournisseur', None)
+                if not tiers and fa.fournisseur_tiers_id:
+                    tiers = session.query(Tiers).filter_by(id=fa.fournisseur_tiers_id).first()
+                if not tiers and fa.fournisseur:
+                    raw_fourn = fa.fournisseur
+                    clean_nom = re.sub(r"\s*\(IF:.*?\)", "", raw_fourn, flags=re.IGNORECASE)
+                    clean_nom = re.sub(r"\s*\(CIN:.*?\)", "", clean_nom, flags=re.IGNORECASE).strip()
+                    tiers = tiers_by_name.get(clean_nom.lower()) or tiers_by_name.get(raw_fourn.strip().lower())
+
+                if tiers:
+                    nom_fournisseur = tiers.nom or fa.fournisseur or "Fournisseur"
+                    mf = tiers.identifiant_fiscal or ""
+                    cin = tiers.cin or ""
+                    adresse = tiers.adresse or "Tunisie"
+                    email = tiers.email or ""
+                    tel = tiers.telephone or ""
+                else:
+                    raw_fourn = fa.fournisseur or "Fournisseur"
+                    m_if = re.search(r"\(IF:\s*([^\)]+)\)", raw_fourn, re.IGNORECASE)
+                    m_cin = re.search(r"\(CIN:\s*([^\)]+)\)", raw_fourn, re.IGNORECASE)
+                    mf = m_if.group(1).strip() if m_if else ""
+                    cin = m_cin.group(1).strip() if m_cin else ""
+                    clean_nom = re.sub(r"\s*\(IF:.*?\)", "", raw_fourn, flags=re.IGNORECASE)
+                    clean_nom = re.sub(r"\s*\(CIN:.*?\)", "", clean_nom, flags=re.IGNORECASE).strip()
+                    nom_fournisseur = clean_nom or raw_fourn
+                    adresse = "Tunisie"
+                    email = ""
+                    tel = ""
+
+                # ── Point 1 : Prise en charge de l'assujettissement du fournisseur à la retenue à la source ──
+                is_supplier_rs = bool(getattr(tiers, 'rs_applicable', False)) if tiers else False
+                if is_supplier_rs:
+                    t_any: Any = tiers
+                    taux = 0.015  # Taux par défaut légal : 1.5% (Achats >= 1000 DT TTC)
+                    code_dgi = 32 # Case 32
+                    if getattr(t_any, 'rs_defaut_taux', None) is not None:
+                        raw_t = float(t_any.rs_defaut_taux)
+                        taux = raw_t / 100.0 if raw_t > 0.5 else raw_t
+                    if getattr(t_any, 'rs_defaut_code', None) is not None:
+                        code_dgi = int(t_any.rs_defaut_code)
+                    is_assujettie_rs = is_ge_1000
+                    base_rs = float(ttc)
+                    montant_rs = round(base_rs * taux, 3)
+                else:
+                    # Fournisseur non assujetti à la retenue à la source
+                    taux = 0.0
+                    code_dgi = 32
+                    is_assujettie_rs = False
+                    base_rs = ttc
+                    montant_rs = 0.0
+
+                # ── Point 2 : Seules les factures assujetties sont affichées sauf si extension demandée ──
+                if not include_under_threshold and not is_assujettie_rs:
+                    continue
+
+                # ── Point 4 : Ventilation détaillée des tranches de TVA pour chaque facture ──
+                bases_tva: List[Dict[str, float]] = []
+                b19 = float(getattr(fa, 'base_19', 0.0) or 0.0)
+                t19 = float(getattr(fa, 'tva_19', 0.0) or 0.0)
+                b13 = float(getattr(fa, 'base_13', 0.0) or 0.0)
+                t13 = float(getattr(fa, 'tva_13', 0.0) or 0.0)
+                b7  = float(getattr(fa, 'base_7',  0.0) or 0.0)
+                t7  = float(getattr(fa, 'tva_7',  0.0) or 0.0)
+                b0  = float(getattr(fa, 'base_0',  0.0) or 0.0)
+
+                if b0 > 0:
+                    bases_tva.append({"taux": 0.0, "ht": b0, "tva": 0.0, "ttc": b0})
+                if b7 > 0 or t7 > 0:
+                    bases_tva.append({"taux": 7.0, "ht": b7, "tva": t7, "ttc": b7 + t7})
+                if b13 > 0 or t13 > 0:
+                    bases_tva.append({"taux": 13.0, "ht": b13, "tva": t13, "ttc": b13 + t13})
+                if b19 > 0 or t19 > 0:
+                    bases_tva.append({"taux": 19.0, "ht": b19, "tva": t19, "ttc": b19 + t19})
+
+                if not bases_tva and ht > 0:
+                    t_rate = round((tva / ht) * 100) if tva > 0 else 0.0
+                    bases_tva.append({"taux": float(t_rate), "ht": ht, "tva": tva, "ttc": ht + tva})
+
+                num_fac = fa.facture_numero or f"FAC-{fa.id}"
+                invoices.append({
+                    "facture_id": fa.id,
+                    "facture_numero": num_fac,
+                    "date_facture": fa.date_facture,
+                    "date_facture_str": fa.date_facture.strftime("%d/%m/%Y") if hasattr(fa.date_facture, "strftime") else (str(fa.date_facture) if fa.date_facture else ""),
+                    "is_previous_month": is_previous_month,
+                    "periode_origine": periode_origine,
+                    "fournisseur_nom": sanitize_tej_text(nom_fournisseur),
+                    "fournisseur_mf": mf,
+                    "fournisseur_cin": cin,
+                    "fournisseur_date_naissance": getattr(tiers, 'date_naissance', None) if tiers else None,
+                    "fournisseur_adresse": sanitize_tej_text(adresse),
+                    "fournisseur_email": email,
+                    "fournisseur_tel": tel,
+                    "tiers_id": (tiers.id if tiers else fa.fournisseur_tiers_id),
+                    "is_supplier_rs": is_supplier_rs,
+                    "is_assujettie_rs": is_assujettie_rs,
+                    "total_ht": ht,
+                    "total_tva": tva,
+                    "total_ttc": ttc,
+                    "base_rs": base_rs,
+                    "taux_rs": taux,
+                    "taux_rs_custom": taux,          # taux modifiable par l'utilisateur
+                    "code_dgi": code_dgi,
+                    "montant_rs": montant_rs,
+                    "bases_tva": bases_tva,
+                    "is_ge_1000": is_ge_1000,
+                    "selected": is_assujettie_rs,
+                    # Nouvelles clés saisies par l'utilisateur dans le dialog TEJ
+                    "date_paiement": "",              # à saisir (≠ date facture)
+                    "ref_declarant": num_fac,         # pré-rempli N° facture, modifiable
+                })
+
+            return invoices
+        finally:
+            session.close()
+
+    def sync_invoices_to_retenue_details(
+        self,
+        declaration_id: int,
+        invoices: List[Dict[str, Any]]
+    ) -> int:
+        """Enregistre ou synchronise les retenues des factures sélectionnées dans la déclaration (RetenueDetail)."""
+        from models import DeclarationMensuelle, RetenueSource, RetenueDetail, FactureAchat
+        session = self.db_manager.get_session()
+        if not session:
+            return 0
+
+        synced_count = 0
+        try:
+            decl = session.query(DeclarationMensuelle).filter_by(id=declaration_id).first()
+            if not decl:
+                return 0
+
+            for item in invoices:
+                if not item.get("selected") or float(item.get("montant_rs", 0.0)) <= 0:
+                    continue
+                fac_id = item.get("facture_id")
+                code_dgi = int(item.get("code_dgi", 32))
+                taux = float(item.get("taux_rs", 0.015))
+                base = float(item.get("base_rs", 0.0))
+                montant = float(item.get("montant_rs", 0.0))
+
+                # Trouver ou créer le parent RetenueSource pour ce code
+                rs_header = (
+                    session.query(RetenueSource)
+                    .filter_by(declaration_id=declaration_id, code=code_dgi)
+                    .first()
+                )
+                if not rs_header:
+                    intitule = f"Retenue à la source Case {code_dgi}"
+                    if code_dgi in (29, 30, 32):
+                        intitule = f"Achats >= 1000 DT TTC (Case {code_dgi})"
+                    rs_header = RetenueSource(
+                        declaration_id=declaration_id,
+                        code=code_dgi,
+                        intitule=intitule,
+                        assiette=0.0,
+                        taux=taux,
+                        montant=0.0,
+                    )
+                    session.add(rs_header)
+                    session.flush()
+
+                existing = None
+                if fac_id:
+                    existing = (
+                        session.query(RetenueDetail)
+                        .filter_by(declaration_id=declaration_id, facture_achat_id=fac_id)
+                        .first()
+                    )
+                if not existing and item.get("facture_numero"):
+                    existing = (
+                        session.query(RetenueDetail)
+                        .filter_by(declaration_id=declaration_id, num_cert=item.get("facture_numero"))
+                        .first()
+                    )
+
+                if existing:
+                    existing.retenue_id = rs_header.id
+                    existing.nom_beneficiaire = item.get("fournisseur_nom") or existing.nom_beneficiaire
+                    existing.identifiant_fiscal_beneficiaire = item.get("fournisseur_mf") or existing.identifiant_fiscal_beneficiaire
+                    existing.cin_beneficiaire = item.get("fournisseur_cin") or existing.cin_beneficiaire
+                    existing.base_retenue = base
+                    existing.taux_retenue = taux
+                    existing.montant_retenue = montant
+                    existing.code_retenue = code_dgi
+                    target_det_id = existing.id
+                else:
+                    new_det = RetenueDetail(
+                        retenue_id=rs_header.id,
+                        declaration_id=declaration_id,
+                        tiers_id=item.get("tiers_id"),
+                        facture_achat_id=fac_id,
+                        num_cert=item.get("facture_numero"),
+                        nom_beneficiaire=item.get("fournisseur_nom", "Fournisseur"),
+                        identifiant_fiscal_beneficiaire=item.get("fournisseur_mf"),
+                        cin_beneficiaire=item.get("fournisseur_cin"),
+                        date_creation=item.get("date_facture_str"),
+                        date_paiement=item.get("date_facture_str"),
+                        base_retenue=base,
+                        taux_retenue=taux,
+                        montant_retenue=montant,
+                        code_retenue=code_dgi,
+                        statut_tej="Actif"
+                    )
+                    session.add(new_det)
+                    session.flush()
+                    target_det_id = new_det.id
+
+                # Lier la facture d'achat au certificat RetenueDetail
+                if fac_id:
+                    fa_row = session.query(FactureAchat).filter_by(id=fac_id).first()
+                    if fa_row and fa_row.retenue_detail_id != target_det_id:
+                        fa_row.retenue_detail_id = target_det_id
+
+                synced_count += 1
+
+            # Mettre à jour les totaux des en-têtes RetenueSource
+            headers = session.query(RetenueSource).filter_by(declaration_id=declaration_id).all()
+            for h in headers:
+                h.assiette = sum(d.base_retenue or 0.0 for d in h.details)
+                h.montant = sum(d.montant_retenue or 0.0 for d in h.details)
+
+            if decl:
+                decl.calculate_total()
+
+            session.commit()
+            return synced_count
+        except Exception as e:
+            session.rollback()
+            logger.error(f"Erreur sync_invoices_to_retenue_details: {e}", exc_info=True)
+            return 0
+        finally:
+            session.close()
+
+    def generate_xml(
+        self,
+        declaration_id: int,
+        acte_depot: int = 0,
+        custom_items: Optional[List[Dict[str, Any]]] = None
+    ) -> Tuple[str, List[str]]:
+        """Génère le document XML conforme au cahier des charges TEJ pour une déclaration.
+        
+        Args:
+            declaration_id: ID de la déclaration mensuelle
+            acte_depot: 0 = Initial, 1 = Rectificatif
+            custom_items: Liste d'opérations personnalisées (factures sélectionnées). Si omis, déduit automatiquement.
+            
+        Returns:
+            Tuple (xml_str, warnings_list)
+        """
+        from models import DeclarationMensuelle, RetenueSource, RetenueDetail, FactureAchat, Societe, Tiers, FactureAchat
+        from sqlalchemy.orm import selectinload
+
+        warnings: List[str] = []
+
+        session = self.db_manager.get_session()
+        if not session:
+            raise RuntimeError("Impossible d'obtenir une session de base de données.")
+
+        try:
+            decl = (
+                session.query(DeclarationMensuelle)
+                .options(
+                    selectinload(DeclarationMensuelle.societe),
+                    selectinload(DeclarationMensuelle.retenue_source).selectinload(RetenueSource.details),
+                )
+                .filter_by(id=declaration_id)
+                .first()
+            )
+            if not decl:
+                raise ValueError(f"Déclaration introuvable (ID={declaration_id}).")
+
+            soc = decl.societe
+            if not soc:
+                raise ValueError("Société déclarante introuvable pour cette déclaration.")
+
+            annee = decl.annee or datetime.now().year
+            mois = decl.mois or 1
+            mois_str = f"{mois:02d}"
+
+            # ── 1. Validation & Données du Déclarant ───────────────────────
+            mf_declarant, _ = parse_matricule_fiscal(soc.identifiant_fiscal)
+            if not mf_declarant:
+                mf_declarant = sanitize_tej_text(soc.identifiant_fiscal or "0000000X")
+                warnings.append(
+                    f"Le matricule fiscal de la société ({soc.identifiant_fiscal}) ne respecte pas le format officiel "
+                    f"7 chiffres + 1 lettre (ex: 1234567A). Vérifiez la fiche société."
+                )
+
+            # Catégorie du contribuable : PM (Personne Morale) ou PP (Personne Physique)
+            cat_declarant = "PM"
+            if getattr(soc, 'type_activite', '') and "physique" in str(soc.type_activite).lower():
+                cat_declarant = "PP"
+
+            # ── 2. Construction de l'arbre XML ───────────────────────────
+            root = ET.Element("DeclarationsRS", {
+                "xmlns:xsi": "http://www.w3.org/2001/XMLSchema-instance",
+                "VersionSchema": "1.0",
+                "xsi:noNamespaceSchemaLocation": "DeclarationRS_v2.30.xsd"
+            })
+
+            # Bloc Declarant
+            el_declarant = ET.SubElement(root, "Declarant")
+            ET.SubElement(el_declarant, "TypeIdentifiant").text = "1"
+            ET.SubElement(el_declarant, "Identifiant").text = mf_declarant
+            ET.SubElement(el_declarant, "CategorieContribuable").text = cat_declarant
+
+            # Bloc ReferenceDeclaration
+            el_ref = ET.SubElement(root, "ReferenceDeclaration")
+            ET.SubElement(el_ref, "ActeDepot").text = str(acte_depot)
+            ET.SubElement(el_ref, "AnneeDepot").text = str(annee)
+            ET.SubElement(el_ref, "MoisDepot").text = mois_str
+
+            el_ajouter = ET.SubElement(root, "AjouterCertificats")
+
+            # ── 3. Construction des certificats ───────────────────────────
+            if custom_items is not None:
+                # ── Cas A : Utilisation des factures / opérations sélectionnées ──
+                if not custom_items:
+                    warnings.append("Aucune facture d'achat sélectionnée pour l'exportation TEJ.")
+
+                # Déterminer le mode de génération :
+                #   - Mode individuel (par défaut) : chaque item → 1 certificat
+                #   - Mode groupé (opt-in) : items avec même groupe_id → 1 certificat par groupe
+                # Le mode est signalé par la présence d'un "groupe_id" non-None sur au moins un item.
+                has_groups = any(item.get("groupe_id") is not None for item in custom_items if item.get("selected"))
+
+                if has_groups:
+                    # ── Mode groupé : regroupement par groupe_id ──
+                    grouped_custom: Dict[str, List[Dict[str, Any]]] = {}
+                    for item in custom_items:
+                        if not item.get("selected"):
+                            continue
+                        gid = item.get("groupe_id")
+                        t_id = item.get('tiers_id')
+                        f_nom = item.get('fournisseur_nom') or "Inconnu"
+                        if gid is not None:
+                            key = f"grp_{gid}"
+                        else:
+                            # Item sans groupe → certificat individuel
+                            key = f"solo_{item.get('facture_id', id(item))}"
+                        grouped_custom.setdefault(key, []).append(item)
+                else:
+                    # ── Mode individuel (défaut CDC) : 1 facture = 1 certificat ──
+                    grouped_custom = {}
+                    for item in custom_items:
+                        if not item.get("selected"):
+                            continue
+                        key = f"solo_{item.get('facture_id', id(item))}"
+                        grouped_custom[key] = [item]
+
+                cert_idx = 1
+                for group_key, items_list in grouped_custom.items():
+                    first_item = items_list[0]
+                    nom_ben = sanitize_tej_text(first_item.get('fournisseur_nom') or f"Fournisseur_{cert_idx}")
+                    mf_ben, _ = parse_matricule_fiscal(first_item.get('fournisseur_mf'))
+                    cin_ben = parse_cin_number(first_item.get('fournisseur_cin'))
+                    adresse_ben = sanitize_tej_text(first_item.get('fournisseur_adresse') or "Tunis") or "Tunis"
+                    activite_ben = "Fournisseur"
+                    email_ben = (first_item.get('fournisseur_email') or f"contact@fournisseur{cert_idx}.tn").strip()
+                    tel_ben = re.sub(r"\D", "", first_item.get('fournisseur_tel') or "71000000") or "71000000"
+                    if len(tel_ben) < 8:
+                        tel_ben = tel_ben.ljust(8, "0")
+
+                    # CategorieContribuable du bénéficiaire : basé sur type_tiers (PP/PM)
+                    # PP = Personne Physique (CIN ou type_tiers contient 'physique')
+                    # PM = Personne Morale (MF ou type_tiers contient 'morale' ou 'société')
+                    _type_tiers_raw = str(first_item.get('type_tiers') or '').lower()
+                    if 'physique' in _type_tiers_raw or 'pp' == _type_tiers_raw:
+                        cat_ben = "PP"
+                    elif 'morale' in _type_tiers_raw or 'pm' == _type_tiers_raw or 'société' in _type_tiers_raw or 'societe' in _type_tiers_raw:
+                        cat_ben = "PM"
+                    elif mf_ben and not cin_ben:
+                        # MF sans CIN → supposer PM (défaut habituel)
+                        cat_ben = "PM"
+                    else:
+                        # CIN ou pas d'identifiant → PP
+                        cat_ben = "PP"
+
+                    # ref_declarant : pré-rempli avec N° facture (1 facture) ou saisi (plusieurs)
+                    ref_cert = sanitize_tej_text(
+                        first_item.get('ref_declarant') or first_item.get('facture_numero') or f"CERT-{annee}-{mois_str}-{cert_idx:03d}",
+                        max_len=50
+                    )
+
+                    # date_paiement : saisie par l'utilisateur (≠ date facture)
+                    # Fallback : dernier jour du mois de dépôt
+                    date_pay_str = first_item.get('date_paiement') or ""
+                    if not date_pay_str.strip():
+                        # Fallback si l'utilisateur n'a pas saisi la date de paiement
+                        date_pay_str = f"28/{mois_str}/{annee}"
+                        warnings.append(
+                            f"Certificat N°{cert_idx} ({nom_ben}) : date de paiement non saisie. "
+                            f"Date de remplacement utilisée : 28/{mois_str}/{annee}."
+                        )
+                    m_date = re.search(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})", date_pay_str)
+                    if m_date:
+                        date_pay_str = f"{int(m_date.group(1)):02d}/{int(m_date.group(2)):02d}/{m_date.group(3)}"
+
+                    el_cert = ET.SubElement(el_ajouter, "Certificat")
+                    el_ben = ET.SubElement(el_cert, "Beneficiaire")
+                    el_id_tax = ET.SubElement(el_ben, "IdTaxpayer")
+
+                    if mf_ben:
+                        el_mf = ET.SubElement(el_id_tax, "MatriculeFiscal")
+                        ET.SubElement(el_mf, "TypeIdentifiant").text = "1"
+                        ET.SubElement(el_mf, "Identifiant").text = mf_ben
+                        ET.SubElement(el_mf, "CategorieContribuable").text = cat_ben  # PM ou PP selon type_tiers
+                    elif cin_ben:
+                        el_cin = ET.SubElement(el_id_tax, "CIN")
+                        ET.SubElement(el_cin, "TypeIdentifiant").text = "2"
+                        ET.SubElement(el_cin, "Identifiant").text = cin_ben
+                        dn_val = first_item.get('fournisseur_date_naissance')
+                        dn_str = ""
+                        if dn_val:
+                            if hasattr(dn_val, 'strftime'):
+                                dn_str = dn_val.strftime("%d/%m/%Y")
+                            else:
+                                dn_str = str(dn_val)
+                        if not dn_str:
+                            dn_str = "01/01/1980"
+                            warnings.append(
+                                f"Le bénéficiaire « {nom_ben} » (CIN: {cin_ben}) n'a pas de date de naissance dans sa fiche tiers. "
+                                f"Date par défaut '01/01/1980' utilisée."
+                            )
+                        ET.SubElement(el_cin, "DateNaissance").text = dn_str
+                        ET.SubElement(el_cin, "CategorieContribuable").text = "PP"
+                    else:
+                        el_cin = ET.SubElement(el_id_tax, "CIN")
+                        ET.SubElement(el_cin, "TypeIdentifiant").text = "2"
+                        ET.SubElement(el_cin, "Identifiant").text = f"{cert_idx:08d}"
+                        ET.SubElement(el_cin, "DateNaissance").text = "01/01/1980"
+                        ET.SubElement(el_cin, "CategorieContribuable").text = "PP"
+                        warnings.append(f"Le bénéficiaire « {nom_ben} » n'a ni matricule fiscal ni CIN renseigné. Un identifiant par défaut a été généré.")
+
+                    ET.SubElement(el_ben, "Resident").text = "1"
+                    ET.SubElement(el_ben, "NometprenonOuRaisonsociale").text = nom_ben
+                    ET.SubElement(el_ben, "Adresse").text = adresse_ben
+                    ET.SubElement(el_ben, "Activite").text = activite_ben
+
+                    el_contact = ET.SubElement(el_ben, "InfosContact")
+                    ET.SubElement(el_contact, "AdresseMail").text = email_ben
+                    ET.SubElement(el_contact, "NumTel").text = tel_ben
+
+                    ET.SubElement(el_cert, "DatePayement").text = date_pay_str
+                    ET.SubElement(el_cert, "Ref_certif_chez_declarant").text = ref_cert
+
+                    el_liste_op = ET.SubElement(el_cert, "ListeOperations")
+
+                    # Accumulateurs en millimes (entiers) pour éviter les erreurs flottantes
+                    tot_ht_mm = 0
+                    tot_tva_mm = 0
+                    tot_rs_mm = 0
+                    tot_ttc_mm = 0
+
+                    for op in items_list:
+                        taux_rs = float(op.get('taux_rs_custom', op.get('taux_rs', 0.015)))
+                        code_dgi = int(op.get('code_dgi', 32))
+                        id_type_op = DGI_TO_TEJ_OPERATION.get(code_dgi, "RS7_000001")
+
+                        bases_tva = op.get('bases_tva')
+                        if bases_tva:
+                            # ── Point 4 : Multi-opérations avec calcul distinct par taux de TVA ──
+                            for tranche in bases_tva:
+                                tr_ht = float(tranche.get('ht', 0.0))
+                                tr_tva = float(tranche.get('tva', 0.0))
+                                tr_ttc = float(tranche.get('ttc', tr_ht + tr_tva))
+                                tr_taux_tva = float(tranche.get('taux', 19.0))
+                                # Calcul RS en millimes directement (troncature TEJ, sans arrondi intermédiaire)
+                                tr_rs_mm = int(tr_ttc * taux_rs * 1000) if taux_rs > 0 else 0
+                                tr_ht_mm = to_millimes(tr_ht)
+                                tr_tva_mm = to_millimes(tr_tva)
+                                tr_ttc_mm = to_millimes(tr_ttc)
+                                tr_net_mm = tr_ttc_mm - tr_rs_mm
+
+                                tot_ht_mm += tr_ht_mm
+                                tot_tva_mm += tr_tva_mm
+                                tot_ttc_mm += tr_ttc_mm
+                                tot_rs_mm += tr_rs_mm
+
+                                el_op = ET.SubElement(el_liste_op, "Operation", {"IdTypeOperation": id_type_op})
+                                ET.SubElement(el_op, "AnneeFacturation").text = str(annee)
+                                ET.SubElement(el_op, "CNPC").text = "0"
+                                ET.SubElement(el_op, "P_Charge").text = "0"
+                                ET.SubElement(el_op, "MontantHT").text = str(tr_ht_mm)
+                                ET.SubElement(el_op, "TauxRS").text = f"{taux_rs * 100:.2f}".rstrip("0").rstrip(".") if taux_rs > 0 else "0"
+                                ET.SubElement(el_op, "TauxTVA").text = f"{tr_taux_tva:.0f}"
+                                ET.SubElement(el_op, "MontantTVA").text = str(tr_tva_mm)
+                                ET.SubElement(el_op, "MontantTTC").text = str(tr_ttc_mm)
+                                ET.SubElement(el_op, "MontantRS").text = str(tr_rs_mm)
+                                ET.SubElement(el_op, "MontantNetServi").text = str(tr_net_mm)
+                        else:
+                            # Tranche unique de fallback
+                            m_ht = float(op.get('total_ht', 0.0))
+                            m_tva = float(op.get('total_tva', 0.0))
+                            m_ttc = float(op.get('total_ttc', 0.0))
+                            m_rs = float(op.get('montant_rs', 0.0))
+                            net_servi = m_ttc - m_rs
+                            taux_tva = 19.0
+                            if m_ht > 0 and m_tva > 0:
+                                taux_tva = round((m_tva / m_ht) * 100)
+                            elif near_zero(m_tva):  # TVA nulle à ½ millime près
+                                taux_tva = 0.0
+
+                            m_ht_mm = to_millimes(m_ht)
+                            m_tva_mm = to_millimes(m_tva)
+                            m_ttc_mm = to_millimes(m_ttc)
+                            m_rs_mm = to_millimes(m_rs)
+                            net_mm = to_millimes(net_servi)
+
+                            tot_ht_mm += m_ht_mm
+                            tot_tva_mm += m_tva_mm
+                            tot_ttc_mm += m_ttc_mm
+                            tot_rs_mm += m_rs_mm
+
+                            el_op = ET.SubElement(el_liste_op, "Operation", {"IdTypeOperation": id_type_op})
+                            ET.SubElement(el_op, "AnneeFacturation").text = str(annee)
+                            ET.SubElement(el_op, "CNPC").text = "0"
+                            ET.SubElement(el_op, "P_Charge").text = "0"
+                            ET.SubElement(el_op, "MontantHT").text = str(m_ht_mm)
+                            ET.SubElement(el_op, "TauxRS").text = f"{taux_rs * 100:.2f}".rstrip("0").rstrip(".") if taux_rs > 0 else "0"
+                            ET.SubElement(el_op, "TauxTVA").text = f"{taux_tva:.0f}"
+                            ET.SubElement(el_op, "MontantTVA").text = str(m_tva_mm)
+                            ET.SubElement(el_op, "MontantTTC").text = str(m_ttc_mm)
+                            ET.SubElement(el_op, "MontantRS").text = str(m_rs_mm)
+                            ET.SubElement(el_op, "MontantNetServi").text = str(net_mm)
+
+                    el_tot = ET.SubElement(el_cert, "TotalPayement")
+                    ET.SubElement(el_tot, "TotalMontantHT").text = str(tot_ht_mm)
+                    ET.SubElement(el_tot, "TotalMontantTVA").text = str(tot_tva_mm)
+                    ET.SubElement(el_tot, "TotalMontantTTC").text = str(tot_ttc_mm)
+                    ET.SubElement(el_tot, "TotalMontantRS").text = str(tot_rs_mm)
+                    ET.SubElement(el_tot, "TotalMontantNetServi").text = str(tot_ttc_mm - tot_rs_mm)
+
+                    cert_idx += 1
+
+            else:
+                # ── Cas B : Fallback automatique : Factures d'achat >= 1000 DT ou Retenues existantes ──
+                auto_invoices = self.load_invoices_for_tej(declaration_id, seuil_ttc=1000.0, include_under_threshold=False)
+                if auto_invoices:
+                    return self.generate_xml(declaration_id, acte_depot, custom_items=auto_invoices)
+
+                # Si aucune facture d'achat >= 1000 DT, lire les lignes RetenueDetail
+                all_details: List[RetenueDetail] = []
+                for rs in decl.retenue_source:
+                    for det in rs.details:
+                        if getattr(det, 'statut_tej', 'Actif') != 'Annulé':
+                            all_details.append(det)
+
+                if not all_details:
+                    warnings.append("Aucune ligne de retenue ou facture éligible trouvée pour cette déclaration.")
+
+                grouped_certs: Dict[str, List[RetenueDetail]] = {}
+                for d in all_details:
+                    key = f"{d.tiers_id}_{d.nom_beneficiaire}" if d.tiers_id else f"name_{d.nom_beneficiaire}"
+                    grouped_certs.setdefault(key, []).append(d)
+
+                cert_idx = 1
+                for group_key, details_list in grouped_certs.items():
+                    first_d = details_list[0]
+
+                    tiers: Optional[Tiers] = None
+                    if first_d.tiers_id:
+                        tiers = session.query(Tiers).filter_by(id=first_d.tiers_id).first()
+
+                    nom_ben = sanitize_tej_text(first_d.nom_beneficiaire or (tiers.nom if tiers else "Bénéficiaire"))
+                    if not nom_ben:
+                        nom_ben = f"Beneficiaire_{cert_idx}"
+
+                    mf_ben, _ = parse_matricule_fiscal(first_d.identifiant_fiscal_beneficiaire or (tiers.identifiant_fiscal if tiers else None))
+                    cin_ben = parse_cin_number(first_d.cin_beneficiaire or (tiers.cin if tiers else None))
+
+                    adresse_ben = sanitize_tej_text(tiers.adresse if tiers else "Tunis") or "Tunis"
+                    activite_ben = sanitize_tej_text(tiers.notes if tiers else "Fournisseur") or "Fournisseur"
+                    email_ben = (tiers.email if tiers and tiers.email else f"contact@fournisseur{cert_idx}.tn").strip()
+                    raw_tel = str(getattr(tiers, 'telephone', '') or "71000000") if tiers else "71000000"
+                    tel_ben = re.sub(r"\D", "", raw_tel)
+                    if len(tel_ben) < 8:
+                        tel_ben = tel_ben.ljust(8, "0")
+
+                    ref_cert = first_d.num_cert or first_d.ref_tej or f"CERT-{annee}-{mois_str}-{cert_idx:03d}"
+                    ref_cert = sanitize_tej_text(ref_cert, max_len=50)
+
+                    date_pay_str = f"28/{mois_str}/{annee}"
+                    if first_d.date_paiement:
+                        date_pay_str = first_d.date_paiement.strip()
+                    elif first_d.date_creation:
+                        date_pay_str = first_d.date_creation.strip()
+
+                    m_date = re.search(r"(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})", date_pay_str)
+                    if m_date:
+                        date_pay_str = f"{int(m_date.group(1)):02d}/{int(m_date.group(2)):02d}/{m_date.group(3)}"
+
+                    # CategorieContribuable du bénéficiaire (cas B) : basé sur type_tiers du tiers ORM
+                    _type_tiers_b = str(getattr(tiers, 'type_tiers', '') or '').lower()
+                    if 'physique' in _type_tiers_b or 'pp' == _type_tiers_b:
+                        cat_ben = "PP"
+                    elif 'morale' in _type_tiers_b or 'pm' == _type_tiers_b or 'société' in _type_tiers_b or 'societe' in _type_tiers_b:
+                        cat_ben = "PM"
+                    elif mf_ben and not cin_ben:
+                        cat_ben = "PM"
+                    else:
+                        cat_ben = "PP"
+
+                    el_cert = ET.SubElement(el_ajouter, "Certificat")
+                    el_ben = ET.SubElement(el_cert, "Beneficiaire")
+                    el_id_tax = ET.SubElement(el_ben, "IdTaxpayer")
+
+                    if mf_ben:
+                        el_mf = ET.SubElement(el_id_tax, "MatriculeFiscal")
+                        ET.SubElement(el_mf, "TypeIdentifiant").text = "1"
+                        ET.SubElement(el_mf, "Identifiant").text = mf_ben
+                        ET.SubElement(el_mf, "CategorieContribuable").text = cat_ben  # PM ou PP selon type_tiers
+                    elif cin_ben:
+                        el_cin = ET.SubElement(el_id_tax, "CIN")
+                        ET.SubElement(el_cin, "TypeIdentifiant").text = "2"
+                        ET.SubElement(el_cin, "Identifiant").text = cin_ben
+                        dn_val = getattr(tiers, 'date_naissance', None) if tiers is not None else None
+                        dn_str = ""
+                        if dn_val:
+                            if hasattr(dn_val, 'strftime'):
+                                dn_str = dn_val.strftime("%d/%m/%Y")
+                            else:
+                                dn_str = str(dn_val)
+                        if not dn_str:
+                            dn_str = "01/01/1980"
+                            warnings.append(
+                                f"Le bénéficiaire « {nom_ben} » (CIN: {cin_ben}) n'a pas de date de naissance dans sa fiche tiers. "
+                                f"Date par défaut '01/01/1980' utilisée."
+                            )
+                        ET.SubElement(el_cin, "DateNaissance").text = dn_str
+                        ET.SubElement(el_cin, "CategorieContribuable").text = "PP"
+                    else:
+                        el_cin = ET.SubElement(el_id_tax, "CIN")
+                        ET.SubElement(el_cin, "TypeIdentifiant").text = "2"
+                        ET.SubElement(el_cin, "Identifiant").text = f"{cert_idx:08d}"
+                        ET.SubElement(el_cin, "DateNaissance").text = "01/01/1980"
+                        ET.SubElement(el_cin, "CategorieContribuable").text = "PP"
+                        warnings.append(f"Le bénéficiaire « {nom_ben} » n'a ni matricule fiscal ni CIN renseigné. Un identifiant par défaut a été généré.")
+
+                    ET.SubElement(el_ben, "Resident").text = "1"
+                    ET.SubElement(el_ben, "NometprenonOuRaisonsociale").text = nom_ben
+                    ET.SubElement(el_ben, "Adresse").text = adresse_ben
+                    ET.SubElement(el_ben, "Activite").text = activite_ben
+
+                    el_contact = ET.SubElement(el_ben, "InfosContact")
+                    ET.SubElement(el_contact, "AdresseMail").text = email_ben
+                    ET.SubElement(el_contact, "NumTel").text = tel_ben
+
+                    ET.SubElement(el_cert, "DatePayement").text = date_pay_str
+                    ET.SubElement(el_cert, "Ref_certif_chez_declarant").text = ref_cert
+
+                    el_liste_op = ET.SubElement(el_cert, "ListeOperations")
+
+                    tot_ht = 0.0
+                    tot_tva = 0.0
+                    tot_rs = 0.0
+                    tot_ttc = 0.0
+                    tot_rs_tva = 0.0
+
+                    for det in details_list:
+                        d_any: Any = det
+                        base = float(d_any.base_retenue or 0.0)
+                        taux = float(d_any.taux_retenue or 0.0)
+                        rs_val = float(d_any.montant_retenue if d_any.montant_retenue is not None else (base * taux))
+                        code_dgi = int(d_any.code_retenue or 29)
+
+                        id_type_op = DGI_TO_TEJ_OPERATION.get(code_dgi)
+                        if not id_type_op:
+                            for t_ref, op_ref in TAUX_TO_TEJ_OPERATION:
+                                if abs(taux - t_ref) < 0.003:
+                                    id_type_op = op_ref
+                                    break
+                        if not id_type_op:
+                            id_type_op = "RS7_000001"
+
+                        taux_tva = 19.0
+                        montant_tva = 0.0
+                        montant_ht = base
+                        montant_ttc = base
+
+                        if d_any.facture_achat_id:
+                            fa = session.query(FactureAchat).filter_by(id=d_any.facture_achat_id).first()
+                            if fa:
+                                fa_any: Any = fa
+                                montant_ht = float(fa_any.base_19 or fa_any.base_13 or fa_any.base_7 or base)
+                                montant_tva = float(fa_any.total_tva or 0.0)
+                                montant_ttc = float(fa_any.total_ttc if fa_any.total_ttc is not None else (montant_ht + montant_tva))
+                                taux_tva = 19.0 if fa_any.tva_19 else (13.0 if fa_any.tva_13 else (7.0 if fa_any.tva_7 else 0.0))
+
+                        if near_zero(montant_tva) and montant_ttc == base and base > 0:
+                            montant_ttc = base
+                            montant_ht = round(float(base) / 1.19, 3)
+                            montant_tva = round(montant_ttc - montant_ht, 3)
+                            taux_tva = 19.0
+
+                        net_servi = montant_ttc - rs_val
+
+                        tot_ht += float(montant_ht)
+                        tot_tva += float(montant_tva)
+                        tot_rs += float(rs_val)
+                        tot_ttc += float(montant_ttc)
+
+                        el_op = ET.SubElement(el_liste_op, "Operation", {"IdTypeOperation": id_type_op})
+                        ET.SubElement(el_op, "AnneeFacturation").text = str(annee)
+                        ET.SubElement(el_op, "CNPC").text = "0"
+                        ET.SubElement(el_op, "P_Charge").text = "0"
+                        ET.SubElement(el_op, "MontantHT").text = str(to_millimes(montant_ht))
+                        ET.SubElement(el_op, "TauxRS").text = f"{taux * 100:.2f}".rstrip("0").rstrip(".") if taux > 0 else "0"
+                        ET.SubElement(el_op, "TauxTVA").text = f"{taux_tva:.0f}"
+                        ET.SubElement(el_op, "MontantTVA").text = str(to_millimes(montant_tva))
+                        ET.SubElement(el_op, "MontantTTC").text = str(to_millimes(montant_ttc))
+                        ET.SubElement(el_op, "MontantRS").text = str(to_millimes(rs_val))
+
+                        if code_dgi == 33:
+                            taxe_tva = to_millimes(rs_val)
+                            tot_rs_tva += rs_val
+                            el_taxe_add = ET.SubElement(el_op, "TaxeAdditionnelle", {"Code": "RSTVA25", "Taux": "25"})
+                            el_taxe_add.text = str(taxe_tva)
+
+                        ET.SubElement(el_op, "MontantNetServi").text = str(to_millimes(net_servi))
+
+                    el_tot = ET.SubElement(el_cert, "TotalPayement")
+                    # round() avant to_millimes : corrige accumulation d'erreurs IEEE 754
+                    # sur les totaux agrégés (somme de nombreuses opérations)
+                    ET.SubElement(el_tot, "TotalMontantHT").text  = str(to_millimes(round(float(tot_ht),  3)))
+                    ET.SubElement(el_tot, "TotalMontantTVA").text = str(to_millimes(round(float(tot_tva), 3)))
+                    ET.SubElement(el_tot, "TotalMontantTTC").text = str(to_millimes(round(float(tot_ttc), 3)))
+                    ET.SubElement(el_tot, "TotalMontantRS").text  = str(to_millimes(round(float(tot_rs),  3)))
+
+                    if tot_rs_tva > 0:
+                        el_tot_taxes = ET.SubElement(el_tot, "TotalTaxes")
+                        ET.SubElement(el_tot_taxes, "TotalTaxeAdditionnelle", {
+                            "Code": "RSTVA25",
+                            "Montant": str(to_millimes(tot_rs_tva))
+                        })
+
+                    ET.SubElement(el_tot, "TotalMontantNetServi").text = str(to_millimes(round(float(tot_ttc - tot_rs), 3)))
+
+                    cert_idx += 1
+
+            # ── 4. Formatage du XML (Pretty Print) ────────────────────────
+            raw_xml = ET.tostring(root, encoding="utf-8")
+            parsed = minidom.parseString(raw_xml)
+            pretty_xml = parsed.toprettyxml(indent="  ", encoding="utf-8").decode("utf-8")
+
+            pretty_lines = [line for line in pretty_xml.splitlines() if line.strip()]
+            final_xml = "\n".join(pretty_lines)
+
+            return final_xml, warnings
+
+        finally:
+            session.close()
+
+    def sync_tiers_from_tej_export(
+        self,
+        items: List[Dict[str, Any]]
+    ) -> List[str]:
+        """Met à jour les fiches Tiers de la base depuis les données utilisées dans l'export TEJ.
+
+        Pour chaque fournisseur présent dans les items sélectionnés (ayant un tiers_id),
+        on met à jour les champs manquants ou les champs RS corrigés par l'utilisateur :
+
+        Champs identitaires (mise à jour si vide en base) :
+          - identifiant_fiscal : matricule fiscal saisi
+          - cin                : CIN saisi
+          - adresse            : adresse saisie
+          - email              : email saisi
+          - telephone          : téléphone saisi
+
+        Champs RS (mis à jour systématiquement si le fournisseur était assujetti) :
+          - rs_applicable  : True  (confirmé par la présence dans le TEJ)
+          - rs_defaut_taux : taux_rs_custom (% potentiellement corrigé dans le dialog)
+          - rs_defaut_code : code_dgi
+
+        Returns:
+            Liste de messages décrivant les mises à jour effectuées.
+        """
+        from models import Tiers
+
+        updates: List[str] = []
+        session = self.db_manager.get_session()
+        if not session:
+            return updates
+
+        try:
+            # Dédupliquer par tiers_id (un tiers peut avoir plusieurs factures)
+            seen_tiers: Dict[int, Dict[str, Any]] = {}
+            for item in items:
+                if not item.get("selected"):
+                    continue
+                t_id = item.get("tiers_id")
+                if not t_id:
+                    continue
+                # Garder le premier item par tiers (ou celui avec le taux custom modifié)
+                if t_id not in seen_tiers:
+                    seen_tiers[t_id] = item
+                else:
+                    # Si taux_rs_custom ≠ taux_rs → l'utilisateur l'a corrigé, priorité à ce taux
+                    prev = seen_tiers[t_id]
+                    if abs(float(item.get("taux_rs_custom", item.get("taux_rs", 0))) -
+                           float(item.get("taux_rs", 0))) > 1e-6:
+                        seen_tiers[t_id] = item
+
+            for t_id, item in seen_tiers.items():
+                tiers = session.query(Tiers).filter_by(id=t_id).first()
+                if not tiers:
+                    continue
+
+                nom_fournisseur = item.get("fournisseur_nom", f"Tiers {t_id}")
+                changed_fields: List[str] = []
+
+                # ── Champs identitaires : mise à jour si vide en base ──────────
+                mf_item = (item.get("fournisseur_mf") or "").strip()
+                if mf_item and not (tiers.identifiant_fiscal or "").strip():
+                    tiers.identifiant_fiscal = mf_item
+                    changed_fields.append(f"MF={mf_item}")
+
+                cin_item = (item.get("fournisseur_cin") or "").strip()
+                if cin_item and not (tiers.cin or "").strip():
+                    tiers.cin = cin_item
+                    changed_fields.append(f"CIN={cin_item}")
+
+                adresse_item = (item.get("fournisseur_adresse") or "").strip()
+                if adresse_item and adresse_item.lower() not in ("tunisie", "tunis") and not (tiers.adresse or "").strip():
+                    tiers.adresse = adresse_item
+                    changed_fields.append(f"Adresse='{adresse_item[:30]}'")
+
+                email_item = (item.get("fournisseur_email") or "").strip()
+                # Éviter les emails fictifs générés automatiquement
+                if (email_item
+                        and "@fournisseur" not in email_item
+                        and not (tiers.email or "").strip()):
+                    tiers.email = email_item
+                    changed_fields.append(f"Email={email_item}")
+
+                tel_item = re.sub(r"\D", "", item.get("fournisseur_tel") or "")
+                if (tel_item
+                        and tel_item not in ("71000000", "71000001", "71000002")
+                        and not re.sub(r"\D", "", tiers.telephone or "").strip()):
+                    tiers.telephone = tel_item
+                    changed_fields.append(f"Tél={tel_item}")
+
+                # ── Champs RS : mise à jour systématique si fournisseur assujetti ──
+                if item.get("is_supplier_rs") or item.get("is_assujettie_rs"):
+                    taux_custom = float(item.get("taux_rs_custom", item.get("taux_rs", 0.0)))
+                    code_dgi = int(item.get("code_dgi", 32))
+
+                    if not tiers.rs_applicable:
+                        tiers.rs_applicable = True
+                        changed_fields.append("RS applicable=Oui")
+
+                    # Mettre à jour le taux si l'utilisateur l'a corrigé dans le dialog
+                    taux_en_pct = taux_custom * 100.0  # stocké en % dans la base (ex: 1.5)
+                    taux_base_actuel = float(tiers.rs_defaut_taux or 0.0)
+                    # Normaliser la valeur en base (peut être stockée en % ou en décimal)
+                    if taux_base_actuel > 0.5:
+                        taux_base_norm = taux_base_actuel  # déjà en %
+                    else:
+                        taux_base_norm = taux_base_actuel * 100.0
+
+                    if abs(taux_en_pct - taux_base_norm) > 0.001:
+                        tiers.rs_defaut_taux = taux_en_pct
+                        changed_fields.append(f"Taux RS={taux_en_pct:.2f}%")
+
+                    if tiers.rs_defaut_code != code_dgi:
+                        tiers.rs_defaut_code = code_dgi
+                        changed_fields.append(f"Code DGI={code_dgi}")
+
+                if changed_fields:
+                    updates.append(f"• {nom_fournisseur} → {', '.join(changed_fields)}")
+
+            if updates:
+                session.commit()
+                logger.info(f"sync_tiers_from_tej_export: {len(updates)} fiche(s) mise(s) à jour.")
+            return updates
+
+        except Exception as e:
+            session.rollback()
+            logger.error(f"Erreur sync_tiers_from_tej_export: {e}", exc_info=True)
+            return [f"Erreur lors de la mise à jour des fiches tiers : {e}"]
+        finally:
+            session.close()
+
+    def export_to_file(
+        self,
+        declaration_id: int,
+        filepath: str,
+        acte_depot: int = 0,
+        custom_items: Optional[List[Dict[str, Any]]] = None
+    ) -> Tuple[bool, str, List[str]]:
+        """Génère et sauvegarde le fichier XML TEJ sur le disque."""
+        try:
+            xml_content, warnings = self.generate_xml(declaration_id, acte_depot, custom_items=custom_items)
+            os.makedirs(os.path.dirname(os.path.abspath(filepath)), exist_ok=True)
+            with open(filepath, "w", encoding="utf-8") as f:
+                f.write(xml_content)
+            return True, f"Fichier TEJ généré avec succès :\n{filepath}", warnings
+        except Exception as e:
+            logger.error(f"Erreur export_to_file TEJ: {e}", exc_info=True)
+            return False, str(e), []
+
+
+# ── Dialogue PyQt6 / PySide6 pour l'export TEJ ─────────────────────────────
+class TejExportDialog(QDialog):
+    """Dialogue interactif pour la sélection des factures d'achat (≥ 1000 DT ou étendues),
+    le calcul des retenues à la source par défaut, la prévisualisation et la génération du fichier TEJ XML.
+    """
+
+    def __init__(self, parent: Optional[QWidget], db_manager, declaration_id: int):
+        super().__init__(parent)
+        self.db_manager = db_manager
+        self.declaration_id = declaration_id
+        self.exporter = TejXmlExporter(db_manager)
+        self.generated_xml: Optional[str] = None
+        self.invoices_data: List[Dict[str, Any]] = []
+        self._block_signals: bool = False
+
+        self.setWindowTitle("📤 Export TEJ (XML) — Certificats de Retenue à la Source")
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
+        self.resize(1080, 720)
+        self.setModal(True)
+
+        self._build_ui()
+        self._load_data()
+
+    def _build_ui(self):
+        vl = QVBoxLayout(self)
+        vl.setSpacing(10)
+        vl.setContentsMargins(14, 14, 14, 14)
+
+        # ── 1. En-tête : Référence & Déclarant ───────────────────────
+        header = QGroupBox("📋 Référence de dépôt TEJ & Déclarant")
+        hl = QHBoxLayout(header)
+
+        self._lbl_info = QLabel("Chargement des informations de la déclaration...")
+        self._lbl_info.setStyleSheet(f"font-size: 10pt; font-weight: bold; color: {COLORS['text_primary']};")
+        hl.addWidget(self._lbl_info, stretch=1)
+
+        hl.addWidget(QLabel("Acte de dépôt :"))
+        self._bg_acte = QButtonGroup(self)
+        self._rb_initial = QRadioButton("0 - Initial")
+        self._rb_initial.setChecked(True)
+        self._rb_rectif = QRadioButton("1 - Rectificatif")
+        self._bg_acte.addButton(self._rb_initial, 0)
+        self._bg_acte.addButton(self._rb_rectif, 1)
+        self._rb_initial.toggled.connect(self._regenerate_preview)
+
+        hl.addWidget(self._rb_initial)
+        hl.addWidget(self._rb_rectif)
+        vl.addWidget(header)
+
+        # ── 2. Panneau de contrôle : Source et Filtrage par Seuil ────
+        gb_src = QGroupBox("🎯 Configuration & Peuplement des Retenues TEJ")
+        vl_src = QVBoxLayout(gb_src)
+        vl_src.setSpacing(8)
+
+        bar_mode = QHBoxLayout()
+        self._bg_mode = QButtonGroup(self)
+        self._rb_src_factures = QRadioButton("🧾 Factures d'achat du mois (Calcul automatique RS)")
+        self._rb_src_factures.setChecked(True)
+        self._rb_src_retenues = QRadioButton("📑 Retenues déjà saisies dans l'onglet Retenues")
+        self._bg_mode.addButton(self._rb_src_factures, 0)
+        self._bg_mode.addButton(self._rb_src_retenues, 1)
+        self._rb_src_factures.toggled.connect(self._on_source_mode_changed)
+
+        bar_mode.addWidget(self._rb_src_factures)
+        bar_mode.addWidget(self._rb_src_retenues)
+        bar_mode.addStretch()
+        vl_src.addLayout(bar_mode)
+
+        # Option de regroupement fournisseur (opt-in — par défaut : 1 facture = 1 certificat)
+        self._chk_group_supplier = QCheckBox(
+            "🔗 Regrouper les factures d'un même fournisseur en un seul certificat RS"
+        )
+        self._chk_group_supplier.setChecked(False)
+        self._chk_group_supplier.setToolTip(
+            "Par défaut (CDC TEJ) : chaque facture génère son propre certificat.\n"
+            "Cochez pour regrouper plusieurs factures d'un même fournisseur en un seul certificat."
+        )
+        self._chk_group_supplier.toggled.connect(self._on_group_mode_changed)
+        vl_src.addWidget(self._chk_group_supplier)
+
+        # Barre de filtrage montant / seuil 1000 DT
+        self._filter_widget = QWidget()
+        self._bar_filter = QHBoxLayout(self._filter_widget)
+        self._bar_filter.setContentsMargins(0, 0, 0, 0)
+
+        self._chk_seuil_1000 = QCheckBox("☑️ Limiter aux factures ≥ 1 000 DT TTC (Seuil légal obligatoire)")
+        self._chk_seuil_1000.setChecked(True)
+        self._chk_seuil_1000.setToolTip("En Tunisie, la retenue à la source s'applique obligatoirement aux montants >= 1000 DT TTC.")
+        self._chk_seuil_1000.toggled.connect(self._on_seuil_filter_toggled)
+
+        self._chk_include_under = QCheckBox("⚡ Étendre aux factures < 1 000 DT TTC")
+        self._chk_include_under.setChecked(False)
+        self._chk_include_under.setToolTip("Cochez pour inclure également dans la sélection les factures d'achat inférieures à 1 000 DT.")
+        self._chk_include_under.toggled.connect(self._on_include_under_toggled)
+
+        self._lbl_seuil = QLabel("Seuil :")
+        self._spin_seuil = QDoubleSpinBox()
+        self._spin_seuil.setRange(0.0, 999999.0)
+        self._spin_seuil.setValue(1000.0)
+        self._spin_seuil.setDecimals(3)
+        self._spin_seuil.setSuffix(" DT")
+        self._spin_seuil.valueChanged.connect(self._on_seuil_value_changed)
+
+        self._bar_filter.addWidget(self._chk_seuil_1000)
+        self._bar_filter.addWidget(self._chk_include_under)
+        self._bar_filter.addSpacing(15)
+        self._bar_filter.addWidget(self._lbl_seuil)
+        self._bar_filter.addWidget(self._spin_seuil)
+        self._bar_filter.addStretch()
+        vl_src.addWidget(self._filter_widget)
+
+        # Option d'inclusion des factures des mois précédents sans retenue
+        self._chk_include_prev_months = QCheckBox(
+            "⏮️ Inclure les factures des mois précédents dont la retenue à la source n'a pas été faite"
+        )
+        self._chk_include_prev_months.setChecked(False)
+        self._chk_include_prev_months.setStyleSheet("font-weight: 600; color: #0284c7;")
+        self._chk_include_prev_months.setToolTip(
+            "Recherche et ajoute automatiquement les factures d'achat des mois antérieurs de cette société\n"
+            "pour lesquelles aucun certificat ni retenue à la source n'a encore été généré ou validé."
+        )
+        self._chk_include_prev_months.toggled.connect(self._on_include_prev_months_toggled)
+        vl_src.addWidget(self._chk_include_prev_months)
+
+        # Badge récapitulatif
+        self._lbl_summary = QLabel()
+        self._lbl_summary.setStyleSheet(
+            "font-size: 10pt; font-weight: 600; padding: 6px 12px; "
+            "background-color: #f0fdf4; color: #166534; border: 1px solid #bbf7d0; border-radius: 5px;"
+        )
+        vl_src.addWidget(self._lbl_summary)
+
+        vl.addWidget(gb_src)
+
+        # ── 3. Onglets ───────────────────────────────────────────────
+        self._tabs = QTabWidget()
+
+        # Onglet 1 : Tableau interactif des factures / certificats
+        w_cert = QWidget()
+        vl_c = QVBoxLayout(w_cert)
+        vl_c.setContentsMargins(4, 8, 4, 4)
+        vl_c.setSpacing(8)
+
+        # Barre de recherche et filtrage en direct (nom, matricule, CIN, facture, etc.)
+        bar_search = QHBoxLayout()
+        bar_search.setContentsMargins(0, 0, 0, 2)
+        bar_search.setSpacing(8)
+
+        lbl_filter_icon = QLabel("🔍")
+        lbl_filter_icon.setStyleSheet("font-size: 11pt;")
+        bar_search.addWidget(lbl_filter_icon)
+
+        self._search_input = QLineEdit()
+        self._search_input.setPlaceholderText("Filtrer par nom fournisseur, matricule fiscal, CIN, N° facture, période...")
+        self._search_input.setClearButtonEnabled(True)
+        self._search_input.setStyleSheet(f"""
+            QLineEdit {{
+                padding: 5px 8px;
+                border: 1px solid {COLORS.get('border', '#cbd5e1')};
+                border-radius: 4px;
+                font-size: 9pt;
+                background: {COLORS.get('surface', '#ffffff')};
+            }}
+            QLineEdit:focus {{
+                border: 1.5px solid {COLORS.get('primary', '#1976D2')};
+            }}
+        """)
+        self._search_input.textChanged.connect(self._apply_table_filters)
+        bar_search.addWidget(self._search_input, stretch=1)
+
+        self._combo_filter_period = QComboBox()
+        self._combo_filter_period.addItems([
+            "📋 Toutes les factures",
+            "📅 Mois courant uniquement",
+            "⏮️ Mois précédents uniquement",
+            "☑️ Cochées uniquement"
+        ])
+        self._combo_filter_period.setStyleSheet("padding: 4px 8px; border-radius: 4px; font-size: 9pt;")
+        self._combo_filter_period.currentIndexChanged.connect(self._apply_table_filters)
+        bar_search.addWidget(self._combo_filter_period)
+
+        self._lbl_filter_count = QLabel("")
+        self._lbl_filter_count.setStyleSheet(f"color: {COLORS.get('text_hint', '#64748b')}; font-size: 9pt; font-weight: 500;")
+        bar_search.addWidget(self._lbl_filter_count)
+
+        vl_c.addLayout(bar_search)
+
+        self._table = QTableWidget(0, 13)
+        self._table.setHorizontalHeaderLabels([
+            "✅", "N° Facture", "Date Fac.", "Fournisseur / Bénéficiaire",
+            "Identifiant (MF / CIN)", "Total TTC (D)", "Taux RS %", "Montant RS (D)",
+            "📅 Date Paiement *", "📝 N° Déclarant *", "Statut Seuil",
+            "Base RS (D)", "Groupe"
+        ])
+        header_view = self._table.horizontalHeader()
+        header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header_view.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header_view.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header_view.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        header_view.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        header_view.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        header_view.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+        header_view.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)
+        header_view.setSectionResizeMode(8, QHeaderView.ResizeMode.Interactive)
+        header_view.setSectionResizeMode(9, QHeaderView.ResizeMode.Interactive)
+        header_view.setSectionResizeMode(10, QHeaderView.ResizeMode.ResizeToContents)
+        header_view.setSectionResizeMode(11, QHeaderView.ResizeMode.ResizeToContents)
+        header_view.setSectionResizeMode(12, QHeaderView.ResizeMode.ResizeToContents)
+        self._table.setColumnWidth(8, 110)
+        self._table.setColumnWidth(9, 130)
+        self._table.setAlternatingRowColors(True)
+        self._table.itemChanged.connect(self._on_table_item_changed)
+        vl_c.addWidget(self._table)
+
+        # Barre d'actions du tableau
+        bar_tbl = QHBoxLayout()
+        _btn_sub_style = """
+            QPushButton {
+                background-color: #475569;
+                color: #ffffff;
+                font-size: 9pt;
+                font-weight: 500;
+                padding: 4px 10px;
+                border-radius: 4px;
+                border: 1px solid rgba(0,0,0,0.1);
+            }
+            QPushButton:hover {
+                background-color: #334155;
+            }
+        """
+        btn_sel_all = QPushButton("☑️ Tout cocher")
+        btn_sel_all.setStyleSheet(_btn_sub_style)
+        btn_sel_all.clicked.connect(self._select_all_invoices)
+
+        btn_desel_all = QPushButton("⬜ Tout décocher")
+        btn_desel_all.setStyleSheet(_btn_sub_style)
+        btn_desel_all.clicked.connect(self._deselect_all_invoices)
+
+        btn_sel_ge1000 = QPushButton("🎯 Cocher ≥ 1000 DT uniquement")
+        btn_sel_ge1000.setStyleSheet("""
+            QPushButton {
+                background-color: #0284c7;
+                color: #ffffff;
+                font-size: 9pt;
+                font-weight: 500;
+                padding: 4px 10px;
+                border-radius: 4px;
+                border: 1px solid rgba(0,0,0,0.1);
+            }
+            QPushButton:hover {
+                background-color: #0369a1;
+            }
+        """)
+        btn_sel_ge1000.clicked.connect(self._select_ge_1000_only)
+
+        self._btn_sync_db = QPushButton("📥 Synchroniser vers l'onglet Retenues")
+        self._btn_sync_db.setToolTip("Enregistre les retenues sélectionnées dans la déclaration (RetenueDetail).")
+        self._btn_sync_db.setStyleSheet("background-color: #0f766e; color: white; font-weight: 500; border-radius: 4px; padding: 5px 12px; border: 1px solid rgba(0,0,0,0.1);")
+        self._btn_sync_db.clicked.connect(self._sync_to_database)
+
+        bar_tbl.addWidget(btn_sel_all)
+        bar_tbl.addWidget(btn_desel_all)
+        bar_tbl.addWidget(btn_sel_ge1000)
+        bar_tbl.addStretch()
+        bar_tbl.addWidget(self._btn_sync_db)
+        vl_c.addLayout(bar_tbl)
+
+        self._tabs.addTab(w_cert, "📑 Factures & Certificats TEJ")
+
+        # Onglet 2 : XML brut
+        w_xml = QWidget()
+        vl_x = QVBoxLayout(w_xml)
+        vl_x.setContentsMargins(4, 8, 4, 4)
+        self._xml_view = QTextEdit()
+        self._xml_view.setReadOnly(True)
+        self._xml_view.setFontFamily("Consolas, Courier New, monospace")
+        self._xml_view.setStyleSheet("background-color: #1e293b; color: #f8fafc; font-size: 9pt;")
+        vl_x.addWidget(self._xml_view)
+        self._tabs.addTab(w_xml, "📄 Code XML TEJ")
+
+        # Onglet 3 : Avertissements / Contrôles
+        w_warn = QWidget()
+        vl_w = QVBoxLayout(w_warn)
+        vl_w.setContentsMargins(4, 8, 4, 4)
+        self._warn_view = QTextEdit()
+        self._warn_view.setReadOnly(True)
+        self._warn_view.setStyleSheet(f"color: {COLORS.get('warning', '#d97706')}; font-size: 9pt;")
+        vl_w.addWidget(self._warn_view)
+        self._tabs.addTab(w_warn, "⚠️ Contrôles & Avertissements")
+
+        vl.addWidget(self._tabs, stretch=1)
+
+        # ── 4. Barre d'action inférieure ─────────────────────────────
+        bar = QHBoxLayout()
+        self._btn_refresh = QPushButton("🔄 Actualiser l'aperçu")
+        self._btn_refresh.setStyleSheet("""
+            QPushButton {
+                background-color: #0284c7;
+                color: #ffffff;
+                font-weight: 600;
+                padding: 7px 16px;
+                border-radius: 4px;
+                border: 1px solid rgba(0,0,0,0.15);
+            }
+            QPushButton:hover {
+                background-color: #0369a1;
+            }
+        """)
+        self._btn_refresh.clicked.connect(self._load_data)
+        bar.addWidget(self._btn_refresh)
+
+        bar.addStretch()
+
+        self._btn_export = QPushButton("💾 Enregistrer le fichier XML...")
+        self._btn_export.setStyleSheet("""
+            QPushButton {
+                background-color: #2563eb;
+                color: #ffffff;
+                font-weight: bold;
+                padding: 7px 18px;
+                border-radius: 4px;
+                border: 1px solid rgba(0,0,0,0.15);
+            }
+            QPushButton:hover {
+                background-color: #1d4ed8;
+            }
+        """)
+        self._btn_export.clicked.connect(self._do_export)
+        bar.addWidget(self._btn_export)
+
+        btn_close = QPushButton("Fermer")
+        btn_close.setStyleSheet("""
+            QPushButton {
+                background-color: #64748b;
+                color: #ffffff;
+                font-weight: 500;
+                padding: 7px 16px;
+                border-radius: 4px;
+                border: 1px solid rgba(0,0,0,0.15);
+            }
+            QPushButton:hover {
+                background-color: #475569;
+            }
+        """)
+        btn_close.clicked.connect(self.reject)
+        bar.addWidget(btn_close)
+
+        vl.addLayout(bar)
+
+    def _load_data(self):
+        """Charge les informations de la déclaration et les factures d'achat."""
+        try:
+            from models import DeclarationMensuelle
+            session = self.db_manager.get_session()
+            if session:
+                try:
+                    decl = session.query(DeclarationMensuelle).filter_by(id=self.declaration_id).first()
+                    if decl and decl.societe:
+                        mois_nom = MOIS_NOMS.get(decl.mois, f"Mois {decl.mois}")
+                        self._lbl_info.setText(
+                            f"Société : {decl.societe.raison_sociale}  |  Période : {mois_nom} {decl.annee}"
+                        )
+                finally:
+                    session.close()
+
+            # Charger les factures d'achat du mois (et éventuellement des mois précédents sans retenue)
+            seuil = self._spin_seuil.value()
+            include_under = self._chk_include_under.isChecked()
+            include_prev = self._chk_include_prev_months.isChecked() if hasattr(self, "_chk_include_prev_months") else False
+            self.invoices_data = self.exporter.load_invoices_for_tej(
+                self.declaration_id,
+                seuil_ttc=seuil,
+                include_under_threshold=include_under,
+                include_previous_months=include_prev
+            )
+
+            # ── Auto-détection Initial / Rectificatif ──────────────────────
+            self._detect_and_apply_acte_depot()
+
+            # Si aucune facture d'achat n'est présente dans la déclaration, basculer sur les retenues existantes
+            if not self.invoices_data and self._rb_src_factures.isChecked():
+                self._rb_src_retenues.setChecked(True)
+                return
+
+            self._populate_table()
+            self._regenerate_preview()
+
+        except Exception as e:
+            logger.error(f"Erreur chargement export TEJ: {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Échec du chargement des données TEJ :\n{e}")
+
+    def _detect_and_apply_acte_depot(self):
+        """Auto-détecte si un dépôt Initial existe déjà et préselectionne le bon acte.
+
+        Règle :
+          - 0 dépôt enregistré  → 0 = Initial   (radio _rb_initial coché)
+          - ≥ 1 dépôt enregistré → 1 = Rectificatif (radio _rb_rectif coché + badge informatif)
+        """
+        try:
+            from models import TejSubmissionLog
+            session = self.db_manager.get_session()
+            if not session:
+                return
+            try:
+                count = session.query(TejSubmissionLog).filter_by(
+                    declaration_id=self.declaration_id
+                ).count()
+            finally:
+                session.close()
+
+            if count >= 1:
+                # Un dépôt Initial existe → forcer Rectificatif
+                self._rb_rectif.setChecked(True)
+                # Avertir l'utilisateur visuellement
+                self._rb_rectif.setText(f"1 - Rectificatif  ⚠️ ({count} dépôt(s) existant(s))")
+                self._rb_rectif.setStyleSheet("color: #d97706; font-weight: bold;")
+                logger.info(f"Auto-détection TEJ : {count} dépôt(s) pour déclaration {self.declaration_id} → Rectificatif")
+            else:
+                self._rb_initial.setChecked(True)
+                self._rb_initial.setText("0 - Initial  ✅")
+                self._rb_initial.setStyleSheet("color: #16a34a; font-weight: bold;")
+                logger.info(f"Auto-détection TEJ : aucun dépôt pour déclaration {self.declaration_id} → Initial")
+        except Exception as e:
+            logger.warning(f"Impossible de détecter l'acte de dépôt TEJ : {e}")
+
+    def _on_source_mode_changed(self):
+        """Gère le basculement entre factures d'achat et retenues saisies."""
+        use_factures = self._rb_src_factures.isChecked()
+        self._filter_widget.setEnabled(use_factures)
+        self._btn_sync_db.setVisible(use_factures)
+
+        if not use_factures:
+            self._load_existing_retenues_table()
+        else:
+            self._populate_table()
+        self._regenerate_preview()
+
+    def _reload_invoices_preserving_state(self, seuil: float, include_under: bool, include_prev: bool):
+        """Recharge les factures tout en préservant les sélections et modifications manuelles de l'utilisateur."""
+        saved_states = {}
+        for inv in self.invoices_data:
+            fid = inv.get("facture_id")
+            if fid is not None:
+                saved_states[fid] = {
+                    "selected": inv.get("selected"),
+                    "taux_rs_custom": inv.get("taux_rs_custom"),
+                    "date_paiement": inv.get("date_paiement"),
+                    "ref_declarant": inv.get("ref_declarant"),
+                    "groupe_id": inv.get("groupe_id"),
+                }
+
+        new_invoices = self.exporter.load_invoices_for_tej(
+            self.declaration_id,
+            seuil_ttc=seuil,
+            include_under_threshold=include_under,
+            include_previous_months=include_prev
+        )
+
+        for inv in new_invoices:
+            fid = inv.get("facture_id")
+            if fid in saved_states:
+                st = saved_states[fid]
+                if st["selected"] is not None:
+                    inv["selected"] = st["selected"]
+                if st["taux_rs_custom"] is not None:
+                    inv["taux_rs_custom"] = st["taux_rs_custom"]
+                    inv["montant_rs"] = inv.get("base_rs", 0.0) * float(st["taux_rs_custom"])
+                if st["date_paiement"]:
+                    inv["date_paiement"] = st["date_paiement"]
+                if st["ref_declarant"]:
+                    inv["ref_declarant"] = st["ref_declarant"]
+                if st["groupe_id"] is not None:
+                    inv["groupe_id"] = st["groupe_id"]
+
+        self.invoices_data = new_invoices
+        if self._chk_group_supplier.isChecked():
+            self._apply_group_to_selected()
+
+    def _on_include_prev_months_toggled(self, checked: bool):
+        """Recharge les factures selon l'inclusion ou non des factures des mois précédents sans retenue."""
+        seuil = self._spin_seuil.value()
+        include_under = self._chk_include_under.isChecked()
+        self._reload_invoices_preserving_state(seuil, include_under, checked)
+        self._populate_table()
+        self._regenerate_preview()
+
+    def _on_seuil_filter_toggled(self, checked: bool):
+        """Filtre actif : seules les factures assujetties >= seuil sont affichées."""
+        if checked:
+            self._chk_include_under.blockSignals(True)
+            self._chk_include_under.setChecked(False)
+            self._chk_include_under.blockSignals(False)
+            seuil = self._spin_seuil.value()
+            include_prev = self._chk_include_prev_months.isChecked() if hasattr(self, "_chk_include_prev_months") else False
+            self._reload_invoices_preserving_state(seuil, False, include_prev)
+            self._select_ge_1000_only()
+            self._populate_table()
+            self._regenerate_preview()
+
+    def _on_include_under_toggled(self, checked: bool):
+        """Extension active : recharge les factures selon l'option d'extension aux factures < 1000 DT."""
+        seuil = self._spin_seuil.value()
+        include_prev = self._chk_include_prev_months.isChecked() if hasattr(self, "_chk_include_prev_months") else False
+        self._reload_invoices_preserving_state(seuil, checked, include_prev)
+        if checked:
+            self._chk_seuil_1000.blockSignals(True)
+            self._chk_seuil_1000.setChecked(False)
+            self._chk_seuil_1000.blockSignals(False)
+        else:
+            self._chk_seuil_1000.blockSignals(True)
+            self._chk_seuil_1000.setChecked(True)
+            self._chk_seuil_1000.blockSignals(False)
+        self._populate_table()
+        self._regenerate_preview()
+
+    def _on_seuil_value_changed(self):
+        """Met à jour le seuil et réévalue la sélection."""
+        seuil = self._spin_seuil.value()
+        include_under = self._chk_include_under.isChecked()
+        include_prev = self._chk_include_prev_months.isChecked() if hasattr(self, "_chk_include_prev_months") else False
+        self._reload_invoices_preserving_state(seuil, include_under, include_prev)
+        self._populate_table()
+        self._regenerate_preview()
+
+    def _populate_table(self):
+        """Peuple le tableau avec les factures d'achat et leurs retenues calculées.
+
+        Colonnes :
+          0  : Checkbox sélection
+          1  : N° Facture          (read-only)
+          2  : Date Facture        (read-only)
+          3  : Fournisseur         (read-only)
+          4  : Identifiant MF/CIN  (read-only)
+          5  : Total TTC           (read-only)
+          6  : Taux RS %           (ÉDITABLE)
+          7  : Montant RS          (read-only calculé)
+          8  : Date Paiement       (ÉDITABLE — format dd/MM/yyyy)
+          9  : N° Déclarant        (ÉDITABLE — pré-rempli N° facture)
+          10 : Statut Seuil        (read-only)
+          11 : Base RS             (read-only)
+          12 : Groupe              (read-only, affiché si mode groupé actif)
+        """
+        self._block_signals = True
+        self._table.setSortingEnabled(False)
+        self._table.setUpdatesEnabled(False)
+        self._table.blockSignals(True)
+        try:
+            self._table.setRowCount(0)
+
+            group_mode = self._chk_group_supplier.isChecked()
+
+            for idx, inv in enumerate(self.invoices_data):
+                r = self._table.rowCount()
+                self._table.insertRow(r)
+
+                # Col 0 : Checkbox de sélection
+                chk_item = QTableWidgetItem()
+                chk_item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+                chk_item.setCheckState(Qt.CheckState.Checked if inv.get("selected", True) else Qt.CheckState.Unchecked)
+                self._table.setItem(r, 0, chk_item)
+
+                is_prev = bool(inv.get("is_previous_month", False))
+                periode_orig = inv.get("periode_origine", "")
+                is_ge = inv.get("is_ge_1000", True)
+                taux_custom = float(inv.get("taux_rs_custom", inv.get("taux_rs", 0.015)))
+                # Recalculer le montant RS avec le taux custom
+                montant_rs_calc = inv.get("base_rs", 0.0) * taux_custom
+                # Mettre à jour le dict en cohérence
+                inv["taux_rs_custom"] = taux_custom
+                inv["montant_rs"] = montant_rs_calc
+
+                def ro_item(text, align=Qt.AlignmentFlag.AlignLeft):
+                    it = QTableWidgetItem(text)
+                    it.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+                    it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                    if is_prev:
+                        it.setBackground(QColor("#f0f9ff"))  # fond légèrement teinté bleu pour mois précédents
+                    if not is_ge:
+                        it.setForeground(QColor("#0369a1"))
+                    return it
+
+                def ed_item(text, align=Qt.AlignmentFlag.AlignLeft):
+                    it = QTableWidgetItem(text)
+                    it.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+                    it.setBackground(QColor("#fefce8"))  # fond jaune pâle = éditable
+                    if not is_ge:
+                        it.setForeground(QColor("#0369a1"))
+                    return it
+
+                num_fac = inv.get("facture_numero", "")
+                date_fac = inv.get("date_facture_str", "")
+                if is_prev and periode_orig:
+                    date_fac = f"{date_fac} ({periode_orig})"
+                fournisseur = inv.get("fournisseur_nom", "—")
+                ident = inv.get("fournisseur_mf") or inv.get("fournisseur_cin") or "—"
+                ttc = f"{inv.get('total_ttc', 0.0):.3f}"
+                base_rs_val = f"{inv.get('base_rs', 0.0):.3f}"
+                taux_str = f"{taux_custom * 100:.2f}"
+                rs_str = f"{montant_rs_calc:.3f}"
+                statut_badge = "🟢 ≥ 1 000 DT" if is_ge else "🟡 < 1 000 DT"
+                statut = f"⏮️ Préc. ({periode_orig}) | {statut_badge}" if is_prev else statut_badge
+                date_pay = inv.get("date_paiement", "")
+                ref_decl = inv.get("ref_declarant", num_fac)
+
+                # Groupe (affiché en mode groupé)
+                groupe_txt = ""
+                if group_mode:
+                    gid = inv.get("groupe_id")
+                    groupe_txt = f"G{gid}" if gid is not None else "—"
+
+                self._table.setItem(r, 1, ro_item(num_fac, Qt.AlignmentFlag.AlignCenter))
+                self._table.setItem(r, 2, ro_item(date_fac, Qt.AlignmentFlag.AlignCenter))
+                self._table.setItem(r, 3, ro_item(fournisseur))
+                self._table.setItem(r, 4, ro_item(ident, Qt.AlignmentFlag.AlignCenter))
+                self._table.setItem(r, 5, ro_item(ttc, Qt.AlignmentFlag.AlignRight))
+                # Col 6 : Taux RS — ÉDITABLE
+                self._table.setItem(r, 6, ed_item(taux_str, Qt.AlignmentFlag.AlignCenter))
+                # Col 7 : Montant RS — calculé, read-only
+                self._table.setItem(r, 7, ro_item(rs_str, Qt.AlignmentFlag.AlignRight))
+                # Col 8 : Date Paiement — ÉDITABLE
+                self._table.setItem(r, 8, ed_item(date_pay, Qt.AlignmentFlag.AlignCenter))
+                # Col 9 : N° Déclarant — ÉDITABLE
+                self._table.setItem(r, 9, ed_item(ref_decl, Qt.AlignmentFlag.AlignLeft))
+                # Col 10 : Statut Seuil — read-only
+                self._table.setItem(r, 10, ro_item(statut, Qt.AlignmentFlag.AlignCenter))
+                # Col 11 : Base RS — read-only
+                self._table.setItem(r, 11, ro_item(base_rs_val, Qt.AlignmentFlag.AlignRight))
+                # Col 12 : Groupe — read-only
+                self._table.setItem(r, 12, ro_item(groupe_txt, Qt.AlignmentFlag.AlignCenter))
+        finally:
+            self._table.setSortingEnabled(True)
+            self._table.blockSignals(False)
+            self._table.setUpdatesEnabled(True)
+            self._block_signals = False
+
+        self._apply_table_filters()
+        self._update_summary_label()
+
+    def _load_existing_retenues_table(self):
+        """Peuple le tableau depuis les données saisies dans RetenueDetail."""
+        from models import DeclarationMensuelle, RetenueSource
+        from sqlalchemy.orm import selectinload
+        self._block_signals = True
+        self._table.setSortingEnabled(False)
+        self._table.setUpdatesEnabled(False)
+        self._table.blockSignals(True)
+
+        session = self.db_manager.get_session()
+        if not session:
+            self._table.setSortingEnabled(True)
+            self._table.blockSignals(False)
+            self._table.setUpdatesEnabled(True)
+            self._block_signals = False
+            return
+
+        try:
+            self._table.setRowCount(0)
+            decl = (session.query(DeclarationMensuelle)
+                    .options(
+                        selectinload(DeclarationMensuelle.retenue_source)
+                        .selectinload(RetenueSource.details)
+                    )
+                    .filter_by(id=self.declaration_id).first())
+            if not decl:
+                return
+
+            cert_idx = 1
+            for rs in decl.retenue_source:
+                for det in rs.details:
+                    if getattr(det, 'statut_tej', 'Actif') == 'Annulé':
+                        continue
+                    r = self._table.rowCount()
+                    self._table.insertRow(r)
+
+                    chk_item = QTableWidgetItem()
+                    chk_item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+                    chk_item.setCheckState(Qt.CheckState.Checked)
+                    self._table.setItem(r, 0, chk_item)
+
+                    ref = det.num_cert or det.ref_tej or f"CERT-{cert_idx:03d}"
+                    date_c = det.date_creation or det.date_paiement or "—"
+                    nom = det.nom_beneficiaire or "—"
+                    ident = det.identifiant_fiscal_beneficiaire or det.cin_beneficiaire or "—"
+                    base_val = det.base_retenue or 0.0
+                    taux_val = (det.taux_retenue or 0.0) * 100
+                    rs_val = det.montant_retenue or 0.0
+
+                    source_tag = "🏢 Loyer" if getattr(det, 'contrat_location_id', None) else "📑 Onglet RS"
+                    cols_vals = [
+                        (ref, Qt.AlignmentFlag.AlignCenter),
+                        (date_c, Qt.AlignmentFlag.AlignCenter),
+                        (nom, Qt.AlignmentFlag.AlignLeft),
+                        (ident, Qt.AlignmentFlag.AlignCenter),
+                        (f"{base_val:.3f}", Qt.AlignmentFlag.AlignRight),
+                        (f"{base_val:.3f}", Qt.AlignmentFlag.AlignRight),
+                        (f"{taux_val:.1f} %", Qt.AlignmentFlag.AlignCenter),
+                        (f"{rs_val:.3f}", Qt.AlignmentFlag.AlignRight),
+                        (source_tag, Qt.AlignmentFlag.AlignCenter),
+                    ]
+
+                    for c_idx, (val, align) in enumerate(cols_vals, start=1):
+                        item = QTableWidgetItem(val)
+                        item.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
+                        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                        self._table.setItem(r, c_idx, item)
+
+                    cert_idx += 1
+        finally:
+            session.close()
+            self._table.setSortingEnabled(True)
+            self._table.blockSignals(False)
+            self._table.setUpdatesEnabled(True)
+            self._block_signals = False
+
+        self._block_signals = False
+        self._update_summary_label()
+
+    def _on_table_item_changed(self, item: Optional[QTableWidgetItem]):
+        """Met à jour invoices_data selon la colonne modifiée par l'utilisateur.
+
+        Col 0  : Checkbox sélection
+        Col 6  : Taux RS % (éditable) → recalcule montant_rs et rafraîchit col 7
+        Col 8  : Date Paiement (éditable)
+        Col 9  : N° Déclarant (éditable)
+        """
+        if self._block_signals or item is None:
+            return
+        row = item.row()
+        col = item.column()
+        if row < 0 or row >= len(self.invoices_data):
+            return
+
+        inv = self.invoices_data[row]
+
+        if col == 0:
+            inv["selected"] = (item.checkState() == Qt.CheckState.Checked)
+            if self._chk_group_supplier.isChecked():
+                self._apply_group_to_selected()
+                self._populate_table()
+            self._update_summary_label()
+            self._regenerate_preview()
+
+        elif col == 6:
+            # Taux RS modifié → recalcule montant RS
+            txt = item.text().replace("%", "").replace(",", ".").strip()
+            try:
+                new_taux_pct = float(txt)
+                new_taux = new_taux_pct / 100.0
+                inv["taux_rs_custom"] = new_taux
+                new_rs = inv.get("base_rs", 0.0) * new_taux
+                inv["montant_rs"] = new_rs
+                # Rafraîchir la colonne Montant RS (col 7) sans retriggerer le signal
+                self._block_signals = True
+                it7 = self._table.item(row, 7)
+                if it7 is not None:
+                    it7.setText(f"{new_rs:.3f}")
+                self._block_signals = False
+            except ValueError:
+                pass
+            self._update_summary_label()
+            self._regenerate_preview()
+
+        elif col == 8:
+            # Date paiement saisie par l'utilisateur
+            inv["date_paiement"] = item.text().strip()
+            self._regenerate_preview()
+
+        elif col == 9:
+            # N° Déclarant modifié
+            inv["ref_declarant"] = item.text().strip()
+            self._regenerate_preview()
+
+    def _apply_group_to_selected(self):
+        """Regroupe les factures par fournisseur UNIQUEMENT pour les factures SÉLECTIONNÉES (Proposition 8).
+        Les factures non sélectionnées ou les fournisseurs avec une seule facture sélectionnée restent individuels.
+        """
+        sel_by_supp: Dict[str, List[Dict[str, Any]]] = {}
+        for inv in self.invoices_data:
+            inv["groupe_id"] = None
+            if inv.get("selected", True):
+                t_id = inv.get("tiers_id")
+                f_nom = (inv.get("fournisseur_nom") or "").strip().lower()
+                key = f"{t_id}_{f_nom}" if t_id else f"name_{f_nom}"
+                sel_by_supp.setdefault(key, []).append(inv)
+
+        gid_counter = 1
+        for key, invs in sel_by_supp.items():
+            if len(invs) >= 2:
+                for inv in invs:
+                    inv["groupe_id"] = gid_counter
+                    inv["ref_declarant"] = ""  # À saisir par l'utilisateur pour le certificat groupé
+                gid_counter += 1
+            else:
+                for inv in invs:
+                    inv["groupe_id"] = None
+                    inv["ref_declarant"] = inv.get("facture_numero", "")
+
+    def _on_group_mode_changed(self, checked: bool):
+        """Gère l'activation/désactivation du mode de regroupement fournisseur.
+
+        Quand activé : factures du même fournisseur sélectionnées → même groupe_id.
+        Quand désactivé : chaque facture retrouve son ref_declarant (N° facture) et groupe_id=None.
+        """
+        if checked:
+            self._apply_group_to_selected()
+        else:
+            for inv in self.invoices_data:
+                inv["groupe_id"] = None
+                inv["ref_declarant"] = inv.get("facture_numero", "")
+
+        self._populate_table()
+        self._regenerate_preview()
+
+    def _select_all_invoices(self):
+        """Coche toutes les factures (ou les factures visibles si filtrées)."""
+        self._block_signals = True
+        for r in range(self._table.rowCount()):
+            if not self._table.isRowHidden(r):
+                it = self._table.item(r, 0)
+                if it is not None:
+                    it.setCheckState(Qt.CheckState.Checked)
+                if r < len(self.invoices_data):
+                    self.invoices_data[r]["selected"] = True
+        self._block_signals = False
+        self._update_summary_label()
+        self._regenerate_preview()
+
+    def _deselect_all_invoices(self):
+        """Décoche toutes les factures (ou les factures visibles si filtrées)."""
+        self._block_signals = True
+        for r in range(self._table.rowCount()):
+            if not self._table.isRowHidden(r):
+                it = self._table.item(r, 0)
+                if it is not None:
+                    it.setCheckState(Qt.CheckState.Unchecked)
+                if r < len(self.invoices_data):
+                    self.invoices_data[r]["selected"] = False
+        self._block_signals = False
+        self._update_summary_label()
+        self._regenerate_preview()
+
+    def _select_ge_1000_only(self):
+        """Coche uniquement les factures >= seuil (parmi les factures visibles)."""
+        seuil = self._spin_seuil.value()
+        self._block_signals = True
+        for r in range(self._table.rowCount()):
+            if not self._table.isRowHidden(r):
+                it = self._table.item(r, 0)
+                if r < len(self.invoices_data):
+                    is_ge = (self.invoices_data[r]["total_ttc"] >= seuil)
+                    self.invoices_data[r]["selected"] = is_ge
+                    if it is not None:
+                        it.setCheckState(Qt.CheckState.Checked if is_ge else Qt.CheckState.Unchecked)
+        self._block_signals = False
+        self._update_summary_label()
+        self._regenerate_preview()
+
+    def _update_summary_label(self):
+        """Met à jour le badge récapitulatif des montants et nombre de factures sélectionnées."""
+        if self._rb_src_factures.isChecked():
+            selected_invoices = [inv for inv in self.invoices_data if inv.get("selected", False)]
+            tot_ttc = sum(inv.get("total_ttc", 0.0) for inv in selected_invoices)
+            # Utiliser le montant RS recalculé avec le taux custom
+            tot_rs = sum(
+                inv.get("base_rs", 0.0) * float(inv.get("taux_rs_custom", inv.get("taux_rs", 0.015)))
+                for inv in selected_invoices
+            )
+            n_sel = len(selected_invoices)
+            n_tot = len(self.invoices_data)
+            n_curr = sum(1 for inv in selected_invoices if not inv.get("is_previous_month"))
+            n_prev = sum(1 for inv in selected_invoices if inv.get("is_previous_month"))
+
+            group_mode = self._chk_group_supplier.isChecked()
+            mode_txt = " | 🔗 Mode groupé" if group_mode else " | 📄 Mode individuel"
+
+            if n_prev > 0:
+                recap_txt = f"📌 {n_sel} facture(s) sélectionnée(s) ({n_curr} mois en cours + {n_prev} mois préc.) sur {n_tot}"
+            else:
+                recap_txt = f"📌 {n_sel} facture(s) sélectionnée(s) sur {n_tot}"
+
+            self._lbl_summary.setText(
+                f"{recap_txt}  |  "
+                f"Total TTC sélectionné : {tot_ttc:,.3f} DT  |  "
+                f"Total RS : {tot_rs:,.3f} DT{mode_txt}".replace(",", " ")
+            )
+        else:
+            n_rows = self._table.rowCount()
+            self._lbl_summary.setText(f"📌 {n_rows} ligne(s) de retenue issue(s) de l'onglet Retenues à la source.")
+
+    def _cell_text(self, row: int, col: int) -> str:
+        """Retourne le texte sécurisé d'une cellule sans risque d'erreur NoneType."""
+        it = self._table.item(row, col)
+        if it is not None:
+            return it.text()
+        return ""
+
+    @Slot()
+    def _apply_table_filters(self):
+        """Filtre les lignes du tableau selon le texte de recherche (fournisseur, matricule, CIN, facture...) et la période."""
+        search_txt = self._search_input.text().strip().lower() if hasattr(self, "_search_input") else ""
+        period_mode = self._combo_filter_period.currentIndex() if hasattr(self, "_combo_filter_period") else 0
+        total_count = self._table.rowCount()
+        visible_count = 0
+
+        for r in range(total_count):
+            inv = self.invoices_data[r] if (hasattr(self, "invoices_data") and r < len(self.invoices_data)) else {}
+            is_prev = bool(inv.get("is_previous_month", False))
+            is_sel = False
+            item_chk = self._table.item(r, 0)
+            if item_chk is not None:
+                is_sel = (item_chk.checkState() == Qt.CheckState.Checked)
+
+            match_mode = True
+            if period_mode == 1 and is_prev:
+                match_mode = False
+            elif period_mode == 2 and not is_prev:
+                match_mode = False
+            elif period_mode == 3 and not is_sel:
+                match_mode = False
+
+            match_text = True
+            if search_txt and match_mode:
+                num_fac = self._cell_text(r, 1).lower()
+                date_fac = self._cell_text(r, 2).lower()
+                fourn = self._cell_text(r, 3).lower()
+                ident = self._cell_text(r, 4).lower()
+                statut = self._cell_text(r, 10).lower()
+
+                match_text = (
+                    search_txt in num_fac
+                    or search_txt in date_fac
+                    or search_txt in fourn
+                    or search_txt in ident
+                    or search_txt in statut
+                )
+
+            show_row = match_mode and match_text
+            self._table.setRowHidden(r, not show_row)
+            if show_row:
+                visible_count += 1
+
+        if hasattr(self, "_lbl_filter_count"):
+            if search_txt or period_mode != 0:
+                self._lbl_filter_count.setText(f"({visible_count} / {total_count} affichée(s))")
+            else:
+                self._lbl_filter_count.setText(f"({total_count} facture(s))")
+
+    def _sync_to_database(self):
+        """Enregistre les retenues sélectionnées dans RetenueDetail."""
+        selected_invoices = [inv for inv in self.invoices_data if inv.get("selected", False)]
+        if not selected_invoices:
+            styled_warning(self, "Attention", "Aucune facture sélectionnée à synchroniser.")
+            return
+
+        reply = QMessageBox.question(
+            self,
+            "Synchronisation des Retenues",
+            f"Voulez-vous enregistrer {len(selected_invoices)} ligne(s) de retenue à la source dans la déclaration courante ?\n\n"
+            f"Ces lignes seront visibles dans l'onglet Retenues et prises en compte dans les états officiels.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            count = self.exporter.sync_invoices_to_retenue_details(self.declaration_id, selected_invoices)
+            styled_info(self, "Synchronisation réussie ✅", f"{count} ligne(s) de retenue à la source enregistrée(s) avec succès dans la déclaration.")
+
+    def _regenerate_preview(self):
+        """Génère le XML TEJ et actualise la vue."""
+        acte = 1 if self._rb_rectif.isChecked() else 0
+        try:
+            custom_items = None
+            if self._rb_src_factures.isChecked():
+                custom_items = [inv for inv in self.invoices_data if inv.get("selected", False)]
+
+            xml_str, warnings = self.exporter.generate_xml(
+                self.declaration_id,
+                acte_depot=acte,
+                custom_items=custom_items
+            )
+            self.generated_xml = xml_str
+            self._xml_view.setPlainText(xml_str)
+
+            # Remplir avertissements
+            if warnings:
+                warn_text = "⚠️ Remarques et contrôles détectés avant l'envoi sur la plateforme TEJ :\n\n"
+                warn_text += "\n".join(f"• {w}" for w in warnings)
+                self._warn_view.setPlainText(warn_text)
+                self._tabs.setTabText(2, f"⚠️ Avertissements ({len(warnings)})")
+            else:
+                self._warn_view.setPlainText("✅ Tous les contrôles de conformité TEJ sont validés. Aucun problème détecté.")
+                self._tabs.setTabText(2, "✅ Contrôles (0)")
+
+        except Exception as e:
+            logger.error(f"Erreur prévisualisation TEJ: {e}", exc_info=True)
+            self._xml_view.setPlainText(f"Erreur lors de la génération du fichier XML TEJ :\n{e}")
+
+    def _do_export(self):
+        """Enregistre le fichier XML TEJ sur le disque."""
+        if not self.generated_xml:
+            styled_warning(self, "Attention", "Aucun contenu XML à exporter.")
+            return
+
+        from models import DeclarationMensuelle
+        # Format officiel TEJ : {MF_declarant}-{YYYY}-{M}-{acte_depot}.xml
+        # Exemple : 1917557M-2026-10-0.xml  (mois sans zéro initial, acte=0 initial / 1 rectificatif)
+        acte = 1 if self._rb_rectif.isChecked() else 0
+        default_filename = f"DeclarationRS_TEJ-{acte}.xml"
+        session = self.db_manager.get_session()
+        if session:
+            try:
+                decl = session.query(DeclarationMensuelle).filter_by(id=self.declaration_id).first()
+                if decl:
+                    mf_clean = "0000000X"
+                    if decl.societe and decl.societe.identifiant_fiscal:
+                        # Extraire : 7 chiffres + 1 lettre clé (ex: "1917557M")
+                        raw_mf = decl.societe.identifiant_fiscal.strip().upper()
+                        import re as _re
+                        m = _re.search(r"(\d{7})\s*([A-Z])", raw_mf)
+                        if m:
+                            mf_clean = f"{m.group(1)}{m.group(2)}"
+                        else:
+                            # Fallback : supprimer les caractères non alphanumériques
+                            mf_clean = _re.sub(r"\W", "", raw_mf)[:8]
+                    # Mois SANS zéro initial (conforme à l'exemple TEJ : 2026-10-0, et non 2026-10-0)
+                    mois_str = str(decl.mois)   # 10, non 10
+                    default_filename = f"{mf_clean}-{decl.annee}-{mois_str}-{acte}.xml"
+            finally:
+                session.close()
+
+        filepath, _ = QFileDialog.getSaveFileName(
+            self,
+            "Enregistrer le fichier XML de dépôt TEJ",
+            default_filename,
+            "Fichiers XML (*.xml);;Tous les fichiers (*.*)"
+        )
+        if not filepath:
+            return
+
+        custom_items = None
+        if self._rb_src_factures.isChecked():
+            custom_items = [inv for inv in self.invoices_data if inv.get("selected", False)]
+
+        ok, msg, warnings = self.exporter.export_to_file(
+            self.declaration_id,
+            filepath,
+            acte_depot=acte,
+            custom_items=custom_items
+        )
+        if ok:
+            # ── Synchronisation des fiches Tiers depuis les données TEJ ──
+            tiers_updates: List[str] = []
+            if custom_items:
+                tiers_updates = self.exporter.sync_tiers_from_tej_export(custom_items)
+
+            # ── Enregistrement dans tej_submission_log ─────────────────────
+            self._save_tej_log(filepath, acte, custom_items)
+
+            # ── Construire le message de confirmation ──────────────────────
+            msg_lines = [
+                f"Le fichier XML pour la plateforme TEJ a été généré avec succès :\n\n{filepath}\n",
+                "Vous pouvez le téléverser directement sur https://tej.finances.gov.tn.",
+            ]
+            if tiers_updates:
+                msg_lines.append(
+                    f"\n\n📋 Fiches fournisseurs mises à jour ({len(tiers_updates)}) :\n"
+                    + "\n".join(tiers_updates)
+                )
+            else:
+                msg_lines.append("\n\n✅ Fiches fournisseurs : aucune modification nécessaire (données déjà à jour).")
+
+            # ── Dialogue de succès avec bouton « Ouvrir le dossier » ───────
+            dlg = QMessageBox(self)
+            dlg.setWindowTitle("Export TEJ réussi")
+            dlg.setIcon(QMessageBox.Icon.Information)
+            dlg.setText("\n".join(msg_lines))
+            btn_open_folder = dlg.addButton("📁 Ouvrir le dossier", QMessageBox.ButtonRole.ActionRole)
+            btn_open_tej = dlg.addButton("🌐 Ouvrir TEJ", QMessageBox.ButtonRole.ActionRole)
+            btn_close = dlg.addButton("Fermer", QMessageBox.ButtonRole.AcceptRole)
+            try:
+                from msgbox_qt import _style_msgbox, _btn_style, _get_colors
+                _style_msgbox(dlg)
+                colors = _get_colors()
+                btn_open_tej.setStyleSheet(_btn_style(colors.get("primary", "#3B82F6"), "#FFFFFF"))
+                btn_open_folder.setStyleSheet(_btn_style(colors.get("success", "#10B981"), "#FFFFFF"))
+                btn_close.setStyleSheet(_btn_style("#64748B", "#FFFFFF"))
+            except Exception:
+                pass
+            dlg.exec()
+
+            clicked = dlg.clickedButton()
+            if clicked == btn_open_folder:
+                folder = os.path.dirname(os.path.abspath(filepath))
+                if sys.platform == "win32":
+                    subprocess.Popen(["explorer", folder])
+                else:
+                    subprocess.Popen(["xdg-open", folder])
+            elif clicked == btn_open_tej:
+                webbrowser.open("https://tej.finances.gov.tn")
+
+            self.accept()
+        else:
+            styled_critical(self, "Erreur d'exportation", f"Impossible d'enregistrer le fichier XML :\n{msg}")
+
+
+    def _save_tej_log(self, filepath: str, acte: int, custom_items: Optional[List[Dict[str, Any]]]):
+        """Enregistre une entrée dans tej_submission_log après un export réussi."""
+        try:
+            from models import TejSubmissionLog, DeclarationMensuelle
+            log_session = self.db_manager.get_session()
+            if not log_session:
+                return
+            try:
+                decl = log_session.query(DeclarationMensuelle).filter_by(id=self.declaration_id).first()
+                nb_cert = len(custom_items) if custom_items else 0
+                total_rs_val = 0.0
+                if custom_items:
+                    for item in custom_items:
+                        m_rs = item.get('montant_rs')
+                        if m_rs is not None:
+                            total_rs_val += float(m_rs or 0)
+                        else:
+                            base = float(item.get('base_rs') or 0)
+                            taux = float(item.get('taux_rs_custom') or item.get('taux_rs') or 0)
+                            # taux_rs / taux_rs_custom sont stockés en décimal (ex: 0.015 pour 1.5%)
+                            taux_dec = taux / 100.0 if taux > 1.0 else taux
+                            total_rs_val += round(base * taux_dec, 3)
+
+                log_entry = TejSubmissionLog(
+                    declaration_id=self.declaration_id,
+                    societe_id=decl.societe_id if decl else None,
+                    acte_depot=acte,
+                    annee=decl.annee if decl else None,
+                    mois=decl.mois if decl else None,
+                    date_soumission=datetime.now(),
+                    filepath=filepath,
+                    filename=os.path.basename(filepath),
+                    statut='Généré',
+                    nb_certificats=nb_cert,
+                    total_rs=round(total_rs_val, 3),
+                )
+                log_session.add(log_entry)
+                log_session.commit()
+                logger.info(f"Log TEJ enregistré : {os.path.basename(filepath)}, acte={acte}, nb_cert={nb_cert}")
+            finally:
+                log_session.close()
+        except Exception as e:
+            logger.warning(f"Impossible d'enregistrer le log TEJ : {e}")
+
+
+# ==================== DIALOGUE TABLEAU DE BORD TEJ ====================
+
+class TejDashboardDialog(QDialog):
+    """Tableau de bord centralisé de tous les dépôts TEJ d'une société.
+
+    Affiche l'historique des fichiers XML générés avec leur statut,
+    permet de marquer un dépôt comme 'Déposé sur TEJ' et de saisir
+    manuellement un numéro de confirmation.
+    """
+
+    COL_ID       = 0
+    COL_PERIODE  = 1
+    COL_ACTE     = 2
+    COL_DATE     = 3
+    COL_FICHIER  = 4
+    COL_STATUT   = 5
+    COL_CONFIRM  = 6
+    COL_NB_CERT  = 7
+    COL_TOTAL_RS = 8
+    COL_NOTES    = 9
+
+    HEADERS = ["ID", "Période", "Acte", "Date dépôt", "Fichier", "Statut", "N° Confirmation", "Nb Certs", "Total RS (DT)", "Notes"]
+    TEJ_URL = "https://tej.finances.gov.tn"
+
+    def __init__(self, parent: Optional[QWidget], db_manager, societe_id: Optional[int] = None, declaration_id: Optional[int] = None):
+        super().__init__(parent)
+        self.db_manager = db_manager
+        self.societe_id = societe_id
+        self.declaration_id = declaration_id  # Filtre optionnel par déclaration
+
+        self.setWindowTitle("📊 Tableau de bord TEJ — Historique des dépôts")
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
+        self.resize(1100, 600)
+        self.setModal(True)
+        self._build_ui()
+        self._load_data()
+
+    def _build_ui(self):
+        vl = QVBoxLayout(self)
+        vl.setSpacing(10)
+        vl.setContentsMargins(14, 14, 14, 14)
+
+        # En-tête
+        lbl_title = QLabel("📊 Historique des dépôts TEJ")
+        lbl_title.setStyleSheet("font-size: 13pt; font-weight: bold;")
+        vl.addWidget(lbl_title)
+
+        lbl_info = QLabel(
+            "Suivi de tous les fichiers XML générés pour la plateforme TEJ. "
+            "Mettez à jour le statut après dépôt sur la plateforme."
+        )
+        lbl_info.setWordWrap(True)
+        vl.addWidget(lbl_info)
+
+        # Tableau
+        self._table = QTableWidget()
+        self._table.setColumnCount(len(self.HEADERS))
+        self._table.setHorizontalHeaderLabels(self.HEADERS)
+        self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._table.setAlternatingRowColors(True)
+        self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        self._table.horizontalHeader().setStretchLastSection(True)
+        self._table.setColumnHidden(self.COL_ID, True)  # ID caché
+        self._table.verticalHeader().setVisible(False)
+        vl.addWidget(self._table, stretch=1)
+
+        # Barre d'actions
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+
+        def _make_btn(label: str, bg: str, hover: str, slot, tooltip: str = "", bold: bool = True) -> QPushButton:
+            btn = QPushButton(label)
+            if tooltip:
+                btn.setToolTip(tooltip)
+            w = "bold" if bold else "600"
+            btn.setStyleSheet(f"""
+                QPushButton {{
+                    background-color: {bg};
+                    color: #ffffff;
+                    font-weight: {w};
+                    font-size: 9.5pt;
+                    padding: 6px 13px;
+                    border-radius: 5px;
+                    border: 1px solid rgba(0, 0, 0, 0.15);
+                }}
+                QPushButton:hover {{
+                    background-color: {hover};
+                }}
+                QPushButton:pressed {{
+                    background-color: {hover};
+                    padding-top: 7px;
+                    padding-bottom: 5px;
+                }}
+            """)
+            if slot:
+                btn.clicked.connect(slot)
+            return btn
+
+        self._btn_refresh = _make_btn("🔄 Actualiser", "#0284c7", "#0369a1", self._load_data, "Recharger la liste des dépôts TEJ")
+        bar.addWidget(self._btn_refresh)
+
+        self._btn_mark_depose = _make_btn("✅ Déposé sur TEJ", "#16a34a", "#15803d", self._mark_as_depose, "Marquer le dépôt sélectionné comme déposé sur la plateforme TEJ")
+        bar.addWidget(self._btn_mark_depose)
+
+        self._btn_confirm_num = _make_btn("🔑 N° Confirmation", "#7c3aed", "#6d28d9", self._enter_confirmation_num, "Saisir le numéro de confirmation reçu depuis TEJ")
+        bar.addWidget(self._btn_confirm_num)
+
+        self._btn_open_file = _make_btn("📄 Ouvrir XML", "#475569", "#334155", self._open_selected_file, "Ouvrir le fichier XML sélectionné")
+        bar.addWidget(self._btn_open_file)
+
+        self._btn_open_folder = _make_btn("📂 Dossier", "#0d9488", "#0f766e", self._open_selected_folder, "Ouvrir le dossier contenant le fichier sélectionné")
+        bar.addWidget(self._btn_open_folder)
+
+        self._btn_open_tej = _make_btn("🌐 Portail TEJ", "#2563eb", "#1d4ed8", lambda: webbrowser.open(self.TEJ_URL), f"Ouvrir la plateforme TEJ : {self.TEJ_URL}")
+        bar.addWidget(self._btn_open_tej)
+
+        bar.addStretch()
+
+        self._btn_delete = _make_btn("🗑️ Supprimer", "#dc2626", "#b91c1c", self._delete_selected, "Supprimer cette entrée de l'historique (le fichier sur disque est conservé)")
+        bar.addWidget(self._btn_delete)
+
+        btn_close = _make_btn("Fermer", "#64748b", "#475569", self.reject, bold=False)
+        bar.addWidget(btn_close)
+
+        vl.addLayout(bar)
+
+    def _load_data(self):
+        """Charge les données desde tej_submission_log."""
+        try:
+            from models import TejSubmissionLog
+            session = self.db_manager.get_session()
+            if not session:
+                return
+            try:
+                q = session.query(TejSubmissionLog)
+                if self.declaration_id:
+                    q = q.filter(TejSubmissionLog.declaration_id == self.declaration_id)
+                elif self.societe_id:
+                    q = q.filter(TejSubmissionLog.societe_id == self.societe_id)
+                logs = q.order_by(TejSubmissionLog.date_soumission.desc()).all()
+
+                self._table.clearSpans()
+                if not logs:
+                    self._table.setRowCount(1)
+                    item = QTableWidgetItem("Aucun dépôt TEJ enregistré pour le moment. Cliquez sur 'Actualiser' ou effectuez un export XML.")
+                    item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    item.setForeground(QColor("#64748b"))
+                    self._table.setItem(0, self.COL_PERIODE, item)
+                    self._table.setSpan(0, self.COL_PERIODE, 1, len(self.HEADERS) - 1)
+                    return
+
+                self._table.setRowCount(len(logs))
+                STATUT_COLORS = {
+                    'Généré':          '#1e40af',
+                    'Déposé sur TEJ':  '#15803d',
+                    'Confirmé':        '#166534',
+                    'Rejeté':          '#dc2626',
+                }
+                ACTE_LABELS = {0: '0 – Initial', 1: '1 – Rectificatif'}
+
+                for row, log in enumerate(logs):
+                    periode = ""
+                    if log.annee and log.mois:
+                        mois_nom = MOIS_NOMS.get(log.mois, f"M{log.mois}")
+                        periode = f"{mois_nom} {log.annee}"
+
+                    acte_label = ACTE_LABELS.get(log.acte_depot, str(log.acte_depot))
+                    date_str = log.date_soumission.strftime("%d/%m/%Y %H:%M") if log.date_soumission else ""
+                    total_str = f"{log.total_rs:.3f}" if log.total_rs else "0.000"
+
+                    values = [
+                        str(log.id),
+                        periode,
+                        acte_label,
+                        date_str,
+                        log.filename or "",
+                        log.statut or "Généré",
+                        log.confirmation_num or "",
+                        str(log.nb_certificats or 0),
+                        total_str,
+                        log.notes or "",
+                    ]
+                    for col, val in enumerate(values):
+                        item = QTableWidgetItem(val)
+                        item.setTextAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+                        # Stocker le chemin complet dans col FICHIER (tooltip)
+                        if col == self.COL_FICHIER:
+                            item.setToolTip(log.filepath or "")
+                        # Colorer la colonne Statut
+                        if col == self.COL_STATUT:
+                            color = STATUT_COLORS.get(val, '#374151')
+                            item.setForeground(QColor(color))
+                            f = item.font()
+                            f.setBold(True)
+                            item.setFont(f)
+                        else:
+                            item.setForeground(QColor("#0f172a"))
+                        self._table.setItem(row, col, item)
+
+                # Stocker le filepath et l'ID dans les données de la ligne (COL_ID)
+                for row, log in enumerate(logs):
+                    id_item = self._table.item(row, self.COL_ID)
+                    if id_item:
+                        id_item.setData(Qt.ItemDataRole.UserRole, log.id)
+                        id_item.setData(Qt.ItemDataRole.UserRole + 1, log.filepath)
+
+                self._table.resizeColumnsToContents()
+            finally:
+                session.close()
+        except Exception as e:
+            logger.error(f"Erreur chargement dashboard TEJ : {e}", exc_info=True)
+
+    def _selected_log_id(self) -> Optional[int]:
+        """Retourne l'ID de la ligne sélectionnée, ou None."""
+        rows = self._table.selectionModel().selectedRows()
+        if not rows:
+            styled_warning(self, "Sélection", "Veuillez sélectionner une ligne.")
+            return None
+        row = rows[0].row()
+        item = self._table.item(row, self.COL_ID)
+        if not item:
+            return None
+        return item.data(Qt.ItemDataRole.UserRole)
+
+    def _selected_filepath(self) -> Optional[str]:
+        """Retourne le filepath de la ligne sélectionnée."""
+        rows = self._table.selectionModel().selectedRows()
+        if not rows:
+            return None
+        row = rows[0].row()
+        item = self._table.item(row, self.COL_ID)
+        if not item:
+            return None
+        return item.data(Qt.ItemDataRole.UserRole + 1)
+
+    def _update_log_field(self, log_id: int, **kwargs):
+        """Met à jour des champs d'un TejSubmissionLog en base."""
+        from models import TejSubmissionLog
+        session = self.db_manager.get_session()
+        if not session:
+            return
+        try:
+            log = session.query(TejSubmissionLog).filter_by(id=log_id).first()
+            if log:
+                for k, v in kwargs.items():
+                    setattr(log, k, v)
+                session.commit()
+        finally:
+            session.close()
+
+    def _mark_as_depose(self):
+        """Marque le dépôt sélectionné comme 'Déposé sur TEJ'."""
+        log_id = self._selected_log_id()
+        if log_id is None:
+            return
+        self._update_log_field(log_id, statut='Déposé sur TEJ')
+        self._load_data()
+        styled_info(self, "Statut mis à jour", "Le dépôt a été marqué comme 'Déposé sur TEJ'.")
+
+    def _enter_confirmation_num(self):
+        """Ouvre un dialogue stylisé pour saisir le numéro de confirmation TEJ."""
+        log_id = self._selected_log_id()
+        if log_id is None:
+            return
+
+        # Pré-remplir avec le numéro existant éventuel dans le tableau
+        current_num = ""
+        row = self._table.currentRow()
+        if row >= 0:
+            it_conf = self._table.item(row, 6)
+            if it_conf:
+                current_num = it_conf.text().strip()
+
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton
+        from msgbox_qt import _get_colors, _btn_style
+        colors = _get_colors()
+        bg_surface = colors.get("surface", "#FFFFFF")
+        txt_primary = colors.get("text_primary", "#0F172A")
+        border_col = colors.get("border", "#CBD5E1")
+        primary_col = colors.get("primary", "#3B82F6")
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("N° Confirmation TEJ")
+        dlg.setMinimumWidth(440)
+        dlg.setStyleSheet(f"""
+            QDialog {{
+                background-color: {bg_surface};
+            }}
+            QLabel {{
+                color: {txt_primary};
+                background: transparent;
+                font-size: 10pt;
+            }}
+            QLineEdit {{
+                background-color: #FFFFFF;
+                color: #0F172A;
+                border: 1.5px solid {border_col};
+                border-radius: 6px;
+                padding: 7px 10px;
+                font-size: 10.5pt;
+            }}
+            QLineEdit:focus {{
+                border: 2px solid {primary_col};
+            }}
+        """)
+
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(18, 16, 18, 16)
+        lay.setSpacing(12)
+
+        lbl = QLabel("Saisissez le numéro de confirmation reçu depuis la plateforme TEJ :")
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+
+        edit = QLineEdit()
+        edit.setText(current_num)
+        edit.setPlaceholderText("Ex : TEJ-2026-XXXXXX")
+        edit.selectAll()
+        lay.addWidget(edit)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        btn_ok = QPushButton("✅ Enregistrer")
+        btn_ok.setStyleSheet(_btn_style("#7c3aed", "#FFFFFF"))
+        btn_ok.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_ok.setDefault(True)
+        btn_ok.clicked.connect(dlg.accept)
+
+        btn_cancel = QPushButton("Annuler")
+        btn_cancel.setStyleSheet(_btn_style("#64748B", "#FFFFFF"))
+        btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_cancel.clicked.connect(dlg.reject)
+
+        btn_row.addWidget(btn_ok)
+        btn_row.addWidget(btn_cancel)
+        lay.addLayout(btn_row)
+
+        edit.returnPressed.connect(dlg.accept)
+        edit.setFocus()
+
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            num = edit.text().strip()
+            if num:
+                self._update_log_field(log_id, confirmation_num=num, statut='Confirmé')
+                self._load_data()
+                styled_info(self, "Confirmation enregistrée", f"N° de confirmation : {num}\nStatut mis à jour → Confirmé.")
+
+    def _open_selected_file(self):
+        """Ouvre le fichier XML sélectionné."""
+        filepath = self._selected_filepath()
+        if not filepath:
+            styled_warning(self, "Sélection", "Veuillez sélectionner une ligne.")
+            return
+        if not os.path.exists(filepath):
+            styled_warning(self, "Fichier introuvable", f"Le fichier n'existe plus :\n{filepath}")
+            return
+        if sys.platform == "win32":
+            os.startfile(filepath)
+        else:
+            subprocess.Popen(["xdg-open", filepath])
+
+    def _open_selected_folder(self):
+        """Ouvre le dossier contenant le fichier sélectionné."""
+        filepath = self._selected_filepath()
+        if not filepath:
+            styled_warning(self, "Sélection", "Veuillez sélectionner une ligne.")
+            return
+        folder = os.path.dirname(os.path.abspath(filepath))
+        if sys.platform == "win32":
+            subprocess.Popen(["explorer", folder])
+        else:
+            subprocess.Popen(["xdg-open", folder])
+
+    def _delete_selected(self):
+        """Supprime l'entrée de log sélectionnée (après confirmation)."""
+        log_id = self._selected_log_id()
+        if log_id is None:
+            return
+        from msgbox_qt import styled_question
+        if not styled_question(
+            self, "Confirmer la suppression",
+            "Supprimer cette entrée de l'historique TEJ ?\n(Le fichier XML sur le disque ne sera pas supprimé.)",
+            yes_text="Supprimer", no_text="Annuler"
+        ):
+            return
+        try:
+            from models import TejSubmissionLog
+            session = self.db_manager.get_session()
+            if session:
+                try:
+                    log = session.query(TejSubmissionLog).filter_by(id=log_id).first()
+                    if log:
+                        session.delete(log)
+                        session.commit()
+                finally:
+                    session.close()
+            self._load_data()
+        except Exception as e:
+            styled_critical(self, "Erreur", f"Impossible de supprimer l'entrée :\n{e}")

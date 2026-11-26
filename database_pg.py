@@ -1,0 +1,2159 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+# -*- coding: utf-8 -*-
+"""
+database_pg.py
+==============
+DatabaseManager PostgreSQL embarque via pgserver.
+Remplace database.py (SQLite) avec une interface identique.
+
+Installation :
+    pip install pgserver psycopg2-binary sqlalchemy
+
+Usage :
+    # Dans gui_app.py, remplacer :
+    #   from database import DatabaseManager
+    # par :
+    #   from database_pg import DatabaseManager
+"""
+
+import os
+import atexit
+import platform
+import threading
+import subprocess
+import shutil
+import sys
+import logging as _logging
+from pathlib import Path
+from typing import Optional, Any
+
+_boot_log = _logging.getLogger("database_pg.boot")
+
+# ── Fix pgserver sous Nuitka ──────────────────────────────────────────────────
+def _setup_pgserver_nuitka() -> None:
+    """
+    Sous Nuitka standalone, pgserver._commands.POSTGRES_BIN_PATH est calculé via
+    Path(__file__).parent / 'pginstall' / 'bin' — invalide dans un bundle Nuitka.
+
+    Séquence :
+      1. Localiser pginstall/bin/postgres.exe dans le .dist (copié par build_nuitka.py)
+      2. Si premier lancement : copier pginstall/ vers APPDATA (installation silencieuse)
+      3. Monkey-patcher pgserver._commands.POSTGRES_BIN_PATH AVANT tout usage
+    """
+    if not getattr(sys, "frozen", False):
+        return  # mode dev : __file__ est valide
+
+    try:
+        import pgserver
+    except ImportError:
+        return
+
+    if platform.system() == "Windows":
+        import multiprocessing
+        multiprocessing.freeze_support()
+
+    appdata  = Path(os.environ.get("APPDATA", Path.home()))
+    dest_bin = appdata / "GestionDeclarations" / "pgserver" / "pginstall" / "bin"
+
+    # ── Étape 1 : copier pginstall/ vers APPDATA si absent ───────────────────
+    if not (dest_bin / "postgres.exe").exists():
+        exe_dir = Path(sys.executable).parent
+        # Essayer chemin Nuitka/Dev, puis chemin PyInstaller (_internal)
+        src = exe_dir / "pgserver" / "pginstall"
+        if not src.exists():
+            src = exe_dir / "_internal" / "pgserver" / "pginstall"
+            
+        if not src.exists():
+            raise RuntimeError(
+                f"[WinError 3] Le chemin d'accès spécifié est introuvable: '{src / 'bin'}'\n\n"
+                "Les binaires PostgreSQL sont absents de la distribution.\n"
+                "Relancez build_nuitka.py ou PyInstaller pour régénérer l'installation."
+            )
+        dest_root = dest_bin.parent          # …/pgserver/pginstall
+        dest_root.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            shutil.copytree(str(src), str(dest_root))
+            _boot_log.info(f"pginstall copié : {src} → {dest_root}")
+        except Exception as e:
+            shutil.rmtree(str(dest_root), ignore_errors=True)
+            raise RuntimeError(f"Échec copie pginstall vers APPDATA : {e}") from e
+
+    # ── Étape 2 : monkey-patch POSTGRES_BIN_PATH avant tout usage ────────────
+    # pgserver._commands.POSTGRES_BIN_PATH est figé à l'import via Path(__file__).parent
+    # On le remplace et on recrée toutes les fonctions de commande (pg_ctl, initdb…)
+    import pgserver._commands as _cmds
+    _cmds.POSTGRES_BIN_PATH = dest_bin
+
+    # Reconstruire les wrappers de commandes avec le bon chemin
+    _cmds.__all__.clear()
+    for exe_path in sorted(dest_bin.iterdir()):
+        if exe_path.is_file() and exe_path.suffix in (".exe", ""):
+            fn_name = exe_path.stem          # pg_ctl.exe → pg_ctl
+            setattr(_cmds, fn_name, _cmds.create_command_function(exe_path.name))
+            _cmds.__all__.append(fn_name)
+
+    # Propager dans postgres_server si déjà importé
+    try:
+        import pgserver.postgres_server as _ps
+        _ps.POSTGRES_BIN_PATH = dest_bin
+        for _sym in ("pg_ctl", "initdb", "pg_dump"):
+            if hasattr(_cmds, _sym):
+                setattr(_ps, _sym, getattr(_cmds, _sym))
+    except Exception as e:
+        _boot_log.warning(f"_setup_pgserver_nuitka patch: {e}")
+
+    _boot_log.info(f"pgserver patché → {dest_bin}")
+
+
+_setup_pgserver_nuitka()
+
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
+
+import logging as _logging
+try:
+    from logger import app_logger as logger  # type: ignore[import-not-found]
+except ImportError:
+    logger = _logging.getLogger("database_pg")
+    if not logger.handlers:
+        logger.addHandler(_logging.StreamHandler())
+
+
+# ── Dossier persistant ──────────────────────────────────────────────────────
+from config_manager import APP_DIR
+
+PG_DATA  = APP_DIR / "pgdata"          # repertoire de donnees PostgreSQL
+DB_NAME  = "declarations"              # nom de la base
+
+
+# ── Singleton pgserver ──────────────────────────────────────────────────────
+_pg_server   = None
+_pg_lock     = threading.Lock()
+
+
+def _kill_stale_postgres() -> None:
+    """Tue les processus postgres zombies et supprime les fichiers verrous.
+
+    Appele systematiquement AVANT chaque tentative de demarrage pg_ctl.
+    Garantit qu un crash ou redemarrage brutal n empeche pas le relancement.
+    """
+    import subprocess
+    import time
+
+    if platform.system() == "Windows":
+        # Tuer tous les postgres.exe restants (zombies/orphelins)
+        result = subprocess.run(
+            ["taskkill", "/F", "/IM", "postgres.exe"],
+            capture_output=True, creationflags=0x08000000
+        )
+        if result.returncode == 0:
+            logger.info("Processus postgres.exe zombies tues via taskkill.")
+        # Laisser le temps a Windows de liberer les verrous fichiers
+        time.sleep(2)
+
+    # Supprimer les fichiers verrous qui bloquent pg_ctl start
+    for fname in ("postmaster.pid", "postmaster.opts"):
+        p = PG_DATA / fname
+        if p.exists():
+            try:
+                p.unlink()
+                logger.info(f"Verrou supprime : {fname}")
+            except Exception as e:
+                logger.warning(f"Impossible supprimer {fname}: {e}")
+
+    # Le dossier "log" de pgdata est un repertoire, pas un fichier - ne pas supprimer
+    log_p = PG_DATA / "log"
+    if log_p.exists() and log_p.is_file():
+        try:
+            log_p.unlink()
+            logger.info("Fichier log supprime.")
+        except Exception as e:
+            logger.warning(f"Impossible supprimer log: {e}")
+
+
+def _optimize_pgconf(pgdata: Path) -> None:
+    """
+    Injecte des parametres PostgreSQL pour demarrage/arret rapides.
+    Applique uniquement si PG_VERSION existe (apres initdb).
+    Ne touche pas aux parametres reseau (listen_addresses, port).
+    """
+    conf_file = pgdata / "postgresql.conf"
+    if not conf_file.exists():
+        return
+    try:
+        content = conf_file.read_text(encoding="utf-8")
+        if "# GD_PERF_V2" in content:
+            return
+        
+        import re
+        # Commenter toute definition existante des parametres qu on va optimiser
+        keys = ["max_connections", "shared_buffers", "fsync", "synchronous_commit", "full_page_writes", "wal_level"]
+        for k in keys:
+            pattern = rf'^\s*{k}\s*=.*$'
+            content = re.sub(pattern, rf'# {k} = (overridden by GD)', content, flags=re.MULTILINE)
+
+        perf_params = """
+# GD_PERF_V2 - Parametres performance GestionDeclarations
+fsync = off                        # pas de sync disque (donnees locales)
+synchronous_commit = off           # commits asynchrones
+full_page_writes = off             # moins d ecriture WAL
+wal_level = minimal                # WAL minimal
+max_wal_senders = 0                # requis avec wal_level=minimal
+checkpoint_completion_target = 0.9
+shared_buffers = 32MB              # reduit (app locale)
+work_mem = 4MB
+maintenance_work_mem = 32MB
+max_connections = 100              # marge pour tabs/threads
+autovacuum = off                   # pas d autovacuum en local
+wal_writer_delay = 2000ms          # flush WAL moins frequent
+commit_delay = 100000              # batch commits
+"""
+        conf_file.write_text(content + "\n" + perf_params, encoding="utf-8")
+        logger.info("postgresql.conf optimise (V2 - 100 connections).")
+    except Exception as e:
+        logger.warning(f"_optimize_pgconf: {e}")
+
+
+
+def _pg_startupinfo():
+    """Retourne un STARTUPINFO Windows caché, ou None sur Linux/macOS."""
+    try:
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = subprocess.SW_HIDE
+        return si
+    except AttributeError:
+        return None
+
+
+def _pg_initdb(ps, pgdata: Path) -> None:
+    """Initialise le cluster PostgreSQL via initdb si PG_VERSION est absent.
+
+    Args:
+        ps:     module pgserver.postgres_server (pour POSTGRES_BIN_PATH)
+        pgdata: répertoire de données PostgreSQL
+    Raises:
+        FileNotFoundError: initdb introuvable
+        RuntimeError:      initdb a retourné un code non-nul
+    """
+    if (pgdata / "PG_VERSION").exists():
+        return  # déjà initialisé
+
+    logger.info("pgdata absent ou non initialisé → initdb")
+    initdb_path = ps.POSTGRES_BIN_PATH / "initdb.exe"
+    if not initdb_path.exists():
+        initdb_path = ps.POSTGRES_BIN_PATH / "initdb"
+    if not initdb_path.exists():
+        raise FileNotFoundError(f"initdb introuvable dans {ps.POSTGRES_BIN_PATH}")
+
+    si = _pg_startupinfo()
+    _run_kwargs_initdb: dict = {"timeout": 120, "capture_output": True}
+    if si:
+        _run_kwargs_initdb["startupinfo"] = si
+    initdb_proc = subprocess.run(
+        [str(initdb_path), "-D", str(pgdata),
+         "--encoding=UTF8", "--auth=trust", "-U", "postgres"],
+        **_run_kwargs_initdb,
+    )
+    proc = initdb_proc
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace")
+        raise RuntimeError(f"initdb échoué (rc={proc.returncode}): {err}")
+    logger.info("initdb terminé — cluster PostgreSQL initialisé")
+    _optimize_pgconf(pgdata)
+
+
+def _pg_run_start(pg_ctl_path: Path, pgdata: Path,
+                  si, max_wait: int = 90) -> None:
+    """Lance pg_ctl start dans un thread et attend postmaster.pid.
+
+    Args:
+        pg_ctl_path: chemin vers pg_ctl[.exe]
+        pgdata:      répertoire de données
+        si:          STARTUPINFO Windows (ou None)
+        max_wait:    secondes max d'attente
+    Raises:
+        RuntimeError:  pg_ctl a retourné une erreur
+        TimeoutError:  postmaster.pid non apparu dans le délai
+    """
+    import time as _time, threading
+    pid_file    = pgdata / "postmaster.pid"
+    start_error: list[str | None] = [None]
+
+    def _thread():
+        try:
+            _run_kwargs_start: dict = {"timeout": 70, "capture_output": True}
+            if si:
+                _run_kwargs_start["startupinfo"] = si
+            proc = subprocess.run(
+                [str(pg_ctl_path), "start", "-D", str(pgdata), "-w", "-t", "60"],
+                **_run_kwargs_start,
+            )
+            if proc.returncode != 0:
+                start_error[0] = (
+                    f"pg_ctl failed (rc={proc.returncode}): "
+                    f"{proc.stderr.decode('utf-8', errors='replace')}"
+                )
+        except subprocess.TimeoutExpired:
+            start_error[0] = "pg_ctl start timeout after 70s"
+        except Exception as e:
+            start_error[0] = str(e)
+
+    threading.Thread(target=_thread, daemon=True).start()
+
+    t0, ready = _time.time(), False
+    while _time.time() - t0 < max_wait:
+        _time.sleep(1)
+        if pid_file.exists():
+            ready = True
+        if start_error[0]:
+            raise RuntimeError(start_error[0])
+        if ready:
+            _time.sleep(2)
+            break
+
+    if not ready:
+        raise TimeoutError(f"PostgreSQL n'a pas démarré après {max_wait}s")
+
+
+
+def _pg_atexit_stop() -> None:
+    """Arrêt forcé pgserver à la fermeture de l'application (atexit).
+
+    Tente pg_ctl stop -m fast, puis kill via psutil si nécessaire.
+    """
+    try:
+        logger.info("pgserver : arrêt en cours (atexit)...")
+    except Exception:
+        pass  # logger peut être fermé à l'atexit
+    try:
+        import pgserver._commands as _cmds
+        pg_ctl = _cmds.POSTGRES_BIN_PATH / "pg_ctl.exe"
+        if not pg_ctl.exists():
+            pg_ctl = _cmds.POSTGRES_BIN_PATH / "pg_ctl"
+        if pg_ctl.exists():
+            si = _pg_startupinfo()
+            _pg_stop(pg_ctl, PG_DATA, si, timeout=10)
+    except Exception as e:
+        logger.debug(f"pg_ctl stop (atexit): {e}")
+    # Fallback : kill direct via psutil
+    try:
+        import psutil as _psutil  # type: ignore[import-untyped]
+        pgdata_str = str(PG_DATA)
+        for proc in _psutil.process_iter(attrs=["name", "cmdline"]):
+            try:
+                name    = (proc.info.get("name") or "").lower()
+                cmdline = " ".join(proc.info.get("cmdline") or [])
+                if "postgres" in name and pgdata_str in cmdline:
+                    proc.kill()
+            except (_psutil.NoSuchProcess, _psutil.AccessDenied):
+                pass
+    except Exception as e:
+        logger.debug(f"pgserver psutil kill (atexit): {e}")
+    try:
+        pid = PG_DATA / "postmaster.pid"
+        if pid.exists():
+            pid.unlink()
+    except OSError as e:
+        logger.debug(f"pgserver pid_file (atexit): {e}")
+
+
+def _pg_stop(pg_ctl_path: Path, pgdata: Path, si, timeout: int = 35) -> None:
+    """Arrête PostgreSQL via pg_ctl stop -m fast.
+
+    Args:
+        pg_ctl_path: chemin vers pg_ctl[.exe]
+        pgdata:      répertoire de données
+        si:          STARTUPINFO Windows (ou None)
+        timeout:     secondes max d'attente
+    """
+    subprocess.run(
+        [str(pg_ctl_path), "stop", "-D", str(pgdata),
+         "-m", "fast", "-w", "-t", str(max(1, timeout - 5))],
+        timeout=timeout,
+        capture_output=True,
+        **({"startupinfo": si} if si else {}),
+    )
+    logger.info("PostgreSQL arrêté")
+
+
+def _secure_network_access(pgdata: Path, candidate_ports: tuple = (5432,)) -> str:
+    """
+    🔒 Sécurise l'accès réseau à PostgreSQL avant d'autoriser les connexions
+    distantes (mode serveur) : définit un mot de passe fort pour le rôle
+    'postgres' et exige ce mot de passe (scram-sha-256) pour toute connexion
+    NON locale, via pg_hba.conf. Les connexions depuis 127.0.0.1/::1 (donc
+    l'application elle-même, sur la même machine) restent en 'trust' pour
+    ne rien casser en usage mono-poste.
+
+    ⚠️ Sans cette fonction, 'listen_addresses=*' seul n'autorise PAS encore
+    de connexions distantes (pg_hba.conf ne contient par défaut aucune
+    règle 0.0.0.0/0), mais le jour où une telle règle est nécessaire (pour
+    permettre à d'autres postes de se connecter en mode « client »), elle
+    doit impérativement exiger un mot de passe plutôt que 'trust'.
+
+    `candidate_ports` : ports à essayer pour la connexion initiale (encore en
+    'trust' à ce stade). Le serveur qui vient de démarrer (avant
+    _configure_pg_for_mode) peut être soit sur le port par défaut 5432
+    (première installation), soit déjà sur le port cible persisté par une
+    session précédente (postgresql.conf) — on essaie les deux.
+
+    Échoue silencieusement (log warning) sans bloquer le démarrage.
+    Retourne le mot de passe réseau (généré/mémorisé via config_manager).
+    """
+    import config_manager
+    pw = config_manager.get_or_create_pg_network_password()
+
+    import psycopg2  # type: ignore[import-untyped]
+    connected = False
+    for port in dict.fromkeys(candidate_ports):  # dédoublonne en gardant l'ordre
+        try:
+            conn = psycopg2.connect(host="127.0.0.1", port=port, dbname="postgres",
+                                     user="postgres", password="", connect_timeout=5)
+            conn.autocommit = True
+            cur = conn.cursor()
+            cur.execute("ALTER USER postgres WITH PASSWORD %s", (pw,))
+            cur.close()
+            conn.close()
+            logger.info(f"Mot de passe reseau 'postgres' applique (ALTER USER, port {port}).")
+            connected = True
+            break
+        except Exception as e:
+            logger.debug(f"_secure_network_access: port {port} indisponible : {e}")
+
+    if not connected:
+        logger.warning(
+            "_secure_network_access: impossible de se connecter pour definir le "
+            "mot de passe reseau (ports essayes : " + str(candidate_ports) + "). "
+            "L'ecoute reseau restera potentiellement non protegee par mot de passe."
+        )
+        return pw
+
+    try:
+        hba = pgdata / "pg_hba.conf"
+        if hba.exists():
+            content = hba.read_text(encoding="utf-8")
+            marker = "# GD_NETWORK_AUTH"
+            if marker not in content:
+                content += (
+                    f"\n{marker} — connexions distantes (mode serveur) : mot de passe requis\n"
+                    "host    all             all             0.0.0.0/0               scram-sha-256\n"
+                    "host    all             all             ::/0                    scram-sha-256\n"
+                )
+                hba.write_text(content, encoding="utf-8")
+                logger.info("pg_hba.conf : regle mot de passe ajoutee pour les connexions reseau.")
+    except Exception as e:
+        logger.warning(f"_secure_network_access: pg_hba.conf non modifie : {e}")
+
+    try:
+        conf = pgdata / "postgresql.conf"
+        if conf.exists():
+            content = conf.read_text(encoding="utf-8")
+            if "# GD_PASSWORD_ENC" not in content:
+                content += "\n# GD_PASSWORD_ENC\npassword_encryption = scram-sha-256\n"
+                conf.write_text(content, encoding="utf-8")
+    except Exception as e:
+        logger.warning(f"_secure_network_access: password_encryption non configure : {e}")
+
+    return pw
+
+
+def _start_pgserver(listen_all: bool = False):  # -> MockServer
+    """Démarre (ou récupère) le serveur PostgreSQL embarqué.
+
+    Délègue à trois sous-fonctions ou utilise pg0-embedded en fallback.
+    """
+    global _pg_server
+    with _pg_lock:
+        if _pg_server is not None:
+            return _pg_server
+
+        # ── Port cible (mode serveur uniquement) ─────────────────────────
+        _server_port = 5432
+        if listen_all:
+            try:
+                import json as _json
+                _sf = APP_DIR / "settings.json"
+                if _sf.exists():
+                    _server_port = int(
+                        _json.loads(_sf.read_text(encoding="utf-8"))
+                        .get("db_server_port", 5432)
+                    )
+            except Exception:
+                pass
+
+        # ── Tentative d'import de pgserver ───────────────────────────────
+        _ps = None
+        has_pgserver = False
+        try:
+            import pgserver.postgres_server as _ps
+            has_pgserver = True
+        except ImportError:
+            pass
+
+        # ── Objet serveur commun ────────────────────────────────────────
+        class MockServer:
+            """Représente le serveur PostgreSQL démarré (port + URI)."""
+            def __init__(self, port: int, password: str = "", pg_obj=None):
+                self._gd_server_port = port
+                self._gd_password = password
+                self._pg_obj = pg_obj
+            def get_uri(self, user: str) -> str:
+                """Retourne uri."""
+                pw_part = f":{self._gd_password}" if self._gd_password else ""
+                return f"postgresql://{user}{pw_part}@localhost:{self._gd_server_port}/declarations"
+
+        if has_pgserver and _ps is not None:
+            # --- Chemin standard pgserver ---
+            PG_DATA.mkdir(parents=True, exist_ok=True)
+            logger.info(f"Démarrage pgserver (pgdata={PG_DATA}) ...")
+
+            pg_ctl_path = _ps.POSTGRES_BIN_PATH / "pg_ctl.exe"
+            if not pg_ctl_path.exists():
+                pg_ctl_path = _ps.POSTGRES_BIN_PATH / "pg_ctl"
+            if not pg_ctl_path.exists():
+                raise FileNotFoundError(f"pg_ctl introuvable dans {_ps.POSTGRES_BIN_PATH}")
+
+            si = _pg_startupinfo()
+
+            # Nettoyage préventif
+            _kill_stale_postgres()
+
+            # Initialisation cluster si nécessaire
+            _pg_initdb(_ps, PG_DATA)
+
+            # Démarrage
+            logger.info("Lancement pg_ctl start...")
+            _pg_run_start(pg_ctl_path, PG_DATA, si)
+
+            srv = MockServer(_server_port if listen_all else 5432, password="")
+            logger.info(f"PostgreSQL (pgserver) démarré sur le port {srv._gd_server_port}")
+
+            # Optimisation postgresql.conf
+            _optimize_pgconf(PG_DATA)
+
+            # Mode serveur : reconfigurer + redémarrer
+            if listen_all:
+                # 🔒 Sécuriser l'accès avant d'ouvrir l'écoute réseau : mot de
+                # passe fort pour 'postgres' + pg_hba.conf exigeant ce mot de
+                # passe pour toute connexion non locale.
+                pg_network_password = _secure_network_access(PG_DATA, candidate_ports=(_server_port, 5432))
+                _configure_pg_for_mode(PG_DATA, listen_all=True, port=_server_port)
+                logger.info(f"Restart pour port={_server_port} et listen_addresses='*'...")
+                try:
+                    _pg_stop(pg_ctl_path, PG_DATA, si)
+                    import time as _t; _t.sleep(1)
+                    _pg_run_start(pg_ctl_path, PG_DATA, si)
+                    srv._gd_server_port = _server_port
+                    srv._gd_password = pg_network_password  # 🔒 requis pour toute connexion réseau distante
+                    logger.info(f"Restart OK sur port {srv._gd_server_port}")
+                except Exception as _re:
+                    logger.error(f"Erreur restart pgserver : {_re}")
+
+            _pg_server = srv
+            atexit.register(_pg_atexit_stop)
+            return srv
+        else:
+            # --- Fallback pg0-embedded (pour Python 3.14) ---
+            try:
+                import pg0  # type: ignore[import-not-found]
+            except ImportError:
+                raise RuntimeError(
+                    "Aucun moteur PostgreSQL embarqué n'est disponible.\n"
+                    "Veuillez installer pgserver ou pg0-embedded : pip install pg0-embedded psycopg2-binary"
+                )
+
+            PG_DATA.mkdir(parents=True, exist_ok=True)
+            logger.info(f"Démarrage pg0-embedded (pgdata={PG_DATA}) ...")
+
+            # Nettoyage préventif
+            _kill_stale_postgres()
+
+            # Options de configuration PostgreSQL via pg0
+            pg0_config = {}
+            if listen_all:
+                pg0_config["listen_addresses"] = "*"
+            else:
+                pg0_config["listen_addresses"] = "localhost"
+
+            # Identique à _optimize_pgconf
+            pg0_config.update({
+                "fsync": "off",
+                "synchronous_commit": "off",
+                "full_page_writes": "off",
+                "wal_level": "minimal",
+                "max_wal_senders": "0",
+                "checkpoint_completion_target": "0.9",
+                "shared_buffers": "32MB",
+                "work_mem": "4MB",
+                "maintenance_work_mem": "32MB",
+                "max_connections": "100",
+                "autovacuum": "off",
+                "wal_writer_delay": "2000ms",
+                "commit_delay": "100000",
+            })
+
+            pg = pg0.Pg0(
+                name="declarations",
+                port=_server_port,
+                username="postgres",
+                password="postgres",  # non-vide pour éviter les bugs initdb Windows
+                database=DB_NAME,
+                data_dir=str(PG_DATA),
+                config=pg0_config,
+            )
+            try:
+                pg.start()
+            except Exception as e:
+                pg_version_file = PG_DATA / "PG_VERSION"
+                if pg_version_file.exists():
+                    try:
+                        v = pg_version_file.read_text(encoding="utf-8").strip()
+                        if v != "18":
+                            raise RuntimeError(
+                                f"Version de base de données incompatible.\n"
+                                f"Le dossier '{PG_DATA}' a été initialisé avec PostgreSQL {v}, "
+                                f"mais cette version de l'application (Python 3.14) utilise PostgreSQL 18.\n\n"
+                                f"Solutions :\n"
+                                f"  1. Exécutez l'application avec Python 3.12 (recommandé pour conserver vos données)\n"
+                                f"  2. Supprimez ou renommez le dossier '{PG_DATA}' pour en créer un nouveau"
+                            ) from e
+                    except RuntimeError:
+                        raise
+                    except Exception:
+                        pass
+                raise
+
+            srv = MockServer(_server_port, password="postgres", pg_obj=pg)
+            logger.info(f"PostgreSQL (pg0) démarré sur le port {srv._gd_server_port}")
+
+            # Stop function for pg0 at exit
+            def _pg_atexit_stop_pg0():
+                try:
+                    logger.info("pg0 : arrêt en cours (atexit)...")
+                    pg.stop()
+                except Exception as e:
+                    logger.debug(f"pg0 stop (atexit): {e}")
+
+            _pg_server = srv
+            atexit.register(_pg_atexit_stop_pg0)
+            return srv
+
+
+def _ensure_db(srv, dbname: str) -> None:
+    """Cree la base de donnees si elle n'existe pas encore."""
+    import time
+    
+    max_retries = 5
+    retry_delay = 2  # secondes
+    
+    for attempt in range(max_retries):
+        try:
+            import psycopg2  # type: ignore[import-untyped]
+            from psycopg2.extensions import ISOLATION_LEVEL_AUTOCOMMIT  # type: ignore[import-untyped]
+
+            # Se connecter a la base systeme 'postgres'
+            effective_port = getattr(srv, "_gd_server_port", None)
+            pw = getattr(srv, "_gd_password", "")
+            if effective_port:
+                conn = psycopg2.connect(
+                    host="127.0.0.1", port=effective_port,
+                    dbname="postgres", user="postgres", password=pw
+                )
+            else:
+                conn = psycopg2.connect(srv.get_uri("postgres"))
+            conn.set_isolation_level(ISOLATION_LEVEL_AUTOCOMMIT)
+            cur = conn.cursor()
+            cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (dbname,))
+            if not cur.fetchone():
+                # Utiliser quote_ident pour éviter toute injection SQL
+                from psycopg2 import sql as _sql  # type: ignore[import-untyped]
+                cur.execute(
+                    _sql.SQL('CREATE DATABASE {}').format(_sql.Identifier(dbname))
+                )
+                logger.info(f"Base '{dbname}' creee.")
+            else:
+                logger.info(f"Base '{dbname}' deja existante.")
+            cur.close()
+            conn.close()
+            return  # Succes
+        except Exception as e:
+            if attempt < max_retries - 1:
+                logger.warning(f"_ensure_db: tentative {attempt+1} echouee ({e}), retry dans {retry_delay}s...")
+                time.sleep(retry_delay)
+            else:
+                logger.warning(f"_ensure_db: echec apres {max_retries} tentatives - {e}")
+                raise
+
+
+def _build_dsn(srv, dbname: str) -> str:
+    """Construit le DSN SQLAlchemy+psycopg2 a partir de l'URI pgserver."""
+    # Après un restart (mode serveur), le port effectif est stocké dans srv
+    effective_port = getattr(srv, "_gd_server_port", None)
+    pw = getattr(srv, "_gd_password", "")
+    pw_part = f":{pw}" if pw else ""
+    if effective_port:
+        return (f"postgresql+psycopg2://postgres{pw_part}@127.0.0.1:{effective_port}"
+                f"/{dbname}")
+    raw_uri = srv.get_uri(dbname)
+    # pgserver retourne :
+    #   socket : postgresql://postgres:@/declarations?host=/path/to/pgdata
+    #   TCP    : postgresql://postgres:@localhost:PORT/declarations
+    #   PARFOIS: postgresql://postgres:@*:PORT/declarations  ← PROBLÈME
+    # Remplacer '*' par '127.0.0.1' pour SQLAlchemy
+    if 'postgres:@*' in raw_uri or 'postgres:@/*' in raw_uri:
+        raw_uri = raw_uri.replace('postgres:@*', 'postgres:@127.0.0.1')
+        raw_uri = raw_uri.replace('postgres:@/*', 'postgres:@127.0.0.1/')
+    # SQLAlchemy veut le driver explicite
+    return raw_uri.replace("postgresql://", "postgresql+psycopg2://", 1)
+
+
+def _configure_pg_for_mode(pgdata: Path, listen_all: bool,
+                           port: int = 5432) -> None:
+    """
+    Configure postgresql.conf AVANT le démarrage pgserver.
+    - listen_all=True  : listen_addresses='*' + port fixe (mode serveur)
+    - listen_all=False : listen_addresses='localhost' (mode autonome)
+    Doit être appelé après initdb mais avant get_server.
+    """
+    conf_file = pgdata / "postgresql.conf"
+    if not conf_file.exists():
+        logger.warning("postgresql.conf introuvable — configuration ignorée")
+        return
+    try:
+        lines = conf_file.read_text(encoding="utf-8").splitlines()
+        new_lines = []
+        found_listen = found_port = False
+        for line in lines:
+            s = line.strip()
+            if s.startswith("listen_addresses"):
+                val = "'*'" if listen_all else "'localhost'"
+                new_lines.append(f"listen_addresses = {val}    # GestionDeclarations")
+                found_listen = True
+            elif s.startswith("port") and not s.startswith("port_"):
+                if listen_all:
+                    new_lines.append(f"port = {port}    # GestionDeclarations")
+                    found_port = True
+                else:
+                    new_lines.append(line)  # port dynamique en mode autonome
+            else:
+                new_lines.append(line)
+
+        if not found_listen:
+            val = "'*'" if listen_all else "'localhost'"
+            new_lines.append(f"listen_addresses = {val}    # GestionDeclarations")
+        if listen_all and not found_port:
+            new_lines.append(f"port = {port}    # GestionDeclarations")
+
+        conf_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+        logger.info(
+            f"postgresql.conf : listen_addresses={'*' if listen_all else 'localhost'}"
+            + (f", port={port}" if listen_all else "")
+        )
+    except Exception as e:
+        logger.error(f"Erreur configuration postgresql.conf : {e}")
+
+
+# ── DatabaseManager ─────────────────────────────────────────────────────────
+class DatabaseManager:  # noqa: SIM115
+    # Class-level engine/session cache shared across instances
+    _engine_cache: dict = {}
+    _session_cache: dict = {}
+    """
+    Interface capable de gérer PostgreSQL (via pgserver) ou SQLite.
+
+    Parametres
+    ----------
+    db_path : str
+        Chemin du fichier SQLite (si db_type='sqlite').
+    dbname : str
+        Nom de la base PostgreSQL.
+    db_mode : str
+        "autonome" | "serveur" | "client" (PostgreSQL uniquement).
+    db_type : str
+        "postgres" | "sqlite"
+    """
+
+    def __init__(self, db_path: str = "declarations.db", dbname: str = DB_NAME, 
+                 db_mode: str = "autonome", db_type: str = "postgres"):
+        self.db_path = db_path
+        self.dbname  = dbname
+        self.db_mode = db_mode
+        self.db_type = db_type
+
+        self.engine  = None
+        self.Session = None
+
+        # --- Singleton Engine Cache (already declared as class vars above) ---
+        
+        # Clé unique pour la configuration
+        self._cache_key = (db_type, db_mode, db_path, dbname)
+
+        self._tables_created = False
+        self._srv = None
+
+        if self.db_type == "sqlite":
+            self._init_engine_sqlite()
+        elif self.db_mode == "client":
+            self._init_engine_client()
+        else:
+            self._srv = _start_pgserver(listen_all=(db_mode == "serveur"))
+            _ensure_db(self._srv, self.dbname)
+            self._init_engine_postgres()
+
+    # ── Initialisation SQLite ───────────────────────────────────────────────
+    def _init_engine_sqlite(self) -> None:
+        """Initialise l'engine SQLAlchemy pour SQLite."""
+        from sqlalchemy import event
+        from sqlalchemy.pool import QueuePool
+        
+        dsn = f"sqlite:///{self.db_path}"
+        logger.info(f"Mode SQLite — connexion : {self.db_path}")
+
+        # Configure QueuePool with larger size to handle concurrent tab loading
+        self.engine = create_engine(
+            dsn, 
+            echo=False,
+            poolclass=QueuePool,
+            pool_size=50,  # Increased from default 5
+            max_overflow=100,  # Allow up to 100 overflow connections
+            pool_timeout=30,  # Wait up to 30 seconds for a connection
+            pool_recycle=3600,  # Recycle connections every hour
+            connect_args={"check_same_thread": False},  # Allow multiple threads
+        )
+
+        # Activer les clés étrangères et optimisations SQLite (WAL, cache mémoire)
+        @event.listens_for(self.engine, "connect")
+        def set_sqlite_pragma(dbapi_connection, connection_record):
+            """Définit sqlite pragma pour haute performance et intégrité."""
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.execute("PRAGMA journal_mode=WAL")
+            cursor.execute("PRAGMA synchronous=NORMAL")
+            cursor.execute("PRAGMA cache_size=-64000")  # 64 Mo de cache RAM
+            cursor.close()
+
+        self.Session = sessionmaker(
+            bind=self.engine,
+            expire_on_commit=False,
+            autoflush=True,
+        )
+        logger.info("Connexion SQLite OK.")
+
+    # ── Initialisation engine client (Postgres réseau) ──────────────────────
+    def _init_engine_client(self) -> None:
+        import json
+        settings_path = APP_DIR / "settings.json"
+        host = "127.0.0.1"
+        port = 5432
+        password = ""
+        try:
+            if settings_path.exists():
+                cfg = json.loads(settings_path.read_text(encoding="utf-8"))
+                host = cfg.get("db_server_host", host)
+                port = int(cfg.get("db_server_port", port))
+                # 🔒 Mot de passe réseau (obligatoire dès que le serveur distant
+                # exige une authentification scram-sha-256 — cf. _secure_network_access).
+                # Supporte aussi bien une valeur chiffrée ('enc:...') qu'une
+                # valeur en clair (saisie manuelle directe dans settings.json).
+                import config_manager
+                password = config_manager.decrypt_secret(cfg.get("db_password", ""))
+        except Exception as e:
+            logger.warning(f"Note : impossible de lire settings.json, usage défauts {host}:{port} ({e})")
+
+        from urllib.parse import quote_plus
+        pw_part = f":{quote_plus(password)}" if password else ":"
+        dsn = f"postgresql+psycopg2://postgres{pw_part}@{host}:{port}/{self.dbname}?connect_timeout=10"
+        logger.info(f"Mode client Postgres — connexion : {host}:{port}/{self.dbname}")
+        self.engine = create_engine(
+            dsn, echo=False, pool_size=40, max_overflow=80,
+            pool_pre_ping=True, pool_recycle=1800, pool_timeout=45,
+            pool_reset_on_return='rollback',
+        )
+        self.Session = sessionmaker(bind=self.engine, expire_on_commit=False, autoflush=True)
+        with self.engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        logger.info("Connexion client PostgreSQL OK.")
+
+    # ── Initialisation engine Postgres (Local) ──────────────────────────────
+    def _init_engine_postgres(self) -> None:
+        
+        if self._cache_key in DatabaseManager._engine_cache:
+            self.engine = DatabaseManager._engine_cache[self._cache_key]
+            self.Session = DatabaseManager._session_cache[self._cache_key]
+            logger.info("Récupération de l'engine PostgreSQL depuis le cache.")
+            return
+
+        dsn = _build_dsn(self._srv, self.dbname)
+        logger.info(f"DSN SQLAlchemy : {dsn}")
+        
+        # Large pool to handle all concurrent tab loads at startup
+        self.engine = create_engine(
+            dsn, echo=False,
+            pool_size=100,      # Large base pool
+            max_overflow=150,   # Large overflow capacity  
+            pool_pre_ping=True,
+            pool_recycle=300,   # Recycle every 5 minutes
+            pool_timeout=30,
+            pool_reset_on_return='rollback',
+            connect_args={
+                "keepalives": 1, "keepalives_idle": 30,
+                "keepalives_interval": 10, "keepalives_count": 5,
+                "connect_timeout": 30,
+            },
+        )
+        self.Session = sessionmaker(bind=self.engine, expire_on_commit=False, autoflush=True)
+        
+        # Stockage dans le cache
+        DatabaseManager._engine_cache[self._cache_key] = self.engine
+        DatabaseManager._session_cache[self._cache_key] = self.Session
+
+        with self.engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+        logger.info("Connexion PostgreSQL OK (Nouvel engine).")
+
+
+    # ── Gestion des tables ──────────────────────────────────────────────────
+    def create_tables(self) -> bool:
+        """Crée ou vérifie les tables, puis applique les migrations DDL nécessaires."""
+        try:
+            from models import Base
+            Base.metadata.create_all(self.engine)
+            logger.info(f"Tables creees / verifiees ({self.db_type}).")
+            self._tables_created = True
+            self._migrate_new_columns()
+            self._create_default_admin()
+            return True
+        except Exception as e:
+            logger.error(f"Erreur creation tables : {e}")
+            return False
+
+    def _migrate_new_columns(self) -> None:
+        """Ajoute les colonnes manquantes pour la base existante.
+
+        Utilise engine.connect() directement (pas get_session) pour éviter
+        toute récursion avec ensure_tables_created().
+        SQLite : chaque ALTER TABLE dans sa propre connexion autocommit.
+        PostgreSQL : ADD COLUMN IF NOT EXISTS, idempotent.
+        """
+        if self.engine is None:
+            return
+
+        try:
+            from models import tiers_societes
+            tiers_societes.create(self.engine, checkfirst=True)
+        except Exception as e:
+            logger.debug(f"tiers_societes check/create: {e}")
+
+        from sqlalchemy import text as _text, inspect as _inspect
+        migrations = [
+            # (table, colonne, définition DDL)
+            ("factures_achat", "type_facture",        "VARCHAR(20) DEFAULT 'Normal'"),
+            ("factures_vente", "type_facture",        "VARCHAR(20) DEFAULT 'Normal'"),
+            ("factures_achat", "is_exonere",           "BOOLEAN DEFAULT FALSE"),
+            ("factures_achat", "is_suspension",          "BOOLEAN DEFAULT FALSE"),
+            ("factures_achat", "is_non_assujetti",       "BOOLEAN DEFAULT TRUE"),
+            ("tva",            "achats_exoneres_base",   "FLOAT DEFAULT 0"),
+            ("tva",            "achats_suspension_base", "FLOAT DEFAULT 0"),
+            ("tva",            "achats_non_assujetti_base", "FLOAT DEFAULT 0"),
+            ("tva",            "base_non_deductible_total", "FLOAT DEFAULT 0"),
+            ("tva",            "tva_non_deductible_total",   "FLOAT DEFAULT 0"),
+            ("factures_achat", "tva_7_non_ded",              "BOOLEAN DEFAULT FALSE"),
+            # Ventes spéciales
+            ("factures_vente", "type_vente",                 "VARCHAR(20) DEFAULT 'normale'"),
+            ("factures_vente", "base_vente_sp",              "FLOAT DEFAULT 0"),
+            ("factures_vente", "tva_vente_sp",               "FLOAT DEFAULT 0"),
+            # TVA — totaux ventes spéciales
+            ("tva", "ventes_export_base",                    "FLOAT DEFAULT 0"),
+            ("tva", "ventes_export_tva",                     "FLOAT DEFAULT 0"),
+            ("tva", "ventes_quai_base",                      "FLOAT DEFAULT 0"),
+            ("tva", "ventes_quai_tva",                       "FLOAT DEFAULT 0"),
+            ("tva", "ventes_suspension_base",                "FLOAT DEFAULT 0"),
+            ("tva", "ventes_suspension_tva",                 "FLOAT DEFAULT 0"),
+            ("factures_achat", "tva_13_non_ded",            "BOOLEAN DEFAULT FALSE"),
+            ("factures_achat", "tva_19_non_ded",            "BOOLEAN DEFAULT FALSE"),
+            # TFP — Avance sur formation (crédit formation)
+            ("tfp",            "avance_formation",           "FLOAT DEFAULT 0"),
+            # ── Isolation tiers par société (nullable pour compatibilité) ──
+            ("tiers",          "societe_id",                 "INTEGER"),
+            # TVA par défaut fournisseur (taux et régime)
+            ("tiers",          "tva_defaut_taux",            "FLOAT"),
+            ("tiers",          "tva_defaut_regime",          "VARCHAR(30)"),
+            # Retenue à la source par défaut fournisseur
+            ("tiers",          "rs_applicable",              "BOOLEAN DEFAULT FALSE"),
+            ("tiers",          "rs_defaut_taux",             "FLOAT"),
+            ("tiers",          "rs_defaut_code",             "INTEGER"),
+            ("tiers",          "compte_tiers",               "VARCHAR(50)"),
+            # Spécificités PP / PM et Matricule Fiscal (Remarques 12, 13, 14)
+            ("tiers",          "type_personne",              "VARCHAR(10) DEFAULT 'PM'"),
+            ("tiers",          "date_naissance",             "DATE"),
+            ("tiers",          "mf_code_tva",                "VARCHAR(5)"),
+            ("tiers",          "mf_categorie",               "VARCHAR(5)"),
+            ("tiers",          "mf_etablissement",           "VARCHAR(5) DEFAULT '000'"),
+            # Rapprochement TEJ persistant
+            ("factures_achat", "is_rapproche_tej",           "BOOLEAN DEFAULT FALSE"),
+            ("factures_achat", "rapprochement_decl_id",      "INTEGER"),
+            ("factures_achat", "retenue_detail_id",          "INTEGER"),
+            ("retenue_details","facture_achat_id",           "INTEGER"),
+            # Traçabilité certificats TEJ (référence, statut Annulé/Rectifié)
+            ("retenue_details","ref_tej",                    "VARCHAR(100)"),
+            ("retenue_details","num_cert",                   "VARCHAR(50)"),
+            ("retenue_details","date_creation",              "VARCHAR(20)"),
+            ("retenue_details","date_paiement",              "VARCHAR(20)"),
+            ("retenue_details","statut_tej",                 "VARCHAR(20) DEFAULT 'Actif'"),
+            ("retenue_details","contrat_location_id",        "INTEGER"),
+            # Contrats de location : Périodicité et Début des augmentations
+            ("contrats_location","periodicite_augmentation", "VARCHAR(30) DEFAULT 'Annuelle'"),
+            ("contrats_location","date_debut_augmentation",  "VARCHAR(20)"),
+            # ── 🔒 Sécurité : changement de mot de passe forcé ──
+            ("users",          "must_change_password",       "BOOLEAN DEFAULT FALSE"),
+            ("users",          "reset_code",                 "VARCHAR(10)"),
+            ("users",          "reset_code_expires",         "TIMESTAMP"),
+            ("users",          "failed_login_attempts",      "INTEGER DEFAULT 0"),
+            ("users",          "locked_until",               "TIMESTAMP"),
+            # Remarque 9 : rattachement facture à la marge N-1
+            ("factures_achat", "is_facture_n1",              "BOOLEAN DEFAULT FALSE"),
+            ("factures_vente", "is_facture_n1",              "BOOLEAN DEFAULT FALSE"),
+            # Sprint 1 : Notes libres sur déclaration
+            ("declarations_mensuelles", "notes",             "TEXT"),
+            # Sprint 2 : Suivi des règlements factures achat & vente
+            ("factures_achat", "date_echeance",              "DATE"),
+            ("factures_achat", "montant_paye",               "FLOAT DEFAULT 0"),
+            ("factures_achat", "date_paiement",              "DATE"),
+            ("factures_achat", "mode_paiement",              "VARCHAR(30)"),
+            ("factures_vente", "date_echeance",              "DATE"),
+            ("factures_vente", "montant_paye",               "FLOAT DEFAULT 0"),
+            ("factures_vente", "date_paiement",              "DATE"),
+            ("factures_vente", "mode_paiement",              "VARCHAR(30)"),
+        ]
+        for table, col, col_def in migrations:
+            try:
+                if self.db_type == "postgres":
+                    # PostgreSQL : ADD COLUMN IF NOT EXISTS dans une connexion dédiée
+                    assert self.engine is not None
+                    with self.engine.connect() as conn:
+                        conn.execute(_text(
+                            f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {col_def}"
+                        ))
+                        conn.commit()
+                else:
+                    # SQLite : vérifier via inspect, ALTER TABLE en autocommit
+                    assert self.engine is not None
+                    insp = _inspect(self.engine)
+                    existing_cols = [c["name"] for c in insp.get_columns(table)]
+                    if col not in existing_cols:
+                        raw = self.engine.raw_connection()
+                        try:
+                            raw.isolation_level = None  # autocommit
+                            raw.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
+                        finally:
+                            raw.close()
+                logger.info(f"Migration DDL OK : {table}.{col}")
+            except Exception as e:
+                err = str(e).lower()
+                if "already exists" not in err and "duplicate column" not in err:
+                    logger.warning(f"Migration DDL {table}.{col} : {e}")
+
+        # Normalisation des valeurs d'énumération legacy dans tiers (ex: 'Fournisseur' -> 'FOURNISSEUR')
+        try:
+            assert self.engine is not None
+            with self.engine.connect() as conn:
+                conn.execute(_text("UPDATE tiers SET type_tiers = 'FOURNISSEUR' WHERE type_tiers = 'Fournisseur' OR LOWER(type_tiers) = 'fournisseur'"))
+                conn.execute(_text("UPDATE tiers SET type_tiers = 'CLIENT' WHERE type_tiers = 'Client' OR LOWER(type_tiers) = 'client'"))
+                conn.execute(_text("UPDATE tiers SET type_tiers = 'SALARIE' WHERE type_tiers = 'Salarié' OR LOWER(type_tiers) IN ('salarie', 'salarié')"))
+                conn.execute(_text("UPDATE tiers SET type_tiers = 'AUTRE' WHERE type_tiers = 'Autre' OR LOWER(type_tiers) = 'autre'"))
+                conn.commit()
+        except Exception as e:
+            logger.debug(f"Harmonisation type_tiers (ignore si table inexistante) : {e}")
+
+    def _create_default_admin(self) -> None:
+        try:
+            from models import User
+            import secrets, string
+            session = self.get_session()
+            if session is None: return
+            if session.query(User).count() == 0:
+                # 🔒 Mot de passe aléatoire fort (jamais de mot de passe par défaut
+                # connu/devinable) + changement obligatoire à la 1re connexion.
+                alphabet = string.ascii_letters + string.digits + "!@#$%&*"
+                temp_password = ''.join(secrets.choice(alphabet) for _ in range(14))
+                admin = User(username="admin", email="admin@local.com",
+                             nom="Admin", prenom="System", is_admin=True, is_active=True,
+                             must_change_password=True)
+                admin.set_password(temp_password)
+                session.add(admin)
+                session.commit()
+                logger.warning(
+                    "Compte admin par defaut cree avec un mot de passe ALEATOIRE "
+                    "(changement obligatoire a la 1re connexion)."
+                )
+                # ⚠️ Affiche / mémorise le mot de passe UNE SEULE FOIS, en clair,
+                # car c'est la seule façon pour l'opérateur de se connecter la
+                # toute première fois. Le fichier doit être supprimé par
+                # l'utilisateur après première connexion.
+                try:
+                    notice = APP_DIR / "PREMIERE_CONNEXION_ADMIN.txt"
+                    notice.write_text(
+                        "=== GestionDeclarations - Premiere connexion ===\n\n"
+                        "Identifiant : admin\n"
+                        f"Mot de passe temporaire : {temp_password}\n\n"
+                        "Ce mot de passe doit etre change a la premiere connexion.\n"
+                        "Supprimez ce fichier une fois connecte.\n",
+                        encoding="utf-8"
+                    )
+                except Exception as e:
+                    logger.warning(f"Impossible d'ecrire le fichier de premiere connexion : {e}")
+            session.close()
+        except Exception as e:
+            logger.error(f"Erreur admin : {e}")
+
+    def ensure_tables_created(self) -> bool:
+        """Crée les tables si elles n'existent pas encore."""
+        if not self._tables_created:
+            return self.create_tables()
+        return True
+
+    def merge_tiers(self, keep_id: int, delete_id: int, session=None) -> dict:
+        """Fusionne deux tiers : enrichit keep_id avec les champs non vides de delete_id,
+        réassigne toutes les FK vers keep_id, puis supprime delete_id.
+
+        Args:
+            keep_id   : ID du tiers à conserver (le "gagnant")
+            delete_id : ID du tiers doublon à supprimer
+            session   : Session SQLAlchemy optionnelle (si déjà dans une transaction)
+
+        Returns:
+            dict avec les clés 'factures_achat', 'factures_vente', 'retenues'
+            indiquant le nombre d'enregistrements réassignés.
+        """
+        if keep_id == delete_id:
+            raise ValueError("Les deux tiers doivent être différents.")
+
+        from models import Tiers, FactureAchat, FactureVente, RetenueDetail
+        own_session = False
+        if session is None:
+            session = self.get_session()
+            own_session = True
+        if session is None:
+            raise RuntimeError("Impossible d'obtenir une session DB.")
+        try:
+            keep   = session.query(Tiers).filter_by(id=keep_id).first()
+            delete = session.query(Tiers).filter_by(id=delete_id).first()
+            if not keep:
+                raise ValueError(f"Tiers {keep_id} introuvable.")
+            if not delete:
+                raise ValueError(f"Tiers {delete_id} introuvable.")
+
+            # Enrichir keep avec les champs non vides de delete
+            attrs_to_copy = [
+                'cin', 'compte_tiers', 'telephone', 'email', 'adresse',
+                'tva_defaut_taux', 'tva_defaut_regime', 'rs_applicable',
+                'rs_defaut_taux', 'rs_defaut_code', 'notes'
+            ]
+            for attr in attrs_to_copy:
+                keep_val = getattr(keep, attr, None)
+                del_val = getattr(delete, attr, None)
+                if (keep_val is None or keep_val == "") and (del_val is not None and del_val != ""):
+                    setattr(keep, attr, del_val)
+                elif attr == 'notes' and keep_val and del_val and str(del_val) not in str(keep_val):
+                    keep.notes = f"{keep_val} | {del_val}"
+
+            k_mf = (keep.identifiant_fiscal or "").strip()
+            d_mf = (delete.identifiant_fiscal or "").strip()
+            if not k_mf and d_mf:
+                keep.identifiant_fiscal = d_mf
+            elif k_mf and d_mf and len(d_mf) > len(k_mf):
+                keep.identifiant_fiscal = d_mf
+
+            if getattr(keep, 'societe_id', None) is None and getattr(delete, 'societe_id', None) is not None:
+                keep.societe_id = delete.societe_id
+
+            # Réassigner les factures d'achat
+            fa = session.query(FactureAchat).filter_by(
+                fournisseur_tiers_id=delete_id).all()
+            for f in fa:
+                f.fournisseur_tiers_id = keep_id
+            count_fa = len(fa)
+
+            # Réassigner les factures de vente
+            fv = session.query(FactureVente).filter_by(
+                client_tiers_id=delete_id).all()
+            for f in fv:
+                f.client_tiers_id = keep_id
+            count_fv = len(fv)
+
+            # Réassigner les retenues
+            rd = session.query(RetenueDetail).filter_by(
+                tiers_id=delete_id).all()
+            for r in rd:
+                r.tiers_id = keep_id
+            count_rd = len(rd)
+
+            # Supprimer le doublon
+            session.delete(delete)
+            if own_session:
+                session.commit()
+
+            result = {
+                'factures_achat': count_fa,
+                'factures_vente': count_fv,
+                'retenues':       count_rd,
+            }
+            logger.info(
+                f"Fusion tiers {delete_id}→{keep_id} : "
+                f"{count_fa} fact.achat, {count_fv} fact.vente, {count_rd} retenues."
+            )
+            return result
+        except Exception:
+            if own_session:
+                session.rollback()
+            raise
+        finally:
+            if own_session:
+                session.close()
+
+    def find_duplicate_tiers_clusters(self, societe_id: Optional[int] = None,
+                                      type_tiers: Optional[Any] = None,
+                                      session=None) -> list[dict]:
+        """Détecte les groupes (clusters) de tiers doublons par MF racine, CIN ou Nom.
+
+        Returns:
+            list de dicts [{'keep': Tiers, 'duplicates': [Tiers, ...]}]
+        """
+        import re, unicodedata
+        from difflib import SequenceMatcher
+        from collections import defaultdict
+        from models import Tiers, FactureAchat, FactureVente, RetenueDetail
+
+        def norm_mf(val: str | None) -> str:
+            if not val:
+                return ""
+            return re.sub(r"[^A-Z0-9]", "", val.upper())
+
+        def norm_cin(val: str | None) -> str:
+            if not val:
+                return ""
+            digits = re.sub(r"\D", "", val)
+            return digits.zfill(8) if len(digits) in (7, 8) else digits
+
+        def norm_name(val: str | None) -> str:
+            if not val:
+                return ""
+            s = unicodedata.normalize("NFKD", val).encode("ascii", "ignore").decode("utf-8")
+            s = re.sub(r"[^a-zA-Z0-9]", "", s).lower()
+            return s
+
+        LEGAL_WORDS = {
+            "ste", "societe", "sarl", "suarl", "sa", "snc", "ets",
+            "etablissement", "etablissements", "entreprise", "entreprises",
+            "cabinet", "groupe", "cie", "compagnie", "international", "tunisie"
+        }
+        LEGAL_STRIP_WORDS = {
+            "ste", "societe", "sarl", "suarl", "sa", "snc", "ets",
+            "etablissement", "etablissements", "entreprise", "entreprises"
+        }
+
+        def norm_name_core(val: str | None) -> str:
+            """Normalise le nom en retirant les formes juridiques (STE, SARL, SUARL, ETS...)."""
+            if not val:
+                return ""
+            s = unicodedata.normalize("NFKD", val).encode("ascii", "ignore").decode("utf-8").lower()
+            tokens = [tok for tok in re.split(r"[^a-z0-9]+", s) if tok]
+            core_tokens = [tok for tok in tokens if tok not in LEGAL_STRIP_WORDS]
+            core = "".join(core_tokens)
+            return core if len(core) >= 4 else "".join(tokens)
+
+        def _compatible_ids(t1, t2) -> bool:
+            """Retourne False si les deux tiers ont des MF ou CIN explicitement différents."""
+            mf1, mf2 = norm_mf(t1.identifiant_fiscal)[:8], norm_mf(t2.identifiant_fiscal)[:8]
+            if len(mf1) >= 7 and len(mf2) >= 7 and mf1[:7] != mf2[:7]:
+                return False
+            c1, c2 = norm_cin(t1.cin), norm_cin(t2.cin)
+            if len(c1) == 8 and len(c2) == 8 and c1 != c2:
+                return False
+            return True
+
+        generic_names = {
+            "beneficiaire", "fournisseur", "client", "inconnu", "divers",
+            "tiers", "salarie", "personnel", "comptant", "passager", "anonyme"
+        }
+
+        own_session = False
+        if session is None:
+            session = self.get_session()
+            own_session = True
+        if session is None:
+            return []
+
+        try:
+            q = session.query(Tiers)
+            if societe_id is not None:
+                q = q.filter((Tiers.societe_id == societe_id) | (Tiers.societe_id == None))
+            if type_tiers is not None:
+                q = q.filter(Tiers.type_tiers == type_tiers)
+            tiers_list = q.all()
+
+            parent = {t.id: t.id for t in tiers_list}
+            def find(i):
+                if parent[i] == i:
+                    return i
+                parent[i] = find(parent[i])
+                return parent[i]
+
+            def union(i, j):
+                root_i, root_j = find(i), find(j)
+                if root_i != root_j:
+                    parent[root_i] = root_j
+
+            # Indexation par MF racine, CIN et Nom cœur normalisé
+            mf_map = defaultdict(list)
+            cin_map = defaultdict(list)
+            name_map = defaultdict(list)
+            core_entries: list[tuple[Any, str]] = []
+
+            for t in tiers_list:
+                nmf = norm_mf(t.identifiant_fiscal)
+                if nmf and len(nmf) >= 7:
+                    # Si l'IF est purement numérique de 7-8 chiffres, c'est probablement un CIN saisi dans IF
+                    if nmf.isdigit() and len(nmf) in (7, 8):
+                        cin_map[nmf.zfill(8)].append(t)
+                    else:
+                        mf_map[nmf[:8]].append(t)
+
+                ncin = norm_cin(t.cin)
+                if ncin and len(ncin) == 8:
+                    cin_map[ncin].append(t)
+
+                nname = norm_name(t.nom)
+                ncore = norm_name_core(t.nom)
+                if nname and len(nname) >= 4 and nname not in generic_names and ncore not in generic_names:
+                    name_map[ncore].append(t)
+                    if len(ncore) >= 6:
+                        core_entries.append((t, ncore))
+
+            # 1. Union par MF racine (8 car.)
+            for root_mf, sub in mf_map.items():
+                for other in sub[1:]:
+                    union(sub[0].id, other.id)
+
+            # 2. Union par CIN (8 chiffres, inclut CIN saisi dans MF)
+            for cin, sub in cin_map.items():
+                for other in sub[1:]:
+                    union(sub[0].id, other.id)
+
+            # 3. Union par Nom cœur normalisé (inclut Global <-> Société si même périmètre et IDs compatibles)
+            for name_core, sub in name_map.items():
+                if len(sub) < 2:
+                    continue
+                for idx_a in range(len(sub)):
+                    for idx_b in range(idx_a + 1, len(sub)):
+                        ta, tb = sub[idx_a], sub[idx_b]
+                        same_scope = (
+                            ta.societe_id == tb.societe_id
+                            or ta.societe_id is None
+                            or tb.societe_id is None
+                        )
+                        if same_scope and _compatible_ids(ta, tb):
+                            union(ta.id, tb.id)
+
+            # 4. Union par similarité forte de nom (>= 0.90) sur même périmètre et IDs compatibles
+            #    (ex: "INDUSTRIE ALIMENTAIRE" vs "INDUSTRIES ALIMENTAIRES", fautes de frappe légères)
+            n_core = len(core_entries)
+            if n_core <= 1500:
+                for i in range(n_core):
+                    ta, ca = core_entries[i]
+                    len_a = len(ca)
+                    for j in range(i + 1, n_core):
+                        tb, cb = core_entries[j]
+                        if find(ta.id) == find(tb.id):
+                            continue
+                        if abs(len_a - len(cb)) > max(2, int(max(len_a, len(cb)) * 0.15)):
+                            continue
+                        same_scope = (
+                            ta.societe_id == tb.societe_id
+                            or ta.societe_id is None
+                            or tb.societe_id is None
+                        )
+                        if not same_scope or not _compatible_ids(ta, tb):
+                            continue
+                        if SequenceMatcher(None, ca, cb).ratio() >= 0.90:
+                            union(ta.id, tb.id)
+
+            clusters_by_root = defaultdict(list)
+            for t in tiers_list:
+                clusters_by_root[find(t.id)].append(t)
+
+            results = []
+            for root_id, clus in clusters_by_root.items():
+                if len(clus) <= 1:
+                    continue
+
+                def score(t):
+                    nmf = norm_mf(t.identifiant_fiscal)
+                    ncin = norm_cin(t.cin)
+                    sc = 0
+                    if len(nmf) > 8: sc += 100
+                    elif len(nmf) >= 7: sc += 50
+                    if len(ncin) == 8: sc += 30
+                    for attr in ['compte_tiers', 'telephone', 'email', 'adresse', 'notes']:
+                        if getattr(t, attr, None): sc += 2
+                    fa_c = session.query(FactureAchat).filter_by(fournisseur_tiers_id=t.id).count()
+                    fv_c = session.query(FactureVente).filter_by(client_tiers_id=t.id).count()
+                    rd_c = session.query(RetenueDetail).filter_by(tiers_id=t.id).count()
+                    sc += (fa_c + fv_c + rd_c) * 5
+                    return (sc, -t.id)
+
+                clus.sort(key=score, reverse=True)
+                keep = clus[0]
+                duplicates = clus[1:]
+                results.append({
+                    "keep": keep,
+                    "duplicates": duplicates
+                })
+            return results
+        finally:
+            if own_session:
+                session.close()
+
+    def merge_all_duplicate_tiers(self, societe_id: Optional[int] = None,
+                                  type_tiers: Optional[Any] = None) -> dict:
+        """Détecte et fusionne automatiquement tous les doublons de tiers."""
+        session = self.get_session()
+        if session is None:
+            raise RuntimeError("Impossible d'obtenir une session DB.")
+        try:
+            clusters = self.find_duplicate_tiers_clusters(
+                societe_id=societe_id, type_tiers=type_tiers, session=session)
+            total_fa = 0
+            total_fv = 0
+            total_rd = 0
+            total_del = 0
+            details = []
+            for c in clusters:
+                keep = c["keep"]
+                for dup in c["duplicates"]:
+                    res = self.merge_tiers(keep.id, dup.id, session=session)
+                    total_fa += res['factures_achat']
+                    total_fv += res['factures_vente']
+                    total_rd += res['retenues']
+                    total_del += 1
+                    details.append({
+                        "keep_id": keep.id,
+                        "keep_nom": keep.nom,
+                        "delete_id": dup.id,
+                        "delete_nom": dup.nom,
+                        **res
+                    })
+            session.commit()
+            return {
+                "clusters_count": len(clusters),
+                "deleted_count": total_del,
+                "factures_achat": total_fa,
+                "factures_vente": total_fv,
+                "retenues": total_rd,
+                "details": details
+            }
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def reindex_tiers_ids(self) -> dict:
+        """Comble les creux dans les IDs de la table `tiers` (renumérotation 1..N)
+        de façon atomique et compatible SQLite + PostgreSQL, en mettant à jour
+        les 5 tables à clé étrangère vers `tiers.id` et la séquence auto-incrémentée.
+        """
+        from models import Tiers
+        from sqlalchemy import text as _text
+
+        if self.engine is None:
+            raise RuntimeError("Engine DB non initialisé.")
+
+        # Colonnes métier de la table tiers hors 'id'
+        col_names = [c.name for c in Tiers.__table__.columns if c.name != "id"]
+        cols_csv = ", ".join(col_names)
+        fk_updates = [
+            ("tiers_societes", "tiers_id"),
+            ("retenue_details", "tiers_id"),
+            ("contrats_location", "bailleur_tiers_id"),
+            ("factures_achat", "fournisseur_tiers_id"),
+            ("factures_vente", "client_tiers_id"),
+        ]
+
+        with self.engine.begin() as conn:
+            rows = conn.execute(_text("SELECT id FROM tiers ORDER BY id ASC")).fetchall()
+            old_ids = [int(r[0]) for r in rows]
+            n = len(old_ids)
+            if n == 0:
+                if self.db_type == "postgres":
+                    conn.execute(_text("SELECT setval(pg_get_serial_sequence('tiers', 'id'), 1, false)"))
+                else:
+                    try:
+                        conn.execute(_text("DELETE FROM sqlite_sequence WHERE name = 'tiers'"))
+                    except Exception:
+                        pass
+                return {"total_tiers": 0, "reindexed": 0, "next_id": 1}
+
+            mapping = [(old_id, idx + 1) for idx, old_id in enumerate(old_ids)]
+            changed = [(old_id, new_id) for old_id, new_id in mapping if old_id != new_id]
+
+            if changed:
+                max_id = max(old_ids)
+                offset = max_id + 10_000
+
+                # Étape 1 : cloner les lignes concernées vers old_id + offset, réassigner les 5 FK, supprimer les anciens IDs
+                for old_id, _ in changed:
+                    tmp_id = old_id + offset
+                    conn.execute(
+                        _text(f"INSERT INTO tiers (id, {cols_csv}) SELECT :tmp_id, {cols_csv} FROM tiers WHERE id = :old_id"),
+                        {"tmp_id": tmp_id, "old_id": old_id},
+                    )
+                    for tbl, col in fk_updates:
+                        conn.execute(
+                            _text(f"UPDATE {tbl} SET {col} = :tmp_id WHERE {col} = :old_id"),
+                            {"tmp_id": tmp_id, "old_id": old_id},
+                        )
+                    conn.execute(_text("DELETE FROM tiers WHERE id = :old_id"), {"old_id": old_id})
+
+                # Étape 2 : déplacer de old_id + offset vers new_id (1..N) et réassigner les 5 FK
+                for old_id, new_id in changed:
+                    tmp_id = old_id + offset
+                    conn.execute(
+                        _text(f"INSERT INTO tiers (id, {cols_csv}) SELECT :new_id, {cols_csv} FROM tiers WHERE id = :tmp_id"),
+                        {"new_id": new_id, "tmp_id": tmp_id},
+                    )
+                    for tbl, col in fk_updates:
+                        conn.execute(
+                            _text(f"UPDATE {tbl} SET {col} = :new_id WHERE {col} = :tmp_id"),
+                            {"new_id": new_id, "tmp_id": tmp_id},
+                        )
+                    conn.execute(_text("DELETE FROM tiers WHERE id = :tmp_id"), {"tmp_id": tmp_id})
+
+            # Étape 3 : réinitialiser la séquence auto-incrémentée à N
+            if self.db_type == "postgres":
+                conn.execute(
+                    _text("SELECT setval(pg_get_serial_sequence('tiers', 'id'), :max_n, true)"),
+                    {"max_n": n},
+                )
+            else:
+                try:
+                    updated_seq = conn.execute(
+                        _text("UPDATE sqlite_sequence SET seq = :max_n WHERE name = 'tiers'"),
+                        {"max_n": n},
+                    )
+                    if updated_seq.rowcount == 0:
+                        conn.execute(
+                            _text("INSERT INTO sqlite_sequence (name, seq) VALUES ('tiers', :max_n)"),
+                            {"max_n": n},
+                        )
+                except Exception:
+                    pass
+
+        return {"total_tiers": n, "reindexed": len(changed), "next_id": n + 1}
+
+    def prepare_next_month_declaration(self, current_decl_id: int) -> dict:
+        """Crée la déclaration spontanée du mois suivant à partir de `current_decl_id` :
+        - Copie `tax_selection`, `code_acte`, `numero_etablissement_secondaire`
+        - Reporte automatiquement le crédit de TVA dans `TVA.report_mois_precedent`
+        - Synchronise les retenues loyers depuis les contrats actifs
+        """
+        from models import DeclarationMensuelle, TVA, TypeDeclaration, StatutDeclaration
+
+        session = self.get_session()
+        if session is None:
+            raise RuntimeError("Impossible d'obtenir une session DB.")
+
+        try:
+            cur = session.get(DeclarationMensuelle, current_decl_id)
+            if not cur:
+                raise ValueError(f"Déclaration #{current_decl_id} introuvable.")
+
+            next_m = 1 if cur.mois == 12 else cur.mois + 1
+            next_y = cur.annee + 1 if cur.mois == 12 else cur.annee
+
+            existing = (
+                session.query(DeclarationMensuelle)
+                .filter_by(
+                    societe_id=cur.societe_id,
+                    mois=next_m,
+                    annee=next_y,
+                    type_declaration=TypeDeclaration.SPONTANEE,
+                    numero_rectification=0,
+                )
+                .first()
+            )
+            if existing:
+                return {
+                    "already_exists": True,
+                    "declaration_id": existing.id,
+                    "mois": next_m,
+                    "annee": next_y,
+                    "tva_report": 0.0,
+                    "loyers_ajoutes": 0,
+                }
+
+            # Calcul du crédit de TVA à reporter depuis le mois courant
+            credit_tva = 0.0
+            cur_tva = session.query(TVA).filter_by(declaration_id=cur.id).first()
+            if cur_tva:
+                base_ded = float(cur_tva.total_tva_deductible or 0.0) + float(cur_tva.report_mois_precedent or 0.0)
+                coll = float(cur_tva.total_tva_collectee or 0.0)
+                if base_ded > coll:
+                    credit_tva = round(base_ded - coll, 3)
+
+            new_decl = DeclarationMensuelle(
+                societe_id=cur.societe_id,
+                mois=next_m,
+                annee=next_y,
+                code_acte=cur.code_acte,
+                numero_etablissement_secondaire=cur.numero_etablissement_secondaire,
+                tax_selection=cur.tax_selection,
+                type_declaration=TypeDeclaration.SPONTANEE,
+                statut=StatutDeclaration.BROUILLON,
+                numero_rectification=0,
+            )
+            session.add(new_decl)
+            session.flush()
+
+            if credit_tva > 0.0:
+                session.add(TVA(declaration_id=new_decl.id, report_mois_precedent=credit_tva))
+                session.flush()
+
+            loyers_ajoutes = 0
+            try:
+                from contrats_location_dialog_qt import synchroniser_retenues_loyers
+                sync_res = synchroniser_retenues_loyers(session, new_decl.id)
+                loyers_ajoutes = int(sync_res.get("nb_contrats", 0) or sync_res.get("ajoutes", 0) or 0)
+            except Exception as e:
+                logger.warning(f"prepare_next_month_declaration sync loyers: {e}")
+
+            session.commit()
+            return {
+                "already_exists": False,
+                "declaration_id": new_decl.id,
+                "mois": next_m,
+                "annee": next_y,
+                "tva_report": credit_tva,
+                "loyers_ajoutes": loyers_ajoutes,
+            }
+        except Exception:
+            session.rollback()
+            raise
+        finally:
+            session.close()
+
+    def check_tiers_deletable(self, tiers_id: int, session=None) -> tuple[bool, str, dict]:
+        """Vérifie si un tiers peut être supprimé (aucun contrat de location ni facture liée, fournisseur ou client).
+
+        Args:
+            tiers_id: ID du tiers
+            session: Session SQLAlchemy existante optionnelle
+
+        Returns:
+            (can_delete, reason, counts_dict)
+        """
+        from models import FactureAchat, FactureVente, ContratLocation, RetenueDetail, Tiers
+        from sqlalchemy import func
+        own_session = False
+        if session is None:
+            session = self.get_session()
+            own_session = True
+        if session is None:
+            raise RuntimeError("Impossible d'obtenir une session DB.")
+
+        try:
+            tiers = session.query(Tiers).filter_by(id=tiers_id).first()
+            nom_tier = (tiers.nom or "").strip() if tiers else ""
+
+            # 1. Factures d'achat / fournisseur (liées par ID ou par nom exact)
+            nb_fa = session.query(FactureAchat).filter_by(fournisseur_tiers_id=tiers_id).count()
+            if nom_tier:
+                nb_fa_nom = session.query(FactureAchat).filter(
+                    FactureAchat.fournisseur_tiers_id.is_(None),
+                    func.lower(func.trim(FactureAchat.fournisseur)) == nom_tier.lower()
+                ).count()
+                nb_fa += nb_fa_nom
+
+            # 2. Factures de vente / client (liées par ID ou par nom exact)
+            nb_fv = session.query(FactureVente).filter_by(client_tiers_id=tiers_id).count()
+            if nom_tier:
+                nb_fv_nom = session.query(FactureVente).filter(
+                    FactureVente.client_tiers_id.is_(None),
+                    func.lower(func.trim(FactureVente.client)) == nom_tier.lower()
+                ).count()
+                nb_fv += nb_fv_nom
+
+            # 3. Contrats de location (bailleur)
+            nb_cl = session.query(ContratLocation).filter_by(bailleur_tiers_id=tiers_id).count()
+
+            # 4. Retenues à la source
+            nb_rd = session.query(RetenueDetail).filter_by(tiers_id=tiers_id).count()
+
+            counts = {
+                "factures_achat": nb_fa,
+                "factures_vente": nb_fv,
+                "contrats_location": nb_cl,
+                "retenues": nb_rd,
+            }
+
+            total_links = nb_fa + nb_fv + nb_cl + nb_rd
+            if total_links == 0:
+                return True, "", counts
+
+            reasons = []
+            if nb_fv > 0:
+                reasons.append(f"• {nb_fv} facture(s) client (vente)")
+            if nb_fa > 0:
+                reasons.append(f"• {nb_fa} facture(s) fournisseur (achat)")
+            if nb_cl > 0:
+                reasons.append(f"• {nb_cl} contrat(s) de location")
+            if nb_rd > 0:
+                reasons.append(f"• {nb_rd} ligne(s) de retenue à la source")
+
+            return False, "\n".join(reasons), counts
+        finally:
+            if own_session:
+                session.close()
+
+    def delete_tiers(self, tiers_id: int, session=None) -> bool:
+        """Supprime un tiers s'il n'a ni factures ni contrat de location ni retenues liées.
+
+        Args:
+            tiers_id: ID du tiers à supprimer
+            session: Session SQLAlchemy existante optionnelle
+
+        Returns:
+            True si la suppression a réussi.
+        Raises:
+            ValueError si le tiers n'existe pas ou est lié à des factures/contrats.
+        """
+        from models import Tiers
+        own_session = False
+        if session is None:
+            session = self.get_session()
+            own_session = True
+        if session is None:
+            raise RuntimeError("Impossible d'obtenir une session DB.")
+
+        try:
+            can_del, reason, counts = self.check_tiers_deletable(tiers_id, session=session)
+            if not can_del:
+                raise ValueError(
+                    f"Impossible de supprimer le tiers ID {tiers_id} car il est lié à :\n{reason}"
+                )
+
+            tiers = session.query(Tiers).filter_by(id=tiers_id).first()
+            if not tiers:
+                raise ValueError(f"Tiers ID {tiers_id} introuvable.")
+
+            # Nettoyer d'éventuelles associations multi-sociétés
+            if hasattr(tiers, 'societes_associees'):
+                tiers.societes_associees.clear()
+
+            session.delete(tiers)
+            if own_session:
+                session.commit()
+            logger.info(f"Tiers ID {tiers_id} supprimé avec succès.")
+            return True
+        except Exception:
+            if own_session:
+                session.rollback()
+            raise
+        finally:
+            if own_session:
+                session.close()
+
+    def get_session(self):
+        """Retourne session."""
+        try:
+            self.ensure_tables_created()
+            assert self.Session is not None
+            return self.Session()
+        except Exception as e:
+            logger.error(f"Erreur session : {e}")
+            return None
+
+    def check_connection(self) -> bool:
+        """Vérifie que la connexion à la base de données est active."""
+        try:
+            if self.engine is None:
+                return False
+            with self.engine.connect() as conn:
+                conn.execute(text("SELECT 1"))
+            return True
+        except Exception as e:
+            logger.error(f"Erreur connexion : {e}")
+            return False
+
+    def init_db(self) -> bool:
+        """Initialise les tables de la base de données."""
+        return self.create_tables()
+
+    def drop_tables(self) -> bool:
+        """Supprime toutes les tables (opération irréversible)."""
+        try:
+            from models import Base
+            Base.metadata.drop_all(self.engine)
+            self._tables_created = False
+            return True
+        except Exception as e:
+            logger.error(f"Erreur drop tables : {e}")
+            return False
+
+    @property
+    def dsn(self) -> str:
+        """Retourne la chaîne de connexion DSN pour cet engine."""
+        if self.db_type == "sqlite":
+            return f"sqlite:///{self.db_path}"
+        if self.db_mode == "client":
+            assert self.engine is not None
+            return str(self.engine.url)
+        return _build_dsn(self._srv, self.dbname)
+
+    # ── Gestion des utilisateurs ──────────────────────────────────────────
+    # 🔒 Paramètres anti brute-force
+    MAX_FAILED_ATTEMPTS = 5
+    LOCKOUT_MINUTES = 15
+
+    def authenticate_user(self, username: str, password: str):
+        """
+        Authentifie un utilisateur par username + mot de passe.
+        Retourne l'objet User si valide et actif, sinon None.
+        Met à jour last_login en cas de succès.
+
+        🔒 Protection anti brute-force : après 5 échecs consécutifs, le compte
+        est verrouillé 15 minutes (même avec le bon mot de passe ensuite).
+        Utiliser get_lockout_message(username) pour afficher un message
+        explicite à l'utilisateur après un échec de authenticate_user().
+        """
+        from models import User
+        from datetime import datetime, timedelta
+        session = self.get_session()
+        if session is None:
+            return None
+        try:
+            user = session.query(User).filter_by(
+                username=username, is_active=True
+            ).first()
+            if not user:
+                return None
+
+            # Compte actuellement verrouillé ?
+            if user.locked_until and user.locked_until > datetime.now():
+                return None
+
+            if user.check_password(password):
+                user.failed_login_attempts = 0
+                user.locked_until = None
+                user.last_login = datetime.now()
+                session.commit()
+                session.expunge(user)  # détacher de la session pour usage hors contexte
+                return user
+
+            # Échec : incrémenter le compteur, verrouiller si seuil atteint
+            user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
+            if user.failed_login_attempts >= self.MAX_FAILED_ATTEMPTS:
+                user.locked_until = datetime.now() + timedelta(minutes=self.LOCKOUT_MINUTES)
+                logger.warning(
+                    f"Compte '{username}' verrouille {self.LOCKOUT_MINUTES} min "
+                    f"apres {user.failed_login_attempts} echecs.")
+            session.commit()
+            return None
+        except Exception as e:
+            logger.error(f"Erreur authenticate_user : {e}")
+            return None
+        finally:
+            session.close()
+
+    def get_lockout_message(self, username: str) -> str | None:
+        """
+        À appeler après un échec de authenticate_user() pour savoir si le
+        compte est verrouillé (et combien de temps il reste), afin d'afficher
+        un message précis à l'utilisateur. Retourne None si le compte n'est
+        pas verrouillé (échec simple de mot de passe).
+        """
+        from models import User
+        from datetime import datetime
+        session = self.get_session()
+        if session is None:
+            return None
+        try:
+            user = session.query(User).filter_by(username=username).first()
+            if not user or not user.locked_until or user.locked_until <= datetime.now():
+                return None
+            remaining = int((user.locked_until - datetime.now()).total_seconds() // 60) + 1
+            return (
+                f"Compte temporairement verrouillé suite à plusieurs échecs de connexion.\n"
+                f"Réessayez dans environ {remaining} minute(s)."
+            )
+        except Exception as e:
+            logger.error(f"Erreur get_lockout_message : {e}")
+            return None
+        finally:
+            session.close()
+
+    def get_all_users(self) -> list:
+        """Retourne la liste de tous les utilisateurs."""
+        from models import User
+        session = self.get_session()
+        if session is None:
+            return []
+        try:
+            users = session.query(User).order_by(User.username).all()
+            session.expunge_all()
+            return users
+        except Exception as e:
+            logger.error(f"Erreur get_all_users : {e}")
+            return []
+        finally:
+            session.close()
+
+    def create_user(self, username: str, password: str, email: str,
+                    nom: str = "", prenom: str = "", is_admin: bool = False) -> tuple:
+        """
+        Crée un nouvel utilisateur.
+        Retourne (True, user) ou (False, message_erreur).
+        """
+        from models import User
+        session = self.get_session()
+        if session is None:
+            return False, "Impossible d'ouvrir une session."
+        try:
+            # Vérification unicité
+            if session.query(User).filter_by(username=username).first():
+                return False, f"L'identifiant '{username}' est déjà utilisé."
+            if email and session.query(User).filter_by(email=email).first():
+                return False, f"L'adresse email '{email}' est déjà utilisée."
+
+            user = User(
+                username=username,
+                email=email or f"{username}@local.com",
+                nom=nom,
+                prenom=prenom,
+                is_admin=is_admin,
+                is_active=True,
+            )
+            user.set_password(password)
+            session.add(user)
+            session.commit()
+            session.expunge(user)
+            logger.info(f"Utilisateur créé : {username}")
+            return True, user
+        except Exception as e:
+            session.rollback()
+            logger.error(f"Erreur create_user : {e}")
+            return False, str(e)
+        finally:
+            session.close()
+
+    def update_user(self, user_id: int, nom: str | None = None, prenom: str | None = None,
+                    email: str | None = None, is_admin: bool | None = None,
+                    new_password: str | None = None) -> tuple:
+        """
+        Met à jour les informations d'un utilisateur.
+        Retourne (True, "") ou (False, message_erreur).
+        """
+        from models import User
+        session = self.get_session()
+        if session is None:
+            return False, "Impossible d'ouvrir une session."
+        try:
+            user = session.query(User).filter_by(id=user_id).first()
+            if not user:
+                return False, f"Utilisateur ID {user_id} introuvable."
+            if nom is not None:
+                user.nom = nom
+            if prenom is not None:
+                user.prenom = prenom
+            if email is not None:
+                user.email = email
+            if is_admin is not None:
+                user.is_admin = is_admin
+            if new_password:
+                user.set_password(new_password)
+            session.commit()
+            return True, ""
+        except Exception as e:
+            session.rollback()
+            logger.error(f"Erreur update_user : {e}")
+            return False, str(e)
+        finally:
+            session.close()
+
+    def toggle_user_active(self, user_id: int) -> tuple:
+        """Active ou désactive un utilisateur. Retourne (True, nouvel_état) ou (False, erreur)."""
+        from models import User
+        session = self.get_session()
+        if session is None:
+            return False, "Session indisponible."
+        try:
+            user = session.query(User).filter_by(id=user_id).first()
+            if not user:
+                return False, f"Utilisateur ID {user_id} introuvable."
+            user.is_active = not user.is_active
+            session.commit()
+            return True, user.is_active
+        except Exception as e:
+            session.rollback()
+            logger.error(f"Erreur toggle_user_active : {e}")
+            return False, str(e)
+        finally:
+            session.close()
+
+    def request_password_reset_code(self, email: str) -> tuple:
+        """
+        🔒 ÉTAPE 1 du réinit mot de passe — génère un code de vérification à
+        6 chiffres, valable 15 minutes, et l'envoie PAR EMAIL UNIQUEMENT.
+
+        ⚠️ Le code n'est JAMAIS affiché/retourné à l'appelant : sans accès à
+        la boîte email associée au compte, impossible de continuer. Si aucun
+        serveur SMTP n'est configuré, la demande est refusée (on ne révèle
+        rien localement, contrairement à l'ancien comportement).
+
+        Retourne (True, "") si le code a été envoyé, (False, message) sinon.
+        Le message ne confirme jamais explicitement si l'email existe en base
+        (évite l'énumération de comptes).
+        """
+        import secrets
+        from datetime import datetime, timedelta
+        from models import User
+
+        GENERIC_OK = (True, "Si un compte existe pour cet email, un code de "
+                            "vérification vient d'être envoyé.")
+
+        session = self.get_session()
+        if session is None:
+            return False, "Impossible d'ouvrir une session."
+        try:
+            user = session.query(User).filter_by(email=email, is_active=True).first()
+            if not user:
+                # ⚠️ Réponse IDENTIQUE que l'email existe ou non, pour ne pas
+                # permettre à un attaquant de découvrir quels emails sont valides.
+                return GENERIC_OK
+
+            code = f"{secrets.randbelow(1_000_000):06d}"
+            user.reset_code = code
+            user.reset_code_expires = datetime.now() + timedelta(minutes=15)
+            session.commit()
+
+            email_sent = self._send_reset_code_email(email, user.username, code)
+            if not email_sent:
+                # Aucun SMTP configuré : on annule le code généré (inutile) et
+                # on refuse explicitement — jamais d'affichage local du code.
+                user.reset_code = None
+                user.reset_code_expires = None
+                session.commit()
+                return False, (
+                    "Aucun serveur email n'est configuré sur cette installation.\n"
+                    "Contactez votre administrateur pour réinitialiser votre mot de passe."
+                )
+            return GENERIC_OK
+        except Exception as e:
+            session.rollback()
+            logger.error(f"Erreur request_password_reset_code : {e}")
+            return False, "Une erreur est survenue."
+        finally:
+            session.close()
+
+    def confirm_password_reset(self, email: str, code: str, new_password: str) -> tuple:
+        """
+        🔒 ÉTAPE 2 du réinit mot de passe — vérifie le code reçu par email et
+        applique le NOUVEAU mot de passe choisi par l'utilisateur (jamais un
+        mot de passe généré par le serveur).
+
+        Retourne (True, "") si succès, (False, message_erreur) sinon.
+        """
+        from datetime import datetime
+        import secrets
+        from models import User
+
+        if len(new_password or "") < 8:
+            return False, "Le mot de passe doit contenir au moins 8 caractères."
+
+        session = self.get_session()
+        if session is None:
+            return False, "Impossible d'ouvrir une session."
+        try:
+            user = session.query(User).filter_by(email=email, is_active=True).first()
+            if not user or not user.reset_code or not user.reset_code_expires:
+                return False, "Code invalide ou expiré."
+            if user.reset_code_expires < datetime.now():
+                user.reset_code = None
+                user.reset_code_expires = None
+                session.commit()
+                return False, "Ce code a expiré. Veuillez en demander un nouveau."
+            code_str = (user.reset_code or "")
+            if not secrets.compare_digest(code_str, code):
+                return False, "Code invalide ou expiré."
+
+            user.set_password(new_password)
+            user.reset_code = None
+            user.reset_code_expires = None
+            user.must_change_password = False
+            session.commit()
+            logger.info(f"Mot de passe réinitialisé (avec vérification email) pour {user.username}")
+            return True, ""
+        except Exception as e:
+            session.rollback()
+            logger.error(f"Erreur confirm_password_reset : {e}")
+            return False, "Une erreur est survenue."
+        finally:
+            session.close()
+
+    def _send_reset_code_email(self, to_email: str, username: str, code: str) -> bool:
+        """
+        Envoie le code de vérification à 6 chiffres par SMTP.
+        Lit la config SMTP de settings.json.
+        Retourne True si envoi réussi, False sinon (sans lever d'exception).
+        """
+        import smtplib
+        import json as _json
+        from email.mime.text import MIMEText
+        from email.mime.multipart import MIMEMultipart
+
+        try:
+            settings_path = APP_DIR / "settings.json"
+            if not settings_path.exists():
+                return False
+            cfg = _json.loads(settings_path.read_text(encoding="utf-8"))
+            smtp_cfg = cfg.get("smtp", {})
+            host     = smtp_cfg.get("host", "")
+            port     = int(smtp_cfg.get("port", 587))
+            user     = smtp_cfg.get("user", "")
+            import config_manager
+            password = config_manager.decrypt_secret(smtp_cfg.get("password", ""))  # 🔒 supporte les valeurs chiffrées ('enc:...')
+            sender   = smtp_cfg.get("from", user)
+
+            if not host or not user:
+                logger.info("SMTP non configuré — pas d'envoi email.")
+                return False
+
+            msg = MIMEMultipart("alternative")
+            msg["Subject"] = "GestionDeclarations — Code de vérification"
+            msg["From"]    = sender
+            msg["To"]      = to_email
+
+            body = (
+                f"Bonjour {username},\n\n"
+                f"Voici votre code de vérification pour réinitialiser votre mot de passe :\n\n"
+                f"    {code}\n\n"
+                "Ce code est valable 15 minutes. Si vous n'êtes pas à l'origine de\n"
+                "cette demande, ignorez cet email — votre mot de passe actuel reste valide.\n\n"
+                "— Équipe GestionDeclarations"
+            )
+            msg.attach(MIMEText(body, "plain", "utf-8"))
+
+            with smtplib.SMTP(host, port, timeout=10) as server:
+                server.ehlo()
+                server.starttls()
+                server.login(user, password)
+                server.sendmail(sender, to_email, msg.as_string())
+
+            logger.info(f"Email code de verification envoye a {to_email}")
+            return True
+
+        except Exception as e:
+            logger.warning(f"Envoi email code echoue : {e}")
+            return False

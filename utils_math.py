@@ -1,0 +1,126 @@
+# -*- coding: utf-8 -*-
+"""
+utils_math.py
+=============
+Utilitaires d'arrondi décimal pour les montants fiscaux (DT/millimes).
+
+Problème : Python float (IEEE 754 double 64-bit) ne représente pas exactement
+toutes les décimales. Exemple : round(2.675, 2) → 2.67 au lieu de 2.68.
+Solution : passer par Decimal pour l'arrondi, puis revenir en float.
+
+Usage :
+    from utils_math import flt, near_zero
+
+    t7 = flt(base7 * 0.07)        # arrondi correct à 3 millimes
+    if near_zero(montant_tva):     # test "nul à ½ millime"
+        ...
+"""
+from __future__ import annotations
+from decimal import Decimal, ROUND_HALF_UP
+
+# Quantums pré-calculés pour éviter de les recréer à chaque appel
+_QUANTUMS = {
+    0: Decimal('1'),
+    1: Decimal('0.1'),
+    2: Decimal('0.01'),
+    3: Decimal('0.001'),
+    4: Decimal('0.0001'),
+    5: Decimal('0.00001'),
+    6: Decimal('0.000001'),
+}
+
+# Tolérance standard : ½ millime (unité monétaire minimale DT)
+_TOL_MILLIME = 0.0005
+
+
+def flt(x, decimals: int = 3) -> float:
+    """
+    Arrondi décimal correct d'un float → float.
+
+    Utilise Decimal (arrondi HALF_UP) pour éviter le biais IEEE 754 de
+    la fonction built-in round() qui utilise ROUND_HALF_EVEN (banker's
+    rounding) et peut donner 2.67 pour round(2.675, 2).
+
+    Args:
+        x: valeur numérique (float, int, Decimal, None)
+        decimals: nombre de décimales (défaut 3 = millimes DT)
+
+    Returns:
+        float arrondi, ou 0.0 si x est None / non numérique
+
+    Examples:
+        >>> flt(2.675, 2)      # round() Python donne 2.67
+        2.68
+        >>> flt(0.1 + 0.2)    # 0.30000000000000004 → 0.3
+        0.3
+        >>> flt(None)
+        0.0
+        >>> flt(1052.63 * 0.19)
+        200.0
+    """
+    if x is None:
+        return 0.0
+    try:
+        quant = _QUANTUMS.get(decimals, Decimal(10) ** -decimals)
+        return float(Decimal(str(float(x))).quantize(quant, rounding=ROUND_HALF_UP))
+    except Exception:
+        return 0.0
+
+
+def near_zero(x, tol: float = _TOL_MILLIME) -> bool:
+    """
+    Teste si un montant est nul à la tolérance près.
+
+    Remplace les comparaisons fragiles `montant == 0` ou `montant == 0.0`
+    sur des valeurs float potentiellement issues de calculs IEEE 754.
+
+    Args:
+        x: valeur à tester (float, int, None)
+        tol: tolérance absolue (défaut 0.0005 = ½ millime)
+
+    Returns:
+        True si abs(x) < tol
+
+    Examples:
+        >>> near_zero(0.0)
+        True
+        >>> near_zero(0.0004999)   # moins d'un demi-millime
+        True
+        >>> near_zero(0.001)       # 1 millime → non nul
+        False
+        >>> near_zero(None)
+        True
+        >>> near_zero(1e-10)       # artefact Excel/float → considéré nul
+        True
+    """
+    if x is None:
+        return True
+    try:
+        return abs(float(x)) < tol
+    except (TypeError, ValueError):
+        return True
+
+
+def flt2(x) -> float:
+    """Arrondi à 2 décimales (pour taux en %)."""
+    return flt(x, 2)
+
+
+def flt3(x) -> float:
+    """Arrondi à 3 décimales (millimes DT) — alias explicite."""
+    return flt(x, 3)
+
+
+def sum_flt(iterable, decimals: int = 3) -> float:
+    """
+    Somme d'une séquence avec arrondi final correct.
+
+    Préférer cette fonction à sum() suivi de round() pour les totaux
+    de déclarations (cumul de nombreuses factures).
+
+    Examples:
+        >>> sum_flt([0.1] * 10)   # sum([0.1]*10) = 1.0000000000000002
+        1.0
+    """
+    total = sum(float(v) if v is not None else 0.0 for v in iterable)
+    return flt(total, decimals)

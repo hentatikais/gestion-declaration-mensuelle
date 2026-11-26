@@ -1,0 +1,279 @@
+# -*- coding: utf-8 -*-
+from __future__ import annotations
+# config_manager.py
+import json
+import os
+import platform
+from pathlib import Path
+from typing import Any, Dict
+
+def _get_app_dir() -> Path:
+    """Retourne le dossier de données persistant de l'application."""
+    if platform.system() == "Windows":
+        base = Path(os.environ.get("APPDATA", Path.home()))
+    else:
+        base = Path.home() / ".local" / "share"
+    d = base / "GestionDeclarations"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+APP_DIR = _get_app_dir()
+CONFIG_FILE = APP_DIR / "app_state.json"
+
+def get_app_config() -> dict[str, Any]:
+    """Retourne app config."""
+    if not os.path.exists(CONFIG_FILE):
+        return {"theme": "dark"}
+    try:
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+            if isinstance(data, dict):
+                return data
+            return {"theme": "dark"}
+    except (json.JSONDecodeError, OSError, KeyError):
+        return {"theme": "dark"}
+
+def save_app_config(config: dict[str, Any]) -> None:
+    """Sauvegarde les données courantes."""
+    try:
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(config, f, indent=4)
+    except OSError as e:
+        import logging
+        logging.getLogger(__name__).warning(f"save_app_config: {e}")
+
+def get_theme():
+    """Retourne theme."""
+    return get_app_config().get("theme", "dark")
+
+def set_theme(theme_mode):
+    """Définit theme."""
+    config = get_app_config()
+    config["theme"] = theme_mode
+    save_app_config(config)
+
+# ── Sécurité réseau PostgreSQL (mode serveur) ─────────────────────────────────
+import secrets as _secrets
+
+def get_or_create_pg_network_password() -> str:
+    """Retourne le mot de passe réseau du rôle 'postgres', en le générant et
+    en le mémorisant (une seule fois) s'il n'existe pas encore. Utilisé
+    uniquement quand PostgreSQL écoute sur le réseau (mode serveur), pour
+    qu'un accès distant ne soit jamais possible sans mot de passe."""
+    cfg = get_app_config()
+    pw = cfg.get("pg_network_password")
+    if not pw:
+        pw = _secrets.token_urlsafe(18)
+        cfg["pg_network_password"] = pw
+        save_app_config(cfg)
+    return pw
+
+
+# ── 🔒 Chiffrement local des secrets (mot de passe SMTP, mot de passe réseau
+# pour le mode client distant, etc.) ────────────────────────────────────────────────────
+# La clé de chiffrement est générée une seule fois et stockée dans un fichier
+# séparé (.secret_key) du dossier de données de l'application, protégé par les
+# permissions NTFS du profil utilisateur Windows courant. Ce n'est pas aussi
+# robuste qu'un coffre système (DPAPI/keyring, non disponibles ici), mais
+# c'est largement préférable au stockage en clair pur.
+_SECRET_KEY_FILE = APP_DIR / ".secret_key"
+_ENC_PREFIX = "enc:"  # marqueur pour distinguer une valeur chiffrée d'une valeur en clair (rétro-compat)
+
+def _get_or_create_fernet_key() -> bytes:
+    if _SECRET_KEY_FILE.exists():
+        return _SECRET_KEY_FILE.read_bytes()
+    from cryptography.fernet import Fernet
+    key = Fernet.generate_key()
+    try:
+        _SECRET_KEY_FILE.write_bytes(key)
+        _restrict_file_to_owner(_SECRET_KEY_FILE)
+    except Exception:
+        pass
+    return key
+
+def _restrict_file_to_owner(path: Path):
+    """Restreint l'accès à un fichier au seul utilisateur Windows courant
+    (icacls), en supprimant l'héritage des permissions du dossier parent.
+    Best-effort : un échec n'empêche pas l'application de fonctionner, mais
+    affaiblit la protection (fichier alors lisible par tout compte ayant
+    accès au profil, comme un administrateur local)."""
+    if platform.system() != "Windows":
+        try:
+            os.chmod(path, 0o600)
+        except Exception:
+            pass
+        return
+    try:
+        import subprocess
+        user = f"{os.environ.get('USERDOMAIN', '')}\\{os.environ.get('USERNAME', '')}"
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", f"{user}:F"],
+            capture_output=True, timeout=5, check=False
+        )
+    except Exception:
+        pass
+
+def encrypt_secret(plain: str) -> str:
+    """Chiffre une chaîne (ex: mot de passe SMTP) pour stockage dans
+    settings.json. Retourne une chaîne préfixée 'enc:' à stocker telle
+    quelle. Retourne la chaîne vide inchangée."""
+    if not plain:
+        return plain
+    from cryptography.fernet import Fernet
+    f = Fernet(_get_or_create_fernet_key())
+    return _ENC_PREFIX + f.encrypt(plain.encode("utf-8")).decode("utf-8")
+
+def decrypt_secret(value: str) -> str:
+    """Déchiffre une valeur produite par encrypt_secret(). Si la valeur ne
+    porte pas le préfixe 'enc:' (ancien format en clair, ou saisie manuelle
+    non chiffrée dans settings.json), elle est retournée TELLE QUELLE pour
+    rester rétrocompatible. En cas d'échec de déchiffrement (clé perdue/
+    corrompue), retourne une chaîne vide plutôt que de lever une exception."""
+    if not value:
+        return value
+    if not value.startswith(_ENC_PREFIX):
+        return value  # valeur en clair (rétrocompatibilité / saisie manuelle)
+    try:
+        from cryptography.fernet import Fernet
+        f = Fernet(_get_or_create_fernet_key())
+        return f.decrypt(value[len(_ENC_PREFIX):].encode("utf-8")).decode("utf-8")
+    except Exception:
+        return ""
+
+# ── Paramètres Export Sage 100 (DME) ───────────────────────────────────────────
+SAGE100_VENTE_DEFAULTS = {
+    "journal":        "VTE",
+    "compte_client":  "411100",
+    "compte_tiers":   "0007",
+    "compte_vente":   "701103",
+    "compte_tva19":   "4367119",
+    "compte_tva13":   "4367113",
+    "compte_tva7":    "4367107",
+    "compte_tva7_5":  "4367108",
+    "compte_tva15":   "4367115",
+    "compte_tva22_5": "4367122",
+    "compte_fodec":   "436781",
+    "compte_timbre":  "436782",
+}
+
+def get_sage100_vente_params(societe_id=None):
+    """Retourne les comptes comptables paramétrables pour l'export Sage 100
+    (factures de vente), avec valeurs par défaut si jamais configurés.
+    La configuration est mémorisée PAR SOCIÉTÉ (persiste de mois en mois
+    pour une même société, sans écraser celle des autres sociétés).
+    Si societe_id est None, retourne les valeurs par défaut globales
+    (rétro-compatibilité)."""
+    cfg = get_app_config()
+    all_saved = cfg.get("sage100_vente_params", {})
+    if not isinstance(all_saved, dict):
+        all_saved = {}
+    params = dict(SAGE100_VENTE_DEFAULTS)
+    if societe_id is not None:
+        raw_saved = all_saved.get(str(societe_id), {})
+        saved = raw_saved if isinstance(raw_saved, dict) else {}
+    else:
+        # Ancien format (clés directement à plat, avant le passage par société)
+        saved = {k: v for k, v in all_saved.items() if k in SAGE100_VENTE_DEFAULTS}
+    params.update({k: v for k, v in saved.items() if k in SAGE100_VENTE_DEFAULTS})
+    return params
+
+def set_sage100_vente_params(societe_id, params: dict):
+    """Sauvegarde les comptes comptables paramétrables pour l'export Sage 100,
+    propres à une société donnée (conservés d'un mois à l'autre)."""
+    cfg = get_app_config()
+    all_saved = cfg.get("sage100_vente_params", {})
+    if not isinstance(all_saved, dict) or any(k in SAGE100_VENTE_DEFAULTS for k in all_saved):
+        all_saved = {}
+    all_saved[str(societe_id)] = {k: v for k, v in params.items() if k in SAGE100_VENTE_DEFAULTS}
+    cfg["sage100_vente_params"] = all_saved
+    save_app_config(cfg)
+
+
+# ── Paramètres Export Sage 100 — Factures d'Achat ──────────────────────────────
+SAGE100_ACHAT_DEFAULTS = {
+    "journal":            "ACH",
+    "compte_fournisseur": "401100",
+    "compte_tiers":       "0001",
+    "compte_achat":       "607000",
+    "compte_tva19":       "4366619",
+    "compte_tva13":       "4366613",
+    "compte_tva7":        "4366607",
+    "compte_timbre":      "665400",
+}
+
+def get_sage100_achat_params(societe_id=None):
+    """Retourne les comptes comptables pour l'export Sage 100 des factures d'achat."""
+    cfg = get_app_config()
+    all_saved = cfg.get("sage100_achat_params", {})
+    if not isinstance(all_saved, dict):
+        all_saved = {}
+    params = dict(SAGE100_ACHAT_DEFAULTS)
+    if societe_id is not None:
+        raw_saved = all_saved.get(str(societe_id), {})
+        saved = raw_saved if isinstance(raw_saved, dict) else {}
+    else:
+        saved = {k: v for k, v in all_saved.items() if k in SAGE100_ACHAT_DEFAULTS}
+    params.update({k: v for k, v in saved.items() if k in SAGE100_ACHAT_DEFAULTS})
+    return params
+
+def set_sage100_achat_params(societe_id, params: dict):
+    """Sauvegarde les comptes comptables pour l'export Sage 100 achats pour une société."""
+    cfg = get_app_config()
+    all_saved = cfg.get("sage100_achat_params", {})
+    if not isinstance(all_saved, dict):
+        all_saved = {}
+    all_saved[str(societe_id)] = {k: v for k, v in params.items() if k in SAGE100_ACHAT_DEFAULTS}
+    cfg["sage100_achat_params"] = all_saved
+    save_app_config(cfg)
+
+
+# ── Paramètres Export Sage 100 — Retenues à la source (OD) ─────────────────────
+# Comptes DGI par case (Point 7 : chaque case a son propre compte comptable Sage)
+# Valeurs tunisiennes standard — l'utilisateur peut les personnaliser dans le dialogue.
+SAGE100_RS_CASE_ACCOUNTS = {
+    # Case : (compte_etat par défaut, libellé court)
+    9:  ("432009",  "Honor./Comm. PM/PP réel"),
+    10: ("432010",  "Loyers immeubles/hôtels"),
+    11: ("432011",  "Redevances/Autres"),
+    12: ("432012",  "Jetons présence/Tantièmes"),
+    29: ("432029",  "Achats IS 15% — Case 29"),
+    30: ("432030",  "Achats IS 10% — Case 30"),
+    32: ("432032",  "Achats PP — Case 32"),
+}
+
+SAGE100_RS_DEFAULTS = {
+    "journal":            "OD",
+    "compte_fournisseur": "401100",
+    "compte_etat_rs":     "432000",  # compte générique si la case n'a pas de compte spécifique
+}
+# Injecter les comptes par case dans les defaults
+for _c, (_acc, _lbl) in SAGE100_RS_CASE_ACCOUNTS.items():
+    SAGE100_RS_DEFAULTS[f"compte_case_{_c}"] = _acc
+
+def get_sage100_rs_params(societe_id=None):
+    """Retourne les comptes comptables pour l'export Sage 100 des retenues à la source (OD).
+    
+    Inclut un compte par case DGI (compte_case_9, compte_case_29, etc.).
+    """
+    cfg = get_app_config()
+    all_saved = cfg.get("sage100_rs_params", {})
+    if not isinstance(all_saved, dict):
+        all_saved = {}
+    params = dict(SAGE100_RS_DEFAULTS)
+    if societe_id is not None:
+        raw_saved = all_saved.get(str(societe_id), {})
+        saved = raw_saved if isinstance(raw_saved, dict) else {}
+    else:
+        saved = {k: v for k, v in all_saved.items() if k in SAGE100_RS_DEFAULTS}
+    params.update({k: v for k, v in saved.items() if k in SAGE100_RS_DEFAULTS})
+    return params
+
+def set_sage100_rs_params(societe_id, params: dict):
+    """Sauvegarde les comptes comptables pour l'export Sage 100 retenues pour une société."""
+    cfg = get_app_config()
+    all_saved = cfg.get("sage100_rs_params", {})
+    if not isinstance(all_saved, dict):
+        all_saved = {}
+    all_saved[str(societe_id)] = {k: v for k, v in params.items() if k in SAGE100_RS_DEFAULTS}
+    cfg["sage100_rs_params"] = all_saved
+    save_app_config(cfg)
