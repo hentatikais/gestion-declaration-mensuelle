@@ -1560,19 +1560,27 @@ class TiersCreateDialogQt(QDialog):
         self._fields["compte_tiers"].setPlaceholderText("Ex: 40100001 ou 41100001")
         fl_id.addRow("Compte tiers :", self._fields["compte_tiers"])
 
-        # ── Spécifique Personne Physique (CIN + Date de naissance, Remarque 12) ──
+        # ── Spécifique Personne Physique (CIN + Date de naissance sur la même ligne, Remarque 12) ──
+        from PySide6.QtCore import QRegularExpression
+        from PySide6.QtGui import QRegularExpressionValidator
         self._w_pp_container = QWidget()
         fl_pp = QFormLayout(self._w_pp_container)
         fl_pp.setContentsMargins(0, 0, 0, 0)
         fl_pp.setSpacing(8)
 
-        self._fields["cin"] = QLineEdit()
-        self._fields["cin"].setPlaceholderText("8 chiffres")
-        self._fields["cin"].setMaxLength(8)
-        self._fields["cin"].textChanged.connect(self._on_cin_changed)
-        fl_pp.addRow("CIN :", self._fields["cin"])
+        h_cin_dn = QHBoxLayout()
+        h_cin_dn.setSpacing(10)
 
-        h_dn = QHBoxLayout()
+        self._fields["cin"] = QLineEdit()
+        self._fields["cin"].setPlaceholderText("00000000")
+        self._fields["cin"].setMaxLength(8)
+        self._fields["cin"].setFixedWidth(115)
+        self._fields["cin"].setValidator(QRegularExpressionValidator(QRegularExpression(r"^\d{0,8}$"), self))
+        self._fields["cin"].setToolTip("CIN sur 8 chiffres (complété automatiquement à gauche par des 0)")
+        self._fields["cin"].textChanged.connect(self._on_cin_changed)
+        self._fields["cin"].editingFinished.connect(self._pad_cin_zeros)
+        h_cin_dn.addWidget(self._fields["cin"])
+
         self._chk_has_dn = QCheckBox("Date de naissance :")
         self._chk_has_dn.setToolTip("Obligatoire pour les personnes physiques avec CIN dans TEJ (Remarque 12)")
         self._date_naissance_edit = QDateEdit()
@@ -1581,10 +1589,11 @@ class TiersCreateDialogQt(QDialog):
         self._date_naissance_edit.setDate(QDate(1985, 1, 1))
         self._date_naissance_edit.setEnabled(False)
         self._chk_has_dn.toggled.connect(self._date_naissance_edit.setEnabled)
-        h_dn.addWidget(self._chk_has_dn)
-        h_dn.addWidget(self._date_naissance_edit)
-        h_dn.addStretch()
-        fl_pp.addRow(h_dn)
+        h_cin_dn.addWidget(self._chk_has_dn)
+        h_cin_dn.addWidget(self._date_naissance_edit)
+        h_cin_dn.addStretch()
+
+        fl_pp.addRow("CIN :", h_cin_dn)
 
         fl_id.addRow(self._w_pp_container)
 
@@ -1908,6 +1917,12 @@ class TiersCreateDialogQt(QDialog):
         if text.strip() and hasattr(self, '_rb_pp') and not self._rb_pp.isChecked():
             self._rb_pp.setChecked(True)
 
+    def _pad_cin_zeros(self):
+        """Complète automatiquement le CIN à 8 chiffres avec des zéros à gauche."""
+        raw = "".join(ch for ch in self._fields["cin"].text() if ch.isdigit())
+        if raw and len(raw) < 8:
+            self._fields["cin"].setText(raw.zfill(8))
+
     def _auto_calc_mf_cle(self):
         """Calcule automatiquement la clé de contrôle selon l'algorithme Modulo 23 (Remarque 13)."""
         num = self._mf_num.text().strip()
@@ -2174,7 +2189,10 @@ class TiersCreateDialogQt(QDialog):
 
                     self._fields["nom"].setText(t.nom or "")
                     self._fields["compte_tiers"].setText(getattr(t, 'compte_tiers', '') or "")
-                    self._fields["cin"].setText(t.cin or "")
+                    raw_cin_db = (t.cin or "").strip()
+                    if raw_cin_db and raw_cin_db.isdigit() and len(raw_cin_db) < 8:
+                        raw_cin_db = raw_cin_db.zfill(8)
+                    self._fields["cin"].setText(raw_cin_db)
                     self._fields["identifiant_fiscal"].setText(t.identifiant_fiscal or "")
                     self._fields["telephone"].setText(t.telephone or "")
                     self._fields["email"].setText(t.email or "")
@@ -2400,7 +2418,11 @@ class TiersCreateDialogQt(QDialog):
                 # ─────────────────────────────────────────
 
                 is_pp = self._rb_pp.isChecked()
-                cin = self._fields["cin"].text().strip() or None if is_pp else None
+                raw_cin_in = "".join(ch for ch in self._fields["cin"].text() if ch.isdigit())
+                if raw_cin_in and len(raw_cin_in) < 8:
+                    raw_cin_in = raw_cin_in.zfill(8)
+                    self._fields["cin"].setText(raw_cin_in)
+                cin = raw_cin_in or None if is_pp else None
 
                 # Validation & formatage Matricule Fiscal (Remarques 13 & 14)
                 num_mf = self._mf_num.text().strip()
