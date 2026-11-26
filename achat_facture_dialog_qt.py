@@ -390,13 +390,21 @@ class AchatFactureDialogQt(BaseDialogQt):
         taux_layout.addStretch()
         self._tabs.addTab(taux_widget, "Taux")
 
-        # ── Onglet Règlement (Sprint 2 — #4) ──────────────────────────────
+        # ── Onglet Règlement (Sprint 2 — #4, avec prise en compte RS) ─────
         regl_widget = QWidget()
         regl_layout = QFormLayout(regl_widget)
         regl_layout.setContentsMargins(16, 14, 16, 14)
         regl_layout.setSpacing(10)
 
-        self._chk_reglee = QCheckBox("Facture entièrement réglée (remplit le montant payé = Total TTC)")
+        self._lbl_regl_rs = QLabel("0.000 D (Aucune RS)")
+        self._lbl_regl_rs.setStyleSheet("color: #D97706; font-weight: 600;")
+        regl_layout.addRow("Retenue à la source :", self._lbl_regl_rs)
+
+        self._lbl_regl_net = QLabel("0.000 D")
+        self._lbl_regl_net.setStyleSheet("color: #059669; font-weight: 700; font-size: 11pt;")
+        regl_layout.addRow("Net à payer (TTC − RS) :", self._lbl_regl_net)
+
+        self._chk_reglee = QCheckBox("Facture entièrement réglée (remplit le montant payé = Net à payer)")
         self._chk_reglee.toggled.connect(self._on_reglee_toggled)
         regl_layout.addRow("Statut :", self._chk_reglee)
 
@@ -577,6 +585,7 @@ class AchatFactureDialogQt(BaseDialogQt):
         self._tva_7_lbl.setText(f"{t7:.3f} D")
         self._tva_13_lbl.setText(f"{t13:.3f} D")
         self._tva_19_lbl.setText(f"{t19:.3f} D")
+        self._update_reglement_rs_summary(ttc)
 
         self._total_ht_lbl.setText(f"{ht:.3f} D")
         self._total_tva_lbl.setText(f"{tva:.3f} D")
@@ -912,8 +921,58 @@ class AchatFactureDialogQt(BaseDialogQt):
         self._btn_prev.setEnabled(self._current_index > 0)
         self._btn_next.setEnabled(self._current_index < total - 1)
 
+    def _compute_rs_and_net(self, ttc_val: float) -> tuple[float, float, str]:
+        """Calcule (montant_rs, net_a_payer, libelle_rs) pour le règlement de la facture d'achat.
+        Priorité 1 : certificat RetenueDetail lié en base (`retenue_detail_id`).
+        Priorité 2 : estimation depuis le taux RS par défaut du fournisseur (si applicable).
+        """
+        rs_montant = 0.0
+        rs_info = "Aucune RS"
+
+        # 1. Certificat RS déjà lié en base
+        f_obj = getattr(self, "facture", None)
+        rd_id = getattr(f_obj, "retenue_detail_id", None) if f_obj is not None else None
+        if rd_id:
+            try:
+                from models import RetenueDetail
+                with self._db_readonly_session() as s:
+                    rd = s.query(RetenueDetail).filter_by(id=rd_id).first()
+                    if rd is not None:
+                        rs_montant = round(float(rd.montant_retenue or 0.0), 3)
+                        taux_raw = float(rd.taux_retenue or 0.0)
+                        taux_pct = taux_raw if taux_raw > 0.5 else taux_raw * 100.0
+                        rs_info = f"Certificat RS lié ({taux_pct:.2f}%)"
+            except Exception:
+                pass
+
+        # 2. Fallback : estimation depuis la fiche fournisseur
+        if rs_montant <= 0.0 and ttc_val > 0.0:
+            try:
+                tiers = self._get_fournisseur_frais()
+                if tiers is not None and getattr(tiers, "rs_applicable", False):
+                    taux_raw = float(getattr(tiers, "rs_defaut_taux", 0.0) or 0.0)
+                    if taux_raw > 0.0:
+                        taux_dec = taux_raw / 100.0 if taux_raw > 0.5 else taux_raw
+                        # Seuil légal 1000 DT pour taux < 5% (marchés/achats), pas de seuil pour honoraires/loyers >= 5%
+                        if ttc_val >= 1000.0 or taux_dec >= 0.05:
+                            rs_montant = round(ttc_val * taux_dec, 3)
+                            rs_info = f"Estimée fournisseur ({taux_dec * 100:.2f}%)"
+            except Exception:
+                pass
+
+        net_a_payer = round(max(0.0, ttc_val - rs_montant), 3)
+        return (rs_montant, net_a_payer, rs_info)
+
+    def _update_reglement_rs_summary(self, ttc_val: float):
+        """Met à jour l'affichage RS et Net à payer dans l'onglet Règlement."""
+        if not hasattr(self, "_lbl_regl_rs") or not hasattr(self, "_lbl_regl_net"):
+            return
+        rs_montant, net_a_payer, rs_info = self._compute_rs_and_net(ttc_val)
+        self._lbl_regl_rs.setText(f"- {rs_montant:,.3f} D  ({rs_info})".replace(",", " "))
+        self._lbl_regl_net.setText(f"{net_a_payer:,.3f} D".replace(",", " "))
+
     def _on_reglee_toggled(self, checked: bool):
-        """Pré-remplit le montant payé (= Total TTC) et la date de paiement quand on coche 'Facture réglée'."""
+        """Pré-remplit le montant payé (= Net à payer TTC - RS) et la date de paiement quand on coche 'Facture réglée'."""
         if getattr(self, '_loading', False):
             return
         if checked:
@@ -921,7 +980,8 @@ class AchatFactureDialogQt(BaseDialogQt):
                 ttc_val = float(self._total_ttc_lbl.text().replace(" D", "").replace(" ", "").replace(",", "."))
             except ValueError:
                 ttc_val = 0.0
-            self._montant_paye_spin.setValue(ttc_val)
+            _rs_m, net_a_payer, _info = self._compute_rs_and_net(ttc_val)
+            self._montant_paye_spin.setValue(net_a_payer)
             if not self._chk_has_paiement.isChecked():
                 self._chk_has_paiement.setChecked(True)
                 self._date_paiement_edit.setDate(QDate.currentDate())
@@ -1078,12 +1138,14 @@ class AchatFactureDialogQt(BaseDialogQt):
             # Charger flag N-1
             if hasattr(self, '_chk_n1'):
                 self._chk_n1.setChecked(bool(getattr(f, 'is_facture_n1', False)))
-            # Charger suivi règlements (Sprint 2)
+            # Charger suivi règlements (Sprint 2 — net à payer = TTC - RS)
             if hasattr(self, '_montant_paye_spin'):
                 mp_val = float(getattr(f, 'montant_paye', 0.0) or 0.0)
                 self._montant_paye_spin.setValue(mp_val)
                 ttc_cur = float(getattr(f, 'total_ttc', 0.0) or 0.0)
-                self._chk_reglee.setChecked(ttc_cur > 0 and mp_val >= ttc_cur - 0.005)
+                _rs_m, net_cur, _info = self._compute_rs_and_net(ttc_cur)
+                self._update_reglement_rs_summary(ttc_cur)
+                self._chk_reglee.setChecked(net_cur > 0 and mp_val >= net_cur - 0.005)
                 mode_p = getattr(f, 'mode_paiement', None)
                 idx_mp = self._mode_paiement_combo.findData(mode_p)
                 self._mode_paiement_combo.setCurrentIndex(idx_mp if idx_mp >= 0 else 0)

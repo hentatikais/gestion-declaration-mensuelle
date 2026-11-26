@@ -244,6 +244,7 @@ class TiersFacturesWidget(QWidget):
         tot_ht = 0.0
         tot_tva = 0.0
         tot_ttc = 0.0
+        tot_rs = 0.0
         tot_paye = 0.0
 
         for it in filtered:
@@ -257,6 +258,7 @@ class TiersFacturesWidget(QWidget):
             tot_ht += ht
             tot_tva += tva
             tot_ttc += ttc
+            tot_rs += float(it.get("rs_montant") or 0.0)
             tot_paye += float(it.get("montant_paye", 0.0) or 0.0)
 
             cells = [
@@ -309,12 +311,14 @@ class TiersFacturesWidget(QWidget):
             for c, cell in enumerate(cells):
                 self._table.setItem(row, c, cell)
 
-        solde_impaye = max(0.0, round(tot_ttc - tot_paye, 3))
+        solde_impaye = max(0.0, round(tot_ttc - tot_rs - tot_paye, 3))
+        rs_part = f"RS : {tot_rs:,.3f} D   |   " if tot_rs > 0.0005 else ""
         self._lbl_totals.setText(
             f"{len(filtered)} facture(s)   |   "
             f"Total HT : {tot_ht:,.3f} D   |   "
             f"Total TVA : {tot_tva:,.3f} D   |   "
             f"Total TTC : {tot_ttc:,.3f} D   |   "
+            f"{rs_part}"
             f"Payé : {tot_paye:,.3f} D   |   "
             f"Solde : {solde_impaye:,.3f} D".replace(",", " ")
         )

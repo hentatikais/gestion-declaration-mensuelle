@@ -231,12 +231,19 @@ def compute_annual_dashboard_data(db_manager, societe_id: Optional[int], annee: 
                     f"({nb_fa_sans_tiers} achats, {nb_fv_sans_tiers} ventes)."
                 )
 
+            from models import RetenueDetail
             nb_retard = 0
             for fa in session.query(FactureAchat).filter(
                 FactureAchat.declaration_id.in_(decl_ids),
                 FactureAchat.date_echeance.isnot(None),
             ).all():
-                if fa.date_echeance < today and float(fa.montant_paye or 0.0) + 0.005 < float(fa.total_ttc or 0.0):
+                rs_ded = 0.0
+                if getattr(fa, "retenue_detail_id", None):
+                    rd = session.query(RetenueDetail).filter_by(id=fa.retenue_detail_id).first()
+                    if rd is not None:
+                        rs_ded = float(rd.montant_retenue or 0.0)
+                net_du = max(0.0, float(fa.total_ttc or 0.0) - rs_ded)
+                if fa.date_echeance < today and float(fa.montant_paye or 0.0) + 0.005 < net_du:
                     nb_retard += 1
             for fv in session.query(FactureVente).filter(
                 FactureVente.declaration_id.in_(decl_ids),
