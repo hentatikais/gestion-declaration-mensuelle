@@ -254,9 +254,20 @@ class MainWindowQt(QMainWindow):
         return True
 
     def _build_window(self):
-        self.setWindowTitle("GestionDeclarations v5.0")
+        self.setWindowTitle("GestionDeclarations v0.9")
         self.resize(1440, 900)
         self.setMinimumSize(1024, 700)
+        try:
+            import os, sys
+            from PySide6.QtGui import QIcon
+            _base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+            for _ico_name in ("icon.ico", "icon.png"):
+                _ico_path = os.path.join(_base_dir, "assets", _ico_name)
+                if os.path.exists(_ico_path):
+                    self.setWindowIcon(QIcon(_ico_path))
+                    break
+        except Exception:
+            pass
 
         root = QWidget()
         root.setStyleSheet(f"background:{COLORS['bg']};")
@@ -441,7 +452,7 @@ class MainWindowQt(QMainWindow):
         m_tools.addAction(act("🎯  Éditeur coordonnées PDF", self._open_coords_editor))
 
         # ── Aide ──────────────────────────────────────────────────────────
-        m_help = mb.addMenu("Aide")
+        m_help = mb.addMenu(tr("Aide"))
         m_help.addAction(act("📖  Guide d'utilisation", self._show_help, "F1"))
         m_help.addSeparator()
         m_help.addAction(act("À propos", self._open_about))
@@ -897,199 +908,109 @@ class MainWindowQt(QMainWindow):
     # ── Guide d'utilisation ────────────────────────────────────────────────────
 
     def _show_help(self):
-        """Affiche le guide d'utilisation détaillé de l'application."""
+        """Affiche directement GUIDE_UTILISATION.md dans un lecteur intégré avec recherche."""
         logger.info("_show_help: ouverture guide")
-        from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QDialogButtonBox, QScrollArea, QWidget
+        import os, sys
+        from PySide6.QtWidgets import (
+            QDialog, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton, QTextBrowser
+        )
+        from PySide6.QtGui import QTextDocument
+        from msgbox_qt import _btn_style
+
         dlg = QDialog(self)
-        dlg.setWindowTitle("📖  Guide d'utilisation — GestionDéclarations v5.0")
-        dlg.setMinimumSize(820, 640)
-        dlg.resize(920, 720)
+        dlg.setWindowTitle("📖  Guide d'utilisation — GestionDéclarations v0.9")
+        dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
+        dlg.setMinimumSize(860, 640)
+        dlg.resize(980, 740)
         vl = QVBoxLayout(dlg)
+        vl.setContentsMargins(14, 14, 14, 14)
+        vl.setSpacing(10)
 
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        inner = QWidget()
-        inner_vl = QVBoxLayout(inner)
-        inner_vl.setContentsMargins(16, 16, 16, 16)
+        # Barre de recherche intégrée dans le guide
+        search_row = QHBoxLayout()
+        txt_find = QLineEdit()
+        txt_find.setPlaceholderText("🔍 Rechercher un mot-clé dans le guide (ex: TVA, TEJ, CIN, loyer, N-1)…")
+        txt_find.setClearButtonEnabled(True)
+        btn_prev = QPushButton("◀ Précédent")
+        btn_next = QPushButton("Suivant ▶")
+        btn_prev.setStyleSheet(_btn_style("#64748B", "#FFFFFF"))
+        btn_next.setStyleSheet(_btn_style(COLORS.get("primary", "#3B82F6"), "#FFFFFF"))
+        btn_prev.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_next.setCursor(Qt.CursorShape.PointingHandCursor)
+        search_row.addWidget(txt_find, stretch=1)
+        search_row.addWidget(btn_prev)
+        search_row.addWidget(btn_next)
+        vl.addLayout(search_row)
 
-        HELP_TEXT = """
-<div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; line-height: 1.5; color: #202124;">
+        # Lecteur Markdown intégré (QTextBrowser natif Qt 6)
+        browser = QTextBrowser()
+        browser.setOpenExternalLinks(True)
+        browser.setStyleSheet(f"""
+            QTextBrowser {{
+                background-color: {COLORS.get('surface', '#FFFFFF')};
+                color: {COLORS.get('text_primary', '#0F172A')};
+                border: 1px solid {COLORS.get('border', '#CBD5E1')};
+                border-radius: 8px;
+                padding: 16px;
+                font-size: 10pt;
+            }}
+        """)
 
-<h2 style="color: #1a73e8; margin-top: 0; padding-bottom: 8px; border-bottom: 2px solid #1a73e8;">
-    📋 Guide d'utilisation Complet — GestionDéclarations v5.0
-</h2>
+        # Localiser GUIDE_UTILISATION.md (compatible dev et PyInstaller _MEIPASS)
+        md_content = None
+        base_dirs = [
+            getattr(sys, "_MEIPASS", ""),
+            os.path.dirname(os.path.abspath(__file__)),
+            os.getcwd(),
+        ]
+        for bdir in base_dirs:
+            if not bdir:
+                continue
+            cand = os.path.join(bdir, "GUIDE_UTILISATION.md")
+            if os.path.exists(cand):
+                try:
+                    with open(cand, "r", encoding="utf-8") as f:
+                        md_content = f.read()
+                    break
+                except OSError as e:
+                    logger.warning(f"_show_help lecture {cand}: {e}")
 
-<p style="font-size: 10.5pt; color: #5f6368;">
-    Ce guide récapitule toutes les fonctionnalités de l'application : gestion des sociétés, déclarations fiscales mensuelles,
-    facturation, exports comptables, sauvegardes intégrales et génération des certificats de retenue conformes à la plateforme officielle <b>TEJ</b> (DGI Tunisie).
-</p>
+        if md_content:
+            browser.setMarkdown(md_content)
+        else:
+            browser.setHtml(
+                "<h2>📖 Guide d'utilisation — GestionDéclarations v0.9</h2>"
+                "<p>Le fichier <code>GUIDE_UTILISATION.md</code> est introuvable dans le dossier de l'application.</p>"
+            )
 
-<!-- SOMMAIRE RAPIDE -->
-<div style="background: #f8f9fa; border: 1px solid #dadce0; border-radius: 8px; padding: 12px 16px; margin: 12px 0 18px 0;">
-    <b style="color: #1a73e8;">📑 Sommaire thématique :</b><br/>
-    <span style="font-size: 9.5pt;">
-    1. <a href="#societes" style="color:#1557b0; text-decoration:none;">Gestion des Sociétés & Sauvegardes Complètes</a> &bull;
-    2. <a href="#cycle" style="color:#1557b0; text-decoration:none;">Cycle de Vie d'une Déclaration & Navigation</a> &bull;
-    3. <a href="#factures" style="color:#1557b0; text-decoration:none;">Factures (Achats/Ventes) & Sage 100</a> &bull;
-    4. <a href="#tej" style="color:#1557b0; text-decoration:none;">Module TEJ & Retenues Mois Précédents</a> &bull;
-    5. <a href="#taxes" style="color:#1557b0; text-decoration:none;">TVA, Retenues, TFP, TCL & Marge Brute</a> &bull;
-    6. <a href="#exports" style="color:#1557b0; text-decoration:none;">Exports & Impression PDF Officiel</a> &bull;
-    7. <a href="#raccourcis" style="color:#1557b0; text-decoration:none;">Raccourcis Clavier & Paramètres</a>
-    </span>
-</div>
+        vl.addWidget(browser, stretch=1)
 
-<!-- SECTION 1 : SOCIETES & BACKUP -->
-<a name="societes"></a>
-<h3 style="color: #1557b0; border-bottom: 1px solid #dadce0; padding-bottom: 4px; margin-top: 20px;">
-    🏢 1. Gestion des Sociétés & Sauvegardes Intégrales (.gdbackup)
-</h3>
-<ul>
-    <li><b>Sélection et Fiches Sociétés :</b> Cliquez sur <b>Sociétés</b> dans la barre latérale pour afficher la liste de vos entreprises, leurs matricules fiscaux et leurs régimes. Utilisez <b>➕ Nouvelle société</b> pour créer une nouvelle fiche.</li>
-    <li><b>Sauvegarde Complète (.gdbackup) :</b>
-        Depuis l'onglet Sociétés (bouton <b>💾 Exporter</b>) ou via <i>Paramètres &rarr; Sauvegarder</i>, vous pouvez exporter l'intégralité du dossier d'une société dans un fichier sécurisé <code>.gdbackup</code>. Cette sauvegarde contient : la fiche société, toutes ses déclarations mensuelles historiques, toutes les rubriques fiscales, l'ensemble des factures de vente et d'achat, ainsi que le répertoire complet des tiers (fournisseurs/clients).
-    </li>
-    <li><b>Restauration Intelligente (SQLite & PostgreSQL) :</b>
-        Le bouton <b>📥 Importer</b> inspecte le fichier et vérifie si le matricule fiscal existe déjà en base :
-        <ul>
-            <li><i>Société inexistante :</i> Restauration directe et intégrale de toutes les données.</li>
-            <li><i>Société existante (Détection de conflit) :</i> Vous avez le choix entre <b>Remplacer</b> (mise à jour complète avec purge propre en cascade) ou <b>Créer une copie</b> (duplication propre sous un matricule fiscal et nom distincts sans altérer l'original).</li>
-        </ul>
-    </li>
-</ul>
+        def _do_find(backward: bool = False):
+            q = txt_find.text().strip()
+            if not q:
+                return
+            flags = QTextDocument.FindFlag.FindBackward if backward else QTextDocument.FindFlag(0)
+            if not browser.find(q, flags):
+                cursor = browser.textCursor()
+                cursor.movePosition(
+                    cursor.MoveOperation.End if backward else cursor.MoveOperation.Start
+                )
+                browser.setTextCursor(cursor)
+                browser.find(q, flags)
 
-<!-- SECTION 2 : CYCLE DE VIE & NAVIGATION -->
-<a name="cycle"></a>
-<h3 style="color: #1557b0; border-bottom: 1px solid #dadce0; padding-bottom: 4px; margin-top: 20px;">
-    📄 2. Cycle de Vie d'une Déclaration & Navigation Mois à Mois
-</h3>
-<ol>
-    <li><b>Création d'une déclaration :</b> Bouton <b>➕ Nouvelle déclaration</b> dans la fiche société. Choisissez le mois/année et cochez les rubriques de taxes applicables (TVA, Retenues, TFP/FOPROLOS, TCL, Droit de consommation, Autres taxes). Seuls les onglets des rubriques sélectionnées s'afficheront dans la barre latérale.</li>
-    <li><b>Navigation rapide mois à mois :</b>
-        Les flèches <b>◀ ▶</b> dans l'en-tête supérieur vous permettent de basculer instantanément vers le mois précédent ou suivant pour la même société. Si la déclaration ciblée n'existe pas encore, l'application propose de la créer immédiatement, pré-remplie avec les rubriques du mois précédent.
-    </li>
-    <li><b>Les 4 Statuts :</b>
-        <ul>
-            <li><b>BROUILLON :</b> Saisie libre et imports modifiables. Sauvegardez à tout moment avec <kbd>Ctrl+S</kbd>.</li>
-            <li><b>VALIDEE :</b> Déclaration arrêtée et verrouillée (Menu <i>Déclaration &rarr; Valider</i>).</li>
-            <li><b>PAYEE :</b> Saisie de la date de règlement, quittance et moyen de paiement.</li>
-            <li><b>RECTIFICATIVE :</b> En cas d'erreur découverte après validation, utilisez <i>Déclaration &rarr; Créer rectificative</i> pour générer une déclaration corrective liée.</li>
-        </ul>
-    </li>
-</ol>
+        txt_find.returnPressed.connect(lambda: _do_find(False))
+        btn_next.clicked.connect(lambda: _do_find(False))
+        btn_prev.clicked.connect(lambda: _do_find(True))
 
-<!-- SECTION 3 : FACTURES & SAGE 100 -->
-<a name="factures"></a>
-<h3 style="color: #1557b0; border-bottom: 1px solid #dadce0; padding-bottom: 4px; margin-top: 20px;">
-    🧾 3. Factures (Achats & Ventes) & Export Comptable Sage 100
-</h3>
-<ul>
-    <li><b>Saisie et Import Excel / Classeur1 :</b>
-        Vous pouvez saisir les factures unitairement ou importer directement un fichier Excel de ventes ou d'achats via le bouton <b>Importer Excel</b>. L'application détecte automatiquement les colonnes, applique les taux de TVA et ordonne rigoureusement les factures de façon chronologique.
-    </li>
-    <li><b>Tiers (Fournisseurs / Clients) :</b>
-        Recherche par nom, matricule fiscal ou CIN. Prise en charge des avoirs d'achat et outil de fusion de tiers en doublon.
-    </li>
-    <li><b>Export Comptable Sage 100 (DME) :</b>
-        Dans l'onglet Factures (section Ventes), le bouton <b>💾 Sage 100</b> génère un fichier texte normalisé (Windows-1252) prêt pour l'intégration dans Sage 100.
-        <br/>
-        <i>Important :</i> La configuration des comptes comptables (journal, compte client, compte tiers, comptes de vente et TVA par taux, timbre) est <b>mémorisée spécifiquement par société</b> d'un mois sur l'autre.
-    </li>
-</ul>
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        btn_close = QPushButton("Fermer")
+        btn_close.setStyleSheet(_btn_style("#64748B", "#FFFFFF"))
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_close.clicked.connect(dlg.accept)
+        btn_row.addWidget(btn_close)
+        vl.addLayout(btn_row)
 
-<!-- SECTION 4 : MODULE TEJ -->
-<a name="tej"></a>
-<h3 style="color: #1557b0; border-bottom: 1px solid #dadce0; padding-bottom: 4px; margin-top: 20px;">
-    🌐 4. Module TEJ & Certificats de Retenue à la Source (Plateforme DGI)
-</h3>
-<p>
-    Accessible via le bouton <b>🌐 Export TEJ</b> dans l'onglet Factures ou Retenues, ce module génère les fichiers XML officiels conformes au cahier des charges de la plateforme <b>TEJ</b> de la DGI tunisienne :
-</p>
-<ul>
-    <li><b>⏮️ Factures des mois précédents sans retenue :</b>
-        En cochant la case <i>"Inclure les factures des mois précédents dont la retenue à la source n'a pas été faite"</i>, le système recherche automatiquement toutes les factures d'achat antérieures non certifiées et non retenues de la société. Elles sont identifiées par un badge visuel <code>⏮️ Préc. (MM/AAAA)</code>.
-    </li>
-    <li><b>🔎 Filtrage multicritère en temps réel :</b>
-        Une barre de recherche instantanée permet de filtrer en direct le tableau sur le <b>Nom du fournisseur</b>, le <b>Matricule Fiscal</b>, le <b>CIN</b>, le <b>N° de facture</b>, la <b>Date</b> ou la <b>Période</b>.
-    </li>
-    <li><b>⚡ Seuil légal de 1 000 DT TTC :</b>
-        Bouton d'action rapide permettant de cocher en un clic toutes les factures atteignant ou dépassant le seuil légal de 1 000 DT TTC (en respectant les filtres de recherche actifs).
-    </li>
-    <li><b>Assujettissement Fournisseur & Taux :</b>
-        Le statut assujetti et le taux proviennent de la fiche du tiers fournisseur (ou 1.5% Case 32 par défaut). Vous pouvez également modifier le taux directement dans la colonne éditable du tableau pour chaque facture.
-    </li>
-    <li><b>Synchronisation avec la Déclaration Mensuelle :</b>
-        Lors de la validation, les factures sélectionnées sont automatiquement injectées dans l'onglet <b>Retenue à la source</b> (création des lignes et détails bénéficiaires) et marquées dans la base pour ne plus jamais être reproposées comme non retenues.
-    </li>
-    <li><b>Numéro de confirmation TEJ :</b>
-        Possibilité d'enregistrer le numéro officiel d'accusé de réception TEJ retourné par le portail fiscal.
-    </li>
-</ul>
-
-<!-- SECTION 5 : TAXES & MARGE BRUTE -->
-<a name="taxes"></a>
-<h3 style="color: #1557b0; border-bottom: 1px solid #dadce0; padding-bottom: 4px; margin-top: 20px;">
-    📊 5. Rubriques Fiscales, Calculs & Marge Brute
-</h3>
-<ul>
-    <li><b>TVA :</b> CA taxable par taux (7%, 13%, 19%), déductions sur achats locaux, importations et équipements, gestion du crédit reporté du mois précédent et calcul du montant net dû ou du report.</li>
-    <li><b>Retenues à la source :</b> Nomenclature officielle des <b>49 codes DGI</b>, répartition globale et ventilation détaillée par bénéficiaire avec IF/CIN.</li>
-    <li><b>TFP & FOPROLOS :</b> Assiette des salaires déclarés et application automatique du taux selon l'activité de la société (1% pour les entreprises industrielles, 2% pour les activités commerciales et de services).</li>
-    <li><b>TCL (Taxe sur les Établissements) :</b> Calcul dynamique selon la nature de la base (Chiffre d'affaires HT ou Marge brute) et statut d'exonération, en synchronisation directe avec le montant du Récapitulatif et de la barre d'état.</li>
-    <li><b>Marge Brute (Mois & Année) :</b> L'onglet Récapitulatif calcule en temps réel la marge brute du mois (<i>Ventes HT &minus; Achats HT</i>) ainsi que la marge brute cumulée sur l'ensemble de l'année.</li>
-</ul>
-
-<!-- SECTION 6 : EXPORTS & IMPRESSIONS -->
-<a name="exports"></a>
-<h3 style="color: #1557b0; border-bottom: 1px solid #dadce0; padding-bottom: 4px; margin-top: 20px;">
-    🖨️ 6. Exports & Impression PDF Officiel
-</h3>
-<ul>
-    <li><b>Impression PDF Officiel (<kbd>Ctrl+P</kbd>) :</b> Génère la Déclaration Mensuelle officielle sur le formulaire réglementaire DGI (arabe/français).</li>
-    <li><b>Éditeur de coordonnées PDF :</b> Menu <i>Outils &rarr; Éditeur coordonnées PDF</i> permet de calibrer visuellement et au millimètre près la position d'impression de chaque champ sur le formulaire Cerfa officiel.</li>
-    <li><b>Déclaration Employeur :</b> Menu <i>Bénéficiaires &rarr; Déclaration Employeur</i> pour la consolidation annuelle et l'impression des fiches individuelles de retenues.</li>
-    <li><b>Exports Comptables & Fichiers :</b> Export CSV comptable (<kbd>Ctrl+E</kbd>), Rapport annuel consolidé Excel, Factures d'achat/vente sous Excel (.xlsx) ou PDF. Le nom de la société est automatiquement inclus dans le nom des fichiers exportés.</li>
-</ul>
-
-<!-- SECTION 7 : RACCOURCIS & THEME -->
-<a name="raccourcis"></a>
-<h3 style="color: #1557b0; border-bottom: 1px solid #dadce0; padding-bottom: 4px; margin-top: 20px;">
-    ⌨️ 7. Raccourcis Clavier & Paramètres
-</h3>
-
-<table style="border-collapse: collapse; width: 100%; margin: 8px 0; border: 1px solid #dadce0;">
-    <tr style="background: #f1f3f4;">
-        <th style="padding: 6px 10px; border: 1px solid #dadce0; text-align: left; width: 140px;">Raccourci</th>
-        <th style="padding: 6px 10px; border: 1px solid #dadce0; text-align: left;">Action</th>
-    </tr>
-    <tr><td style="padding: 5px 10px; border: 1px solid #dadce0;"><kbd>Ctrl + S</kbd></td><td style="padding: 5px 10px; border: 1px solid #dadce0;">Sauvegarder la déclaration courante</td></tr>
-    <tr><td style="padding: 5px 10px; border: 1px solid #dadce0;"><kbd>Ctrl + P</kbd></td><td style="padding: 5px 10px; border: 1px solid #dadce0;">Imprimer le formulaire PDF officiel DGI</td></tr>
-    <tr><td style="padding: 5px 10px; border: 1px solid #dadce0;"><kbd>F5</kbd></td><td style="padding: 5px 10px; border: 1px solid #dadce0;">Recalculer les totaux et rafraîchir l'affichage</td></tr>
-    <tr><td style="padding: 5px 10px; border: 1px solid #dadce0;"><kbd>Ctrl + E</kbd></td><td style="padding: 5px 10px; border: 1px solid #dadce0;">Exporter les écritures au format CSV comptable</td></tr>
-    <tr><td style="padding: 5px 10px; border: 1px solid #dadce0;"><kbd>F1</kbd></td><td style="padding: 5px 10px; border: 1px solid #dadce0;">Ouvrir ce guide d'utilisation</td></tr>
-    <tr><td style="padding: 5px 10px; border: 1px solid #dadce0;"><kbd>Ctrl + Q</kbd></td><td style="padding: 5px 10px; border: 1px solid #dadce0;">Quitter l'application en toute sécurité</td></tr>
-    <tr><td style="padding: 5px 10px; border: 1px solid #dadce0;"><kbd>Échap</kbd></td><td style="padding: 5px 10px; border: 1px solid #dadce0;">Désélectionner les lignes dans les tableaux</td></tr>
-</table>
-
-<p style="margin-top: 10px;">
-    <b>🌙/☀️ Thème :</b> Le bouton situé en haut à droite permet de basculer instantanément entre le thème sombre et le thème clair (préférence mémorisée).
-    <br/>
-    <b>👥 Mode Invité :</b> En mode invité, les fonctions de modification et de sauvegarde sont neutralisées pour garantir la sécurité et la consultation sereine des dossiers.
-</p>
-
-</div>
-"""
-        lbl = QLabel(HELP_TEXT)
-        lbl.setWordWrap(True)
-        lbl.setTextFormat(Qt.TextFormat.RichText)
-        lbl.setOpenExternalLinks(True)
-        inner_vl.addWidget(lbl)
-        inner_vl.addStretch()
-        scroll.setWidget(inner)
-        vl.addWidget(scroll)
-
-        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        btns.rejected.connect(dlg.reject)
-        vl.addWidget(btns)
         dlg.exec()
 
     def _open_users_management(self):
@@ -1535,7 +1456,7 @@ class MainWindowQt(QMainWindow):
             vl.addWidget(btn)
 
         vl.addStretch()
-        self._ver_lbl = QLabel("  v5.0")
+        self._ver_lbl = QLabel("  v0.9")
         self._ver_lbl.setStyleSheet("color:rgba(255,255,255,0.3);font-size:8pt;background:transparent;")
         self._ver_lbl.setFixedHeight(28)
         vl.addWidget(self._ver_lbl)

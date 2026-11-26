@@ -207,7 +207,7 @@ class AboutDialog(QDialog):
             f"color:{COLORS['primary_dark']}; font-size:18pt; font-weight:700;")
         vl.addWidget(title)
 
-        version = QLabel("Version 5.0 — PySide6")
+        version = QLabel("Version 0.9 — PySide6")
         version.setAlignment(Qt.AlignmentFlag.AlignCenter)
         version.setStyleSheet(
             f"color:{COLORS['text_secondary']}; font-size:11pt;")

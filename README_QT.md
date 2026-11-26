@@ -107,7 +107,7 @@ makensis installer.nsi
 Exemple `installer.nsi` minimal :
 ```nsis
 !define APP_NAME "GestionDeclarations"
-!define APP_VERSION "5.0"
+!define APP_VERSION "0.9"
 OutFile "${APP_NAME}_Setup_v${APP_VERSION}.exe"
 InstallDir "$PROGRAMFILES\${APP_NAME}"
 Section

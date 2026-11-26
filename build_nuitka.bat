@@ -74,6 +74,10 @@ python -m nuitka ^
     --onefile ^
     --enable-plugin=pyside6 ^
     --windows-console-mode=disable ^
+    --windows-icon-from-ico=assets/icon.ico ^
+    --windows-file-version=0.9.0.0 ^
+    --windows-product-version=0.9.0.0 ^
+    --windows-product-name="GestionDeclarations" ^
     --follow-imports ^
     --include-package=sqlalchemy ^
     --include-package=sqlalchemy.dialects.postgresql ^
@@ -94,28 +98,49 @@ python -m nuitka ^
     --include-module=base_dialog_qt ^
     --include-module=login_users_qt ^
     --include-module=theme_qt ^
+    --include-module=msgbox_qt ^
+    --include-module=constants ^
     --include-module=config_manager ^
+    --include-module=i18n ^
     --include-module=performance_qt ^
     --include-module=workflow_dialogs_qt ^
-    --include-module=workflow_bar_qt ^
     --include-module=export_reports_qt ^
+    --include-module=export_tej ^
+    --include-module=import_tej_qt ^
     --include-module=pdf_generator ^
     --include-module=export_pdf ^
     --include-module=dec_employeur_pdf ^
     --include-module=retenues_etat_pdf ^
+    --include-module=retenues_etat_dialog_qt ^
     --include-module=import_excel ^
     --include-module=tiers_dialogs_qt ^
+    --include-module=tiers_factures_widget_qt ^
     --include-module=achat_facture_dialog_qt ^
     --include-module=vente_facture_dialog_qt ^
+    --include-module=contrats_location_dialog_qt ^
+    --include-module=marge_detail_dialog_qt ^
+    --include-module=factures_sans_tiers_dialog_qt ^
+    --include-module=echeances_fiscales_dialog_qt ^
+    --include-module=dashboard_annuel_dialog_qt ^
+    --include-module=recherche_globale_dialog_qt ^
+    --include-module=societe_backup_manager ^
+    --include-module=calculatrice_qt ^
+    --include-module=db_setup_qt ^
+    --include-module=pdf_coords_editor_qt ^
     --include-module=beneficiaires_qt ^
     --include-module=settings_qt ^
     --include-module=logs_about_qt ^
     --include-module=users_management_qt ^
+    --include-module=utils_fiscal ^
+    --include-module=utils_math ^
     --noinclude-pytest-mode=nofollow ^
+    --include-data-dir=assets=assets ^
+    --include-data-dir=locales=locales ^
     --include-data-dir=tabs_qt=tabs_qt ^
     --include-data-dir=templates=templates ^
     --include-data-dir=resources=resources ^
     --include-data-files=qt.conf=qt.conf ^
+    --include-data-files=GUIDE_UTILISATION.md=GUIDE_UTILISATION.md ^
     --output-dir="%OUTPUT_DIR%" ^
     --output-filename="%EXE_NAME%" ^
     "%MAIN_FILE%"

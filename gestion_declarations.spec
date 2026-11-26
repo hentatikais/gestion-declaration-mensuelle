@@ -32,11 +32,17 @@ try:
 except ImportError:
     pass
 
-# Fonts / assets
-for folder in ['assets', 'fonts', 'resources']:
+# Fonts / assets / locales (traductions AR & EN)
+for folder in ['assets', 'fonts', 'resources', 'locales']:
     p = PROJECT / folder
     if p.exists():
         datas.append((str(p), folder))
+
+# Guide d'utilisation intégré (F1) & qt.conf
+for extra_file in ['GUIDE_UTILISATION.md', 'qt.conf']:
+    ef = PROJECT / extra_file
+    if ef.exists():
+        datas.append((str(ef), '.'))
 
 # Templates PDF
 templates = PROJECT / 'templates'
@@ -102,11 +108,23 @@ hiddenimports = [
     'login_users_qt',
     'workflow_dialogs_qt',
     'tiers_dialogs_qt',
+    'tiers_factures_widget_qt',
     'achat_facture_dialog_qt',
     'vente_facture_dialog_qt',
+    'contrats_location_dialog_qt',
+    'marge_detail_dialog_qt',
+    'factures_sans_tiers_dialog_qt',
+    'echeances_fiscales_dialog_qt',
+    'dashboard_annuel_dialog_qt',
+    'recherche_globale_dialog_qt',
+    'export_tej',
+    'import_tej_qt',
+    'societe_backup_manager',
+    'i18n',
 
     # tabs_qt
     'tabs_qt.societes_tab_qt',
+    'tabs_qt.contrats_location_tab_qt',
     'tabs_qt.retenue_source_tab_qt',
     'tabs_qt.tfp_foprolos_tab_qt',
     'tabs_qt.droit_conso_tab_qt',
@@ -183,7 +201,7 @@ exe = EXE(
     a.scripts,
     [],
     exclude_binaries=True,    # COLLECT mode = dossier (plus stable que onefile)
-    name='GestionDeclarations_v5',
+    name='GestionDeclarations_v0.9',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -206,5 +224,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,                # Désactivé pour stabilité (évite 0xc0000005)
-    name='GestionDeclarations_v5',
+    name='GestionDeclarations_v0.9',
 )

@@ -538,14 +538,35 @@ def _verify_trial_period(today: Optional[QDate] = None, settings: Optional[QSett
 
 def main():
     """Point d'entrée principal de l'application."""
+    # Identifiant Windows explicite pour afficher l'icône de l'app dans la barre des tâches
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("CinqEtoiles.GestionDeclarations.5")
+        except Exception:
+            pass
+
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseOpenGLES)
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
     app.setApplicationName("GestionDeclarations")
-    app.setApplicationVersion("5.0.0.4")
+    app.setApplicationVersion("0.9")
     app.setOrganizationName("CinqEtoiles")
     app.setStyle("Fusion")
     app.setFont(QFont("Segoe UI", 10))
+
+    # Icône globale de l'application (barre de titre, barre des tâches, dialogues)
+    try:
+        from PySide6.QtGui import QIcon
+        _base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+        for _ico_name in ("icon.ico", "icon.png"):
+            _ico_path = os.path.join(_base_dir, "assets", _ico_name)
+            if os.path.exists(_ico_path):
+                app.setWindowIcon(QIcon(_ico_path))
+                break
+    except Exception:
+        pass
+
     _configure_gpu()
 
     import config_manager

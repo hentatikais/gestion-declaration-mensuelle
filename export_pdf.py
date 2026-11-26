@@ -253,7 +253,7 @@ class PDFExporter(QObject):
             
             # Pied de page
             story.append(Spacer(1, 20*mm))
-            footer_text = f"Document généré par GestionDeclarations v5.0 le {datetime.now().strftime('%d/%m/%Y à %H:%M')}"
+            footer_text = f"Document généré par GestionDeclarations v0.9 le {datetime.now().strftime('%d/%m/%Y à %H:%M')}"
             story.append(Paragraph(footer_text, styles['Normal']))
             
             self.progress.emit("Génération du PDF...")

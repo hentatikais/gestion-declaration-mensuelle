@@ -37,6 +37,7 @@ backups/
 logs/
 *.log
 dist/
+dist_nuitka/
 build/
 *.exe
 *.msi

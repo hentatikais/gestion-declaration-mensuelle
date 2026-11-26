@@ -239,6 +239,6 @@ HOTEL_TAUX: dict[str, float] = {
 }
 
 # ── Version application ───────────────────────────────────────────────────────
-APP_VERSION = "5.0.0.4"
+APP_VERSION = "0.9"
 APP_NAME    = "GestionDeclarations"
 APP_ORG     = "CinqEtoiles"

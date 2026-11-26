@@ -396,6 +396,14 @@ class AchatFactureDialogQt(BaseDialogQt):
         regl_layout.setContentsMargins(16, 14, 16, 14)
         regl_layout.setSpacing(10)
 
+        self._chk_force_rs_under_1000 = QCheckBox("Déduire la RS même si le montant TTC est inférieur à 1 000 DT")
+        self._chk_force_rs_under_1000.setToolTip(
+            "Permet d'appliquer la retenue à la source sur une facture < 1 000 DT TTC\n"
+            "(ex. : honoraires, acompte, ou factures regroupées dépassant 1 000 DT)."
+        )
+        self._chk_force_rs_under_1000.toggled.connect(self._on_force_rs_under_1000_toggled)
+        regl_layout.addRow("Option RS :", self._chk_force_rs_under_1000)
+
         self._lbl_regl_rs = QLabel("0.000 D (Aucune RS)")
         self._lbl_regl_rs.setStyleSheet("color: #D97706; font-weight: 600;")
         regl_layout.addRow("Retenue à la source :", self._lbl_regl_rs)
@@ -945,23 +953,46 @@ class AchatFactureDialogQt(BaseDialogQt):
             except Exception:
                 pass
 
-        # 2. Fallback : estimation depuis la fiche fournisseur
+        # 2. Fallback : estimation depuis la fiche fournisseur (ou taux standard si forcé < 1000 DT)
+        force_under_1000 = (
+            hasattr(self, "_chk_force_rs_under_1000") and self._chk_force_rs_under_1000.isChecked()
+        )
         if rs_montant <= 0.0 and ttc_val > 0.0:
             try:
                 tiers = self._get_fournisseur_frais()
-                if tiers is not None and getattr(tiers, "rs_applicable", False):
+                taux_dec = 0.0
+                if tiers is not None and (getattr(tiers, "rs_applicable", False) or force_under_1000):
                     taux_raw = float(getattr(tiers, "rs_defaut_taux", 0.0) or 0.0)
                     if taux_raw > 0.0:
                         taux_dec = taux_raw / 100.0 if taux_raw > 0.5 else taux_raw
-                        # Seuil légal 1000 DT pour taux < 5% (marchés/achats), pas de seuil pour honoraires/loyers >= 5%
-                        if ttc_val >= 1000.0 or taux_dec >= 0.05:
-                            rs_montant = round(ttc_val * taux_dec, 3)
-                            rs_info = f"Estimée fournisseur ({taux_dec * 100:.2f}%)"
+                if taux_dec > 0.0:
+                    # Seuil légal 1000 DT pour taux < 5%, sauf si forcé par l'utilisateur
+                    if force_under_1000 or ttc_val >= 1000.0 or taux_dec >= 0.05:
+                        rs_montant = round(ttc_val * taux_dec, 3)
+                        suffix = " — forcée < 1000 DT" if (force_under_1000 and ttc_val < 1000.0) else ""
+                        rs_info = f"Estimée fournisseur ({taux_dec * 100:.2f}%{suffix})"
+                elif force_under_1000:
+                    # Aucun taux configuré sur le fournisseur : taux standard 1.0% par défaut
+                    taux_dec = 0.01
+                    rs_montant = round(ttc_val * taux_dec, 3)
+                    rs_info = "Forcée < 1000 DT (1.00% par défaut)"
             except Exception:
                 pass
 
         net_a_payer = round(max(0.0, ttc_val - rs_montant), 3)
         return (rs_montant, net_a_payer, rs_info)
+
+    def _on_force_rs_under_1000_toggled(self, checked: bool):
+        """Recalcule la RS et le Net à payer lorsqu'on active/désactive la déduction RS < 1000 DT."""
+        try:
+            ttc_val = float(self._total_ttc_lbl.text().replace(" D", "").replace(" ", "").replace(",", "."))
+        except ValueError:
+            ttc_val = 0.0
+        self._update_reglement_rs_summary(ttc_val)
+        if not getattr(self, "_loading", False) and hasattr(self, "_chk_reglee") and self._chk_reglee.isChecked():
+            _rs_m, net_a_payer, _info = self._compute_rs_and_net(ttc_val)
+            self._montant_paye_spin.setValue(net_a_payer)
+            self._mark_dirty()
 
     def _update_reglement_rs_summary(self, ttc_val: float):
         """Met à jour l'affichage RS et Net à payer dans l'onglet Règlement."""

@@ -1,308 +1,371 @@
-# 📖 Guide d'Utilisation Complet — GestionDéclarations v5.0 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v0.9 (Édition Qt)
 
-Ce guide détaille le fonctionnement, les fonctionnalités et les bonnes pratiques d'utilisation du progiciel **GestionDéclarations**, conçu pour la gestion intégrale des déclarations fiscales mensuelles tunisiennes, la gestion des factures d'achat et de vente, l'export comptable, et la génération des certificats de retenue à la source conformes à la plateforme officielle **TEJ** (DGI Tunisie).
-
----
-
-## 📑 Sommaire
-1. [Prise en main et Interface](#1-prise-en-main-et-interface)
-2. [Gestion des Sociétés & Sauvegardes Complètes](#2-gestion-des-sociétés--sauvegardes-complètes)
-3. [Cycle de Vie d'une Déclaration Fiscale](#3-cycle-de-vie-dune-déclaration-fiscale)
-4. [Gestion des Factures (Achats & Ventes)](#4-gestion-des-factures-achats--ventes)
-5. [Module TEJ & Certificats de Retenue à la Source](#5-module-tej--certificats-de-retenue-à-la-source)
-6. [Rubriques Fiscales & Calculs Spécifiques](#6-rubriques-fiscales--calculs-spécifiques)
-7. [Récapitulatif, Marge Brute & Contrôles](#7-récapitulatif-marge-brute--contrôles)
-8. [Exports & Impressions Officielles](#8-exports--impressions-officielles)
-9. [Paramètres de l'Application](#9-paramètres-de-lapplication)
-10. [Raccourcis Clavier & Astuces](#10-raccourcis-clavier--astuces)
-11. [Foire Aux Questions (FAQ) & Dépannage](#11-foire-aux-questions-faq--dépannage)
+> **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
+> **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers, Pilotage annuel et Exports comptables.
 
 ---
 
-## 1. Prise en main et Interface
+## 📑 Sommaire Détaillé
 
-### 1.1 Architecture de l'écran principal
-L'interface Qt moderne est découpée en quatre zones principales :
-* **Barre d'en-tête** :
-  * Affiche la **société active**, le **mois et l'année** en cours d'édition.
-  * Flèches de navigation rapide **◀ ▶** pour changer de mois en un clic.
-  * Bouton de bascule de thème **🌙/☀️** (Mode sombre ou Mode clair, mémorisé à la fermeture).
-* **Barre latérale (Navigation)** :
-  * Permet d'accéder aux onglets : **Sociétés**, **Factures**, puis aux rubriques fiscales actives pour la déclaration chargée (**TVA**, **Retenue à la source**, **TFP / FOPROLOS**, **TCL**, **Droit de consommation**, **Autres taxes**) et au **Récapitulatif**.
-* **Zone de travail centrale** :
-  * Affiche le contenu de l'onglet sélectionné avec tableaux interactifs, formulaires de saisie et totaux en temps réel.
-* **Barre d'état inférieure** :
-  * Affiche le statut actuel de la déclaration (**BROUILLON**, **VALIDEE**, **PAYEE**, **RECTIFICATIVE**).
-  * Montant net total à payer calculé dynamiquement (**Net à payer : X.XXX D**).
-  * Indicateur du moteur de base de données (SQLite local ou PostgreSQL).
-
-### 1.2 Profils utilisateurs et Mode Invité
-* **Administrateur** : accès complet à toutes les sociétés, déclarations, paramètres généraux et gestion des utilisateurs (*Menu Paramètres → Utilisateurs*).
-* **Utilisateur standard** : saisie, modification, export et validation des déclarations.
-* **Mode Invité (Lecture seule)** :
-  * Activé lors d'une connexion sans droits d'écriture.
-  * Une bannière orange permanente s'affiche en haut de l'écran.
-  * Les boutons de modification, de suppression, de validation et de sauvegarde sont automatiquement désactivés pour protéger l'intégrité des données.
+1. [Installation, Démarrage & Architecture des Données](#1-installation-démarrage--architecture-des-données)
+2. [Interface, Navigation, Thèmes & Multilingue (FR / AR / EN)](#2-interface-navigation-thèmes--multilingue-fr--ar--en)
+3. [Gestion des Utilisateurs, Droits & Sécurité](#3-gestion-des-utilisateurs-droits--sécurité)
+4. [Gestion des Sociétés, Notes & Sauvegarde/Restauration (`.gdbackup`)](#4-gestion-des-sociétés-notes--sauvegarderestauration-gdbackup)
+5. [Cycle de Vie d'une Déclaration & Préparation du Mois Suivant](#5-cycle-de-vie-dune-déclaration--préparation-du-mois-suivant)
+6. [Gestion des Factures (Achats, Ventes, Avoirs, N-1 & Règlements avec RS)](#6-gestion-des-factures-achats-ventes-avoirs-n-1--règlements-avec-rs)
+7. [Fichier Tiers : Fiche Complète, Tri, Export, MAJ TEJ, Doublons & Renumérotation](#7-fichier-tiers--fiche-complète-tri-export-maj-tej-doublons--renumérotation)
+8. [Contrats de Location & Historique des Augmentations de Loyer](#8-contrats-de-location--historique-des-augmentations-de-loyer)
+9. [Module TEJ (Export XML DGI, Import, Tableau de Bord & Rapprochement)](#9-module-tej-export-xml-import-tableau-de-bord--rapprochement)
+10. [Rubriques Fiscales & Formules de Calcul Détaillées](#10-rubriques-fiscales--formules-de-calcul-détaillées)
+11. [Récapitulatif, Marge Brute / Nette & Comparaison N vs N-1](#11-récapitulatif-marge-brute--nette--comparaison-n-vs-n-1)
+12. [Outils de Pilotage : Tableau de Bord Annuel, Échéances Fiscales & Recherche Globale](#12-outils-de-pilotage--tableau-de-bord-annuel-échéances-fiscales--recherche-globale)
+13. [Exports Comptables (Sage 100, CSV, Excel) & Impressions PDF Officielles](#13-exports-comptables-sage-100-csv-excel--impressions-pdf-officielles)
+14. [Workflow Mensuel Type (Check-list Comptable)](#14-workflow-mensuel-type-check-list-comptable)
+15. [Raccourcis Clavier & Paramètres](#15-raccourcis-clavier--paramètres)
+16. [FAQ & Dépannage Avancé](#16-faq--dépannage-avancé)
 
 ---
 
-## 2. Gestion des Sociétés & Sauvegardes Complètes
+## 1. Installation, Démarrage & Architecture des Données
 
-### 2.1 Création et configuration d'une société
-1. Rendez-vous dans l'onglet **Sociétés** de la barre latérale.
-2. Cliquez sur **➕ Nouvelle société**.
-3. Renseignez :
-   * **Raison sociale** (nom officiel de l'entreprise).
-   * **Matricule Fiscal** (identifiant fiscal, clé, code TVA, catégorie).
-   * **Activité principale** (Industrielle, Commerciale, Service, etc. — influe sur le taux de TFP par défaut).
-   * **Adresse, téléphone, email**.
-   * **Régime fiscal** (Assujetti total, Assujetti partiel, Exonéré).
+### 1.1 Modes de fonctionnement de la base de données
+L'application supporte deux moteurs de base de données de façon transparente :
+* **PostgreSQL embarqué (`pgserver`)** *(recommandé en production / multi-postes)* : démarre automatiquement avec l'application ; les données sont stockées dans `%APPDATA%\GestionDeclarations\pgdata`.
+* **SQLite local** *(mode léger monoposte / tests)* : fichier `.db` autonome sans serveur.
 
-### 2.2 Sauvegarde Complète d'une Société (`.gdbackup`)
-Le système propose un mécanisme de sauvegarde intégrale au format `.gdbackup` (contenant du JSON enrichi et chiffrable) qui capture **l'intégralité** du dossier de l'entreprise :
-* Fiche signalétique de la société.
-* Toutes les déclarations mensuelles historiques.
-* L'ensemble des rubriques (TVA, Retenues à la source, TFP, FOPROLOS, TCL, etc.).
-* L'historique complet des factures de vente et factures d'achat.
-* Le répertoire des Tiers associés (fournisseurs et clients).
+### 1.2 Migrations automatiques
+À chaque démarrage, `DatabaseManager.create_tables()` vérifie automatiquement la structure de la base et applique les migrations DDL manquantes (ajout des nouvelles colonnes comme `is_facture_n1`, `notes`, `montant_paye`, `date_echeance`, etc.) **sans aucune perte de données**.
 
-**Pour sauvegarder :**
-* Dans l'onglet **Sociétés**, sélectionnez l'entreprise puis cliquez sur **💾 Exporter** (ou passez par *Menu ⚙️ Paramètres → Sauvegarder*).
-* Choisissez l'emplacement du fichier (ex: `societe_STE_EXEMPLE_20261118.gdbackup`).
-
-### 2.3 Restauration Intelligente multi-moteurs (SQLite & PostgreSQL)
-Pour restaurer une société (sur la même machine ou lors d'un transfert vers un autre poste) :
-1. Cliquez sur **📥 Importer** (ou *Menu ⚙️ Paramètres → Restaurer*).
-2. Sélectionnez le fichier `.gdbackup` ou `.json`.
-3. L'application inspecte le fichier et vérifie si le matricule fiscal existe déjà en base :
-   * **Cas 1 : La société n'existe pas** ➔ Création directe avec restauration intégrale de toutes les factures et déclarations.
-   * **Cas 2 : La société existe déjà** ➔ Une boîte de dialogue de sécurité s'ouvre et vous propose 3 options :
-     * **Remplacer** : écrase les données existantes de cette société avec purge propre en cascade (sans orphelin ni conflit de clé étrangère).
-     * **Créer une copie** : restaure la société sous un nouveau matricule fiscal et une raison sociale suffixée (ex: `STE EXEMPLE (Copie)`), préservant ainsi les données déjà en place.
-     * **Annuler** : abandonne l'opération.
+### 1.3 Emplacement des fichiers système
+| Élément | Emplacement Windows |
+|---|---|
+| Données PostgreSQL | `%APPDATA%\GestionDeclarations\pgdata` |
+| Préférences (thème, langue, options) | `%APPDATA%\GestionDeclarations\app_state.json` |
+| Journaux d'erreurs (Logs) | Menu *Outils → Ouvrir dossier logs* |
+| Modèles PDF officiels DGI | `<dossier_app>\templates\` (`declaration_mensuelle_arabe.pdf`, `DEC_EMPL_2022.pdf`) |
+| Dictionnaires de langues | `<dossier_app>\locales\` (`ar.json`, `en.json`) |
 
 ---
 
-## 3. Cycle de Vie d'une Déclaration Fiscale
+## 2. Interface, Navigation, Thèmes & Multilingue (FR / AR / EN)
 
-### 3.1 Création d'une nouvelle déclaration
-1. Dans l'onglet **Sociétés**, sélectionnez la société voulue.
-2. Cliquez sur **➕ Nouvelle déclaration**.
-3. Choisissez le **mois** et **l'année** (ex: Octobre 2026).
-4. Cochez les rubriques de taxes applicables à cette entreprise (TVA, Retenues, TFP, TCL...).
-   > *Astuce : L'application pré-coche automatiquement les rubriques habituellement utilisées par cette société.*
-5. Validez : la déclaration s'ouvre immédiatement et seuls les onglets sélectionnés apparaissent dans la barre latérale.
+### 2.1 Découpage de la fenêtre principale
+1. **Barre de menus supérieure** : *Fichier*, *Déclaration*, *Bénéficiaires*, *📁 Tiers*, *Paramètres*, *Utilisateurs*, *Outils*, *Aide*.
+2. **Barre latérale gauche (repliable)** : accès direct aux 10 modules (*Sociétés*, *Contrats Location*, *Retenues*, *TFP / FOPROLOS*, *Droit Conso.*, *TVA*, *Autres taxes CA*, *Factures*, *Taxes Munic.*, *Récapitulatif*). Seules les taxes activées sur la déclaration courante s'affichent.
+3. **Bandeau d'en-tête** : affiche le nom de la société active, la période (`MM/AAAA`), les boutons **◀ / ▶** (mois précédent / suivant) et le bouton **🌙 / ☀️** (bascule thème sombre / clair).
+4. **Barre d'état inférieure** : affiche le **statut** de la déclaration, le **Net à payer total (D)** recalculé en direct, et le moteur DB actif.
 
-### 3.2 Navigation fluide mois par mois
-Dans l'en-tête supérieur, utilisez les flèches **◀ (Mois précédent)** et **▶ (Mois suivant)** :
-* Si la déclaration du mois visé existe déjà, elle est chargée instantanément.
-* Si elle n'existe pas encore, le logiciel vous propose de la **créer immédiatement** en reprenant la même configuration de rubriques que le mois précédent.
-
-### 3.3 Les 4 étapes du cycle de vie
-1. **BROUILLON** : Déclaration en cours de saisie ou d'importation. Toutes les modifications sont permises.
-2. **VALIDEE** : Déclaration figée et vérifiée. Le bouton de validation verrouille la saisie pour éviter toute modification accidentelle.
-3. **PAYEE** : Après règlement au bureau de contrôle ou en ligne. Permet de renseigner la date de paiement, le moyen de règlement et la référence de la quittance.
-4. **RECTIFICATIVE** : En cas d'erreur ou d'omission après validation, utilisez l'option *Menu Déclaration → Créer rectificative*. Une nouvelle déclaration liée est créée, conservant l'historique de la déclaration initiale.
+### 2.2 Changement de langue (Français / العربية / English)
+1. Ouvrez **Paramètres → 🌐 Langue / اللغة / Language**.
+2. Choisissez :
+   * **🇫🇷 Français** *(gauche à droite — LTR)*
+   * **🇹🇳 العربية** *(droite à gauche — **RTL automatique** sur menus, formulaires et tableaux)*
+   * **🇬🇧 English** *(gauche à droite — LTR)*
+3. Les menus et la barre latérale se mettent à jour immédiatement ; redémarrez l'application pour actualiser les onglets déjà ouverts. La langue choisie est mémorisée dans `app_state.json`.
 
 ---
 
-## 4. Gestion des Factures (Achats & Ventes)
+## 3. Gestion des Utilisateurs, Droits & Sécurité
 
-L'onglet **Factures** centralise toutes les pièces comptables du mois et alimente automatiquement les tableaux de TVA et les états de retenues.
+### 3.1 Première connexion
+Au premier lancement sur une base vierge, un compte `admin` est créé avec un mot de passe aléatoire (changement obligatoire à la 1re connexion).
 
-### 4.1 Factures de Vente
-* **Saisie unitaire** : N° de pièce, date, client (tiers), bases HT ventilées par taux de TVA (0%, 7%, 13%, 19%), TVA calculée, FODEC, timbre fiscal (1.000 D) et Total TTC.
-* **Importation Excel / Classeur1** :
-  * Cliquez sur **Importer Excel** pour charger un journal de ventes.
-  * Détection automatique des colonnes (Date, N° Facture, Client, Montants HT, TVA, TTC).
-  * Respect scrupuleux de l'ordre chronologique des factures.
-* **Export Comptable Sage 100 (DME)** :
-  * Cliquez sur le bouton **💾 Sage 100** dans la section Ventes.
-  * Permet d'exporter les écritures au format texte normalisé Sage 100 (Journal des Ventes, N° pièce, comptes généraux et auxiliaires, débits/crédits).
-  * **Paramétrage des comptes mémorisé par société** : La configuration des numéros de compte (Clients, Ventes 7%, 13%, 19%, TVA collectée, Timbre) est enregistrée spécifiquement pour chaque société et réutilisée automatiquement chaque mois.
+### 3.2 Profils et protections
+| Profil | Consultation | Saisie / Modification | Validation / Paiement | Gestion Utilisateurs |
+|---|:---:|:---:|:---:|:---:|
+| **Administrateur** | ✅ | ✅ | ✅ | ✅ |
+| **Utilisateur** | ✅ | ✅ | ✅ | ❌ |
+| **Invité (Lecture seule)** | ✅ | ❌ | ❌ | ❌ |
 
-### 4.2 Factures d'Achat
-* Saisie et suivi des achats locaux, importations et biens d'équipement.
-* Rattachement automatique ou création de tiers fournisseurs avec vérification de l'Identifiant Fiscal ou du CIN.
-* Prise en compte des **Avoirs** (factures négatives déduites correctement).
-* Liaison transparente avec le module **TEJ** pour le suivi de la retenue à la source.
-
-### 4.3 Fichier des Tiers (Fournisseurs / Clients)
-* Recherche rapide par nom, matricule fiscal ou CIN.
-* Configuration des paramètres par défaut de retenue pour chaque fournisseur :
-  * Case à cocher : **Assujetti à la retenue à la source**.
-  * Taux par défaut (ex: 1.5% pour achats, 10% pour honoraires, 15% pour loyers).
-  * Code retenue DGI par défaut (ex: Case 32, Case 01).
-* Outil de **fusion de tiers** pour nettoyer les doublons éventuels.
+* **Verrouillage anti brute-force** : après plusieurs tentatives de connexion erronées, le compte est temporairement verrouillé.
+* **Mode Invité** : une bannière orange permanente rappelle le mode lecture seule ; tous les boutons d'écriture sont neutralisés.
 
 ---
 
-## 5. Module TEJ & Certificats de Retenue à la Source
+## 4. Gestion des Sociétés, Notes & Sauvegarde/Restauration (`.gdbackup`)
 
-Le module TEJ est conforme aux normes de la Direction Générale des Impôts (DGI) de Tunisie pour la dématérialisation des certificats de retenue à la source via la plateforme officielle **TEJ**.
+### 4.1 Création et paramétrage d'une société
+1. Ouvrez l'onglet **🏢 Sociétés** puis cliquez sur **➕ Nouvelle société**.
+2. Remplissez les champs clés :
+   * **Raison sociale**, **Matricule Fiscal** (`1234567A/A/M/000`), **Code TVA**, **Code catégorie**, **Registre de commerce**.
+   * **Type d'activité** : *Industrie* (TFP `1%` + FODEC `1%` sur ventes) ou *Commerce / Services* (TFP `2%`, sans FODEC).
+   * **Coordonnées** : adresse, ville, téléphone, email.
 
+### 4.2 Notes libres sur chaque déclaration
+* Dans le tableau **Déclarations** de l'onglet Sociétés, une colonne **📝** signale les déclarations comportant une note (survolez l'icône pour lire le texte en infobulle).
+* Cliquez sur une déclaration puis sur le bouton **📝 Notes** pour saisir ou modifier vos observations internes (ex. *« Crédit TVA vérifié, attestation exonération N°124 »*).
+
+### 4.3 Sauvegarde intégrale et transfert multi-postes (`.gdbackup`)
+* **Exporter une société** : *Paramètres → Sauvegarder société* (ou bouton Exporter). Le fichier `.gdbackup` inclut : la société, toutes ses déclarations, toutes ses taxes, toutes ses factures d'achat et de vente, ses retenues détaillées, ses contrats de location, son historique d'augmentations et ses tiers associés.
+* **Restaurer une société** : *Paramètres → Restaurer société*.
+  * Si la société n'existe pas encore : restauration directe complète.
+  * Si le matricule fiscal existe déjà : 3 choix sécurisés — **Remplacer** (purge propre en cascade + réimport), **Créer une copie** (nouveau MF et nom suffixé `(Copie)`), ou **Annuler**.
+
+---
+
+## 5. Cycle de Vie d'une Déclaration & Préparation du Mois Suivant
+
+### 5.1 Les 4 statuts d'une déclaration
 ```
-┌────────────────────────────────────────────────────────────────────────┐
-│                   MODULE EXPORT TEJ (CERTIFICATS RS)                   │
-├────────────────────────────────────────────────────────────────────────┤
-│  [⏮️ Inclure factures mois précédents]   [Recherche: nom, IF, cin, n°] │
-│  [✅ Tout sélect.]  [❌ Tout désélect.]   [⚡ ≥ 1 000 DT TTC]           │
-├────────────────────────────────────────────────────────────────────────┤
-│  Tableau interactif :                                                  │
-│  [x] Facture | Période | Fournisseur | IF/CIN | Total TTC | Taux | RS  │
-│  ...                                                                   │
-├────────────────────────────────────────────────────────────────────────┤
-│  [💾 Générer XML TEJ]       [🔄 Synchroniser Déclaration]   [Fermer]   │
-└────────────────────────────────────────────────────────────────────────┘
+[BROUILLON] ──(Valider)──► [VALIDEE] ──(Enregistrer paiement)──► [PAYEE]
+                                │
+                      (Créer rectificative)
+                                ▼
+                         [RECTIFICATIVE]
 ```
+* **BROUILLON** : saisie et import libres.
+* **VALIDEE** : verrouille la déclaration contre toute modification accidentelle.
+* **PAYEE** : enregistre la date de paiement, le montant payé, le mode, la banque et la référence quittance.
+* **RECTIFICATIVE** : *Déclaration → Créer rectificative* crée un dépôt rectificatif lié à la déclaration initiale tout en conservant l'historique.
 
-### 5.1 Ouverture du module TEJ
-Dans l'onglet **Factures** (section Achats) ou dans l'onglet **Retenue à la source**, cliquez sur le bouton **🌐 Export TEJ**.
-
-### 5.2 Les fonctionnalités majeures du module TEJ
-1. **Inclusion des factures des mois précédents** :
-   * Cochez la case : `⏮️ Inclure les factures des mois précédents dont la retenue à la source n'a pas été faite`.
-   * L'application recherche automatiquement toutes les factures d'achat antérieures de la même société qui n'ont jamais été associées à un certificat ni à une ligne de retenue.
-   * Ces factures sont mises en valeur visuellement avec un badge `⏮️ Préc. (MM/AAAA)` et une teinte distinctive.
-2. **Recherche et Filtrage Multicritère en Temps Réel** :
-   * La barre de recherche instantanée filtre le tableau en direct à chaque frappe sur :
-     * Le **Nom du fournisseur**.
-     * Le **Matricule fiscal** ou le **CIN**.
-     * Le **Numéro de facture**.
-     * La **Date** ou la **Période**.
-   * Un menu déroulant permet également d'isoler rapidement les factures du mois courant ou d'un mois antérieur spécifique.
-3. **Application du Seuil Légal de 1 000 DT TTC** :
-   * Conformément à la réglementation tunisienne (art. 52 de la LF), les paiements égaux ou supérieurs à 1 000 DT TTC sont soumis obligatoirement à la retenue à la source.
-   * Utilisez le bouton rapide **⚡ ≥ 1 000 DT** pour cocher instantanément toutes les factures atteignant ce seuil (en respectant les filtres actifs).
-4. **Assujettissement du Fournisseur et Taux Modifiables** :
-   * Si le fournisseur a été configuré dans le répertoire des Tiers avec un taux particulier (ex: 10%), ce taux est chargé automatiquement.
-   * La colonne **Taux (%)** est **éditable directement dans le tableau** : vous pouvez ajuster manuellement le taux d'une ligne avant l'export.
-5. **Génération du Fichier XML TEJ** :
-   * Cliquez sur **💾 Générer XML TEJ**.
-   * Le fichier produit respecte la structure stricte du cahier des charges DGI (format UTF-8 sans BOM, balises normées `Certif_RS_...xml`).
-6. **Synchronisation Automatique avec la Déclaration Mensuelle** :
-   * Lors de la génération ou via le bouton dédié, les factures sélectionnées sont automatiquement intégrées dans l'onglet **Retenue à la source** de la déclaration du mois en cours :
-     * Création des lignes de retenues correspondantes (`RetenueSource`).
-     * Ventilation des montants par bénéficiaire avec IF/CIN (`RetenueDetail`).
-     * Marquage de la facture d'achat (`facture.retenue_detail_id`) : la facture ne réapparaîtra plus jamais parmi les factures en attente.
-7. **Numéro de Confirmation TEJ** :
-   * Une fois le fichier déposé avec succès sur le portail officiel TEJ, vous pouvez enregistrer le **Numéro d'accusé / confirmation officiel** directement dans le dossier pour archivage légal.
+### 5.2 Préparer le mois suivant en 1 clic
+* Menu **Déclaration → ⏭️ Préparer mois suivant…** :
+  1. Calcule automatiquement le mois suivant (ex. `12/2025` → `01/2026`).
+  2. Vérifie s'il existe déjà (si oui, ouvre simplement la déclaration existante).
+  3. Crée la nouvelle déclaration en reprenant `tax_selection`, `code_acte` et `numero_etablissement_secondaire`.
+  4. **Reporte automatiquement le crédit de TVA** du mois courant dans `Report mois précédent`.
+  5. **Synchronise les retenues loyers** depuis les contrats de location actifs pour le nouveau mois.
+  6. Ouvre directement la nouvelle déclaration.
 
 ---
 
-## 6. Rubriques Fiscales & Calculs Spécifiques
+## 6. Gestion des Factures (Achats, Ventes, Avoirs, N-1 & Règlements avec RS)
 
-### 6.1 TVA (Taxe sur la Valeur Ajoutée)
-* **TVA Collectée** : alimentée par les factures de vente ou saisie manuellement par taux (7%, 13%, 19%).
-* **TVA Déductible** :
-  * Déductions sur achats locaux de biens et services.
-  * Déductions sur importations.
-  * Déductions sur biens d'équipement.
-* **Régularisations & Reports** :
-  * Prise en compte du crédit de TVA reporté du mois précédent (saisie manuelle ou reprise automatique).
-  * Calcul automatique du montant net dû ou du nouveau crédit de TVA à reporter.
+### 6.1 Navigation et filtres avancés
+Dans l'onglet **🧾 Factures** (sous-onglets *Achats*, *Ventes*, *Timbre fiscal*, *FODEC*) :
+* **Double-clic** sur une ligne : ouvre la fiche facture (avec boutons **◀ Précédent / Suivant ▶** pour parcourir toute la liste sans fermer la fenêtre).
+* **Filtres combinables** : recherche texte (insensible aux accents/casse), plage de **Dates**, plage de **Montants TTC**.
+* **Tri multi-colonnes** :
+  * *Clic sur un en-tête* : tri simple croissant/décroissant.
+  * *Shift + Clic* : ajoute un 2e/3e critère de tri cumulé (`▲¹`, `▼²`).
+  * *Ctrl + Clic* : revient au tri d'origine (colonne Ordre).
 
-### 6.2 Retenues à la Source
-* Intègre la nomenclature complète des **49 codes officiels DGI**.
-* Tableau récapitulatif par code (Base globale, Taux, Montant dû).
-* Ventilation détaillée par bénéficiaire accessible par double-clic (Nom, Identifiant Fiscal / CIN, Montant de base, Retenue opérée).
+### 6.2 Factures d'Achat
+Chaque fenêtre *Facture d'achat* comporte **3 onglets** :
+1. **Général** :
+   * Fournisseur (auto-complétion, boutons *Rechercher*, *Modifier*, *Créer* + bandeau bleu rappelant si le fournisseur est assujetti RS et son taux/code DGI).
+   * N° Facture, Date, Type d'achat (*Autres achats locaux*, *Équipements locaux*, *Importations*…), Type facture (*Facture normale* / *Facture d'avoir*), Timbre fiscal.
+   * **Exercice — 📅 Rattacher à la marge N-1 (exercice précédent)** : à cocher pour une facture datant de l'année N-1 mais déclarée dans l'année N. Elle est alors exclue de la marge brute de l'exercice N.
+2. **Taux** :
+   * Bases HT par taux (`0%` Exonéré / Suspension / Non assujetti, `7%`, `13%`, `19%`), cases **TVA non déductible** par taux, et calculatrice intégrée sur chaque champ.
+3. **💳 Règlement (avec prise en compte de la RS)** :
+   * Affiche automatiquement :
+     * **Retenue à la source** : montant exact du certificat `RetenueDetail` lié en base (priorité 1), ou estimation selon le taux RS de la fiche fournisseur (priorité 2 : applicable si TTC ≥ 1 000 DT pour taux < 5%, ou dès le 1er dinar pour honoraires/loyers ≥ 5%).
+     * **Net à payer (TTC − RS)** en vert gras.
+   * Exemple chiffré :
+     > Facture d'achat TTC = `1 191.000 D` | RS (1%) = `11.910 D`  
+     > **Net à payer au fournisseur = `1 179.090 D`**
+   * Cocher **« Facture entièrement réglée »** pré-remplit automatiquement `Montant payé = 1 179.090 D` (le net après RS) et active la date de paiement à aujourd'hui.
+   * Champs complémentaires : *Mode de paiement* (`Virement`, `Chèque`, `Espèces`, `Traite`, `Carte`), *Date d'échéance*, *Date de paiement*.
 
-### 6.3 TFP & FOPROLOS
-* Déclaration de l'assiette mensuelle des salaires bruts.
-* Application automatique du taux selon l'activité déclarée de la société :
-  * **TFP industrielle** : 1% (0.0100).
-  * **TFP commerciale / prestations de services** : 2% (0.0200).
-* **FOPROLOS** : calcul automatique au taux standard de 1%.
-
-### 6.4 TCL (Taxe sur les Établissements)
-* Prise en charge de la nature de la base d'imposition :
-  * Chiffre d'affaires local brut HT.
-  * Marge brute pour les activités concernées.
-* Taux standard (0.2%) ou taux spécifique selon exonérations.
-* **Synchronisation temps réel** : toute modification dans la base TCL répercute instantanément le montant dans l'onglet Récapitulatif et dans la barre d'état.
-
-### 6.5 Droit de Consommation & Autres Taxes
-* Prise en charge du Droit de Consommation (par codes et taux spécifiques).
-* Autres taxes sur le chiffre d'affaires (FODEC, Redevances de compensation, etc.).
-
----
-
-## 7. Récapitulatif, Marge Brute & Contrôles
-
-L'onglet **Récapitulatif** offre une vue de synthèse avant validation finale :
-* **Tableau récapitulatif de toutes les rubriques** :
-  * Affiche pour chaque taxe la base, le taux et le montant net dû.
-  * Calcul de la somme globale à payer.
-* **Contrôle et Concordance Absolue** :
-  * Le montant affiché dans le Récapitulatif correspond au millime près au montant affiché dans la barre d'état inférieure.
-* **Indicateurs de Marge Brute** :
-  * **Marge Brute du Mois** : Calculée comme `Ventes HT − Achats HT`.
-  * **Marge Brute Cumulée Annuelle** : Analyse la rentabilité cumulée depuis le début de l'année fiscale en cours.
+### 6.3 Factures de Vente
+Comporte également **3 onglets** (*Général*, *Taux TVA*, *💳 Règlement*) :
+* Taux TVA disponibles : `7%`, `13%`, `19%`, ainsi que les taux majorés `7.5%`, `15%`, `22.5%`.
+* **Sociétés industrielles (FODEC 1%)** :
+  $$\text{FODEC} = \text{Base HT} \times 1\% \quad;\quad \text{TVA} = (\text{Base HT} + \text{FODEC}) \times \text{Taux TVA}$$
+* **Ventes spéciales** (*Export*, *Vente à quai*, *En suspension*) : la base HT et la TVA théorique sont isolées pour les états complémentaires sans être ajoutées à la TVA collectée.
+* **Factures d'avoir** : automatiquement soustraites du CA, de la TVA collectée et de la marge.
 
 ---
 
-## 8. Exports & Impressions Officielles
+## 7. Fichier Tiers : Fiche Complète, Tri, Export, MAJ TEJ, Doublons & Renumérotation
 
-### 8.1 Impression PDF sur Formulaire Officiel DGI (<kbd>Ctrl+P</kbd>)
-* Génère le formulaire Cerfa / DGI officiel de la Déclaration Mensuelle (recto-verso en arabe/français).
-* Impression conforme avec cases cochées et montants positionnés au millimètre près.
-* **Outil Éditeur de Coordonnées PDF** (*Menu Outils → Éditeur coordonnées PDF*) : permet d'ajuster visuellement et au millimètre près la position de chaque champ sur le gabarit officiel.
+Accessible via **📁 Tiers → Tous les tiers (`Ctrl+T`)** (ou filtré par *Fournisseurs*, *Clients*, *Salariés*).
 
-### 8.2 Déclaration Employeur & Fiches Annuelles de Retenue
-* Génération automatique de la Déclaration Employeur annuelle.
-* Impression des fiches individuelles de retenue à la source pour chaque fournisseur ou bénéficiaire.
+### 7.1 Recherche, filtres et tri
+* Recherche en direct par **Nom**, **CIN** ou **Matricule Fiscal**.
+* Filtres par **Type de tiers** et par **Dossier société** (avec option *Inclure tiers globaux*).
+* **Tri cliquable sur toutes les colonnes** (`ID` numérique, `Nom`, `Type`, `Dossier(s)`, `Compte`, `CIN`, `IF`, `Tél.`, `Taux RS` numérique).
 
-### 8.3 Exports Comptables & Excel
-* **Export CSV Comptable (<kbd>Ctrl+E</kbd>)** : génère les écritures prêtes pour l'intégration dans n'importe quel logiciel comptable.
-* **Rapport Annuel Excel** : consolidation de l'ensemble des déclarations mensuelles de l'année sous forme de tableau de bord Excel.
-* **Export Factures Achat / Vente** : extraction vers Excel (.xlsx) ou PDF.
+### 7.2 Création / Modification d'un tiers
+* **Personne Physique (PP)** :
+  * **CIN sur 8 chiffres** : n'accepte que des chiffres et **complète automatiquement à gauche par des `0`** dès la sortie du champ ou à l'enregistrement (ex. `28675` → `00028675`, `1234567` → `01234567`).
+  * **Date de naissance** : placée **sur la même ligne que le CIN** (obligatoire pour les certificats TEJ sur CIN).
+* **Personne Morale (PM)** :
+  * Matricule Fiscal structuré : `7 chiffres` + **Clé (calcul automatique Modulo 23)** + `Code TVA` (`A, B, D, N, P`) + `Catégorie` (`M, P, C…`) + `Établissement` (`000`).
+* **Paramètres fiscaux par défaut** :
+  * Taux et régime TVA par défaut du fournisseur.
+  * Assujettissement **RS** (`rs_applicable`), **taux RS par défaut** et **Code DGI** (rappelés automatiquement dans chaque facture d'achat et dans l'export TEJ).
+* **Onglet Factures du tiers** :
+  * Liste toutes les factures d'achat et de vente du tiers (multi-dossiers).
+  * Colonne **Retenue RS** (`✅ 1.0% → 11.910 D` / `⬜ Non appliquée`).
+  * Barre de synthèse en bas : **Total HT | Total TVA | Total TTC | RS | Payé | Solde (`TTC − RS − Payé`)**.
+
+### 7.3 Export de la liste des tiers (`📊 Exporter`)
+* Exporte les tiers actuellement affichés (en respectant les filtres et le tri actif) en :
+  * **Excel (`.xlsx`)** : en-têtes bleu marine, filtre automatique, 1re ligne figée, largeurs ajustées.
+  * **CSV (`.csv`)** : UTF-8 avec BOM, séparateur `;` (ouvrable directement dans Excel).
+
+### 7.4 Mise à jour / Import depuis un fichier Bénéficiaires TEJ (`📥 MAJ TEJ`)
+Permet de synchroniser votre base tiers à partir du fichier `.csv` ou `.xlsx` exporté directement depuis la plateforme **TEJ**.
+* **Colonnes TEJ reconnues automatiquement** :
+  `Identifiant`, `Type identifiant`, `Activité`, `Nom / Raison Social`, `Pays`, `Numéro de téléphone`, `Resident`, `Email`, `Adresse`, `Date de naissance`, `Date création`.
+* **Règles intelligentes appliquées** :
+  * Ignore les valeurs factices TEJ : téléphone `0`, email `neant@neant.tn` / `neant@neant.com`, date `--`.
+  * Détecte automatiquement **PP** (`Carte d'identité nationale` + CIN 8 chiffres + date de naissance) vs **PM** (`Matricule fiscal`).
+  * Ne raccourcit **jamais** un matricule fiscal complet déjà en base (`1709529Y/A/M/000` reste complet même si TEJ fournit `1709529Y`).
+* **Options avant exécution** :
+  * ☐ *Écraser aussi les champs déjà remplis* *(décochée par défaut = complète uniquement les champs vides)*.
+  * ☐ *Créer aussi les nouveaux tiers absents de la base*.
+  * ☐ *Mettre à jour la raison sociale / nom* *(uniquement si l'écrasement est actif)*.
+
+### 7.5 Détection & Fusion des doublons (`⚡ Fusionner doublons auto` / `🔀 Fusionner`)
+Le détecteur de doublons (`find_duplicate_tiers_clusters`) regroupe les fiches identiques selon 4 critères hiérarchisés :
+1. **Même Matricule Fiscal racine** (8 premiers caractères).
+2. **Même CIN** (8 chiffres normalisés, y compris si un CIN a été saisi par erreur dans le champ MF).
+3. **Même Nom cœur normalisé** : insensible aux accents, à la casse, à la ponctuation et aux formes juridiques (`STE`, `SOCIETE`, `SARL`, `SUARL`, `SA`, `SNC`, `ETS`, `ENTREPRISE`), y compris entre un tiers **Global** et un tiers de société.
+4. **Similarité forte (`≥ 90%`)** pour attraper les pluriels et fautes de frappe légères.
+* **Sécurité anti faux-positifs** : deux tiers ayant deux MF différents ou deux CIN différents ne sont **jamais** fusionnés automatiquement.
+* Lors de la fusion, toutes les factures d'achat, factures de vente, retenues et contrats sont réassignés au tiers conservé (le plus complet).
+
+### 7.6 Renumérotation des IDs Tiers (`🔢 Renuméroter IDs`)
+* Comble tous les creux d'IDs (`1..N`) après des suppressions/fusions de doublons.
+* S'exécute dans une **transaction atomique** mettant à jour automatiquement les **5 tables liées** (`tiers_societes`, `retenue_details`, `contrats_location`, `factures_achat`, `factures_vente`) et réinitialisant la séquence auto-incrémentée (PostgreSQL `setval` / SQLite `sqlite_sequence`).
 
 ---
 
-## 9. Paramètres de l'Application
+## 8. Contrats de Location & Augmentations de Loyer
 
-Le menu **⚙️ Paramètres** permet d'administrer les éléments globaux :
-* **Taux TVA** : configuration des taux standards et majorés par défaut.
-* **Taux TFP** : définition des taux applicables par nature d'activité.
-* **Retenues par défaut** : modèles de lignes de retenues insérées automatiquement lors de la création d'une nouvelle déclaration.
-* **Sauvegarde / Restauration** : gestionnaire de sauvegarde complète de société au format `.gdbackup`.
+### 8.1 Création d'un contrat
+1. Ouvrez **📄 Contrats Location** → **➕ Nouveau contrat**.
+2. Cliquez sur **Choisir parmi les tiers** : une fenêtre avec **recherche instantanée** (par nom, CIN, MF, type) et **tri** permet de sélectionner le bailleur et de pré-remplir automatiquement ses coordonnées et sa RS.
+3. Renseignez la désignation du local, les dates de début/fin, le **Loyer initial HT**, le **Loyer mensuel en vigueur**, le **Taux RS** (`15%` ou `10%` ou personnalisé) et le **Code DGI**.
 
-> [!NOTE]
-> Les modifications apportées dans les Paramètres généraux s'appliquent aux futures déclarations. Elles n'altèrent pas rétroactivement les déclarations et factures déjà enregistrées.
+### 8.2 Clause d'augmentation et historique
+* **Périodicité** : Annuelle, Semestrielle (6 mois), Biennale (2 ans), Triennale (3 ans), Quinquennale (5 ans) ou Sans augmentation.
+* **Bouton 🔄 Recalculer échéance** : recalcule `Date prochaine augmentation = Date début augmentation + Périodicité`.
+* **Ancien contrat saisi rétroactivement** : cocher l'option de génération automatique crée toutes les lignes d'augmentation échues entre la date de début et aujourd'hui.
+* **Règle de calcul mensuel** : pour un mois `(M, A)` donné, le logiciel applique toujours le loyer correspondant à la **date d'effet** en vigueur à cette période (et non forcément le dernier loyer actuel).
+
+### 8.3 Synchronisation avec les retenues à la source
+* Un clic sur **Synchroniser loyers** (ou automatiquement via *Préparer mois suivant*) génère/met à jour les lignes de retenue à la source sur loyers dans la déclaration mensuelle du mois.
 
 ---
 
-## 10. Raccourcis Clavier & Astuces
+## 9. Module TEJ (Export XML, Import, Tableau de Bord & Rapprochement)
+
+### 9.1 Export XML conforme DGI (`Fichier → 📤 Exporter TEJ XML`)
+1. Choisissez la source (*Factures d'achat* ou *Retenues enregistrées*) et l'acte de dépôt (`0` Initial / `1` Rectificatif).
+2. Cochez les factures à inclure (possibilité d'inclure des **factures de mois précédents** non encore retenues).
+3. Vérifiez/ajustez le taux RS ou la date de paiement si nécessaire, puis cliquez sur **Générer XML**.
+4. Le nom de fichier est formaté selon la norme TEJ (`<Matricule8>-<Annee>-<Mois>-<Acte>.xml`, ex. `1917557M-2026-10-0.xml`).
+5. Le dépôt est automatiquement archivé dans le **Tableau de bord TEJ** avec le montant **Total RS (DT)** exact, et vous pouvez saisir le **🔑 N° Confirmation TEJ** dès réception sur https://tej.finances.gov.tn.
+
+### 9.2 Import TEJ (XML / Excel)
+* Importe les certificats déposés sur TEJ dans les retenues de la déclaration.
+* Gère automatiquement les certificats **Annulés** (suppression) et **Rectifiés** (remplacement de l'ancien certificat).
+* Met à jour les fiches tiers existantes sans créer de doublons (cache anti-doublon mis à jour en temps réel dans le même lot).
+
+### 9.3 Rapprochement Achats ≥ 1 000 DT ↔ Certificats TEJ
+* Accessible depuis l'onglet Factures → **🔍 Rapprochement TEJ**.
+* **Règle stricte de rapprochement automatique** : une facture d'achat et un certificat TEJ ne sont rapprochés automatiquement **que s'il existe une correspondance entre le `N° Facture` et le `N° chez le déclarant` (`num_cert`)** (correspondance exacte prioritaire, puis partielle ≥ 4 caractères).
+* Les factures avec écart de 1.000 D (timbre fiscal) sont reconnues **`✅ Conforme (Hors timbre 1 DT)`**.
+* Les cas particuliers peuvent être associés manuellement via **Lier manuellement** ou dissociés via **Dissocier**, puis enregistrés en base (`is_rapproche_tej = True`).
+
+---
+
+## 10. Rubriques Fiscales & Formules de Calcul Détaillées
+
+### 10.1 TVA (Taxe sur la Valeur Ajoutée)
+$$\text{Base Déductible Totale} = \text{TVA Déductible du mois} + \text{Report mois précédent}$$
+* Si $\text{TVA Collectée} > \text{Base Déductible Totale}$ :
+  $$\text{TVA à payer} = \text{TVA Collectée} - \text{Base Déductible Totale} \quad;\quad \text{Nouveau report} = 0$$
+* Sinon (**Situation créditrice**) :
+  $$\text{TVA à payer} = 0 \quad;\quad \text{Crédit à reporter} = \text{Base Déductible Totale} - \text{TVA Collectée}$$
+  ➜ **Alerte automatique** : une bannière ambre s'affiche en haut de l'onglet TVA et le sous-onglet affiche `🧮 Calcul & Report (Crédit : X.XXX D)`.
+
+### 10.2 Retenues à la Source (RS)
+* Nomenclature des **49 codes DGI** intégrée.
+* Principaux taux courants : `1%` / `1.5%` (marchés et acquisitions ≥ 1 000 DT TTC), `3%` / `5%` / `10%` (honoraires selon régime), `10%` / `15%` (loyers).
+
+### 10.3 TFP, FOPROLOS, TCL, Droit de Consommation, Timbre
+| Taxe | Base | Taux usuels |
+|---|---|---|
+| **TFP** | Masse salariale brute | `1%` (Industrie) / `2%` (Commerce & Services), déduction *Avance formation* |
+| **FOPROLOS** | Masse salariale brute | `1%` |
+| **TCL** | CA HT local ou Marge brute (selon régime) | `0.2%` du CA local / `0.1%` Export / `25%` IR/IS minimum |
+| **Timbre fiscal** | Nombre de factures de vente assujetties | `1.000 D` par facture |
+
+---
+
+## 11. Récapitulatif, Marge Brute / Nette & Comparaison N vs N-1
+
+Dans l'onglet **📈 Récapitulatif** :
+* **Formules** :
+  $$\text{Marge Brute} = \text{Ventes HT} - \text{Achats HT (hors factures N-1)}$$
+  $$\text{Marge Nette} = \text{Marge Brute} - \text{Loyers Bruts Mensuels}$$
+  *(Note comptable : c'est bien le loyer brut qui constitue la charge de l'entreprise ; la RS sur loyer est un précompte pour le compte du bailleur et est affichée à titre informatif.)*
+* **Fenêtre Détail de la Marge** (clic sur la carte *Marge Brute* ou *Marge Nette*) :
+  1. **📅 Synthèse Mensuelle** : tableau 12 mois + cumul annuel.
+  2. **🏢 Loyers & Déductions** : loyer brut mensuel, RS loyer et cumul annuel par contrat.
+  3. **📋 Détail des Factures** : liste filtrable (Mois / Cumul, Ventes / Achats) avec badge sur les factures **N-1**.
+  4. **📊 Comparaison N vs N-1** : tableau mensuel et total annuel comparant **CA N vs N-1**, **Écart CA (%)**, **Marge Brute N vs N-1**, **Écart Marge (D)** et **Écart Marge (%)** en vert/rouge.
+
+---
+
+## 12. Outils de Pilotage : Tableau de Bord Annuel, Échéances Fiscales & Recherche Globale
+
+Accessibles depuis le menu **Déclaration** :
+
+1. **📊 Tableau de bord annuel** :
+   * 5 cartes KPI : CA Ventes HT (avec évolution % vs N-1), Achats HT, Marge Brute (+ taux % du CA), TVA Nette payée, Total RS.
+   * Graphique en barres mensuel **Janvier → Décembre** (CA, Achats, Marge Brute).
+   * **Alertes automatiques** : mois non déclarés, factures sans tiers, factures avec échéance de règlement dépassée (tenant compte de la RS).
+   * Bouton **📊 Exporter Excel**.
+2. **📅 Calendrier des échéances fiscales** :
+   * Régime sélectionnable : **Personne Morale (28 du mois suivant)** ou **Personne Physique (15 du mois suivant)**.
+   * Cartes KPI (`✅ À jour`, `🔴 En retard`, `⏳ Échéance proche`, `💰 Total déclaré`) + tableau 12 mois coloré (`J+N` retard, `J-N` proche).
+   * Double-clic sur une ligne pour ouvrir la déclaration du mois + **📊 Exporter Excel**.
+3. **🔍 Recherche globale factures (`Ctrl+F`)** :
+   * Recherche instantanée dans tous les achats et ventes de la société (tous mois / toutes années) par N° facture, nom tiers, montant ou date ; double-clic pour ouvrir la déclaration correspondante.
+
+---
+
+## 13. Exports Comptables (Sage 100, CSV, Excel) & Impressions PDF Officielles
+
+* **Déclaration Mensuelle PDF officielle (`Ctrl+P`)** : impression directe sur le formulaire DGI arabe/français.
+* **Éditeur de coordonnées PDF** (*Outils → 🎯 Éditeur coordonnées PDF*) : ajustement visuel au millimètre de chaque zone d'impression.
+* **Déclaration Employeur PDF** (*Bénéficiaires → 📋 Déclaration Employeur*) et fiches individuelles / états annuels de retenues.
+* **Export Sage 100 (Ventes)** : fichier texte normalisé Windows-1252 avec mémorisation des comptes par société.
+* **Export CSV comptable (`Ctrl+E`)** et **Rapport annuel consolidé Excel**.
+
+---
+
+## 14. Workflow Mensuel Type (Check-list Comptable)
+
+1. **Préparation** : ouvrir la déclaration du mois précédent → *Déclaration → ⏭️ Préparer mois suivant…* (crée le mois, reporte le crédit TVA, synchronise les loyers).
+2. **Factures** : saisir ou importer les factures d'achat et de vente ; cocher *Facture N-1* si une facture appartient à l'exercice précédent ; renseigner les règlements dans l'onglet *💳 Règlement*.
+3. **Contrôle Tiers** : cliquer sur *⚠️ Tiers manquants* pour lier d'éventuelles factures sans fiche tiers.
+4. **Retenues & TEJ** : générer le fichier XML TEJ (*🌐 Export TEJ*), le déposer sur https://tej.finances.gov.tn, saisir le *🔑 N° Confirmation*, puis vérifier dans *🔍 Rapprochement TEJ*.
+5. **TVA & Autres taxes** : dans l'onglet *TVA*, cliquer sur *🔄 Recalculer toute la TVA depuis les factures* ; vérifier TFP/FOPROLOS, TCL et Timbre.
+6. **Vérification finale** : consulter *📈 Récapitulatif* (Net à payer + Marge + Comparaison N/N-1), imprimer le PDF officiel (`Ctrl+P`), puis **Valider** et **Enregistrer le paiement** après dépôt.
+7. **Sauvegarde** : exporter périodiquement un `.gdbackup` via *Paramètres → Sauvegarder société*.
+
+---
+
+## 15. Raccourcis Clavier & Paramètres
 
 | Raccourci | Action |
-|:---|:---|
-| <kbd>F1</kbd> | Ouvrir le Guide d'utilisation intégré |
-| <kbd>Ctrl + S</kbd> | Sauvegarder la déclaration en cours |
-| <kbd>Ctrl + P</kbd> | Imprimer le formulaire PDF officiel |
-| <kbd>Ctrl + E</kbd> | Exporter les écritures au format CSV comptable |
-| <kbd>F5</kbd> | Recalculer tous les totaux et rafraîchir l'affichage |
-| <kbd>Ctrl + Q</kbd> | Quitter l'application |
-| <kbd>Échap</kbd> | Annuler la sélection dans un tableau |
-| **◀** / **▶** | Naviguer vers la déclaration du mois précédent / suivant |
-| **🌙 / ☀️** | Basculer entre le thème sombre et le thème clair |
+|---|---|
+| `Ctrl + S` | Sauvegarder la déclaration courante |
+| `Ctrl + P` | Imprimer la Déclaration Mensuelle PDF officielle |
+| `Ctrl + F` | Recherche globale sur toutes les factures (Achats & Ventes) |
+| `Ctrl + T` | Ouvrir le Fichier Tiers |
+| `Ctrl + E` | Exporter les écritures au format CSV comptable |
+| `F5` | Recalculer les totaux et rafraîchir l'affichage |
+| `F1` | Ouvrir le guide d'utilisation intégré |
+| `Ctrl + Q` | Quitter l'application |
+| `Échap` | Désélectionner les lignes dans les tableaux |
 
 ---
 
-## 11. Foire Aux Questions (FAQ) & Dépannage
+## 16. FAQ & Dépannage Avancé
 
-### Pourquoi une facture d'achat des mois précédents n'apparaît-elle pas dans le module TEJ ?
-Vérifiez les points suivants :
-1. Avez-vous bien coché la case `⏮️ Inclure les factures des mois précédents...` ?
-2. La facture a-t-elle déjà fait l'objet d'une retenue ou d'un certificat certifié lors d'un mois passé ? Si elle est déjà liée à une retenue, elle est automatiquement protégée contre les doublons.
-3. Est-ce un avoir ? Les avoirs ne font pas l'objet d'une retenue à la source.
-
-### Comment modifier le taux de retenue d'un fournisseur ponctuellement ?
-Dans la fenêtre du module TEJ, double-cliquez directement sur la cellule de la colonne **Taux (%)** de la facture concernée et saisissez le taux voulu (ex: `10.0` ou `1.5`). Le montant de retenue se recalcule immédiatement.
-
-### Que faire en cas de décalage d'un millimètre à l'impression PDF ?
-Ouvrez le menu *Outils → Éditeur coordonnées PDF*. Sélectionnez le formulaire souhaité et déplacez visuellement les repères ou modifiez les coordonnées X / Y pour adapter l'impression à votre imprimante physique.
-
-### Comment transférer les données d'une société sur un autre ordinateur ?
-1. Sur le premier PC : allez dans l'onglet **Sociétés**, sélectionnez l'entreprise et cliquez sur **💾 Exporter**.
-2. Copiez le fichier `.gdbackup` sur une clé USB ou par email.
-3. Sur le second PC : ouvrez l'application, allez dans l'onglet **Sociétés** et cliquez sur **📥 Importer**. Toutes les factures, déclarations et tiers seront fidèlement restaurés.
+| Question / Problème | Explication & Solution |
+|---|---|
+| **Le net à payer d'une facture d'achat est inférieur au Total TTC** | Normal lorsqu'une **Retenue à la source** s'applique : `Net à payer = Total TTC − RS`. La RS est reversée au Trésor via la déclaration mensuelle. |
+| **Un certificat TEJ n'est pas rapproché automatiquement** | Le rapprochement automatique exige désormais une correspondance entre `N° Facture` et `N° chez le déclarant (num_cert)`. Vérifiez le numéro ou utilisez **Lier manuellement**. |
+| **Le CIN d'un tiers ne s'affiche pas sur 8 chiffres** | Ouvrez la fiche du tiers : le champ CIN complète automatiquement à gauche par des `0` sur 8 chiffres (`zfill(8)`). Pour un import massif, utilisez **📥 MAJ TEJ**. |
+| **Certains champs d'une nouvelle version semblent manquer en base** | Redémarrez simplement l'application : `_migrate_new_columns()` ajoute automatiquement toutes les colonnes manquantes sur SQLite et PostgreSQL. |
+| **Comment diagnostiquer une erreur technique ?** | Menu *Outils → Voir les erreurs* ou *Ouvrir dossier logs* pour consulter la trace complète. |
+| **Comment supprimer les trous dans les IDs des tiers ?** | Dans *📁 Tiers → Tous les tiers (`Ctrl+T`)*, cliquez sur **🔢 Renuméroter IDs** (met à jour toutes les clés étrangères de façon atomique). |

@@ -14,7 +14,7 @@
 [Setup]
 AppName=GestionDeclarations
 SetupIconFile=assets\icon.ico
-AppVersion=5.0.0.3
+AppVersion=0.9
 AppPublisher=CinqEtoiles
 AppSupportURL=https://github.com/henta/GestionDeclarations
 WizardStyle=modern
