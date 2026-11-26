@@ -1026,6 +1026,8 @@ class DatabaseManager:  # noqa: SIM115
             ("factures_vente", "montant_paye",               "FLOAT DEFAULT 0"),
             ("factures_vente", "date_paiement",              "DATE"),
             ("factures_vente", "mode_paiement",              "VARCHAR(30)"),
+            # Nature du dossier société : 'PM' (Personne Morale) ou 'PP' (Personne Physique)
+            ("societes",       "nature_dossier",             "VARCHAR(10) DEFAULT 'PM'"),
         ]
         for table, col, col_def in migrations:
             try:

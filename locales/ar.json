@@ -134,5 +134,14 @@
     "Marge Brute": "الهامش الخام",
     "Marge Nette": "الهامش الصافي",
     "Total Impôts": "مجموع الأداءات",
-    "TVA à payer": "أ.ق.م للدفع"
+    "TVA à payer": "أ.ق.م للدفع",
+
+    "📖  Guide d'utilisation": "📖  دليل الاستخدام",
+    "À propos": "حول التطبيق",
+    "📖  Guide d'utilisation — GestionDéclarations v0.9": "📖  دليل الاستخدام — GestionDéclarations v0.9",
+    "🔍 Rechercher un mot-clé dans le guide (ex: TVA, TEJ, CIN, loyer, N-1)…": "🔍 ابحث عن كلمة في الدليل (مثال: TVA، TEJ، CIN، كراء، N-1)…",
+    "◀ Précédent": "◀ السابق",
+    "Suivant ▶": "التالي ▶",
+    "⬆ Sommaire": "⬆ الفهرس",
+    "Nature": "الطبيعة"
 }

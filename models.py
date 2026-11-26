@@ -259,7 +259,8 @@ class Societe(Base):
     code_postal = Column(String(20))
     ville = Column(String(100), default='Tunis')
     activite = Column(String(200))
-    type_activite = Column(String(50))   
+    type_activite = Column(String(50))
+    nature_dossier = Column(String(10), default='PM')  # 'PM' (Personne Morale) ou 'PP' (Personne Physique)
     date_creation = Column(DateTime, default=datetime.now)
     is_active = Column(Boolean, default=True)
     

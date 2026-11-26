@@ -51,10 +51,11 @@ class NumericSortItem(QTableWidgetItem):
 
 SOC_COLS = [
     ("ID",              40,  Qt.AlignmentFlag.AlignCenter),
-    ("Raison sociale", 220,  Qt.AlignmentFlag.AlignLeft),
+    ("Raison sociale", 210,  Qt.AlignmentFlag.AlignLeft),
+    ("Nature",          65,  Qt.AlignmentFlag.AlignCenter),
     ("Identifiant fiscal", 130, Qt.AlignmentFlag.AlignLeft),
     ("Ville",           90,  Qt.AlignmentFlag.AlignLeft),
-    ("Activité",       160,  Qt.AlignmentFlag.AlignLeft),
+    ("Activité",       150,  Qt.AlignmentFlag.AlignLeft),
     ("Actif",           50,  Qt.AlignmentFlag.AlignCenter),
 ]
 
@@ -157,6 +158,7 @@ class SocietesTabQt(QWidget):
         self._detail_fields: dict[str, QLabel] = {}
         for r, (lbl, key) in enumerate([
             ("Raison sociale :",       "raison_sociale"),
+            ("Nature du dossier :",    "nature_dossier"),
             ("Identifiant fiscal :",   "identifiant_fiscal"),
             ("Identifiant TVA :",      "identifiant_tva"),
             ("Code catégorie :",       "code_categorie"),
@@ -267,12 +269,17 @@ class SocietesTabQt(QWidget):
             for s in socs:
                 r = t.rowCount()
                 t.insertRow(r)
+                nat_code = (getattr(s, "nature_dossier", None) or "PM").strip().upper()
+                nat_disp = "👤 PP" if nat_code == "PP" else "🏢 PM"
                 vals = [str(s.id), s.raison_sociale or "",
+                        nat_disp,
                         s.identifiant_fiscal or "",
                         s.ville or "", s.activite or "",
                         "✅" if s.is_active else "❌"]
                 for c, (v, (_, _, align)) in enumerate(zip(vals, SOC_COLS)):
                     item = self._item(v, align)
+                    if c == 2:
+                        item.setToolTip("Personne Physique (PP)" if nat_code == "PP" else "Personne Morale (PM)")
                     if not s.is_active:
                         item.setForeground(QColor("#adb5bd"))
                     t.setItem(r, c, item)
@@ -356,8 +363,12 @@ class SocietesTabQt(QWidget):
                     p.current_societe = s
                 # Détail
                 for key, lbl in self._detail_fields.items():
-                    val = getattr(s, key, None) or "—"
-                    lbl.setText(str(val))
+                    if key == "nature_dossier":
+                        nat = (getattr(s, "nature_dossier", None) or "PM").strip().upper()
+                        lbl.setText("👤 Personne Physique (PP)" if nat == "PP" else "🏢 Personne Morale (PM)")
+                    else:
+                        val = getattr(s, key, None) or "—"
+                        lbl.setText(str(val))
                 # Déclarations
                 self._populate_decl(s.declarations)
         except Exception as e:
@@ -737,6 +748,11 @@ class SocieteDialog(QDialog):
         vl = QVBoxLayout(self)
         fl = QFormLayout(); fl.setSpacing(10)
 
+        self._nature_combo = QComboBox()
+        self._nature_combo.addItem("🏢 Personne Morale (PM)", userData="PM")
+        self._nature_combo.addItem("👤 Personne Physique (PP)", userData="PP")
+        fl.addRow("Nature du dossier * :", self._nature_combo)
+
         self._fields: dict[str, QLineEdit] = {}
         for key, label, required in [
             ("raison_sociale",     "Raison sociale *",       True),
@@ -781,6 +797,12 @@ class SocieteDialog(QDialog):
         s = self.societe
         if not s:
             return
+        nat = (getattr(s, 'nature_dossier', None) or "").strip().upper()
+        if nat not in ("PM", "PP"):
+            nat = "PP" if (getattr(s, 'code_categorie', '') or "").strip().upper() == "P" else "PM"
+        nat_idx = self._nature_combo.findData(nat)
+        if nat_idx >= 0:
+            self._nature_combo.setCurrentIndex(nat_idx)
         for key, field in self._fields.items():
             field.setText(getattr(s, key, "") or "")
         idx = self._type_combo.findText(getattr(s, 'type_activite', '') or "")
@@ -803,6 +825,7 @@ class SocieteDialog(QDialog):
                 else:
                     s = Societe()
                     session.add(s)
+                setattr(s, 'nature_dossier', self._nature_combo.currentData() or "PM")
                 for key, field in self._fields.items():
                     setattr(s, key, field.text().strip() or None)
                 setattr(s, 'type_activite', self._type_combo.currentText() or "")

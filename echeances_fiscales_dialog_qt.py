@@ -83,6 +83,7 @@ class EcheancesFiscalesDialogQt(QDialog):
         self.on_open_declaration = on_open_declaration
         self._row_decl_ids: dict[int, Optional[int]] = {}
         self._soc_nom = ""
+        self._regime_initialized = False
 
         self.setWindowTitle("📅 Calendrier des Échéances Fiscales")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
@@ -200,7 +201,18 @@ class EcheancesFiscalesDialogQt(QDialog):
                 if self.societe_id is not None:
                     soc = session.get(Societe, self.societe_id)
                     self._soc_nom = soc.raison_sociale if soc else f"Société #{self.societe_id}"
-                    self._lbl_soc.setText(f"<b>Société :</b> {self._soc_nom}")
+                    nat = (getattr(soc, "nature_dossier", None) or "PM").strip().upper() if soc else "PM"
+                    if not self._regime_initialized:
+                        self._regime_initialized = True
+                        target_day = 15 if nat == "PP" else 28
+                        r_idx = self._combo_regime.findData(target_day)
+                        if r_idx >= 0 and r_idx != self._combo_regime.currentIndex():
+                            self._combo_regime.blockSignals(True)
+                            self._combo_regime.setCurrentIndex(r_idx)
+                            self._combo_regime.blockSignals(False)
+                            jour_limite = target_day
+                    nat_badge = "👤 PP" if nat == "PP" else "🏢 PM"
+                    self._lbl_soc.setText(f"<b>Société :</b> {self._soc_nom}  <span style='color:#64748B;'>({nat_badge})</span>")
                     decls = (
                         session.query(DeclarationMensuelle)
                         .filter_by(societe_id=self.societe_id, annee=self.annee)

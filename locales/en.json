@@ -123,5 +123,13 @@
     "Marge Brute": "Gross Margin",
     "Marge Nette": "Net Margin",
     "Total Impôts": "Total Taxes",
-    "TVA à payer": "VAT Payable"
+    "TVA à payer": "VAT Payable",
+    "📖  Guide d'utilisation": "📖  User Guide",
+    "À propos": "About",
+    "📖  Guide d'utilisation — GestionDéclarations v0.9": "📖  User Guide — GestionDéclarations v0.9",
+    "🔍 Rechercher un mot-clé dans le guide (ex: TVA, TEJ, CIN, loyer, N-1)…": "🔍 Search keyword in guide (e.g. VAT, TEJ, CIN, rent, N-1)…",
+    "◀ Précédent": "◀ Previous",
+    "Suivant ▶": "Next ▶",
+    "⬆ Sommaire": "⬆ Contents",
+    "Nature": "Type"
 }

@@ -453,9 +453,9 @@ class MainWindowQt(QMainWindow):
 
         # ── Aide ──────────────────────────────────────────────────────────
         m_help = mb.addMenu(tr("Aide"))
-        m_help.addAction(act("📖  Guide d'utilisation", self._show_help, "F1"))
+        m_help.addAction(act(tr("📖  Guide d'utilisation"), self._show_help, "F1"))
         m_help.addSeparator()
-        m_help.addAction(act("À propos", self._open_about))
+        m_help.addAction(act(tr("À propos"), self._open_about))
 
     def _refresh_menu_bar_style(self):
         """(Re)applique le style de la barre de menus selon le thème courant.
@@ -908,17 +908,20 @@ class MainWindowQt(QMainWindow):
     # ── Guide d'utilisation ────────────────────────────────────────────────────
 
     def _show_help(self):
-        """Affiche directement GUIDE_UTILISATION.md dans un lecteur intégré avec recherche."""
+        """Affiche le guide d'utilisation (FR / AR / EN) avec navigation par sommaire et recherche."""
         logger.info("_show_help: ouverture guide")
-        import os, sys
+        import os, re, sys
+        from urllib.parse import unquote
         from PySide6.QtWidgets import (
-            QDialog, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton, QTextBrowser
+            QDialog, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton,
+            QTextBrowser, QComboBox
         )
-        from PySide6.QtGui import QTextDocument
+        from PySide6.QtGui import QTextDocument, QTextOption, QDesktopServices
         from msgbox_qt import _btn_style
+        from i18n import get_language, SUPPORTED_LANGUAGES
 
         dlg = QDialog(self)
-        dlg.setWindowTitle("📖  Guide d'utilisation — GestionDéclarations v0.9")
+        dlg.setWindowTitle(tr("📖  Guide d'utilisation — GestionDéclarations v0.9"))
         dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
         dlg.setMinimumSize(860, 640)
         dlg.resize(980, 740)
@@ -926,25 +929,43 @@ class MainWindowQt(QMainWindow):
         vl.setContentsMargins(14, 14, 14, 14)
         vl.setSpacing(10)
 
-        # Barre de recherche intégrée dans le guide
+        # Barre de recherche + sélecteur de langue + retour sommaire
         search_row = QHBoxLayout()
         txt_find = QLineEdit()
-        txt_find.setPlaceholderText("🔍 Rechercher un mot-clé dans le guide (ex: TVA, TEJ, CIN, loyer, N-1)…")
+        txt_find.setPlaceholderText(
+            tr("🔍 Rechercher un mot-clé dans le guide (ex: TVA, TEJ, CIN, loyer, N-1)…")
+        )
         txt_find.setClearButtonEnabled(True)
-        btn_prev = QPushButton("◀ Précédent")
-        btn_next = QPushButton("Suivant ▶")
+        btn_prev = QPushButton(tr("◀ Précédent"))
+        btn_next = QPushButton(tr("Suivant ▶"))
+        btn_top = QPushButton(tr("⬆ Sommaire"))
+        cmb_lang = QComboBox()
+        for code, label in SUPPORTED_LANGUAGES:
+            cmb_lang.addItem(label, code)
+        cur_lang = get_language()
+        idx_cur = cmb_lang.findData(cur_lang)
+        if idx_cur >= 0:
+            cmb_lang.setCurrentIndex(idx_cur)
+
         btn_prev.setStyleSheet(_btn_style("#64748B", "#FFFFFF"))
         btn_next.setStyleSheet(_btn_style(COLORS.get("primary", "#3B82F6"), "#FFFFFF"))
+        btn_top.setStyleSheet(_btn_style("#0F766E", "#FFFFFF"))
         btn_prev.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_next.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_top.setCursor(Qt.CursorShape.PointingHandCursor)
         search_row.addWidget(txt_find, stretch=1)
         search_row.addWidget(btn_prev)
         search_row.addWidget(btn_next)
+        search_row.addWidget(btn_top)
+        search_row.addWidget(cmb_lang)
         vl.addLayout(search_row)
 
         # Lecteur Markdown intégré (QTextBrowser natif Qt 6)
+        # setOpenLinks(False) permet de gérer proprement les ancres internes (#...)
+        # ET d'ouvrir les liens externes (https://...) dans le navigateur système.
         browser = QTextBrowser()
-        browser.setOpenExternalLinks(True)
+        browser.setOpenLinks(False)
+        browser.setOpenExternalLinks(False)
         browser.setStyleSheet(f"""
             QTextBrowser {{
                 background-color: {COLORS.get('surface', '#FFFFFF')};
@@ -956,33 +977,126 @@ class MainWindowQt(QMainWindow):
             }}
         """)
 
-        # Localiser GUIDE_UTILISATION.md (compatible dev et PyInstaller _MEIPASS)
-        md_content = None
         base_dirs = [
             getattr(sys, "_MEIPASS", ""),
             os.path.dirname(os.path.abspath(__file__)),
             os.getcwd(),
         ]
-        for bdir in base_dirs:
-            if not bdir:
-                continue
-            cand = os.path.join(bdir, "GUIDE_UTILISATION.md")
-            if os.path.exists(cand):
-                try:
-                    with open(cand, "r", encoding="utf-8") as f:
-                        md_content = f.read()
-                    break
-                except OSError as e:
-                    logger.warning(f"_show_help lecture {cand}: {e}")
 
-        if md_content:
-            browser.setMarkdown(md_content)
-        else:
-            browser.setHtml(
-                "<h2>📖 Guide d'utilisation — GestionDéclarations v0.9</h2>"
-                "<p>Le fichier <code>GUIDE_UTILISATION.md</code> est introuvable dans le dossier de l'application.</p>"
+        def _load_guide(lang_code: str):
+            rel_candidates = (
+                [os.path.join("locales", f"GUIDE_UTILISATION_{lang_code}.md"), "GUIDE_UTILISATION.md"]
+                if lang_code != "fr"
+                else ["GUIDE_UTILISATION.md"]
             )
+            md_content = None
+            for rel in rel_candidates:
+                for bdir in base_dirs:
+                    if not bdir:
+                        continue
+                    cand = os.path.join(bdir, rel)
+                    if os.path.exists(cand):
+                        try:
+                            with open(cand, "r", encoding="utf-8") as f:
+                                md_content = f.read()
+                            break
+                        except OSError as e:
+                            logger.warning(f"_show_help lecture {cand}: {e}")
+                if md_content:
+                    break
 
+            is_ar = (lang_code == "ar")
+            direction = Qt.LayoutDirection.RightToLeft if is_ar else Qt.LayoutDirection.LeftToRight
+            browser.setLayoutDirection(direction)
+
+            if md_content:
+                browser.setMarkdown(md_content)
+            else:
+                browser.setHtml(
+                    f"<h2>{tr('📖  Guide d\'utilisation — GestionDéclarations v0.9')}</h2>"
+                    "<p><code>GUIDE_UTILISATION.md</code> introuvable.</p>"
+                )
+
+            # Appliquer la direction RTL/LTR sur le document interne pour l'arabe
+            doc = browser.document()
+            if doc is not None:
+                opt = QTextOption()
+                opt.setTextDirection(direction)
+                if is_ar:
+                    opt.setAlignment(Qt.AlignmentFlag.AlignRight)
+                doc.setDefaultTextOption(opt)
+            vbar = browser.verticalScrollBar()
+            if vbar is not None:
+                vbar.setValue(0)
+
+        def _slugify(text: str) -> str:
+            t = text.strip().lower()
+            t = re.sub(r"[^\w\s-]", "", t, flags=re.UNICODE)
+            return t.replace(" ", "-")
+
+        def _scroll_to_block(block):
+            cursor = browser.textCursor()
+            cursor.setPosition(block.position())
+            browser.setTextCursor(cursor)
+            rect = browser.cursorRect(cursor)
+            vbar = browser.verticalScrollBar()
+            if vbar is not None:
+                vbar.setValue(max(0, vbar.value() + rect.top() - 8))
+
+        def _on_anchor_clicked(url):
+            scheme = (url.scheme() or "").lower()
+            if scheme in ("http", "https", "mailto"):
+                QDesktopServices.openUrl(url)
+                return
+
+            frag = unquote(url.fragment() or "").strip()
+            if not frag:
+                raw = unquote(url.toString() or "")
+                if "#" in raw:
+                    frag = raw.split("#", 1)[1].strip()
+            if not frag:
+                return
+
+            doc = browser.document()
+            if doc is None:
+                return
+
+            headings = []
+            blk = doc.begin()
+            while blk.isValid():
+                if blk.blockFormat().headingLevel() > 0:
+                    headings.append(blk)
+                blk = blk.next()
+
+            frag_low = frag.lower()
+            # 1) Correspondance exacte du slug GitHub
+            for h in headings:
+                if _slugify(h.text()) == frag_low:
+                    _scroll_to_block(h)
+                    return
+
+            # 2) Correspondance par numéro de section en tête (ex: #1-... → "1. ...")
+            m_num = re.match(r"^(\d+)(?:-|$)", frag_low)
+            if m_num:
+                num_prefix = f"{m_num.group(1)}."
+                for h in headings:
+                    if h.text().strip().startswith(num_prefix):
+                        _scroll_to_block(h)
+                        return
+
+            # 3) Correspondance partielle sur le slug
+            for h in headings:
+                if frag_low in _slugify(h.text()):
+                    _scroll_to_block(h)
+                    return
+
+        browser.anchorClicked.connect(_on_anchor_clicked)
+        cmb_lang.currentIndexChanged.connect(lambda: _load_guide(cmb_lang.currentData() or "fr"))
+        btn_top.clicked.connect(
+            lambda: browser.verticalScrollBar().setValue(0) if browser.verticalScrollBar() else None
+        )
+
+        _load_guide(cur_lang)
         vl.addWidget(browser, stretch=1)
 
         def _do_find(backward: bool = False):
@@ -1004,7 +1118,7 @@ class MainWindowQt(QMainWindow):
 
         btn_row = QHBoxLayout()
         btn_row.addStretch()
-        btn_close = QPushButton("Fermer")
+        btn_close = QPushButton(tr("Fermer"))
         btn_close.setStyleSheet(_btn_style("#64748B", "#FFFFFF"))
         btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_close.clicked.connect(dlg.accept)
