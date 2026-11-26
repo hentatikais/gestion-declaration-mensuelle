@@ -853,59 +853,120 @@ class ContratEditDialogQt(QDialog):
         self._sync_bailleur_rs_info()
 
     def _pick_tiers(self):
-        """Sélectionne un tiers existant pour remplir les données du bailleur."""
+        """Sélectionne un tiers existant (avec recherche instantanée et tri) pour remplir le bailleur."""
         with self._get_session() as session:
-            tiers_list = session.query(Tiers).all()
+            tiers_list = session.query(Tiers).order_by(Tiers.nom).all()
             if not tiers_list:
                 styled_warning(self, "Tiers", "Aucun tiers enregistré dans la base.")
                 return
 
+            tiers_by_id = {t.id: t for t in tiers_list}
+
             dlg = QDialog(self)
             dlg.setWindowTitle("Sélectionner le Propriétaire (Tiers)")
-            dlg.resize(600, 400)
+            dlg.resize(700, 480)
             dl_v = QVBoxLayout(dlg)
-            t_w = QTableWidget(len(tiers_list), 4)
+            dl_v.setContentsMargins(14, 14, 14, 14)
+            dl_v.setSpacing(10)
+
+            # Barre de recherche instantanée
+            search_row = QHBoxLayout()
+            search_edit = QLineEdit()
+            search_edit.setPlaceholderText("🔍 Rechercher par nom, CIN, matricule fiscal ou type…")
+            search_edit.setClearButtonEnabled(True)
+            lbl_count = QLabel(f"{len(tiers_list)} tiers")
+            lbl_count.setStyleSheet("color: #64748B; font-weight: 600;")
+            search_row.addWidget(search_edit, stretch=1)
+            search_row.addWidget(lbl_count)
+            dl_v.addLayout(search_row)
+
+            t_w = QTableWidget(0, 4)
             t_w.setHorizontalHeaderLabels(["Nom / Raison Sociale", "CIN", "Matricule Fiscal", "Type"])
             t_w.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
             t_w.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
             t_w.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            t_w.setAlternatingRowColors(True)
+            t_w.verticalHeader().setVisible(False)
+            t_w.setSortingEnabled(False)
+            h = t_w.horizontalHeader()
+            h.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            h.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+            h.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+            h.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)
 
-            for r, t in enumerate(tiers_list):
-                t_w.setItem(r, 0, QTableWidgetItem(t.nom or ""))
+            for t in tiers_list:
+                r = t_w.rowCount()
+                t_w.insertRow(r)
+                it0 = QTableWidgetItem(t.nom or "")
+                it0.setData(Qt.ItemDataRole.UserRole, t.id)
+                t_w.setItem(r, 0, it0)
                 t_w.setItem(r, 1, QTableWidgetItem(t.cin or ""))
                 t_w.setItem(r, 2, QTableWidgetItem(t.identifiant_fiscal or ""))
                 type_name = getattr(t.type_tiers, 'value', str(t.type_tiers or ""))
                 t_w.setItem(r, 3, QTableWidgetItem(type_name))
 
-            dl_v.addWidget(t_w)
+            t_w.setSortingEnabled(True)
+            dl_v.addWidget(t_w, stretch=1)
+
+            def _filter_rows(text: str):
+                tokens = text.strip().lower().split()
+                visible = 0
+                for row in range(t_w.rowCount()):
+                    if not tokens:
+                        match = True
+                    else:
+                        row_txt = " ".join(
+                            (it.text() if (it := t_w.item(row, c)) is not None else "")
+                            for c in range(4)
+                        ).lower()
+                        match = all(tok in row_txt for tok in tokens)
+                    t_w.setRowHidden(row, not match)
+                    if match:
+                        visible += 1
+                lbl_count.setText(f"{visible} / {len(tiers_list)} tiers")
+
+            search_edit.textChanged.connect(_filter_rows)
+
             btn_box = QHBoxLayout()
             btn_box.addStretch()
-            b_ok = QPushButton("Sélectionner")
+            b_ok = QPushButton("✅ Sélectionner")
             b_cancel = QPushButton("Annuler")
-            btn_box.addWidget(b_cancel)
+            try:
+                from msgbox_qt import _btn_style
+                b_ok.setStyleSheet(_btn_style("#3B82F6", "#FFFFFF"))
+                b_cancel.setStyleSheet(_btn_style("#64748B", "#FFFFFF"))
+                b_ok.setCursor(Qt.CursorShape.PointingHandCursor)
+                b_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+            except Exception:
+                pass
             btn_box.addWidget(b_ok)
+            btn_box.addWidget(b_cancel)
             dl_v.addLayout(btn_box)
 
             b_cancel.clicked.connect(dlg.reject)
 
             def on_sel():
                 r = t_w.currentRow()
-                if r >= 0:
-                    selected_t = tiers_list[r]
-                    self._selected_tiers_id = selected_t.id
-                    self._txt_nom_bailleur.setText(selected_t.nom or "")
-                    self._txt_cin_bailleur.setText(selected_t.cin or "")
-                    self._txt_mf_bailleur.setText(selected_t.identifiant_fiscal or "")
-                    self._txt_tel_bailleur.setText(selected_t.telephone or "")
-                    self._txt_email_bailleur.setText(selected_t.email or "")
-                    self._txt_adresse_bailleur.setText(selected_t.adresse or "")
-                    self._sync_from_tiers(selected_t)
-                    dlg.accept()
-                else:
-                    styled_warning(dlg, "Sélection", "Veuillez sélectionner une ligne.")
+                if r >= 0 and not t_w.isRowHidden(r):
+                    it0 = t_w.item(r, 0)
+                    tid = it0.data(Qt.ItemDataRole.UserRole) if it0 is not None else None
+                    selected_t = tiers_by_id.get(tid)
+                    if selected_t is not None:
+                        self._selected_tiers_id = selected_t.id
+                        self._txt_nom_bailleur.setText(selected_t.nom or "")
+                        self._txt_cin_bailleur.setText(selected_t.cin or "")
+                        self._txt_mf_bailleur.setText(selected_t.identifiant_fiscal or "")
+                        self._txt_tel_bailleur.setText(selected_t.telephone or "")
+                        self._txt_email_bailleur.setText(selected_t.email or "")
+                        self._txt_adresse_bailleur.setText(selected_t.adresse or "")
+                        self._sync_from_tiers(selected_t)
+                        dlg.accept()
+                        return
+                styled_warning(dlg, "Sélection", "Veuillez sélectionner une ligne.")
 
             b_ok.clicked.connect(on_sel)
             t_w.doubleClicked.connect(on_sel)
+            search_edit.setFocus()
             dlg.exec()
 
     def _edit_or_create_bailleur_tiers(self):

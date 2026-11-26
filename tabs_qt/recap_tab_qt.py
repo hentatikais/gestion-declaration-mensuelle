@@ -42,8 +42,9 @@ class KPICard(QWidget):
 
         # En-tête icône + titre
         hl = QHBoxLayout()
+        from i18n import tr
         self._icon_lbl = QLabel(icon)
-        self._title_lbl = QLabel(title.upper())
+        self._title_lbl = QLabel(tr(title).upper())
         self._value_lbl = QLabel(value)
         self._sub_lbl = QLabel("")
         

@@ -551,6 +551,11 @@ def main():
     import config_manager
     from theme_qt import apply_theme
     apply_theme(app, config_manager.get_theme())
+    try:
+        import i18n
+        i18n.init_language(app)
+    except Exception:
+        pass
 
     # Correction globale pour tous les QMessageBox
     from msgbox_qt import patch_qmessagebox

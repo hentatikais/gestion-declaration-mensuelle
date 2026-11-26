@@ -90,9 +90,10 @@ class TVATabQt(QWidget):
         self._tabs = QTabWidget()
         layout.addWidget(self._tabs)
 
-        self._tabs.addTab(self._build_collectee_tab(),  "📈 TVA Collectée")
-        self._tabs.addTab(self._build_deductible_tab(), "📉 TVA Déductible")
-        self._tabs.addTab(self._build_calcul_tab(),     "🧮 Calcul & Report")
+        from i18n import tr
+        self._tabs.addTab(self._build_collectee_tab(),  tr("📈 TVA Collectée"))
+        self._tabs.addTab(self._build_deductible_tab(), tr("📉 TVA Déductible"))
+        self._tabs.addTab(self._build_calcul_tab(),     tr("🧮 Calcul & Report"))
 
     # ── Onglet Collectée ─────────────────────────────────────────────────────
     def _build_collectee_tab(self) -> QWidget:

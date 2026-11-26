@@ -181,18 +181,19 @@ class SocietesTabQt(QWidget):
         decl_box = QGroupBox("Déclarations")
         dl = QVBoxLayout(decl_box)
 
+        from i18n import tr
         decl_bar = QHBoxLayout()
-        self._btn_new_decl = QPushButton("➕ Nouvelle déclaration")
+        self._btn_new_decl = QPushButton(tr("➕ Nouvelle déclaration"))
         self._apply_btn_style(self._btn_new_decl, "primary")
         self._btn_new_decl.clicked.connect(self._new_declaration)
         decl_bar.addWidget(self._btn_new_decl)
 
-        self._btn_contrats = QPushButton("🏢 Contrats de location")
+        self._btn_contrats = QPushButton(tr("🏢 Contrats de location"))
         self._apply_btn_style(self._btn_contrats, "secondary")
         self._btn_contrats.clicked.connect(self._open_contrats_location)
         decl_bar.addWidget(self._btn_contrats)
 
-        self._btn_decl_notes = QPushButton("📝 Notes")
+        self._btn_decl_notes = QPushButton(tr("📝 Notes"))
         self._apply_btn_style(self._btn_decl_notes, "secondary")
         self._btn_decl_notes.setToolTip("Afficher ou modifier les notes de la déclaration sélectionnée")
         self._btn_decl_notes.clicked.connect(self._edit_declaration_notes)
@@ -214,8 +215,9 @@ class SocietesTabQt(QWidget):
 
     @staticmethod
     def _make_table(cols, height: int = 0) -> QTableWidget:
+        from i18n import tr
         t = QTableWidget(0, len(cols))
-        t.setHorizontalHeaderLabels([c[0] for c in cols])
+        t.setHorizontalHeaderLabels([tr(c[0]) for c in cols])
         t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         t.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         t.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)

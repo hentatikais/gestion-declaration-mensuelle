@@ -484,8 +484,9 @@ class TiersSearchDialogQt(QDialog):
         bar_dossier.addWidget(self._chk_inclure_globaux)
         vl.addLayout(bar_dossier)
 
+        from i18n import tr
         self._table = QTableWidget(0, len(TIERS_COLS))
-        self._table.setHorizontalHeaderLabels([c[0] for c in TIERS_COLS])
+        self._table.setHorizontalHeaderLabels([tr(c[0]) for c in TIERS_COLS])
         self._table.setSelectionBehavior(
             QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setSelectionMode(
@@ -505,52 +506,52 @@ class TiersSearchDialogQt(QDialog):
         vl.addWidget(self._table)
 
         btn_bar = QHBoxLayout()
-        self._btn_new = QPushButton("➕ Nouveau tiers")
+        self._btn_new = QPushButton(tr("➕ Nouveau tiers"))
         self._btn_new.clicked.connect(self._create_new)
 
-        self._btn_edit = QPushButton("✏️ Modifier")
+        self._btn_edit = QPushButton(tr("✏️ Modifier"))
         self._btn_edit.clicked.connect(self._edit_selected_tiers)
         self._btn_edit.setEnabled(False)
 
-        self._btn_delete = QPushButton("🗑️ Supprimer")
+        self._btn_delete = QPushButton(tr("🗑️ Supprimer"))
         self._btn_delete.setToolTip("Supprimer le tiers sélectionné s'il n'a ni facture (client ou fournisseur) ni contrat de location")
         self._btn_delete.clicked.connect(self._delete_selected_tiers)
         self._btn_delete.setEnabled(False)
 
-        self._btn_merge = QPushButton("🔀 Fusionner")
+        self._btn_merge = QPushButton(tr("🔀 Fusionner"))
         self._btn_merge.setToolTip("Sélectionnez deux tiers pour les fusionner manuellement")
         self._btn_merge.clicked.connect(self._merge_selected)
         self._btn_merge.setEnabled(False)
 
-        self._btn_auto_merge = QPushButton("⚡ Fusionner doublons auto")
+        self._btn_auto_merge = QPushButton(tr("⚡ Fusionner doublons auto"))
         self._btn_auto_merge.setToolTip("Détecte et fusionne automatiquement tous les doublons de tiers")
         self._btn_auto_merge.clicked.connect(self._auto_merge_duplicates)
 
-        self._btn_factures = QPushButton("📄 Factures")
+        self._btn_factures = QPushButton(tr("📄 Factures"))
         self._btn_factures.setToolTip("Consulter la liste des factures associées au tiers sélectionné (Remarque 10)")
         self._btn_factures.clicked.connect(self._show_selected_tiers_factures)
         self._btn_factures.setEnabled(False)
 
-        self._btn_sans_tiers = QPushButton("⚠️ Factures sans tiers")
+        self._btn_sans_tiers = QPushButton(tr("⚠️ Factures sans tiers"))
         self._btn_sans_tiers.setToolTip("Afficher la liste des factures dont le tiers n'est pas encore enregistré (Remarque 11)")
         self._btn_sans_tiers.clicked.connect(self._open_factures_sans_tiers)
 
-        self._btn_export = QPushButton("📊 Exporter")
+        self._btn_export = QPushButton(tr("📊 Exporter"))
         self._btn_export.setToolTip("Exporter la liste des tiers affichés vers Excel (.xlsx) ou CSV (.csv)")
         self._btn_export.clicked.connect(self._export_tiers)
 
-        self._btn_import_tej = QPushButton("📥 MAJ TEJ")
+        self._btn_import_tej = QPushButton(tr("📥 MAJ TEJ"))
         self._btn_import_tej.setToolTip("Mettre à jour (ou importer) les tiers depuis un fichier bénéficiaires exporté de la plateforme TEJ (.csv / .xlsx)")
         self._btn_import_tej.clicked.connect(self._import_update_tiers_tej)
 
-        self._btn_reindex = QPushButton("🔢 Renuméroter IDs")
+        self._btn_reindex = QPushButton(tr("🔢 Renuméroter IDs"))
         self._btn_reindex.setToolTip("Comble les creux d'ID tiers (1..N) et met à jour toutes les clés étrangères en toute sécurité")
         self._btn_reindex.clicked.connect(self._reindex_tiers_ids)
 
-        self._btn_sel = QPushButton("✅ Sélectionner")
+        self._btn_sel = QPushButton(tr("✅ Sélectionner"))
         self._btn_sel.clicked.connect(self._accept)
 
-        self._btn_cancel = QPushButton("Annuler" if self.mode != "manage" else "Fermer")
+        self._btn_cancel = QPushButton(tr("Annuler") if self.mode != "manage" else tr("Fermer"))
         self._btn_cancel.clicked.connect(self.reject)
 
         btn_bar.addWidget(self._btn_new)

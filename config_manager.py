@@ -52,6 +52,16 @@ def set_theme(theme_mode):
     config["theme"] = theme_mode
     save_app_config(config)
 
+def get_language() -> str:
+    """Retourne le code langue persisté ('fr', 'ar' ou 'en')."""
+    return str(get_app_config().get("language", "fr") or "fr")
+
+def set_language(lang: str) -> None:
+    """Enregistre le code langue ('fr', 'ar' ou 'en')."""
+    config = get_app_config()
+    config["language"] = lang
+    save_app_config(config)
+
 # ── Sécurité réseau PostgreSQL (mode serveur) ─────────────────────────────────
 import secrets as _secrets
 

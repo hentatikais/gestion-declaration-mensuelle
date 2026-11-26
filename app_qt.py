@@ -21,6 +21,7 @@ from PySide6.QtGui import QAction
 from compat_bridge import QtSignalBridge, QtDBManager
 from theme_qt import COLORS, fade_in, slide_width, apply_theme, refresh_all_themes
 import config_manager
+from i18n import tr, set_language, get_language, SUPPORTED_LANGUAGES
 
 logger = logging.getLogger(__name__)  # ✅ Correction 2
 
@@ -314,20 +315,21 @@ class MainWindowQt(QMainWindow):
         """Barre de menus Qt (Fichier, Déclaration, Paramètres, Aide)."""
         # QAction importé au niveau module
         mb = self.menuBar()
+        mb.clear()
         mb.setNativeMenuBar(False)
         self._menu_bar = mb
         self._refresh_menu_bar_style()
 
         def act(label, slot, shortcut=""):
-            """Crée une QAction avec l'icône, le texte et le raccourci donnés."""
-            a = QAction(label, self)
+            """Crée une QAction traduite avec le texte et le raccourci donnés."""
+            a = QAction(tr(label), self)
             if shortcut:
                 a.setShortcut(shortcut)
             a.triggered.connect(slot)
             return a
 
         # ── Fichier ───────────────────────────────────────────────────────
-        m_file = mb.addMenu("Fichier")
+        m_file = mb.addMenu(tr("Fichier"))
         m_file.addAction(act("Exporter CSV comptable", self._open_export_widget, "Ctrl+E"))
         m_file.addAction(act("📤 Exporter TEJ XML (Retenues)", self._export_tej_xml))
         m_file.addAction(act("Rapport annuel Excel", self._open_annual_report))
@@ -355,7 +357,7 @@ class MainWindowQt(QMainWindow):
             return a
 
         # ── Déclaration ────────────────────────────────────────────────────
-        m_decl = mb.addMenu("Déclaration")
+        m_decl = mb.addMenu(tr("Déclaration"))
         m_decl.addAction(act("Recalculer (F5)",
                               lambda: self.bridge.data_refreshed.emit(), "F5"))
         m_decl.addSeparator()
@@ -376,7 +378,7 @@ class MainWindowQt(QMainWindow):
         m_decl.addAction(rw_act("⏭️ Préparer mois suivant…", self._prepare_next_month))
 
         # ── Bénéficiaires (lecture autorisée) ─────────────────────────────
-        m_ben = mb.addMenu("Bénéficiaires")
+        m_ben = mb.addMenu(tr("Bénéficiaires"))
         m_ben.addAction(act("Recherche avancée", self._open_beneficiaires))
         m_ben.addAction(act("Fiche bénéficiaire PDF", lambda: self._generate_etats_retenues("fiche")))
         m_ben.addAction(act("État global retenues PDF", lambda: self._generate_etats_retenues("global")))
@@ -385,7 +387,7 @@ class MainWindowQt(QMainWindow):
         m_ben.addAction(act("📋  Déclaration Employeur (template officiel)", self._generate_dec_employeur))
 
         # ── Fichier Tiers ──────────────────────────────────────────────────
-        m_tiers = mb.addMenu("📁 Tiers")
+        m_tiers = mb.addMenu(tr("📁 Tiers"))
         m_tiers.addAction(act("Tous les tiers (Ctrl+T)", self._open_tiers_file, "Ctrl+T"))
         m_tiers.addAction(act("Fournisseurs", lambda: self._open_tiers_file("fournisseur")))
         m_tiers.addAction(act("Clients", lambda: self._open_tiers_file("client")))
@@ -395,14 +397,25 @@ class MainWindowQt(QMainWindow):
         m_tiers.addAction(act("⚠️ Factures sans tiers...", self._open_factures_sans_tiers))
 
         # ── Paramètres ─────────────────────────────────────────────────────
-        m_set = mb.addMenu("Paramètres")
+        m_set = mb.addMenu(tr("Paramètres"))
         m_set.addAction(rw_act("Paramètres application", self._open_settings))
+
+        # Sous-menu Langue (FR / AR / EN)
+        m_lang = m_set.addMenu(tr("🌐 Langue / اللغة / Language"))
+        cur_lang = get_language()
+        for code, lbl in SUPPORTED_LANGUAGES:
+            a_lang = QAction(lbl, self)
+            a_lang.setCheckable(True)
+            a_lang.setChecked(code == cur_lang)
+            a_lang.triggered.connect(lambda checked=False, c=code: self._change_language(c))
+            m_lang.addAction(a_lang)
+
         m_set.addSeparator()
         m_set.addAction(rw_act("Sauvegarder société", self._backup_societe))
         m_set.addAction(rw_act("Restaurer société", self._restore_societe))
 
         # ── Utilisateurs ───────────────────────────────────────────────────
-        m_users = mb.addMenu("Utilisateurs")
+        m_users = mb.addMenu(tr("Utilisateurs"))
         act_users = act("Gérer les utilisateurs", self._open_users_management)
         if not is_admin or guest:
             act_users.setEnabled(False)
@@ -420,7 +433,7 @@ class MainWindowQt(QMainWindow):
         m_users.addAction(act_pwd)
 
         # ── Outils ────────────────────────────────────────────────────────
-        m_tools = mb.addMenu("Outils")
+        m_tools = mb.addMenu(tr("Outils"))
         m_tools.addAction(act("Voir les erreurs", lambda: self._open_logs("errors")))
         m_tools.addAction(act("Logs récents", lambda: self._open_logs("recent")))
         m_tools.addAction(act("Ouvrir dossier logs", lambda: self._open_logs("folder")))
@@ -1328,6 +1341,25 @@ class MainWindowQt(QMainWindow):
             logger.error(f"_prepare_next_month: {e}", exc_info=True)
             styled_critical(self, "Erreur", f"Impossible de préparer le mois suivant :\n{e}")
 
+    def _change_language(self, lang_code: str):
+        """Change la langue de l'interface (FR / AR / EN), applique RTL/LTR et met à jour les menus et la barre latérale."""
+        from PySide6.QtWidgets import QApplication
+        set_language(lang_code, app=QApplication.instance(), persist=True)
+        self._build_menu_bar()
+        # Mettre à jour les libellés de la barre latérale
+        is_mini = getattr(self, "_sidebar_collapsed", False)
+        for nav_id, icon, label in NAV_ITEMS:
+            btn = self._nav_btns.get(nav_id)
+            if btn is not None:
+                t_lbl = tr(label)
+                btn.setText(icon.strip() if is_mini else f"{icon}{t_lbl}")
+                btn.setProperty("full_label", f"{icon}{t_lbl}")
+        styled_info(
+            self,
+            tr("Langue modifiée"),
+            tr("La langue a été changée. Redémarrez l'application pour traduire l'ensemble des onglets déjà ouverts.")
+        )
+
     def _open_factures_sans_tiers(self):
         """Ouvre la liste des factures ayant un tiers non enregistré (Remarque 11)."""
         try:
@@ -1497,7 +1529,7 @@ class MainWindowQt(QMainWindow):
         for nav_id, icon, label in NAV_ITEMS:
             if nav_id == "societes":
                 continue
-            btn = SidebarButton(nav_id, icon, label)
+            btn = SidebarButton(nav_id, icon, tr(label))
             btn.clicked.connect(lambda c=False, nid=nav_id: self._nav_to(nid))
             self._nav_btns[nav_id] = btn
             vl.addWidget(btn)
@@ -1517,7 +1549,7 @@ class MainWindowQt(QMainWindow):
         self._refresh_header_bg()
         hl = QHBoxLayout(h)
         hl.setContentsMargins(20, 0, 20, 0)
-        self._page_title = QLabel("Sociétés")
+        self._page_title = QLabel(tr("Sociétés"))
         self._page_title.setStyleSheet(
             f"color:{COLORS['primary_dark']};font-size:14pt;font-weight:700;background:transparent;")
         hl.addWidget(self._page_title)

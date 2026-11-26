@@ -1498,10 +1498,11 @@ class FacturesTabQt(QWidget):
         self._tabs = QTabWidget()
         layout.addWidget(self._tabs)
 
-        self._tabs.addTab(self._build_achat_tab(),  "📥 Factures d'achat")
-        self._tabs.addTab(self._build_vente_tab(),  "📤 Factures de vente")
-        self._tabs.addTab(self._build_timbre_tab(), "🔖 Timbre fiscal")
-        self._tabs.addTab(self._build_fodec_tab(),  "💼 FODEC")
+        from i18n import tr
+        self._tabs.addTab(self._build_achat_tab(),  tr("📥 Factures d'achat"))
+        self._tabs.addTab(self._build_vente_tab(),  tr("📤 Factures de vente"))
+        self._tabs.addTab(self._build_timbre_tab(), tr("🔖 Timbre fiscal"))
+        self._tabs.addTab(self._build_fodec_tab(),  tr("💼 FODEC"))
 
         # Listes triées mémorisées pour la navigation ◄/► dans les dialogs
         self._sorted_achats: list = []
@@ -2010,7 +2011,8 @@ class FacturesTabQt(QWidget):
         btn._style_type = style
 
     def _btn(self, label: str, style: str, slot: Callable) -> QPushButton:
-        b = QPushButton(label)
+        from i18n import tr
+        b = QPushButton(tr(label))
         self._apply_btn_style(b, style)
         b.clicked.connect(slot)
         return b
