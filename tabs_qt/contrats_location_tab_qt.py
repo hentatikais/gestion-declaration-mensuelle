@@ -92,20 +92,22 @@ class ContratsLocationTabQt(QWidget):
                 padding: 10px 14px;
             }}
         """)
-        hl = QHBoxLayout(header_widget)
+        hl = QVBoxLayout(header_widget)
         hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(4)
 
         self._lbl_soc_info = QLabel("🏢 Société : Non sélectionnée")
-        self._lbl_soc_info.setStyleSheet(f"font-weight: 700; font-size: 11pt; color: {COLORS['text_primary']};")
+        self._lbl_soc_info.setWordWrap(True)
+        self._lbl_soc_info.setStyleSheet(f"font-weight: 700; font-size: 10.5pt; color: {COLORS['text_primary']}; border: none; padding: 0;")
         hl.addWidget(self._lbl_soc_info)
-        hl.addStretch()
 
         self._lbl_kpi = QLabel("0 contrat(s) | Loyers mensuels : 0.000 DT | Retenue mensuelle : 0.000 DT")
-        self._lbl_kpi.setStyleSheet(f"font-weight: 600; font-size: 10pt; color: {COLORS.get('kpi_timbre', '#0284c7')};")
+        self._lbl_kpi.setWordWrap(True)
+        self._lbl_kpi.setStyleSheet(f"font-weight: 600; font-size: 9.5pt; color: {COLORS.get('kpi_timbre', '#0284c7')}; border: none; padding: 0;")
         hl.addWidget(self._lbl_kpi)
         vl.addWidget(header_widget)
 
-        # ── 2. Barre d'outils et Filtres ──────────────────────────────
+        # ── 2. Barre d'outils et Filtres (2 lignes pour lisibilité 1366×768) ──
         bar = QHBoxLayout()
         bar.setSpacing(8)
 
@@ -130,7 +132,7 @@ class ContratsLocationTabQt(QWidget):
         self._btn_del.clicked.connect(self._on_del_contrat)
 
         self._btn_sync = QPushButton("⚡ Mettre à jour Retenues Loyers dans Déclaration")
-        self._btn_sync.setStyleSheet("background:#0284c7; color:white; font-weight:bold; padding:7px 16px; border-radius:5px;")
+        self._btn_sync.setStyleSheet("background:#0284c7; color:white; font-weight:bold; padding:7px 14px; border-radius:5px;")
         self._btn_sync.setToolTip(
             "Génère et synchronise automatiquement les retenues à la source sur loyers (Code DGI 4/5/1)\n"
             "dans la déclaration mensuelle active pour l'export TEJ."
@@ -146,25 +148,31 @@ class ContratsLocationTabQt(QWidget):
         bar.addWidget(self._btn_aug)
         bar.addWidget(self._btn_hist)
         bar.addWidget(self._btn_del)
-        bar.addSpacing(10)
-        bar.addWidget(self._btn_sync)
-        bar.addWidget(self._btn_refresh)
         bar.addStretch()
+        vl.addLayout(bar)
+
+        bar_filter = QHBoxLayout()
+        bar_filter.setSpacing(8)
+        bar_filter.addWidget(self._btn_sync)
+        bar_filter.addWidget(self._btn_refresh)
+        bar_filter.addStretch()
 
         # Champ de recherche
         self._search_input = QLineEdit()
         self._search_input.setPlaceholderText("🔍 Rechercher local, bailleur...")
-        self._search_input.setFixedWidth(200)
+        self._search_input.setMinimumWidth(180)
+        self._search_input.setMaximumWidth(280)
         self._search_input.textChanged.connect(self._apply_filter)
-        bar.addWidget(self._search_input)
+        bar_filter.addWidget(self._search_input)
 
         # Filtre statut
         self._filter_statut = QComboBox()
+        self._filter_statut.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self._filter_statut.addItems(["Tous les statuts", "Actifs uniquement", "Résiliés / Inactifs"])
         self._filter_statut.currentIndexChanged.connect(self._apply_filter)
-        bar.addWidget(self._filter_statut)
+        bar_filter.addWidget(self._filter_statut)
 
-        vl.addLayout(bar)
+        vl.addLayout(bar_filter)
 
         # ── 3. Tableau des Contrats ───────────────────────────────────
         self._table = QTableWidget(0, 11)
@@ -178,8 +186,13 @@ class ContratsLocationTabQt(QWidget):
         self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.setAlternatingRowColors(True)
-        self._table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
-        self._table.horizontalHeader().setStretchLastSection(True)
+        hh = self._table.horizontalHeader()
+        hh.setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        hh.setMinimumSectionSize(75)
+        hh.setStretchLastSection(True)
+        col_widths = [165, 175, 155, 100, 105, 135, 80, 115, 185, 125, 90]
+        for idx, w in enumerate(col_widths):
+            self._table.setColumnWidth(idx, w)
         self._table.doubleClicked.connect(self._on_edit_contrat)
         vl.addWidget(self._table, stretch=1)
 

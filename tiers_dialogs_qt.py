@@ -58,15 +58,15 @@ def _resolve_type_tiers(raw):
 
 
 TIERS_COLS = [
-    ("ID",         40,  Qt.AlignmentFlag.AlignCenter),
-    ("Nom",        180, Qt.AlignmentFlag.AlignLeft),
-    ("Type",       85,  Qt.AlignmentFlag.AlignLeft),
-    ("Dossier(s)", 115, Qt.AlignmentFlag.AlignLeft),
-    ("Compte",     75,  Qt.AlignmentFlag.AlignLeft),
-    ("CIN",        80,  Qt.AlignmentFlag.AlignLeft),
-    ("IF",         95,  Qt.AlignmentFlag.AlignLeft),
-    ("Tél.",       80,  Qt.AlignmentFlag.AlignLeft),
-    ("Taux RS",    65,  Qt.AlignmentFlag.AlignCenter),
+    ("ID",         45,  Qt.AlignmentFlag.AlignCenter),
+    ("Nom",        200, Qt.AlignmentFlag.AlignLeft),
+    ("Type",       95,  Qt.AlignmentFlag.AlignLeft),
+    ("Dossier(s)", 135, Qt.AlignmentFlag.AlignLeft),
+    ("Compte",     85,  Qt.AlignmentFlag.AlignLeft),
+    ("CIN",        92,  Qt.AlignmentFlag.AlignLeft),
+    ("IF",         140, Qt.AlignmentFlag.AlignLeft),
+    ("Tél.",       95,  Qt.AlignmentFlag.AlignLeft),
+    ("Taux RS",    98,  Qt.AlignmentFlag.AlignCenter),
 ]
 
 
@@ -405,7 +405,8 @@ class TiersSearchDialogQt(QDialog):
             title = "📁 Fichier des Tiers (Clients & Fournisseurs)"
         self.setWindowTitle(title)
         self.setModal(True)
-        self.setMinimumSize(780, 520)
+        self.setMinimumSize(900, 540)
+        self.resize(1040, 620)
         self._build()
         self._apply_theme()
         self._search()
@@ -554,22 +555,31 @@ class TiersSearchDialogQt(QDialog):
         self._btn_cancel = QPushButton(tr("Annuler") if self.mode != "manage" else tr("Fermer"))
         self._btn_cancel.clicked.connect(self.reject)
 
+        btn_bar_tools = QHBoxLayout()
+        btn_bar_tools.setSpacing(6)
+        btn_bar_tools.addWidget(self._btn_factures)
+        btn_bar_tools.addWidget(self._btn_merge)
+        btn_bar_tools.addWidget(self._btn_auto_merge)
+        btn_bar_tools.addWidget(self._btn_sans_tiers)
+        btn_bar_tools.addWidget(self._btn_export)
+        btn_bar_tools.addWidget(self._btn_import_tej)
+        if self.mode == "manage":
+            btn_bar_tools.addWidget(self._btn_reindex)
+        btn_bar_tools.addStretch()
+        vl.addLayout(btn_bar_tools)
+
+        btn_bar = QHBoxLayout()
+        btn_bar.setSpacing(8)
         btn_bar.addWidget(self._btn_new)
         btn_bar.addWidget(self._btn_edit)
         btn_bar.addWidget(self._btn_delete)
-        btn_bar.addWidget(self._btn_factures)
-        btn_bar.addWidget(self._btn_merge)
-        btn_bar.addWidget(self._btn_auto_merge)
-        btn_bar.addWidget(self._btn_sans_tiers)
-        btn_bar.addWidget(self._btn_export)
-        btn_bar.addWidget(self._btn_import_tej)
-        if self.mode == "manage":
-            btn_bar.addWidget(self._btn_reindex)
         btn_bar.addStretch()
         if self.mode != "manage":
             btn_bar.addWidget(self._btn_sel)
         btn_bar.addWidget(self._btn_cancel)
         vl.addLayout(btn_bar)
+        from theme_qt import clamp_dialog_to_screen
+        clamp_dialog_to_screen(self)
 
     def _apply_theme(self):
         self.setStyleSheet(f"""

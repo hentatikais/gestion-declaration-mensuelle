@@ -89,8 +89,9 @@ class RetenueSourceTabQt(QWidget):
         vl.setContentsMargins(8, 8, 8, 8)
         vl.setSpacing(8)
 
-        # ── Barre d'outils ────────────────────────────────────────────────
+        # ── Barre d'outils (2 lignes pour lisibilité 1366×768) ────────────
         bar = QHBoxLayout()
+        bar.setSpacing(6)
         self._btn_add  = self._btn("➕ Ajouter",       "success", self._add_retenue)
         self._btn_edit = self._btn("✏️ Modifier",      "primary", self._edit_retenue)
         self._btn_del  = self._btn("🗑 Supprimer",     "danger",  self._del_retenue)
@@ -101,10 +102,17 @@ class RetenueSourceTabQt(QWidget):
         self._btn_sage = self._btn("💾 Sage 100 (OD)", "secondary", self._export_sage100_rs)
         self._btn_contrats = self._btn("🏢 Contrats Location", "info", self._open_contrats_location)
         self._btn_sync_loyers = self._btn("⚡ Actualiser RS Loyers", "purple", self._sync_loyers)
-        for b in [self._btn_add, self._btn_edit, self._btn_del, self._btn_save, self._btn_contrats, self._btn_sync_loyers, self._btn_tej, self._btn_export_tej, self._btn_tej_dashboard, self._btn_sage]:
+        for b in [self._btn_add, self._btn_edit, self._btn_del, self._btn_save, self._btn_contrats, self._btn_sync_loyers]:
             bar.addWidget(b)
         bar.addStretch()
         vl.addLayout(bar)
+
+        bar_tej = QHBoxLayout()
+        bar_tej.setSpacing(6)
+        for b in [self._btn_tej, self._btn_export_tej, self._btn_tej_dashboard, self._btn_sage]:
+            bar_tej.addWidget(b)
+        bar_tej.addStretch()
+        vl.addLayout(bar_tej)
 
         # ── Splitter : tableau retenues | détail bénéficiaires ────────────
         splitter = QSplitter(Qt.Orientation.Vertical)

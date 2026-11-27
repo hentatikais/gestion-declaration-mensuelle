@@ -42,48 +42,48 @@ logger = logging.getLogger(__name__)
 
 # ── Colonnes ─────────────────────────────────────────────────────────────────
 ACHAT_COLS = [
-    ("Ordre",      50,  Qt.AlignmentFlag.AlignRight),
-    ("Fournisseur",160, Qt.AlignmentFlag.AlignLeft),
-    ("Facture N°", 100, Qt.AlignmentFlag.AlignLeft),
-    ("Date",       80,  Qt.AlignmentFlag.AlignCenter),
-    ("Base 0%",    70,  Qt.AlignmentFlag.AlignRight),
-    ("Base 7%",    70,  Qt.AlignmentFlag.AlignRight),
-    ("TVA 7%",     60,  Qt.AlignmentFlag.AlignRight),
-    ("Base 13%",   70,  Qt.AlignmentFlag.AlignRight),
-    ("TVA 13%",    60,  Qt.AlignmentFlag.AlignRight),
-    ("Base 19%",   70,  Qt.AlignmentFlag.AlignRight),
-    ("TVA 19%",    60,  Qt.AlignmentFlag.AlignRight),
-    ("Total HT",   80,  Qt.AlignmentFlag.AlignRight),
-    ("Total TVA",  80,  Qt.AlignmentFlag.AlignRight),
-    ("Timbre",     60,  Qt.AlignmentFlag.AlignRight),
-    ("Total TTC",  80,  Qt.AlignmentFlag.AlignRight),
-    ("Type",       100, Qt.AlignmentFlag.AlignLeft),
-    ("Exo",         40,  Qt.AlignmentFlag.AlignCenter),
-    ("Sus",         40,  Qt.AlignmentFlag.AlignCenter),
-    ("N.A.",        40,  Qt.AlignmentFlag.AlignCenter),
+    ("Ordre",      55,  Qt.AlignmentFlag.AlignRight),
+    ("Fournisseur",170, Qt.AlignmentFlag.AlignLeft),
+    ("Facture N°", 130, Qt.AlignmentFlag.AlignLeft),
+    ("Date",       92,  Qt.AlignmentFlag.AlignCenter),
+    ("Base 0%",    88,  Qt.AlignmentFlag.AlignRight),
+    ("Base 7%",    88,  Qt.AlignmentFlag.AlignRight),
+    ("TVA 7%",     82,  Qt.AlignmentFlag.AlignRight),
+    ("Base 13%",   88,  Qt.AlignmentFlag.AlignRight),
+    ("TVA 13%",    82,  Qt.AlignmentFlag.AlignRight),
+    ("Base 19%",   92,  Qt.AlignmentFlag.AlignRight),
+    ("TVA 19%",    84,  Qt.AlignmentFlag.AlignRight),
+    ("Total HT",   96,  Qt.AlignmentFlag.AlignRight),
+    ("Total TVA",  92,  Qt.AlignmentFlag.AlignRight),
+    ("Timbre",     70,  Qt.AlignmentFlag.AlignRight),
+    ("Total TTC",  100, Qt.AlignmentFlag.AlignRight),
+    ("Type",       110, Qt.AlignmentFlag.AlignLeft),
+    ("Exo",         58,  Qt.AlignmentFlag.AlignCenter),
+    ("Sus",         58,  Qt.AlignmentFlag.AlignCenter),
+    ("N.A.",        58,  Qt.AlignmentFlag.AlignCenter),
 ]
 
 VENTE_COLS = [
-    ("Ordre",    50,  Qt.AlignmentFlag.AlignRight),
-    ("Client",   150, Qt.AlignmentFlag.AlignLeft),
-    ("Facture",  90,  Qt.AlignmentFlag.AlignLeft),
-    ("Timbre",   60,  Qt.AlignmentFlag.AlignRight),
-    ("Base 7%",  70,  Qt.AlignmentFlag.AlignRight),
-    ("TVA 7%",   70,  Qt.AlignmentFlag.AlignRight),
-    ("Base 13%", 70,  Qt.AlignmentFlag.AlignRight),
-    ("TVA 13%",  70,  Qt.AlignmentFlag.AlignRight),
-    ("Base 19%", 70,  Qt.AlignmentFlag.AlignRight),
-    ("TVA 19%",  70,  Qt.AlignmentFlag.AlignRight),
-    ("Base 7.5%",70,  Qt.AlignmentFlag.AlignRight),
-    ("TVA 7.5%", 70,  Qt.AlignmentFlag.AlignRight),
-    ("Base 15%", 70,  Qt.AlignmentFlag.AlignRight),
-    ("TVA 15%",  70,  Qt.AlignmentFlag.AlignRight),
-    ("Base 22.5%",70, Qt.AlignmentFlag.AlignRight),
-    ("TVA 22.5%",70,  Qt.AlignmentFlag.AlignRight),
-    ("FODEC",    70,  Qt.AlignmentFlag.AlignRight),
-    ("Exonéré", 70,  Qt.AlignmentFlag.AlignRight),
-    ("Total HT", 90,  Qt.AlignmentFlag.AlignRight),
-    ("Total TTC",90,  Qt.AlignmentFlag.AlignRight),
+    ("Ordre",    55,  Qt.AlignmentFlag.AlignRight),
+    ("Client",   160, Qt.AlignmentFlag.AlignLeft),
+    ("Facture",  125, Qt.AlignmentFlag.AlignLeft),
+    ("Timbre",   70,  Qt.AlignmentFlag.AlignRight),
+    ("Base 7%",  88,  Qt.AlignmentFlag.AlignRight),
+    ("TVA 7%",   84,  Qt.AlignmentFlag.AlignRight),
+    ("Base 13%", 88,  Qt.AlignmentFlag.AlignRight),
+    ("TVA 13%",  84,  Qt.AlignmentFlag.AlignRight),
+    ("Base 19%", 92,  Qt.AlignmentFlag.AlignRight),
+    ("TVA 19%",  84,  Qt.AlignmentFlag.AlignRight),
+    ("Base 7.5%",88,  Qt.AlignmentFlag.AlignRight),
+    ("TVA 7.5%", 84,  Qt.AlignmentFlag.AlignRight),
+    ("Base 15%", 88,  Qt.AlignmentFlag.AlignRight),
+    ("TVA 15%",  84,  Qt.AlignmentFlag.AlignRight),
+    ("Base 22.5%",90, Qt.AlignmentFlag.AlignRight),
+    ("TVA 22.5%",86,  Qt.AlignmentFlag.AlignRight),
+    ("FODEC",    84,  Qt.AlignmentFlag.AlignRight),
+    ("Exonéré",  84,  Qt.AlignmentFlag.AlignRight),
+    ("Total HT", 96,  Qt.AlignmentFlag.AlignRight),
+    ("Total TTC",100, Qt.AlignmentFlag.AlignRight),
 ]
 
 FODEC_COLS = [
@@ -1608,15 +1608,17 @@ class FacturesTabQt(QWidget):
             "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; color: #495057; }"
         )
         fl = QHBoxLayout(filter_box)
-        fl.setSpacing(20)
-        fl.setContentsMargins(12, 16, 12, 12)
+        fl.setSpacing(10)
+        fl.setContentsMargins(10, 14, 10, 10)
 
         # 1. Texte
         txt_layout = QHBoxLayout()
+        txt_layout.setSpacing(4)
         txt_layout.addWidget(QLabel("📝 Texte :"))
         self._search_achat = QLineEdit()
         self._search_achat.setPlaceholderText("Fournisseur ou N°...")
-        self._search_achat.setFixedWidth(160)
+        self._search_achat.setMinimumWidth(120)
+        self._search_achat.setMaximumWidth(175)
         self._search_achat.textChanged.connect(self._filter_achat)
         self._search_achat.returnPressed.connect(self._filter_achat)
         txt_layout.addWidget(self._search_achat)
@@ -1624,17 +1626,21 @@ class FacturesTabQt(QWidget):
 
         # 2. Date
         date_layout = QHBoxLayout()
+        date_layout.setSpacing(4)
         from PySide6.QtCore import QDate
         self._chk_date_achat = QCheckBox("📅 Date :")
+        self._chk_date_achat.setMinimumWidth(78)
         date_layout.addWidget(self._chk_date_achat)
         
         self._date_debut_achat = QDateEdit(QDate.currentDate())
         self._date_debut_achat.setCalendarPopup(True)
         self._date_debut_achat.setDisplayFormat("dd/MM/yyyy")
+        self._date_debut_achat.setMinimumWidth(98)
         self._date_debut_achat.setEnabled(False)
         self._date_fin_achat = QDateEdit(QDate.currentDate())
         self._date_fin_achat.setCalendarPopup(True)
         self._date_fin_achat.setDisplayFormat("dd/MM/yyyy")
+        self._date_fin_achat.setMinimumWidth(98)
         self._date_fin_achat.setEnabled(False)
         apply_calendar_style(self._date_debut_achat)
         apply_calendar_style(self._date_fin_achat)
@@ -1652,12 +1658,15 @@ class FacturesTabQt(QWidget):
 
         # 3. Montant TTC
         mt_layout = QHBoxLayout()
+        mt_layout.setSpacing(4)
         self._chk_montant_achat = QCheckBox("💰 Montant :")
+        self._chk_montant_achat.setMinimumWidth(98)
         mt_layout.addWidget(self._chk_montant_achat)
         
         self._montant_min_achat = QDoubleSpinBox()
         self._montant_min_achat.setMaximum(999999999)
         self._montant_min_achat.setGroupSeparatorShown(True)
+        self._montant_min_achat.setMaximumWidth(95)
         self._montant_min_achat.setEnabled(False)
         mt_layout.addWidget(self._montant_min_achat)
         
@@ -1667,6 +1676,7 @@ class FacturesTabQt(QWidget):
         self._montant_max_achat.setMaximum(999999999)
         self._montant_max_achat.setValue(999999999)
         self._montant_max_achat.setGroupSeparatorShown(True)
+        self._montant_max_achat.setMaximumWidth(105)
         self._montant_max_achat.setEnabled(False)
         mt_layout.addWidget(self._montant_max_achat)
 

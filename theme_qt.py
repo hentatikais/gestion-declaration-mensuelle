@@ -585,3 +585,29 @@ def apply_table_theme(table) -> None:
             border-bottom: 2px solid {COLORS['border']};
         }}
     """)
+
+
+def clamp_dialog_to_screen(dialog: QWidget, ratio: float = 0.90) -> None:
+    """Borne la taille d'un dialogue à `ratio` (par défaut 90%) de l'écran disponible
+    afin d'éviter tout débordement en 1366×768 ou masquage des boutons du bas."""
+    try:
+        from PySide6.QtWidgets import QApplication
+        screen = dialog.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        # Ignorer les écrans virtuels offscreen trop petits (ex. 800×600 par défaut)
+        if avail.width() < 1024 or avail.height() < 680:
+            return
+        max_w = max(640, int(avail.width() * ratio))
+        max_h = max(480, int(avail.height() * ratio))
+        if dialog.minimumWidth() > max_w:
+            dialog.setMinimumWidth(max_w)
+        if dialog.minimumHeight() > max_h:
+            dialog.setMinimumHeight(max_h)
+        new_w = min(dialog.width(), max_w)
+        new_h = min(dialog.height(), max_h)
+        if new_w != dialog.width() or new_h != dialog.height():
+            dialog.resize(new_w, new_h)
+    except Exception:
+        pass

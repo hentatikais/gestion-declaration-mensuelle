@@ -187,26 +187,29 @@ class IrppIsAcomptesDialogQt(QDialog):
         # ── Barre supérieure : Société + Exercice + Régime (IS / IRPP) ────
         top = QHBoxLayout()
         self._lbl_soc = QLabel("<b>Société :</b> —")
+        self._lbl_soc.setWordWrap(True)
         self._lbl_soc.setStyleSheet("font-size: 10.5pt;")
-        top.addWidget(self._lbl_soc)
-        top.addStretch()
+        top.addWidget(self._lbl_soc, stretch=1)
 
         top.addWidget(QLabel("Exercice :"))
         self._spin_annee = QSpinBox()
         self._spin_annee.setRange(2000, 2100)
         self._spin_annee.setValue(self.annee)
-        self._spin_annee.setFixedWidth(80)
+        self._spin_annee.setMinimumWidth(80)
         self._spin_annee.valueChanged.connect(self._load_data)
         top.addWidget(self._spin_annee)
 
         top.addSpacing(10)
         top.addWidget(QLabel("Régime :"))
         self._combo_regime = QComboBox()
+        self._combo_regime.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
         self._combo_regime.addItem("🏢 IS — Impôt sur les Sociétés (PM)", userData="IS")
         self._combo_regime.addItem("👤 IRPP — Impôt sur le Revenu (PP)", userData="IRPP")
         self._combo_regime.currentIndexChanged.connect(self._on_regime_changed)
         top.addWidget(self._combo_regime)
         vl.addLayout(top)
+        from theme_qt import clamp_dialog_to_screen
+        clamp_dialog_to_screen(self)
 
         # ── Cartes KPI Synthèse ───────────────────────────────────────────
         cards = QHBoxLayout()

@@ -255,9 +255,11 @@ class EtatResultatDialogQt(QDialog):
 
         self.setWindowTitle("📈 État de Résultat Comptable & Passage au Résultat Fiscal")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
-        self.setMinimumSize(900, 650)
-        self.resize(980, 720)
+        self.setMinimumSize(820, 560)
+        self.resize(980, 660)
         self._build_ui()
+        from theme_qt import clamp_dialog_to_screen
+        clamp_dialog_to_screen(self)
         self._load_data()
 
     @staticmethod
@@ -277,9 +279,9 @@ class EtatResultatDialogQt(QDialog):
         # Barre supérieure
         top = QHBoxLayout()
         self._lbl_soc = QLabel("<b>Société :</b> —")
+        self._lbl_soc.setWordWrap(True)
         self._lbl_soc.setStyleSheet("font-size: 10.5pt;")
-        top.addWidget(self._lbl_soc)
-        top.addStretch()
+        top.addWidget(self._lbl_soc, stretch=1)
         top.addWidget(QLabel("Exercice :"))
         self._spin_annee = QSpinBox()
         self._spin_annee.setRange(2000, 2100)
