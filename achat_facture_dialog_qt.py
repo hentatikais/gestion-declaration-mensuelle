@@ -404,9 +404,24 @@ class AchatFactureDialogQt(BaseDialogQt):
         self._chk_force_rs_under_1000.toggled.connect(self._on_force_rs_under_1000_toggled)
         regl_layout.addRow("Option RS :", self._chk_force_rs_under_1000)
 
+        rs_row = QHBoxLayout()
         self._lbl_regl_rs = QLabel("0.000 D (Aucune RS)")
         self._lbl_regl_rs.setStyleSheet("color: #D97706; font-weight: 600;")
-        regl_layout.addRow("Retenue à la source :", self._lbl_regl_rs)
+        rs_row.addWidget(self._lbl_regl_rs, stretch=1)
+        self._btn_declarer_rs = QPushButton("📤 Reporter dans la déclaration")
+        self._btn_declarer_rs.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_declarer_rs.setToolTip(
+            "Crée et lie directement le certificat de retenue à la source dans l'onglet Retenues de la déclaration."
+        )
+        self._btn_declarer_rs.setStyleSheet(
+            "QPushButton { background: #2563EB; color: white; border: none; "
+            "border-radius: 5px; padding: 4px 10px; font-weight: 600; font-size: 8.5pt; }"
+            "QPushButton:hover { background: #1D4ED8; }"
+            "QPushButton:disabled { background: #94A3B8; color: #F1F5F9; }"
+        )
+        self._btn_declarer_rs.clicked.connect(self._declarer_rs_dans_declaration)
+        rs_row.addWidget(self._btn_declarer_rs)
+        regl_layout.addRow("Retenue à la source :", rs_row)
 
         self._lbl_regl_net = QLabel("0.000 D")
         self._lbl_regl_net.setStyleSheet("color: #059669; font-weight: 700; font-size: 11pt;")
@@ -929,27 +944,46 @@ class AchatFactureDialogQt(BaseDialogQt):
         self._btn_prev.setEnabled(self._current_index > 0)
         self._btn_next.setEnabled(self._current_index < total - 1)
 
+    @staticmethod
+    def compute_rs_quote_part(rd_montant: float, facture_ttc: float, group_ttc_list: list[float]) -> float:
+        """Calcule la quote-part proportionnelle de RS d'une facture lorsque N factures
+        partagent un même certificat RetenueDetail groupé."""
+        if len(group_ttc_list) <= 1:
+            return round(float(rd_montant or 0.0), 3)
+        sum_ttc = sum(abs(float(x or 0.0)) for x in group_ttc_list)
+        if sum_ttc <= 0.0:
+            return round(float(rd_montant or 0.0) / len(group_ttc_list), 3)
+        return round(float(rd_montant or 0.0) * (abs(float(facture_ttc or 0.0)) / sum_ttc), 3)
+
     def _compute_rs_and_net(self, ttc_val: float) -> tuple[float, float, str]:
         """Calcule (montant_rs, net_a_payer, libelle_rs) pour le règlement de la facture d'achat.
-        Priorité 1 : certificat RetenueDetail lié en base (`retenue_detail_id`).
+        Priorité 1 : certificat RetenueDetail lié en base (`retenue_detail_id`),
+                     avec quote-part proportionnelle si plusieurs factures partagent le certificat.
         Priorité 2 : estimation depuis le taux RS par défaut du fournisseur (si applicable).
         """
         rs_montant = 0.0
         rs_info = "Aucune RS"
 
-        # 1. Certificat RS déjà lié en base
+        # 1. Certificat RS déjà lié en base (individuel ou groupé N factures -> 1 certificat)
         f_obj = getattr(self, "facture", None)
         rd_id = getattr(f_obj, "retenue_detail_id", None) if f_obj is not None else None
         if rd_id:
             try:
-                from models import RetenueDetail
+                from models import RetenueDetail, FactureAchat
                 with self._db_readonly_session() as s:
                     rd = s.query(RetenueDetail).filter_by(id=rd_id).first()
                     if rd is not None:
-                        rs_montant = round(float(rd.montant_retenue or 0.0), 3)
+                        linked = s.query(FactureAchat.total_ttc).filter_by(retenue_detail_id=rd_id).all()
+                        ttc_list = [float(r[0] or 0.0) for r in linked]
+                        rs_montant = self.compute_rs_quote_part(
+                            float(rd.montant_retenue or 0.0), ttc_val, ttc_list
+                        )
                         taux_raw = float(rd.taux_retenue or 0.0)
                         taux_pct = taux_raw if taux_raw > 0.5 else taux_raw * 100.0
-                        rs_info = f"Certificat RS lié ({taux_pct:.2f}%)"
+                        if len(ttc_list) > 1:
+                            rs_info = f"Certificat RS groupé ({len(ttc_list)} fact. · {taux_pct:.2f}%)"
+                        else:
+                            rs_info = f"Certificat RS lié ({taux_pct:.2f}%)"
             except Exception:
                 pass
 
@@ -1001,6 +1035,113 @@ class AchatFactureDialogQt(BaseDialogQt):
         rs_montant, net_a_payer, rs_info = self._compute_rs_and_net(ttc_val)
         self._lbl_regl_rs.setText(f"- {rs_montant:,.3f} D  ({rs_info})".replace(",", " "))
         self._lbl_regl_net.setText(f"{net_a_payer:,.3f} D".replace(",", " "))
+        if hasattr(self, "_btn_declarer_rs"):
+            f_obj = getattr(self, "facture", None)
+            has_id = bool(f_obj is not None and getattr(f_obj, "id", None))
+            already_linked = bool(f_obj is not None and getattr(f_obj, "retenue_detail_id", None))
+            if already_linked:
+                self._btn_declarer_rs.setText("✅ RS déclarée")
+                self._btn_declarer_rs.setEnabled(False)
+            else:
+                self._btn_declarer_rs.setText("📤 Reporter dans la déclaration")
+                self._btn_declarer_rs.setEnabled(has_id and rs_montant > 0.0)
+
+    def _declarer_rs_dans_declaration(self):
+        """Crée et lie directement un certificat RetenueDetail dans la déclaration courante
+        depuis la RS calculée dans l'onglet Règlement."""
+        from msgbox_qt import styled_info, styled_warning, styled_critical
+        f_obj = getattr(self, "facture", None)
+        if f_obj is None or not getattr(f_obj, "id", None):
+            styled_warning(self, "Attention", "Veuillez d'abord enregistrer la facture avant de reporter la RS.")
+            return
+        if getattr(f_obj, "retenue_detail_id", None):
+            styled_info(self, "Information", "Cette facture est déjà liée à un certificat RS déclaré.")
+            return
+        try:
+            ttc_val = float(self._total_ttc_lbl.text().replace(" D", "").replace(" ", "").replace(",", "."))
+        except ValueError:
+            ttc_val = float(getattr(f_obj, "total_ttc", 0.0) or 0.0)
+        rs_montant, _net, _info = self._compute_rs_and_net(ttc_val)
+        if rs_montant <= 0.0 or ttc_val <= 0.0:
+            styled_warning(self, "Attention", "Aucun montant de retenue à la source à reporter.")
+            return
+
+        taux_dec = round(rs_montant / ttc_val, 4)
+        tiers = self._get_fournisseur_frais()
+        code_rs = int(getattr(tiers, "rs_defaut_code", None) or 9) if tiers is not None else 9
+        nom_ben = (
+            getattr(tiers, "nom", None)
+            or getattr(f_obj, "fournisseur", None)
+            or "Fournisseur"
+        )
+        if_ben = getattr(tiers, "identifiant_fiscal", None) if tiers is not None else None
+        cin_ben = getattr(tiers, "cin", None) if tiers is not None else None
+        tiers_id = getattr(tiers, "id", None) if tiers is not None else getattr(f_obj, "fournisseur_tiers_id", None)
+
+        try:
+            from models import FactureAchat, RetenueSource, RetenueDetail
+            from constants import CODES_RETENUES
+            intitule_map = CODES_RETENUES
+            decl_id = getattr(f_obj, "declaration_id", None) or getattr(self, "declaration_id", None)
+            if not decl_id:
+                styled_warning(self, "Attention", "Déclaration introuvable pour cette facture.")
+                return
+
+            with self._db_session() as session:
+                rs_row = session.query(RetenueSource).filter_by(declaration_id=decl_id, code=code_rs).first()
+                if rs_row is None:
+                    rs_row = RetenueSource(
+                        declaration_id=decl_id,
+                        code=code_rs,
+                        intitule=intitule_map.get(code_rs, f"Retenue à la source (Code {code_rs})"),
+                        assiette=0.0,
+                        taux=taux_dec,
+                        montant=0.0,
+                    )
+                    session.add(rs_row)
+                    session.flush()
+
+                det = RetenueDetail(
+                    retenue_id=rs_row.id,
+                    declaration_id=decl_id,
+                    tiers_id=tiers_id,
+                    facture_achat_id=f_obj.id,
+                    nom_beneficiaire=nom_ben,
+                    identifiant_fiscal_beneficiaire=if_ben,
+                    cin_beneficiaire=cin_ben,
+                    num_cert=getattr(f_obj, "facture_numero", None),
+                    base_calcul=round(ttc_val, 3),
+                    taux_retenue=taux_dec,
+                    montant_retenue=round(rs_montant, 3),
+                    statut_tej="Actif",
+                )
+                session.add(det)
+                session.flush()
+
+                fa_db = session.get(FactureAchat, f_obj.id)
+                if fa_db is not None:
+                    fa_db.retenue_detail_id = det.id
+                    fa_db.is_rapproche_tej = True
+                    fa_db.rapprochement_decl_id = decl_id
+
+                # Recalculer le total de la rubrique RetenueSource
+                all_dets = session.query(RetenueDetail).filter_by(retenue_id=rs_row.id).all()
+                rs_row.assiette = round(sum(float(d.base_calcul or 0.0) for d in all_dets), 3)
+                rs_row.montant = round(sum(float(d.montant_retenue or 0.0) for d in all_dets), 3)
+                det_id_created = det.id
+
+            f_obj.retenue_detail_id = det_id_created
+            self._update_reglement_rs_summary(ttc_val)
+            styled_info(
+                self,
+                "RS déclarée ✅",
+                f"Certificat RS reporté dans la déclaration (Code {code_rs}) :\n"
+                f"• Fournisseur : {nom_ben}\n"
+                f"• Base : {ttc_val:,.3f} D | RS ({taux_dec * 100:.2f}%) : {rs_montant:,.3f} D",
+            )
+        except Exception as e:
+            logger.error(f"_declarer_rs_dans_declaration: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
 
     def _on_reglee_toggled(self, checked: bool):
         """Pré-remplit le montant payé (= Net à payer TTC - RS) et la date de paiement quand on coche 'Facture réglée'."""

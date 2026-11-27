@@ -87,6 +87,7 @@ Au premier lancement sur une base vierge, un compte `admin` est créé avec un m
 ### 4.1 Création et paramétrage d'une société
 1. Ouvrez l'onglet **🏢 Sociétés** puis cliquez sur **➕ Nouvelle société**.
 2. Remplissez les champs clés :
+   * **Nature du dossier** : **🏢 Personne Morale (PM)** ou **👤 Personne Physique (PP)** + option **🌐 Télédéclaration** (détermine automatiquement le délai légal des échéances : **20** du mois suivant en télédéclaration PM, **28** en dépôt papier PM, **15** pour PP).
    * **Raison sociale**, **Matricule Fiscal** (`1234567A/A/M/000`), **Code TVA**, **Code catégorie**, **Registre de commerce**.
    * **Type d'activité** : *Industrie* (TFP `1%` + FODEC `1%` sur ventes) ou *Commerce / Services* (TFP `2%`, sans FODEC).
    * **Coordonnées** : adresse, ville, téléphone, email.
@@ -150,7 +151,8 @@ Chaque fenêtre *Facture d'achat* comporte **3 onglets** :
    * Bases HT par taux (`0%` Exonéré / Suspension / Non assujetti, `7%`, `13%`, `19%`), cases **TVA non déductible** par taux, et calculatrice intégrée sur chaque champ.
 3. **💳 Règlement (avec prise en compte de la RS)** :
    * Affiche automatiquement :
-     * **Retenue à la source** : montant exact du certificat `RetenueDetail` lié en base (priorité 1), ou estimation selon le taux RS de la fiche fournisseur (priorité 2 : applicable si TTC ≥ 1 000 DT pour taux < 5%, ou dès le 1er dinar pour honoraires/loyers ≥ 5%).
+     * **Retenue à la source** : montant exact du certificat `RetenueDetail` lié en base (priorité 1 — avec **quote-part proportionnelle automatique** lorsqu'un certificat RS groupé couvre plusieurs factures), ou estimation selon le taux RS de la fiche fournisseur (priorité 2 : applicable si TTC ≥ 1 000 DT pour taux < 5%, ou dès le 1er dinar pour honoraires/loyers ≥ 5%).
+     * Case optionnelle **« Déduire la RS même si le montant TTC est inférieur à 1 000 DT »** (ex. paiements regroupés ou honoraires) et bouton **« 📤 Reporter dans la déclaration »** pour créer et lier directement le certificat `RetenueDetail` dans l'onglet Retenues.
      * **Net à payer (TTC − RS)** en vert gras.
    * Exemple chiffré :
      > Facture d'achat TTC = `1 191.000 D` | RS (1%) = `11.910 D`  
@@ -170,7 +172,7 @@ Comporte également **3 onglets** (*Général*, *Taux TVA*, *💳 Règlement*) :
 
 ## 7. Fichier Tiers : Fiche Complète, Tri, Export, MAJ TEJ, Doublons & Renumérotation
 
-Accessible via **📁 Tiers → Tous les tiers (`Ctrl+T`)** (ou filtré par *Fournisseurs*, *Clients*, *Salariés*).
+Accessible via le menu unifié **📁 Tiers & Bénéficiaires → Tous les tiers (`Ctrl+T`)** (regroupant *Fournisseurs*, *Clients*, *Salariés*, *🔍 Recherche bénéficiaires RS*, *Fiches/États PDF* et *📋 Déclaration Employeur*). Les salariés créés dans le module **💼 Paie** sont automatiquement créés et synchronisés dans **Tiers → Salariés**.
 
 ### 7.1 Recherche, filtres et tri
 * Recherche en direct par **Nom**, **CIN** ou **Matricule Fiscal**.
@@ -260,7 +262,7 @@ Le détecteur de doublons (`find_duplicate_tiers_clusters`) regroupe les fiches 
 * Accessible depuis l'onglet Factures → **🔍 Rapprochement TEJ**.
 * **Règle stricte de rapprochement automatique** : une facture d'achat et un certificat TEJ ne sont rapprochés automatiquement **que s'il existe une correspondance entre le `N° Facture` et le `N° chez le déclarant` (`num_cert`)** (correspondance exacte prioritaire, puis partielle ≥ 4 caractères).
 * Les factures avec écart de 1.000 D (timbre fiscal) sont reconnues **`✅ Conforme (Hors timbre 1 DT)`**.
-* Les cas particuliers peuvent être associés manuellement via **Lier manuellement** ou dissociés via **Dissocier**, puis enregistrés en base (`is_rapproche_tej = True`).
+* Les cas particuliers peuvent être associés manuellement via **Lier manuellement** (y compris la **liaison multi-factures `N factures ↔ 1 certificat`** : sélectionnez plusieurs factures avec `Ctrl+Clic` pour les lier à un certificat TEJ groupé, avec répartition proportionnelle automatique) ou dissociés via **Dissocier**, puis enregistrés en base (`is_rapproche_tej = True`).
 
 ---
 
@@ -313,10 +315,51 @@ Accessibles depuis le menu **Déclaration** :
    * **Alertes automatiques** : mois non déclarés, factures sans tiers, factures avec échéance de règlement dépassée (tenant compte de la RS).
    * Bouton **📊 Exporter Excel**.
 2. **📅 Calendrier des échéances fiscales** :
-   * Régime sélectionnable : **Personne Morale (28 du mois suivant)** ou **Personne Physique (15 du mois suivant)**.
+   * Régime présélectionné automatiquement selon la fiche société :
+     | Profil société | Jour limite (mois suivant) |
+     |---|:---:|
+     | **Personne Physique (PP)** | **15** |
+     | **Personne Morale (PM) — Télédéclaration** | **20** |
+     | **Personne Morale (PM) — Autres / Dépôt papier** | **28** |
    * Cartes KPI (`✅ À jour`, `🔴 En retard`, `⏳ Échéance proche`, `💰 Total déclaré`) + tableau 12 mois coloré (`J+N` retard, `J-N` proche).
    * Double-clic sur une ligne pour ouvrir la déclaration du mois + **📊 Exporter Excel**.
-3. **🔍 Recherche globale factures (`Ctrl+F`)** :
+
+3. **💼 Saisie de la Paie Mensuelle (RS · TFP · FOPROLOS)** :
+   * Saisie par salarié **100 % synchronisée avec `📁 Tiers & Bénéficiaires → Salariés`** (tout nouveau salarié saisi dans la Paie crée automatiquement sa fiche Tiers).
+   * Exemple concret pour un salarié à `2 000.000 D` brut (services, TFP 2%) :
+     * **CNSS salarié (9.18%)** = `183.600 D` → **Salaire imposable** = `1 816.400 D`
+     * **CNSS patronale (16.57% + AT)** = `331.400 D` → **Coût total employeur** = `2 331.400 D`
+     * **IRPP/RS Salaires + CSS (0.5%)** calculés automatiquement selon le barème tunisien (ou saisissables manuellement).
+   * Bouton **📋 Reprendre mois précédent** pour reconduire la paie en 1 clic.
+   * Bouton **🔗 Synchroniser vers RS (Salaires), TFP & FOPROLOS** : reporte automatiquement **RS Code 1**, **TFP** (`40.000 D`) et **FOPROLOS** (`20.000 D`) dans la déclaration courante (aussi accessible depuis l'onglet *TFP / FOPROLOS*).
+
+4. **📈 État de Résultat Comptable (SCE), 🏗️ Immobilisations & 🧾 Frais Généraux** :
+   * Agrège automatiquement sur tout l'exercice : Ventes HT, Achats HT (avec **exclusion des immobilisations Classe 2** et intégration de la **TVA non déductible**), Variation de stocks (`Stock initial − Stock final`), Loyers bruts, Personnel (`Brut + CNSS patronale`), Impôts & Taxes (`TFP + FOPROLOS + TCL`), **Dotations aux amortissements (681)** et **Frais généraux / Charges financières (61–65)**.
+   * **🏗️ Immobilisations & Amortissements** : calcul linéaire **prorata temporis au jour exact**, import en 1 clic depuis vos factures d'achat *Immobilisations/Équipements*, et taux SCE usuels :
+     | Catégorie SCE | Compte | Taux annuel |
+     |---|:---:|:---:|
+     | Matériel informatique / Logiciels | `2282` / `213` | `33.33%` |
+     | Matériel de transport | `224` | `20.00%` |
+     | Matériel & outillage | `223` | `15.00%` |
+     | Mobilier & agencements | `2281` | `10.00%` |
+     | Constructions & Bâtiments | `222` | `5.00%` |
+     *⚠️ Règle fiscale tunisienne : cocher **Voiture de tourisme > 9 CV** réintègre automatiquement sa dotation dans le Résultat Fiscal.*
+   * **🧾 Frais Généraux & Charges Diverses** : saisissez assurances, frais bancaires/agios, déplacements, amendes/pénalités (**réintégrées automatiquement** si marquées non déductibles) et subventions.
+   * Bouton **🏛️ Transférer → IRPP / IS** : envoie directement le **Résultat Fiscal Imposable** dans le module IRPP / IS + **📊 Exporter Excel**.
+
+5. **🏛️ IRPP / IS & 3 Acomptes Provisionnels** :
+   * **IS (Personne Morale)** : taux `10%` (agriculture/export), `15%` (PME/spécifique), `20%` (droit commun LF 2025), `25%` / `35%` (banques/télécoms), **minimum d'impôt** (`0.2%` CA TTC local min `500 D` / `0.1%` export min `300 D`), import auto du CA TTC depuis vos factures de vente, et **CSS** (`3%` / `4%`).
+   * **IRPP (Personne Physique)** : barème progressif tunisien (LF 2025/2026) :
+     | Tranche annuelle (DT) | Taux | Tranche annuelle (DT) | Taux |
+     |---|:---:|---|:---:|
+     | `0` → `5 000` | `0%` | `30 000` → `40 000` | `33%` |
+     | `5 000` → `10 000` | `15%` | `40 000` → `50 000` | `36%` |
+     | `10 000` → `20 000` | `25%` | `50 000` → `70 000` | `38%` |
+     | `20 000` → `30 000` | `30%` | `> 70 000` | `40%` |
+     Déductions automatiques : frais professionnels (`10%` plafonnés à `2 000 D`), chef de famille (`300 D`), enfants à charge (`100 D × nb`), autres déductions + CSS (`0.5%` si > `5 000 D`).
+   * **3 Acomptes Provisionnels (`3 × 30%` de l'impôt N-1)** : échéances **Juin / Septembre / Décembre** (`28` PM / `25` PP), suivi payé/date, imputation des RS subies et du crédit reporté N-1 → **Solde à payer** ou **Crédit à reporter** + **📊 Exporter Excel**.
+
+6. **🔍 Recherche globale factures (`Ctrl+F`)** :
    * Recherche instantanée dans tous les achats et ventes de la société (tous mois / toutes années) par N° facture, nom tiers, montant ou date ; double-clic pour ouvrir la déclaration correspondante.
 
 ---
@@ -368,4 +411,6 @@ Accessibles depuis le menu **Déclaration** :
 | **Le CIN d'un tiers ne s'affiche pas sur 8 chiffres** | Ouvrez la fiche du tiers : le champ CIN complète automatiquement à gauche par des `0` sur 8 chiffres (`zfill(8)`). Pour un import massif, utilisez **📥 MAJ TEJ**. |
 | **Certains champs d'une nouvelle version semblent manquer en base** | Redémarrez simplement l'application : `_migrate_new_columns()` ajoute automatiquement toutes les colonnes manquantes sur SQLite et PostgreSQL. |
 | **Comment diagnostiquer une erreur technique ?** | Menu *Outils → Voir les erreurs* ou *Ouvrir dossier logs* pour consulter la trace complète. |
-| **Comment supprimer les trous dans les IDs des tiers ?** | Dans *📁 Tiers → Tous les tiers (`Ctrl+T`)*, cliquez sur **🔢 Renuméroter IDs** (met à jour toutes les clés étrangères de façon atomique). |
+| **Comment supprimer les trous dans les IDs des tiers ?** | Dans *📁 Tiers & Bénéficiaires → Tous les tiers (`Ctrl+T`)*, cliquez sur **🔢 Renuméroter IDs** (met à jour toutes les clés étrangères de façon atomique). |
+| **Comment gérer 1 retenue à la source couvrant plusieurs factures ?** | Dans *🔍 Rapprochement TEJ*, sélectionnez les factures avec `Ctrl+Clic` + le certificat global puis cliquez **Lier manuellement**. Chaque facture calculera automatiquement sa **quote-part proportionnelle de RS** dans son onglet *💳 Règlement*. |
+| **Pourquoi mes achats d'équipements n'apparaissent pas en charge directe dans l'État de Résultat ?** | En comptabilité (SCE), une immobilisation s'amortit sur sa durée de vie. Importez-la dans *🏗️ Immobilisations & Amortissements* : seule la **dotation annuelle (681)** est imputée en charge. |

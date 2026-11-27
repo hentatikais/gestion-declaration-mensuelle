@@ -313,10 +313,16 @@ Accessible from the **Declaration** menu:
    * **Automatic alerts**: undeclared months, invoices without contact, overdue payment invoices (accounting for WHT).
    * **📊 Export Excel** button.
 2. **📅 Tax Deadlines Calendar**:
-   * Selectable regime: **Legal Entity (28th of following month)** or **Individual (15th of following month)**.
+   * Automatically preselected from the company profile: **Legal Entity — E-filing (20th of following month)**, **Legal Entity — Other/Paper (28th of following month)**, or **Individual (15th of following month)**.
    * KPI cards (`✅ Up to date`, `🔴 Overdue`, `⏳ Upcoming`, `💰 Total declared`) + color-coded 12-month table (`D+N` overdue, `D-N` upcoming).
    * Double-click any row to open that month's declaration + **📊 Export Excel**.
-3. **🔍 Global Invoice Search (`Ctrl+F`)**:
+3. **💼 Monthly Payroll Entry (WHT · TFP · FOPROLOS)**:
+   * Per-employee payroll entry automatically synced with **Contacts → Employees**: Gross Salary, Employee CNSS (`9.18%`), Employer CNSS (`16.57% + AT`), auto/manual Payroll WHT & CSS (`0.5%`), Net Pay, copy from previous month, and 1-click **🔗 Sync to WHT (Code 1), TFP & FOPROLOS**.
+4. **📈 Accounting Income Statement (SCE) & Tax Result**:
+   * Automatically aggregates Sales, Purchases (excluding fixed assets + including non-deductible VAT), Inventory Variation, Rents, Payroll + Employer CNSS, Taxes (TFP/FOPROLOS/TCL), **Depreciation (681)** from **🏗️ Fixed Assets**, and **🧾 General Expenses / Financial Charges**, with 1-click **🏛️ Transfer → IRPP / IS** and Excel export.
+5. **🏛️ IRPP / Corporate Tax (IS) & 3 Installments**:
+   * Tunisian **IS** (`10%–35%` + minimum tax + CSS) and progressive **IRPP** (LF 2025/2026) calculator, **3 provisional installments (`3 × 30%` of N-1 tax)**, WHT credits, final balance/credit, and Excel export.
+6. **🔍 Global Invoice Search (`Ctrl+F`)**:
    * Instant search across all purchases and sales of the company (all months / all years) by invoice #, contact name, amount, or date; double-click to open the corresponding declaration.
 
 ---
@@ -368,4 +374,6 @@ Accessible from the **Declaration** menu:
 | **A contact's CIN is not shown as 8 digits** | Open the contact card: the CIN field automatically left-pads with `0` to 8 digits (`zfill(8)`). For bulk updates, use **📥 TEJ Update**. |
 | **Some fields from a new version seem missing in DB** | Simply restart the application: `_migrate_new_columns()` automatically adds all missing columns on SQLite and PostgreSQL. |
 | **How to diagnose a technical error?** | Menu *Tools → View errors* or *Open logs folder* to inspect the full traceback. |
-| **How to remove gaps in contact IDs?** | In *📁 Contacts → All contacts (`Ctrl+T`)*, click **🔢 Reindex IDs** (atomically updates all foreign keys). |
+| **How to remove gaps in contact IDs?** | In *📁 Contacts & Beneficiaries → All contacts (`Ctrl+T`)*, click **🔢 Reindex IDs** (atomically updates all foreign keys). |
+| **How to handle 1 WHT certificate covering multiple invoices?** | In *🔍 TEJ Reconciliation*, select multiple invoices (`Ctrl+Click`) + the certificate and click **Link manually**. Each invoice's *💳 Payment* tab automatically computes its **proportional WHT share**. |
+| **Why are equipment/fixed-asset purchases excluded from direct expenses in the Income Statement?** | Under accounting rules, fixed assets are depreciated over their useful life. Import them in *🏗️ Fixed Assets & Depreciation* so only the **annual depreciation (681)** is expensed. |

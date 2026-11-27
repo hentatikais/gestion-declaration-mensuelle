@@ -1087,14 +1087,31 @@ class _RapprochementTejDialog(QDialog):
         if not item_sel:
             return
 
-        # Cas 1 : Deux lignes sélectionnées dans le tableau (une facture et un certificat)
-        if len(sel_rows) == 2:
-            it1 = self._displayed_items[sel_rows[0]]
-            it2 = self._displayed_items[sel_rows[1]]
-            fact_it = it1 if it1['type'] == 'facture' else (it2 if it2['type'] == 'facture' else None)
-            cert_it = it1 if it1['type'] == 'certificat' else (it2 if it2['type'] == 'certificat' else None)
-            if fact_it and cert_it:
-                self._link_facture_and_cert(fact_it, cert_it)
+        # Cas 1 : Plusieurs lignes sélectionnées (1 ou N factures + 1 certificat, ou N factures)
+        if len(sel_rows) >= 2:
+            selected_items = [self._displayed_items[r] for r in sel_rows if r < len(self._displayed_items)]
+            sel_facts = [it for it in selected_items if it['type'] == 'facture']
+            sel_certs = [it for it in selected_items if it['type'] == 'certificat']
+            if len(sel_facts) >= 1 and len(sel_certs) == 1:
+                if len(sel_facts) == 1:
+                    self._link_facture_and_cert(sel_facts[0], sel_certs[0])
+                else:
+                    self._link_multiple_factures_to_cert(sel_facts, sel_certs[0])
+                return
+            if len(sel_facts) >= 2 and len(sel_certs) == 0:
+                unlinked_certs = [it for it in self._all_items if it['type'] == 'certificat']
+                if not unlinked_certs:
+                    styled_warning(self, "Aucun certificat", "Il n'y a aucun certificat TEJ non rapproché disponible.")
+                    return
+                # Synthèse virtuelle pour la boîte de choix
+                proxy_fact = {
+                    "numero": f"{len(sel_facts)} factures sélectionnées",
+                    "tiers": sel_facts[0].get("tiers", ""),
+                    "total_ttc": round(sum(float(f.get("total_ttc", 0.0) or 0.0) for f in sel_facts), 3),
+                }
+                dlg = _SelectCertificatDialog(self, unlinked_certs, proxy_fact)
+                if dlg.exec() and dlg.selected_cert:
+                    self._link_multiple_factures_to_cert(sel_facts, dlg.selected_cert)
                 return
 
         # Cas 2 : Une facture sélectionnée -> ouvrir dialogue de choix de certificat
@@ -1154,6 +1171,55 @@ class _RapprochementTejDialog(QDialog):
         self._refresh_cards_and_table()
         styled_info(self, "Liaison effectuée",
                     f"La facture {fact_it.get('numero')} a été liée au certificat {cert_num or det_id}.")
+
+    def _link_multiple_factures_to_cert(self, fact_items: list[dict], cert_it: dict):
+        """Lie N factures d'achat à un seul certificat TEJ groupé (quote-part proportionnelle)."""
+        from msgbox_qt import styled_info
+        det_id = cert_it.get('retenue_detail_id')
+        base_cert = float(cert_it.get('base_tej', 0.0) or 0.0)
+        rs_cert = float(cert_it.get('montant_rs', 0.0) or 0.0)
+        taux_cert = float(cert_it.get('taux_rs', 0.0) or 0.0)
+        code_cert = str(cert_it.get('code_rs', ''))
+        cert_num = cert_it.get('num_cert') or ""
+
+        n = len(fact_items)
+        tot_ttc = round(sum(float(f.get('total_ttc', 0.0) or 0.0) for f in fact_items), 3)
+        diff_grp = round(base_cert - tot_ttc, 3)
+
+        if abs(diff_grp) <= 0.050:
+            st_lbl, st_key = f"✅ Groupé ({n} fact.)", "conforme"
+        elif abs(diff_grp + n * 1.0) <= 0.050 or abs(diff_grp + 1.0) <= 0.050:
+            st_lbl, st_key = f"✅ Groupé hors timbre ({n} fact.)", "conforme"
+        else:
+            st_lbl, st_key = f"⚠️ Écart groupé ({diff_grp:+.3f} D)", "ecart"
+
+        for f_it in fact_items:
+            f_ttc = float(f_it.get('total_ttc', 0.0) or 0.0)
+            ratio = (f_ttc / tot_ttc) if tot_ttc > 0.0 else (1.0 / n)
+            f_it['retenue_detail_id'] = det_id
+            f_it['base_tej'] = round(base_cert * ratio, 3)
+            f_it['code_rs'] = code_cert
+            f_it['taux_rs'] = taux_cert
+            f_it['montant_rs'] = round(rs_cert * ratio, 3)
+            f_it['num_cert'] = cert_num
+            f_it['ecart'] = round(f_it['base_tej'] - f_ttc, 3)
+            f_it['statut'] = st_lbl
+            f_it['statut_key'] = st_key
+            f_num = f_it.get('numero', '')
+            if cert_num and cert_num not in f_num:
+                f_it['numero'] = f"{f_num} (TEJ: {cert_num})"
+
+        if cert_it in self._all_items:
+            self._all_items.remove(cert_it)
+
+        self._rapprochement_modifie = True
+        self._refresh_cards_and_table()
+        styled_info(
+            self,
+            "Liaison groupée effectuée ✅",
+            f"{n} factures (total {tot_ttc:,.3f} D TTC) ont été liées au certificat {cert_num or det_id} "
+            f"(Base TEJ : {base_cert:,.3f} D | RS : {rs_cert:,.3f} D).",
+        )
 
     def _on_delier_manuellement(self):
         """Dissocie une facture rapprochée pour la remettre en 'Certificat manquant' (Proposition 2)."""

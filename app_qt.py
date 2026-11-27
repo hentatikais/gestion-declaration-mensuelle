@@ -910,37 +910,58 @@ class MainWindowQt(QMainWindow):
     # ── Guide d'utilisation ────────────────────────────────────────────────────
 
     def _show_help(self):
-        """Affiche le guide d'utilisation (FR / AR / EN) avec navigation par sommaire et recherche."""
+        """Lecteur de documentation intégré (FR / AR / EN) avec sommaire latéral,
+        recherche surlignée avec compteur, zoom texte A-/A+ et impression PDF."""
         logger.info("_show_help: ouverture guide")
         import os, re, sys
+        from typing import Any
         from urllib.parse import unquote
         from PySide6.QtWidgets import (
             QDialog, QVBoxLayout, QHBoxLayout, QLineEdit, QPushButton,
-            QTextBrowser, QComboBox
+            QTextBrowser, QComboBox, QSplitter, QTreeWidget, QTreeWidgetItem,
+            QLabel, QTextEdit
         )
-        from PySide6.QtGui import QTextDocument, QTextOption, QDesktopServices
+        from PySide6.QtGui import (
+            QTextDocument, QTextOption, QDesktopServices, QTextCharFormat,
+            QColor, QShortcut, QKeySequence
+        )
         from msgbox_qt import _btn_style
         from i18n import get_language, SUPPORTED_LANGUAGES
 
         dlg = QDialog(self)
         dlg.setWindowTitle(tr("📖  Guide d'utilisation — GestionDéclarations v0.9"))
         dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
-        dlg.setMinimumSize(860, 640)
-        dlg.resize(980, 740)
+        dlg.setMinimumSize(940, 660)
+        dlg.resize(1120, 760)
         vl = QVBoxLayout(dlg)
         vl.setContentsMargins(14, 14, 14, 14)
         vl.setSpacing(10)
 
-        # Barre de recherche + sélecteur de langue + retour sommaire
+        # ── Barre d'outils supérieure ─────────────────────────────────────
         search_row = QHBoxLayout()
+        search_row.setSpacing(6)
         txt_find = QLineEdit()
         txt_find.setPlaceholderText(
             tr("🔍 Rechercher un mot-clé dans le guide (ex: TVA, TEJ, CIN, loyer, N-1)…")
         )
         txt_find.setClearButtonEnabled(True)
-        btn_prev = QPushButton(tr("◀ Précédent"))
-        btn_next = QPushButton(tr("Suivant ▶"))
+        lbl_matches = QLabel("")
+        lbl_matches.setStyleSheet(f"color: {COLORS.get('text_secondary', '#64748B')}; font-size: 8.5pt; font-weight: 600;")
+        lbl_matches.setMinimumWidth(48)
+        lbl_matches.setAlignment(Qt.AlignmentFlag.AlignCenter)
+
+        btn_prev = QPushButton("◀")
+        btn_prev.setToolTip(tr("◀ Précédent"))
+        btn_next = QPushButton("▶")
+        btn_next.setToolTip(tr("Suivant ▶"))
+        btn_zoom_out = QPushButton("A−")
+        btn_zoom_out.setToolTip("Réduire la taille du texte")
+        btn_zoom_in = QPushButton("A+")
+        btn_zoom_in.setToolTip("Agrandir la taille du texte")
         btn_top = QPushButton(tr("⬆ Sommaire"))
+        btn_print = QPushButton("🖨️")
+        btn_print.setToolTip("Imprimer / Exporter PDF")
+
         cmb_lang = QComboBox()
         for code, label in SUPPORTED_LANGUAGES:
             cmb_lang.addItem(label, code)
@@ -949,41 +970,135 @@ class MainWindowQt(QMainWindow):
         if idx_cur >= 0:
             cmb_lang.setCurrentIndex(idx_cur)
 
-        btn_prev.setStyleSheet(_btn_style("#64748B", "#FFFFFF"))
-        btn_next.setStyleSheet(_btn_style(COLORS.get("primary", "#3B82F6"), "#FFFFFF"))
-        btn_top.setStyleSheet(_btn_style("#0F766E", "#FFFFFF"))
-        btn_prev.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_next.setCursor(Qt.CursorShape.PointingHandCursor)
-        btn_top.setCursor(Qt.CursorShape.PointingHandCursor)
+        for b, bg in (
+            (btn_prev, "#64748B"),
+            (btn_next, COLORS.get("primary", "#3B82F6")),
+            (btn_zoom_out, "#475569"),
+            (btn_zoom_in, "#475569"),
+            (btn_top, "#0F766E"),
+            (btn_print, "#1D4ED8"),
+        ):
+            b.setStyleSheet(_btn_style(bg, "#FFFFFF"))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+
         search_row.addWidget(txt_find, stretch=1)
+        search_row.addWidget(lbl_matches)
         search_row.addWidget(btn_prev)
         search_row.addWidget(btn_next)
+        search_row.addWidget(btn_zoom_out)
+        search_row.addWidget(btn_zoom_in)
         search_row.addWidget(btn_top)
+        search_row.addWidget(btn_print)
         search_row.addWidget(cmb_lang)
         vl.addLayout(search_row)
 
-        # Lecteur Markdown intégré (QTextBrowser natif Qt 6)
-        # setOpenLinks(False) permet de gérer proprement les ancres internes (#...)
-        # ET d'ouvrir les liens externes (https://...) dans le navigateur système.
-        browser = QTextBrowser()
-        browser.setOpenLinks(False)
-        browser.setOpenExternalLinks(False)
-        browser.setStyleSheet(f"""
-            QTextBrowser {{
+        # ── Zone centrale : Sommaire latéral (QTreeWidget) + Lecteur ──────
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+
+        toc_tree = QTreeWidget()
+        toc_tree.setHeaderHidden(True)
+        toc_tree.setIndentation(14)
+        toc_tree.setMinimumWidth(220)
+        toc_tree.setMaximumWidth(340)
+        toc_tree.setStyleSheet(f"""
+            QTreeWidget {{
                 background-color: {COLORS.get('surface', '#FFFFFF')};
                 color: {COLORS.get('text_primary', '#0F172A')};
                 border: 1px solid {COLORS.get('border', '#CBD5E1')};
                 border-radius: 8px;
-                padding: 16px;
-                font-size: 10pt;
+                padding: 6px;
+                font-size: 9pt;
+            }}
+            QTreeWidget::item {{ padding: 4px 2px; border-radius: 4px; }}
+            QTreeWidget::item:selected {{
+                background-color: {COLORS.get('primary', '#2563EB')}22;
+                color: {COLORS.get('primary', '#2563EB')};
+                font-weight: 700;
             }}
         """)
+
+        font_state = {"pt": 10}
+
+        browser = QTextBrowser()
+        browser.setOpenLinks(False)
+        browser.setOpenExternalLinks(False)
+
+        def _apply_browser_style():
+            browser.setStyleSheet(f"""
+                QTextBrowser {{
+                    background-color: {COLORS.get('surface', '#FFFFFF')};
+                    color: {COLORS.get('text_primary', '#0F172A')};
+                    border: 1px solid {COLORS.get('border', '#CBD5E1')};
+                    border-radius: 8px;
+                    padding: 18px;
+                    font-size: {font_state['pt']}pt;
+                }}
+            """)
+
+        _apply_browser_style()
+        splitter.addWidget(toc_tree)
+        splitter.addWidget(browser)
+        splitter.setSizes([270, 820])
+        vl.addWidget(splitter, stretch=1)
 
         base_dirs = [
             getattr(sys, "_MEIPASS", ""),
             os.path.dirname(os.path.abspath(__file__)),
             os.getcwd(),
         ]
+
+        def _clean_latex_for_qt(md: str) -> str:
+            """Convertit les formules $$...$$ / $\\text{...}$ en texte lisible dans QTextBrowser."""
+            def _repl(m):
+                inner = m.group(1)
+                inner = re.sub(r"\\text\{([^}]*)\}", r"\1", inner)
+                inner = (inner.replace(r"\times", "×").replace(r"\quad;\quad", "  |  ")
+                         .replace(r"\quad", " ").replace(r"\-", "−").strip())
+                return f"`{inner}`"
+            md = re.sub(r"\$\$(.+?)\$\$", _repl, md, flags=re.DOTALL)
+            md = re.sub(r"\$([^$\n]+?)\$", _repl, md)
+            return md
+
+        def _scroll_to_block(block):
+            cursor = browser.textCursor()
+            cursor.setPosition(block.position())
+            browser.setTextCursor(cursor)
+            rect = browser.cursorRect(cursor)
+            vbar = browser.verticalScrollBar()
+            if vbar is not None:
+                vbar.setValue(max(0, vbar.value() + rect.top() - 10))
+
+        def _rebuild_toc():
+            toc_tree.clear()
+            doc = browser.document()
+            if doc is None:
+                return
+            current_h2 = None
+            blk = doc.begin()
+            while blk.isValid():
+                lvl = blk.blockFormat().headingLevel()
+                txt = blk.text().strip()
+                if lvl == 2 and txt:
+                    item = QTreeWidgetItem([txt])
+                    item.setData(0, Qt.ItemDataRole.UserRole, blk.position())
+                    toc_tree.addTopLevelItem(item)
+                    current_h2 = item
+                elif lvl == 3 and txt and current_h2 is not None:
+                    sub = QTreeWidgetItem([txt])
+                    sub.setData(0, Qt.ItemDataRole.UserRole, blk.position())
+                    current_h2.addChild(sub)
+                blk = blk.next()
+            toc_tree.collapseAll()
+
+        def _on_toc_clicked(item: QTreeWidgetItem, _col: int):
+            pos = item.data(0, Qt.ItemDataRole.UserRole)
+            doc = browser.document()
+            if pos is not None and doc is not None:
+                blk = doc.findBlock(int(pos))
+                if blk.isValid():
+                    _scroll_to_block(blk)
+
+        toc_tree.itemClicked.connect(_on_toc_clicked)
 
         def _load_guide(lang_code: str):
             rel_candidates = (
@@ -1009,17 +1124,18 @@ class MainWindowQt(QMainWindow):
 
             is_ar = (lang_code == "ar")
             direction = Qt.LayoutDirection.RightToLeft if is_ar else Qt.LayoutDirection.LeftToRight
+            splitter.setLayoutDirection(direction)
+            toc_tree.setLayoutDirection(direction)
             browser.setLayoutDirection(direction)
 
             if md_content:
-                browser.setMarkdown(md_content)
+                browser.setMarkdown(_clean_latex_for_qt(md_content))
             else:
                 browser.setHtml(
                     f"<h2>{tr('📖  Guide d\'utilisation — GestionDéclarations v0.9')}</h2>"
                     "<p><code>GUIDE_UTILISATION.md</code> introuvable.</p>"
                 )
 
-            # Appliquer la direction RTL/LTR sur le document interne pour l'arabe
             doc = browser.document()
             if doc is not None:
                 opt = QTextOption()
@@ -1027,23 +1143,17 @@ class MainWindowQt(QMainWindow):
                 if is_ar:
                     opt.setAlignment(Qt.AlignmentFlag.AlignRight)
                 doc.setDefaultTextOption(opt)
+            _rebuild_toc()
             vbar = browser.verticalScrollBar()
             if vbar is not None:
                 vbar.setValue(0)
+            lbl_matches.setText("")
+            browser.setExtraSelections([])
 
         def _slugify(text: str) -> str:
             t = text.strip().lower()
             t = re.sub(r"[^\w\s-]", "", t, flags=re.UNICODE)
             return t.replace(" ", "-")
-
-        def _scroll_to_block(block):
-            cursor = browser.textCursor()
-            cursor.setPosition(block.position())
-            browser.setTextCursor(cursor)
-            rect = browser.cursorRect(cursor)
-            vbar = browser.verticalScrollBar()
-            if vbar is not None:
-                vbar.setValue(max(0, vbar.value() + rect.top() - 8))
 
         def _on_anchor_clicked(url):
             scheme = (url.scheme() or "").lower()
@@ -1071,13 +1181,11 @@ class MainWindowQt(QMainWindow):
                 blk = blk.next()
 
             frag_low = frag.lower()
-            # 1) Correspondance exacte du slug GitHub
             for h in headings:
                 if _slugify(h.text()) == frag_low:
                     _scroll_to_block(h)
                     return
 
-            # 2) Correspondance par numéro de section en tête (ex: #1-... → "1. ...")
             m_num = re.match(r"^(\d+)(?:-|$)", frag_low)
             if m_num:
                 num_prefix = f"{m_num.group(1)}."
@@ -1086,25 +1194,40 @@ class MainWindowQt(QMainWindow):
                         _scroll_to_block(h)
                         return
 
-            # 3) Correspondance partielle sur le slug
             for h in headings:
                 if frag_low in _slugify(h.text()):
                     _scroll_to_block(h)
                     return
 
-        browser.anchorClicked.connect(_on_anchor_clicked)
-        cmb_lang.currentIndexChanged.connect(lambda: _load_guide(cmb_lang.currentData() or "fr"))
-        btn_top.clicked.connect(
-            lambda: browser.verticalScrollBar().setValue(0) if browser.verticalScrollBar() else None
-        )
-
-        _load_guide(cur_lang)
-        vl.addWidget(browser, stretch=1)
+        def _highlight_all(query: str) -> int:
+            selections = []
+            if not query:
+                browser.setExtraSelections([])
+                lbl_matches.setText("")
+                return 0
+            doc = browser.document()
+            if doc is None:
+                return 0
+            fmt = QTextCharFormat()
+            fmt.setBackground(QColor("#FDE047"))
+            fmt.setForeground(QColor("#0F172A"))
+            cur = doc.find(query, 0)
+            while not cur.isNull():
+                sel: Any = QTextEdit.ExtraSelection()
+                sel.cursor = cur
+                sel.format = fmt
+                selections.append(sel)
+                cur = doc.find(query, cur.selectionEnd())
+            browser.setExtraSelections(selections)
+            lbl_matches.setText(f"{len(selections)} rés." if selections else "0 rés.")
+            return len(selections)
 
         def _do_find(backward: bool = False):
             q = txt_find.text().strip()
             if not q:
+                _highlight_all("")
                 return
+            _highlight_all(q)
             flags = QTextDocument.FindFlag.FindBackward if backward else QTextDocument.FindFlag(0)
             if not browser.find(q, flags):
                 cursor = browser.textCursor()
@@ -1114,11 +1237,42 @@ class MainWindowQt(QMainWindow):
                 browser.setTextCursor(cursor)
                 browser.find(q, flags)
 
+        def _zoom(delta: int):
+            font_state["pt"] = max(8, min(18, font_state["pt"] + delta))
+            _apply_browser_style()
+
+        def _print_guide():
+            try:
+                from PySide6.QtPrintSupport import QPrinter, QPrintDialog
+                printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+                pdlg = QPrintDialog(printer, dlg)
+                if pdlg.exec() == QDialog.DialogCode.Accepted:
+                    browser.print_(printer)
+            except Exception as e:
+                styled_critical(dlg, "Erreur", str(e))
+
+        browser.anchorClicked.connect(_on_anchor_clicked)
+        cmb_lang.currentIndexChanged.connect(lambda: _load_guide(cmb_lang.currentData() or "fr"))
+        btn_top.clicked.connect(
+            lambda: browser.verticalScrollBar().setValue(0) if browser.verticalScrollBar() else None
+        )
+        btn_zoom_out.clicked.connect(lambda: _zoom(-1))
+        btn_zoom_in.clicked.connect(lambda: _zoom(1))
+        btn_print.clicked.connect(_print_guide)
+        txt_find.textChanged.connect(lambda t: _highlight_all(t.strip()))
         txt_find.returnPressed.connect(lambda: _do_find(False))
         btn_next.clicked.connect(lambda: _do_find(False))
         btn_prev.clicked.connect(lambda: _do_find(True))
 
+        sc_find = QShortcut(QKeySequence("Ctrl+F"), dlg)
+        sc_find.activated.connect(lambda: (txt_find.setFocus(), txt_find.selectAll()))
+
+        _load_guide(cur_lang)
+
         btn_row = QHBoxLayout()
+        lbl_tip = QLabel("💡 Ctrl+F : rechercher  ·  Cliquez un chapitre à gauche pour naviguer directement")
+        lbl_tip.setStyleSheet(f"color: {COLORS.get('text_secondary', '#64748B')}; font-size: 8.5pt; font-style: italic;")
+        btn_row.addWidget(lbl_tip)
         btn_row.addStretch()
         btn_close = QPushButton(tr("Fermer"))
         btn_close.setStyleSheet(_btn_style("#64748B", "#FFFFFF"))
