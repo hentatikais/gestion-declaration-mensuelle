@@ -84,8 +84,10 @@ class VenteFactureDialogQt(BaseDialogQt):
         title = "Facture de vente" + (" (Modification)" if facture else " (Nouvelle)")
         super().__init__(parent, db_manager, title, modal=True)
 
-        self.setMinimumSize(660, 560)
-        self.resize(740, 620)
+        self.setMinimumSize(700, 560)
+        self.resize(780, 640)
+        from theme_qt import clamp_dialog_to_screen
+        clamp_dialog_to_screen(self)
         self._center_on_parent()
 
         if facture:
@@ -200,13 +202,15 @@ class VenteFactureDialogQt(BaseDialogQt):
         self._ordre_lbl.setFixedWidth(60)
         layout.addRow("Ordre :", self._ordre_lbl)
 
-        # Client
-        client_w = QWidget()
-        cl = QHBoxLayout(client_w)
-        cl.setContentsMargins(0, 0, 0, 0)
-        cl.setSpacing(6)
+        # Client (champ pleine largeur + boutons sur ligne dédiée du QFormLayout)
         self._client_display = QLineEdit()
         self._client_display.setPlaceholderText("<Sélectionner ou saisir>")
+        self._client_display.setMinimumWidth(260)
+        layout.addRow("Client * :", self._client_display)
+
+        cl = QHBoxLayout()
+        cl.setContentsMargins(0, 0, 0, 0)
+        cl.setSpacing(6)
         self._btn_choose_client = QPushButton("🔍 Rechercher")
         self._btn_choose_client.setStyleSheet(
             f"QPushButton {{ background-color: {COLORS['primary']}; color: {COLORS['text_on_primary']}; padding: 5px 12px; border-radius: 4px; font-weight: 600; }}"
@@ -233,11 +237,11 @@ class VenteFactureDialogQt(BaseDialogQt):
         self._btn_new_client.setToolTip("Créer un nouveau client")
         self._btn_new_client.clicked.connect(self._create_client)
         
-        cl.addWidget(self._client_display, stretch=1)
         cl.addWidget(self._btn_choose_client)
         cl.addWidget(self._btn_edit_client)
         cl.addWidget(self._btn_new_client)
-        layout.addRow("Client * :", client_w)
+        cl.addStretch()
+        layout.addRow("", cl)
 
         self._setup_client_completer()
 
@@ -275,6 +279,7 @@ class VenteFactureDialogQt(BaseDialogQt):
         self._chk_n1.stateChanged.connect(self._on_n1_changed)
         layout.addRow("Exercice :", self._chk_n1)
         self._lbl_n1_warning = QLabel("")
+        self._lbl_n1_warning.setWordWrap(True)
         self._lbl_n1_warning.setStyleSheet("color: #f59e0b; font-size: 8.5pt;")
         self._lbl_n1_warning.setVisible(False)
         layout.addRow("", self._lbl_n1_warning)
@@ -289,7 +294,7 @@ class VenteFactureDialogQt(BaseDialogQt):
 
         # Base HT vente spéciale (export / quai / suspension)
         self._base_vente_sp_spin = self._make_spin()
-        self._base_vente_sp_spin.setFixedWidth(130)
+        self._base_vente_sp_spin.setMinimumWidth(145)
         self._base_vente_sp_spin.valueChanged.connect(self._recalc)
         self._base_vente_sp_lbl = QLabel("Base HT spéciale (D) :")
         layout.addRow(self._base_vente_sp_lbl, self._base_vente_sp_spin)
@@ -305,13 +310,13 @@ class VenteFactureDialogQt(BaseDialogQt):
         # Timbre
         self._timbre_spin = self._make_spin()
         self._timbre_spin.setValue(1.0)
-        self._timbre_spin.setFixedWidth(130)
+        self._timbre_spin.setMinimumWidth(145)
         self._timbre_spin.valueChanged.connect(self._recalc)
         layout.addRow("Timbre (D) :", self._timbre_spin)
 
         # Vente Exonéré (ancien champ export legacy)
         self._export_spin = self._make_spin()
-        self._export_spin.setFixedWidth(130)
+        self._export_spin.setMinimumWidth(145)
         self._export_spin.valueChanged.connect(self._recalc)
         layout.addRow("Vente Exonéré (D) :", self._export_spin)
 
@@ -755,6 +760,8 @@ class VenteFactureDialogQt(BaseDialogQt):
         if getattr(tiers, 'identifiant_fiscal', None):
             info += f" (IF: {tiers.identifiant_fiscal})"
         self._client_display.setText(info)
+        self._client_display.setCursorPosition(0)
+        self._client_display.setToolTip(info)
         self._last_prompted_client = info
         if hasattr(self, '_btn_edit_client'):
             self._btn_edit_client.setEnabled(True)
@@ -846,7 +853,10 @@ class VenteFactureDialogQt(BaseDialogQt):
                 logger.error(f"Erreur chargement tiers facture vente: {e}")
                 
         if not loaded_tiers:
-            self._client_display.setText(str(getattr(f, 'client', '') or ""))
+            raw_c = str(getattr(f, 'client', '') or "")
+            self._client_display.setText(raw_c)
+            self._client_display.setCursorPosition(0)
+            self._client_display.setToolTip(raw_c)
 
         self._facture_no.setText(str(getattr(f, 'facture_numero', '') or ""))
         df = getattr(f, 'date_facture', None)

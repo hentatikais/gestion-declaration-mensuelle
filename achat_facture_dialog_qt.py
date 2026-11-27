@@ -98,8 +98,10 @@ class AchatFactureDialogQt(BaseDialogQt):
         title = "Facture d'achat" + (" (Modification)" if facture else " (Nouvelle)")
         super().__init__(parent, db_manager, title, modal=True)
 
-        self.setMinimumSize(700, 520)
-        self.resize(760, 590)
+        self.setMinimumSize(720, 540)
+        self.resize(800, 620)
+        from theme_qt import clamp_dialog_to_screen
+        clamp_dialog_to_screen(self)
         self._center_on_parent()
 
         if facture:
@@ -181,14 +183,15 @@ class AchatFactureDialogQt(BaseDialogQt):
         self._ordre_lbl.setFixedWidth(60)
         gen_layout.addRow("Ordre :", self._ordre_lbl)
 
-        # Fournisseur
-        fourn_widget = QWidget()
-        fourn_layout = QHBoxLayout(fourn_widget)
-        fourn_layout.setContentsMargins(0, 0, 0, 0)
-        fourn_layout.setSpacing(6)
+        # Fournisseur (champ pleine largeur + boutons sur ligne dédiée du QFormLayout)
         self._fourn_display = QLineEdit()
         self._fourn_display.setPlaceholderText("<Sélectionner ou saisir>")
-        self._fourn_display.setMinimumWidth(220)
+        self._fourn_display.setMinimumWidth(260)
+        gen_layout.addRow("Fournisseur * :", self._fourn_display)
+
+        fourn_btns = QHBoxLayout()
+        fourn_btns.setContentsMargins(0, 0, 0, 0)
+        fourn_btns.setSpacing(6)
         self._btn_choose_fourn = QPushButton("🔍 Rechercher")
         self._btn_choose_fourn.setStyleSheet(
             f"QPushButton {{ background-color: {COLORS['primary']}; color: {COLORS['text_on_primary']}; padding: 5px 12px; border-radius: 4px; font-weight: 600; }}"
@@ -215,13 +218,14 @@ class AchatFactureDialogQt(BaseDialogQt):
         self._btn_new_fourn.setToolTip("Créer un nouveau fournisseur")
         self._btn_new_fourn.clicked.connect(self._create_fournisseur)
 
-        fourn_layout.addWidget(self._fourn_display, stretch=1)
-        fourn_layout.addWidget(self._btn_choose_fourn)
-        fourn_layout.addWidget(self._btn_edit_fourn)
-        fourn_layout.addWidget(self._btn_new_fourn)
-        gen_layout.addRow("Fournisseur * :", fourn_widget)
+        fourn_btns.addWidget(self._btn_choose_fourn)
+        fourn_btns.addWidget(self._btn_edit_fourn)
+        fourn_btns.addWidget(self._btn_new_fourn)
+        fourn_btns.addStretch()
+        gen_layout.addRow("", fourn_btns)
 
         self._fourn_rs_lbl = QLabel("")
+        self._fourn_rs_lbl.setWordWrap(True)
         self._fourn_rs_lbl.setStyleSheet("color:#0284c7;font-size:8.5pt;font-weight:600;padding-left:2px;")
         self._fourn_rs_lbl.setVisible(False)
         gen_layout.addRow("", self._fourn_rs_lbl)
@@ -267,6 +271,7 @@ class AchatFactureDialogQt(BaseDialogQt):
         self._chk_n1.stateChanged.connect(self._on_n1_changed)
         gen_layout.addRow("Exercice :", self._chk_n1)
         self._lbl_n1_warning = QLabel("")
+        self._lbl_n1_warning.setWordWrap(True)
         self._lbl_n1_warning.setStyleSheet("color: #f59e0b; font-size: 8.5pt;")
         self._lbl_n1_warning.setVisible(False)
         gen_layout.addRow("", self._lbl_n1_warning)
@@ -274,7 +279,7 @@ class AchatFactureDialogQt(BaseDialogQt):
         # Timbre
         self._timbre_spin = self._make_spin(0, 9999, 3)
         self._timbre_spin.setValue(1.0)
-        self._timbre_spin.setFixedWidth(130)
+        self._timbre_spin.setMinimumWidth(145)
         self._timbre_spin.valueChanged.connect(self._recalc)
         gen_layout.addRow("Timbre (D) :", self._timbre_spin)
 
@@ -406,6 +411,7 @@ class AchatFactureDialogQt(BaseDialogQt):
 
         rs_row = QHBoxLayout()
         self._lbl_regl_rs = QLabel("0.000 D (Aucune RS)")
+        self._lbl_regl_rs.setWordWrap(True)
         self._lbl_regl_rs.setStyleSheet("color: #D97706; font-weight: 600;")
         rs_row.addWidget(self._lbl_regl_rs, stretch=1)
         self._btn_declarer_rs = QPushButton("📤 Reporter dans la déclaration")
@@ -893,6 +899,8 @@ class AchatFactureDialogQt(BaseDialogQt):
         if getattr(tiers, 'identifiant_fiscal', None):
             info += f" (IF: {tiers.identifiant_fiscal})"
         self._fourn_display.setText(info)
+        self._fourn_display.setCursorPosition(0)
+        self._fourn_display.setToolTip(info)
         self._last_prompted_fourn = info
         if hasattr(self, '_btn_edit_fourn'):
             self._btn_edit_fourn.setEnabled(True)
@@ -1266,7 +1274,10 @@ class AchatFactureDialogQt(BaseDialogQt):
                     self._fournisseur_tiers_id = None
 
             if not loaded_tiers:
-                self._fourn_display.setText(f.fournisseur or "")
+                raw_f = f.fournisseur or ""
+                self._fourn_display.setText(raw_f)
+                self._fourn_display.setCursorPosition(0)
+                self._fourn_display.setToolTip(raw_f)
 
             self._facture_no.setText(f.facture_numero or "")
 
