@@ -452,7 +452,7 @@ class PaieDialogQt(QDialog):
         self._build_ui()
         from theme_qt import clamp_dialog_to_screen
         clamp_dialog_to_screen(self)
-        self._load_data()
+        self._load_data(auto_preload=True)
 
     def _build_ui(self):
         vl = QVBoxLayout(self)
@@ -471,6 +471,11 @@ class PaieDialogQt(QDialog):
         btn_add_row.setToolTip("Ajoute une ligne vierge directement modifiable dans le tableau (façon Excel)")
         btn_add_row.setStyleSheet(_btn_style(COLORS.get("success", "#10B981"), "#FFFFFF"))
         btn_add_row.clicked.connect(self._add_blank_row)
+
+        btn_load_sal = QPushButton("👥 Charger salariés")
+        btn_load_sal.setToolTip("Charge automatiquement tous les Tiers Salariés de la société non encore présents dans la grille")
+        btn_load_sal.setStyleSheet(_btn_style("#4F46E5", "#FFFFFF"))
+        btn_load_sal.clicked.connect(lambda: self._load_salaries_tiers(silent=False))
 
         btn_paste = QPushButton("📋 Coller Excel (Ctrl+V)")
         btn_paste.setToolTip("Coller des lignes copiées depuis Excel / Journal de Paie (colonnes séparées par tabulation)")
@@ -496,7 +501,7 @@ class PaieDialogQt(QDialog):
         btn_copy_prev.setStyleSheet(_btn_style("#0F766E", "#FFFFFF"))
         btn_copy_prev.clicked.connect(self._copy_previous_month)
 
-        for b in (btn_add_row, btn_paste, btn_save_grid, btn_form, btn_del, btn_copy_prev):
+        for b in (btn_add_row, btn_load_sal, btn_paste, btn_save_grid, btn_form, btn_del, btn_copy_prev):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             bar.addWidget(b)
         bar.addStretch()
@@ -759,6 +764,10 @@ class PaieDialogQt(QDialog):
                 else:
                     row = None
 
+                # Ne pas enregistrer une ligne pré-chargée restée entièrement à 0
+                if row is None and brut == 0.0 and cnss_sal == 0.0 and cnss_pat == 0.0 and imposable == 0.0 and rs_irpp == 0.0 and net_pay == 0.0:
+                    continue
+
                 if row is None:
                     tid = self._ensure_salarie_tiers(session, payload)
                     payload["tiers_id"] = tid
@@ -805,7 +814,7 @@ class PaieDialogQt(QDialog):
             self._save_grid(show_feedback=False)
         self.accept()
 
-    def _load_data(self):
+    def _load_data(self, auto_preload: bool = False):
         self._loading_grid = True
         self._row_ids.clear()
         self._table.setRowCount(0)
@@ -861,8 +870,86 @@ class PaieDialogQt(QDialog):
 
             self._dirty = False
             self._recalc_totals_bar()
+            # À l'ouverture d'un mois vide, pré-charger automatiquement les Tiers Salariés de la société
+            if auto_preload and not lignes:
+                self._loading_grid = False
+                self._load_salaries_tiers(silent=True)
+                self._dirty = False
         finally:
             self._loading_grid = False
+            session.close()
+
+    def _load_salaries_tiers(self, silent: bool = False) -> int:
+        """Charge automatiquement dans la grille tous les Tiers Salariés (PP) de la société
+        non encore présents dans le tableau (nom, CIN, date de naissance pré-remplis)."""
+        if self._societe_id is None:
+            return 0
+        session = self.db_manager.get_session() if self.db_manager else None
+        if not session:
+            return 0
+        added = 0
+        try:
+            from sqlalchemy import or_
+            from models import Tiers, TypeTiers, Societe
+            salaries = session.query(Tiers).filter(
+                Tiers.type_tiers == TypeTiers.SALARIE,
+                or_(
+                    Tiers.societe_id == self._societe_id,
+                    Tiers.societe_id.is_(None),
+                    Tiers.societes_associees.any(Societe.id == self._societe_id),
+                ),
+            ).order_by(Tiers.nom).all()
+
+            existing_cins: set[str] = set()
+            existing_noms: set[str] = set()
+            for r in range(self._table.rowCount()):
+                c_it = self._table.item(r, 1)
+                n_it = self._table.item(r, 0)
+                if c_it:
+                    d = "".join(ch for ch in c_it.text() if ch.isdigit())
+                    if d:
+                        existing_cins.add(d.zfill(8))
+                if n_it and n_it.text().strip():
+                    existing_noms.add(n_it.text().strip().lower())
+
+            self._loading_grid = True
+            try:
+                for t in salaries:
+                    cin_raw = "".join(ch for ch in (t.cin or "") if ch.isdigit())
+                    cin_norm = cin_raw.zfill(8) if cin_raw and len(cin_raw) <= 8 else (t.cin or "").strip()
+                    nom_clean = (t.nom or "").strip()
+                    if not nom_clean:
+                        continue
+                    if (cin_norm and cin_norm in existing_cins) or (nom_clean.lower() in existing_noms):
+                        continue
+                    dn = getattr(t, "date_naissance", None)
+                    dn_str = dn.strftime("%d/%m/%Y") if dn else ""
+                    r = self._table.rowCount()
+                    self._table.insertRow(r)
+                    self._populate_row(
+                        r,
+                        [nom_clean, cin_norm, dn_str, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, True, True],
+                        ligne_id=None,
+                    )
+                    if cin_norm:
+                        existing_cins.add(cin_norm)
+                    existing_noms.add(nom_clean.lower())
+                    added += 1
+            finally:
+                self._loading_grid = False
+
+            self._recalc_totals_bar()
+            if added > 0 and not silent:
+                self._table.setCurrentCell(self._table.rowCount() - added, 3)  # focus sur Salaire Brut
+                styled_info(
+                    self, "Salariés chargés",
+                    f"✅ {added} salarié(s) chargé(s) depuis le fichier Tiers.\n"
+                    "Saisissez ou collez directement les montants du Journal de Paie puis cliquez sur 💾 Enregistrer."
+                )
+            elif added == 0 and not silent:
+                styled_info(self, "Salariés", "Tous les salariés du fichier Tiers sont déjà présents dans la grille.")
+            return added
+        finally:
             session.close()
 
     def _ensure_salarie_tiers(self, session, data: dict) -> Optional[int]:

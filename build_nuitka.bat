@@ -71,13 +71,12 @@ echo.
 
 python -m nuitka ^
     --standalone ^
-    --onefile ^
     --assume-yes-for-downloads ^
     --enable-plugin=pyside6 ^
     --windows-console-mode=disable ^
     --windows-icon-from-ico=assets/icon.ico ^
-    --windows-file-version=0.9.0.0 ^
-    --windows-product-version=0.9.0.0 ^
+    --windows-file-version=0.9.1.0 ^
+    --windows-product-version=0.9.1.0 ^
     --windows-product-name="GestionDeclarations" ^
     --include-package=sqlalchemy.dialects.postgresql ^
     --include-package=sqlalchemy.dialects.sqlite ^
@@ -177,22 +176,33 @@ if not exist "!PG_INSTALL_SRC!" (
     exit /b 1
 )
 
-REM Pour --onefile : copier pginstall à côté de l'EXE
-REM database_pg.py le copiera dans APPDATA au premier lancement
-mkdir "%OUTPUT_DIR%\pgserver\pginstall" 2>nul
-xcopy /E /I /Y "!PG_INSTALL_SRC!" "%OUTPUT_DIR%\pgserver\pginstall" >nul
-echo        pginstall copié vers %OUTPUT_DIR%\pgserver\pginstall
+REM ── Normaliser le dossier .dist pour installer.iss ───────────────────────
+set DIST_DIR=%OUTPUT_DIR%\%EXE_NAME%.dist
+if exist "%OUTPUT_DIR%\startup_fix_qt.dist" (
+    if exist "%DIST_DIR%" rmdir /s /q "%DIST_DIR%"
+    ren "%OUTPUT_DIR%\startup_fix_qt.dist" "%EXE_NAME%.dist"
+)
+if not exist "%DIST_DIR%" (
+    echo [ERREUR] Dossier de sortie Nuitka introuvable : %DIST_DIR%
+    pause
+    exit /b 1
+)
+
+REM Copier pginstall dans le dossier standalone (attendu par database_pg.py et installer.iss)
+mkdir "%DIST_DIR%\pgserver\pginstall" 2>nul
+xcopy /E /I /Y "!PG_INSTALL_SRC!" "%DIST_DIR%\pgserver\pginstall" >nul
+echo        pginstall copié vers %DIST_DIR%\pgserver\pginstall
 
 REM ── Finalisation ─────────────────────────────────────────────────────────
 echo [6/6] Finalisation...
 echo.
 echo ═══════════════════════════════════════════════════════
 echo   Build REUSSI !
-echo   Executable : %OUTPUT_DIR%\%EXE_NAME%.exe
-echo   PostgreSQL : %OUTPUT_DIR%\pgserver\pginstall\
+echo   Dossier    : %DIST_DIR%\
+echo   Executable : %DIST_DIR%\%EXE_NAME%.exe
+echo   PostgreSQL : %DIST_DIR%\pgserver\pginstall\
 echo.
-echo   IMPORTANT : Distribuer le dossier %OUTPUT_DIR%\ complet
-echo   (l'EXE seul ne fonctionnera pas sans le dossier pgserver\)
+echo   Prêt pour Inno Setup : ISCC.exe installer.iss
 echo ═══════════════════════════════════════════════════════
 echo.
 

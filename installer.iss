@@ -12,15 +12,22 @@
 #endif
 
 [Setup]
+; AppId volontairement identique à l'ancien AppName pour que la mise à jour
+; écrase proprement l'ancienne installation sans créer de doublon dans Windows.
+AppId=GestionDeclarations
 AppName=GestionDeclarations
 SetupIconFile=assets\icon.ico
-AppVersion=0.9
+AppVersion=0.9.1
 AppPublisher=CinqEtoiles
 AppSupportURL=https://github.com/hentatikais/gestion-declaration-mensuelle
 WizardStyle=modern
 DefaultDirName={autopf}\GestionDeclarations
+UsePreviousAppDir=yes
 DefaultGroupName=GestionDeclarations
 UninstallDisplayIcon={app}\GestionDeclarations.exe
+CloseApplications=yes
+CloseApplicationsFilter=*.exe,*.dll
+RestartApplications=no
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=admin
@@ -40,3 +47,16 @@ Name: "{autodesktop}\GestionDeclarations{#AppSuffix}"; Filename: "{app}\GestionD
 
 [Run]
 Filename: "{app}\GestionDeclarations.exe"; Description: "{cm:LaunchProgram,GestionDeclarations}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  ResultCode: Integer;
+begin
+  // Ferme proprement une ancienne instance éventuelle avant mise à jour
+  // (les données dans %APPDATA%\GestionDeclarations restent intactes)
+  Exec('taskkill.exe', '/F /IM GestionDeclarations.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM postgres.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Sleep(1000);
+  Result := '';
+end;

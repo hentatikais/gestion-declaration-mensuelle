@@ -1,18 +1,26 @@
 # -*- coding: utf-8 -*-
 """
-build_all_versions.py — Compile GestionDeclarations v0.9 avec Nuitka (standalone)
+build_all_versions.py — Compile GestionDeclarations v0.9.1 avec Nuitka (standalone)
 et génère les 2 installeurs Inno Setup dans Output/ :
   1. Output/GestionDeclarations_Setup_Full.exe        (Version complète)
   2. Output/GestionDeclarations_Setup_Trial_60J.exe   (Version d'essai 60 jours)
+
+Options CLI :
+  python build_all_versions.py              -> compile Complet + Essai
+  python build_all_versions.py --full-only  -> compile uniquement la version complète
+  python build_all_versions.py --trial-only -> compile uniquement la version d'essai
 """
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
 
+APP_VERSION = "0.9.1"
+APP_VERSION_4 = "0.9.1.0"
 STARTUP_FILE = "startup_fix_qt.py"
 INNO_SCRIPT = "installer.iss"
 ISCC_PATH = r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
@@ -25,13 +33,19 @@ def set_trial_mode(enabled: bool) -> None:
     with open(STARTUP_FILE, "r", encoding="utf-8") as f:
         content = f.read()
 
-    if enabled:
-        content = content.replace("IS_TRIAL_VERSION = False", "IS_TRIAL_VERSION = True")
-    else:
-        content = content.replace("IS_TRIAL_VERSION = True", "IS_TRIAL_VERSION = False")
+    target = f"IS_TRIAL_VERSION = {'True' if enabled else 'False'}"
+    new_content, n = re.subn(
+        r"^IS_TRIAL_VERSION\s*=\s*(True|False)",
+        target,
+        content,
+        count=1,
+        flags=re.MULTILINE,
+    )
+    if n == 0:
+        raise RuntimeError(f"Marqueur IS_TRIAL_VERSION introuvable dans {STARTUP_FILE}")
 
     with open(STARTUP_FILE, "w", encoding="utf-8") as f:
-        f.write(content)
+        f.write(new_content)
 
 
 def build_version(is_trial: bool) -> str:
@@ -60,8 +74,8 @@ def build_version(is_trial: bool) -> str:
         "--enable-plugin=pyside6",
         "--windows-console-mode=disable",
         "--windows-icon-from-ico=assets/icon.ico",
-        "--windows-file-version=0.9.0.0",
-        "--windows-product-version=0.9.0.0",
+        f"--windows-file-version={APP_VERSION_4}",
+        f"--windows-product-version={APP_VERSION_4}",
         "--windows-product-name=GestionDeclarations",
         "--include-package=sqlalchemy.dialects.postgresql",
         "--include-package=sqlalchemy.dialects.sqlite",
@@ -125,6 +139,7 @@ def build_version(is_trial: bool) -> str:
         "--include-data-dir=assets=assets",
         "--include-data-dir=locales=locales",
         "--include-data-dir=templates=templates",
+        "--include-data-dir=resources=resources",
         "--include-data-files=qt.conf=qt.conf",
         "--include-data-files=GUIDE_UTILISATION.md=GUIDE_UTILISATION.md",
         "--output-dir=dist_nuitka",
@@ -141,10 +156,20 @@ def build_version(is_trial: bool) -> str:
     if os.path.exists(old_folder):
         if os.path.exists(DIST_FOLDER):
             shutil.rmtree(DIST_FOLDER, ignore_errors=True)
-        os.rename(old_folder, DIST_FOLDER)
+        for attempt in range(3):
+            try:
+                os.rename(old_folder, DIST_FOLDER)
+                break
+            except PermissionError:
+                if attempt == 2:
+                    raise
+                time.sleep(1.5)
 
     if not os.path.exists(DIST_FOLDER):
         raise RuntimeError(f"Dossier compilé introuvable : {DIST_FOLDER}")
+    exe_path = os.path.join(DIST_FOLDER, EXE_NAME)
+    if not os.path.exists(exe_path):
+        raise RuntimeError(f"Exécutable compilé introuvable : {exe_path}")
 
     # Copie PostgreSQL embarqué (pginstall)
     import pgserver
@@ -181,19 +206,24 @@ def build_version(is_trial: bool) -> str:
 
 if __name__ == "__main__":
     t0 = time.time()
+    args = set(sys.argv[1:])
+    do_full = "--trial-only" not in args
+    do_trial = "--full-only" not in args
     try:
         if not os.path.exists(ISCC_PATH):
             print(f"ERREUR: Inno Setup 6 introuvable : {ISCC_PATH}")
             sys.exit(1)
 
-        out_full = build_version(is_trial=False)
-        out_trial = build_version(is_trial=True)
+        out_full = build_version(is_trial=False) if do_full else None
+        out_trial = build_version(is_trial=True) if do_trial else None
 
         elapsed = (time.time() - t0) / 60.0
         print("\n" + "=" * 60)
         print(f" OPÉRATION TERMINÉE en {elapsed:.1f} min !")
-        print(f"   1. Complet : {out_full}")
-        print(f"   2. Essai   : {out_trial}")
+        if out_full:
+            print(f"   1. Complet : {out_full}")
+        if out_trial:
+            print(f"   2. Essai   : {out_trial}")
         print("=" * 60 + "\n")
     except Exception as e:
         import traceback
