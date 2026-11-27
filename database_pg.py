@@ -1012,9 +1012,11 @@ class DatabaseManager:  # noqa: SIM115
             ("users",          "reset_code_expires",         "TIMESTAMP"),
             ("users",          "failed_login_attempts",      "INTEGER DEFAULT 0"),
             ("users",          "locked_until",               "TIMESTAMP"),
-            # Remarque 9 : rattachement facture à la marge N-1
+            # Remarque 9 : rattachement facture à la marge N-1 (+ affectation partielle %)
             ("factures_achat", "is_facture_n1",              "BOOLEAN DEFAULT FALSE"),
             ("factures_vente", "is_facture_n1",              "BOOLEAN DEFAULT FALSE"),
+            ("factures_achat", "pourcentage_n1",             "FLOAT DEFAULT 100"),
+            ("factures_vente", "pourcentage_n1",             "FLOAT DEFAULT 100"),
             # Sprint 1 : Notes libres sur déclaration
             ("declarations_mensuelles", "notes",             "TEXT"),
             # Sprint 2 : Suivi des règlements factures achat & vente

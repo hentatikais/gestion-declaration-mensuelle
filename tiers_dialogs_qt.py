@@ -1678,8 +1678,12 @@ class TiersCreateDialogQt(QDialog):
         vl_mf.addLayout(h_mf3)
 
         fl_id.addRow("Matricule Fiscal :", self._w_mf_container)
+        self._lbl_mf_row = fl_id.labelForField(self._w_mf_container)
+        self._lbl_cin_row = fl_pp.labelForField(h_cin_dn)
 
+        self._type_combo.currentIndexChanged.connect(self._on_type_tiers_changed)
         self._on_type_personne_changed(0, True)
+        self._on_type_tiers_changed()
 
         scroll_identite = QScrollArea()
         scroll_identite.setWidgetResizable(True)
@@ -1877,6 +1881,48 @@ class TiersCreateDialogQt(QDialog):
             self._update_bailleur_badge(True)
 
         self._on_mf_parts_changed()
+
+    def _is_salarie_selected(self) -> bool:
+        """Retourne True si le type de tiers sélectionné est SALARIE."""
+        from models import TypeTiers
+        raw = self._type_combo.currentData() if hasattr(self, "_type_combo") else None
+        return _resolve_type_tiers(raw) == TypeTiers.SALARIE
+
+    def _on_type_tiers_changed(self, *_args):
+        """Règle métier : un tiers Salarié est obligatoirement une Personne Physique (PP)
+        reconnue uniquement par son CIN (8 chiffres) et sa date de naissance (pas de MF)."""
+        is_sal = self._is_salarie_selected()
+        if is_sal:
+            if hasattr(self, "_rb_pp") and not self._rb_pp.isChecked():
+                self._rb_pp.setChecked(True)
+            if hasattr(self, "_rb_pm"):
+                self._rb_pm.setEnabled(False)
+                self._rb_pm.setToolTip("Un salarié ne peut être qu'une Personne Physique (PP).")
+            if hasattr(self, "_w_mf_container"):
+                self._w_mf_container.setVisible(False)
+            if getattr(self, "_lbl_mf_row", None) is not None:
+                self._lbl_mf_row.setVisible(False)
+            if hasattr(self, "_chk_has_dn"):
+                self._chk_has_dn.setChecked(True)
+                self._chk_has_dn.setEnabled(False)
+                self._chk_has_dn.setText("Date de naissance * :")
+            if hasattr(self, "_date_naissance_edit"):
+                self._date_naissance_edit.setEnabled(True)
+            if getattr(self, "_lbl_cin_row", None) is not None:
+                self._lbl_cin_row.setText("CIN * :")
+        else:
+            if hasattr(self, "_rb_pm"):
+                self._rb_pm.setEnabled(True)
+                self._rb_pm.setToolTip("")
+            if hasattr(self, "_w_mf_container"):
+                self._w_mf_container.setVisible(True)
+            if getattr(self, "_lbl_mf_row", None) is not None:
+                self._lbl_mf_row.setVisible(True)
+            if hasattr(self, "_chk_has_dn"):
+                self._chk_has_dn.setEnabled(True)
+                self._chk_has_dn.setText("Date de naissance :")
+            if getattr(self, "_lbl_cin_row", None) is not None:
+                self._lbl_cin_row.setText("CIN :")
 
     def _on_bailleur_identite_chk_changed(self, checked: bool):
         """Synchronise la case bailleur de l'onglet Identité avec l'onglet Fiscalité."""
@@ -2240,6 +2286,9 @@ class TiersCreateDialogQt(QDialog):
                         self._fields["identifiant_fiscal"].setText(t.identifiant_fiscal)
                         self._on_full_mf_text_changed(t.identifiant_fiscal)
 
+                    # Appliquer les règles spécifiques Salarié (PP + CIN + Date de naissance uniquement)
+                    self._on_type_tiers_changed()
+
                     # Disponibilité par dossier
                     assoc_ids = set()
                     if t.societe_id is not None:
@@ -2427,46 +2476,70 @@ class TiersCreateDialogQt(QDialog):
                     return False
                 # ─────────────────────────────────────────
 
-                is_pp = self._rb_pp.isChecked()
+                from models import TypeTiers
+                is_salarie = (type_val == TypeTiers.SALARIE)
+                is_pp = True if is_salarie else self._rb_pp.isChecked()
                 raw_cin_in = "".join(ch for ch in self._fields["cin"].text() if ch.isdigit())
                 if raw_cin_in and len(raw_cin_in) < 8:
                     raw_cin_in = raw_cin_in.zfill(8)
                     self._fields["cin"].setText(raw_cin_in)
                 cin = raw_cin_in or None if is_pp else None
 
-                # Validation & formatage Matricule Fiscal (Remarques 13 & 14)
-                num_mf = self._mf_num.text().strip()
-                cle_mf = self._mf_cle.text().strip().upper()
-                if num_mf:
-                    if len(num_mf) != 7:
-                        styled_warning(self, "Matricule Fiscal", "Le numéro de matricule fiscal doit comporter 7 chiffres.")
-                        return False
-                    cle_calc = calculer_cle_matricule_fiscal(num_mf)
-                    if cle_mf and cle_mf != cle_calc:
-                        res_cle = QMessageBox.question(
-                            self, "Clé de contrôle erronée",
-                            f"La clé saisie '{cle_mf}' est différente de la clé calculée '{cle_calc}' (Modulo 23).\n\n"
-                            "Voulez-vous la corriger automatiquement ?",
-                            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                # Règle métier stricte Salarié : PP uniquement, reconnu par CIN (8 chiffres) + date de naissance
+                if is_salarie:
+                    if not cin or len(cin) != 8:
+                        styled_warning(
+                            self, "CIN obligatoire (Salarié)",
+                            "Un tiers Salarié est obligatoirement une Personne Physique (PP) "
+                            "reconnue par son CIN (8 chiffres) et sa date de naissance."
                         )
-                        if res_cle == QMessageBox.StandardButton.Yes:
-                            cle_mf = cle_calc
-                            self._mf_cle.setText(cle_calc)
-                            self._on_mf_parts_changed()
-
-                if num_mf and cle_mf:
-                    tva_c = self._combo_code_tva.currentText().strip()
-                    cat_c = self._combo_code_cat.currentData() or self._combo_code_cat.currentText().strip() or "M"
-                    if len(cat_c) > 1 and "—" in cat_c:
-                        cat_c = cat_c.split("—")[0].strip()
-                    etab_c = self._mf_etab.text().strip() or "000"
-                    if_val = formater_matricule_fiscal(num_mf, cle_mf, tva_c, cat_c, etab_c)
-                    self._fields["identifiant_fiscal"].setText(if_val)
+                        self._fields["cin"].setFocus()
+                        return False
+                    if not self._chk_has_dn.isChecked() or not self._date_naissance_edit.date().isValid():
+                        styled_warning(
+                            self, "Date de naissance obligatoire (Salarié)",
+                            "La date de naissance est obligatoire pour un tiers Salarié "
+                            "(identification par CIN et date de naissance / TEJ)."
+                        )
+                        self._date_naissance_edit.setFocus()
+                        return False
+                    num_mf = ""
+                    cle_mf = ""
+                    if_val = None
                 else:
-                    if_val = self._fields["identifiant_fiscal"].text().strip() or None
+                    # Validation & formatage Matricule Fiscal (Remarques 13 & 14)
+                    num_mf = self._mf_num.text().strip()
+                    cle_mf = self._mf_cle.text().strip().upper()
+                    if num_mf:
+                        if len(num_mf) != 7:
+                            styled_warning(self, "Matricule Fiscal", "Le numéro de matricule fiscal doit comporter 7 chiffres.")
+                            return False
+                        cle_calc = calculer_cle_matricule_fiscal(num_mf)
+                        if cle_mf and cle_mf != cle_calc:
+                            res_cle = QMessageBox.question(
+                                self, "Clé de contrôle erronée",
+                                f"La clé saisie '{cle_mf}' est différente de la clé calculée '{cle_calc}' (Modulo 23).\n\n"
+                                "Voulez-vous la corriger automatiquement ?",
+                                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                            )
+                            if res_cle == QMessageBox.StandardButton.Yes:
+                                cle_mf = cle_calc
+                                self._mf_cle.setText(cle_calc)
+                                self._on_mf_parts_changed()
+
+                    if num_mf and cle_mf:
+                        tva_c = self._combo_code_tva.currentText().strip()
+                        cat_c = self._combo_code_cat.currentData() or self._combo_code_cat.currentText().strip() or "M"
+                        if len(cat_c) > 1 and "—" in cat_c:
+                            cat_c = cat_c.split("—")[0].strip()
+                        etab_c = self._mf_etab.text().strip() or "000"
+                        if_val = formater_matricule_fiscal(num_mf, cle_mf, tva_c, cat_c, etab_c)
+                        self._fields["identifiant_fiscal"].setText(if_val)
+                    else:
+                        if_val = self._fields["identifiant_fiscal"].text().strip() or None
 
                 # Rappel Date de Naissance si PP avec CIN (Remarque 12)
-                if is_pp and cin and not self._chk_has_dn.isChecked():
+                if is_pp and not is_salarie and cin and not self._chk_has_dn.isChecked():
                     styled_warning(
                         self, "Date de naissance",
                         "Note : La date de naissance est obligatoire pour la plateforme TEJ pour les tiers avec CIN."

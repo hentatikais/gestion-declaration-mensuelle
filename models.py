@@ -1163,9 +1163,10 @@ class FactureAchat(Base):
     rapprochement_decl_id = Column(Integer, ForeignKey('declarations_mensuelles.id'), nullable=True)
     retenue_detail_id     = Column(Integer, ForeignKey('retenue_details.id'), nullable=True)
 
-    # Rattachement Marge N-1 (Remarque 9) : si True, la facture est rattachée à la marge de l'exercice N-1
-    # au lieu de l'exercice courant N (pour les factures de fournisseurs de l'année précédente saisies en N)
-    is_facture_n1 = Column(Boolean, default=False, nullable=True)
+    # Rattachement Marge N-1 (Remarque 9) : si True, tout ou partie (pourcentage_n1 %)
+    # de la facture est rattaché à la marge de l'exercice N-1 au lieu de l'exercice N.
+    is_facture_n1  = Column(Boolean, default=False, nullable=True)
+    pourcentage_n1 = Column(Float, default=100.0, nullable=True)
 
     # Suivi des règlements (Sprint 2 — #4)
     date_echeance = Column(Date, nullable=True)
@@ -1221,8 +1222,9 @@ class FactureVente(Base):
     total_tva = Column(Float, default=0)
     total_ttc = Column(Float, default=0)
 
-    # Rattachement Marge N-1 (Remarque 9)
-    is_facture_n1 = Column(Boolean, default=False, nullable=True)
+    # Rattachement Marge N-1 (Remarque 9) + affectation partielle en %
+    is_facture_n1  = Column(Boolean, default=False, nullable=True)
+    pourcentage_n1 = Column(Float, default=100.0, nullable=True)
 
     # Suivi des règlements (Sprint 2 — #4)
     date_echeance = Column(Date, nullable=True)

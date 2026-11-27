@@ -566,6 +566,7 @@ def apply_table_theme(table) -> None:
     table.setStyleSheet(f"""
         QTableWidget {{
             background-color: {COLORS['surface']};
+            alternate-background-color: {COLORS.get('surface_alt', '#F8FAFC')};
             color: {COLORS['text_primary']};
             gridline-color: {COLORS['divider']};
             border: 1px solid {COLORS['border']};

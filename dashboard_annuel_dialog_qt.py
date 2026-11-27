@@ -174,19 +174,24 @@ def compute_annual_dashboard_data(db_manager, societe_id: Optional[int], annee: 
         declared_months = {d.mois for d in decls}
 
         if decl_ids:
+            from utils_math import ratio_exercice_n
             for fv in session.query(FactureVente).filter(FactureVente.declaration_id.in_(decl_ids)).all():
                 m = decls_map.get(fv.declaration_id)
                 if m and 1 <= m <= 12:
+                    ratio_n = ratio_exercice_n(fv)
+                    if ratio_n <= 0.0:
+                        continue
                     mult = -1.0 if getattr(fv, "type_facture", "Normal") == "Avoir" else 1.0
-                    res["monthly"][m - 1]["ventes"] += mult * abs(float(fv.total_ht or 0.0))
+                    res["monthly"][m - 1]["ventes"] += round(mult * abs(float(fv.total_ht or 0.0)) * ratio_n, 3)
 
             for fa in session.query(FactureAchat).filter(FactureAchat.declaration_id.in_(decl_ids)).all():
                 m = decls_map.get(fa.declaration_id)
                 if m and 1 <= m <= 12:
-                    if getattr(fa, "is_facture_n1", False):
+                    ratio_n = ratio_exercice_n(fa)
+                    if ratio_n <= 0.0:
                         continue
                     mult = -1.0 if getattr(fa, "type_facture", "Normal") == "Avoir" else 1.0
-                    res["monthly"][m - 1]["achats"] += mult * abs(float(fa.total_ht or 0.0))
+                    res["monthly"][m - 1]["achats"] += round(mult * abs(float(fa.total_ht or 0.0)) * ratio_n, 3)
 
             for tva in session.query(TVA).filter(TVA.declaration_id.in_(decl_ids)).all():
                 res["tva_nette_total"] += float(getattr(tva, "tva_a_payer", 0.0) or 0.0)

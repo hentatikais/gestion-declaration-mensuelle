@@ -398,28 +398,23 @@ class DetailMargeDialogQt(BaseDialogQt):
                 monthly_data[m]["loyer"] = float(l_val)
 
             # Factures Ventes
+            from utils_math import ratio_exercice_n
             for f in v_list:
                 m_decl = decls_dict.get(f.declaration_id, decl.mois)
                 f_date = f.date_facture
-                # Gestion N-1
-                is_n1 = False
-                if f_date and f_date.year < decl.annee:
-                    is_n1 = True
-                # Flag explicite (Remarque 9) : facture saisie en N mais rattachée à N-1
-                if getattr(f, 'is_facture_n1', False):
-                    is_n1 = True
+                # Gestion N-1 (totale ou partielle en %)
+                date_n1 = bool(f_date and f_date.year < decl.annee)
+                flag_n1 = bool(getattr(f, 'is_facture_n1', False))
+                is_n1 = date_n1 or flag_n1
 
                 multiplier = -1.0 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1.0
                 ht = multiplier * abs(float(f.total_ht or 0.0))
                 ttc = multiplier * abs(float(f.total_ttc or 0.0))
 
-                # Si option date réelle et facture N-1, elle ne compte pas dans l'année N
-                apply_to_n = True
-                if is_n1 and self._mode_n_minus_1 == "date":
-                    apply_to_n = False
-
-                if apply_to_n and m_decl in monthly_data:
-                    monthly_data[m_decl]["ventes"] += ht
+                # Si option date réelle et facture N-1, seule la part N (1 - %N-1) compte dans N
+                ratio_n = ratio_exercice_n(f, force_n1=date_n1) if (is_n1 and self._mode_n_minus_1 == "date") else 1.0
+                if ratio_n > 0.0 and m_decl in monthly_data:
+                    monthly_data[m_decl]["ventes"] += round(ht * ratio_n, 3)
 
                 self._all_factures_cache.append({
                     "mois": m_decl,
@@ -430,30 +425,25 @@ class DetailMargeDialogQt(BaseDialogQt):
                     "tiers": f.client or "-",
                     "ht": ht,
                     "ttc": ttc,
-                    "is_n1": is_n1
+                    "is_n1": is_n1,
+                    "pct_n1": round((1.0 - ratio_n) * 100.0, 1) if is_n1 else 0.0,
                 })
 
             # Factures Achats
             for f in a_list:
                 m_decl = decls_dict.get(f.declaration_id, decl.mois)
                 f_date = f.date_facture
-                is_n1 = False
-                if f_date and f_date.year < decl.annee:
-                    is_n1 = True
-                # Flag explicite (Remarque 9) : facture saisie en N mais rattachée à N-1
-                if getattr(f, 'is_facture_n1', False):
-                    is_n1 = True
+                date_n1 = bool(f_date and f_date.year < decl.annee)
+                flag_n1 = bool(getattr(f, 'is_facture_n1', False))
+                is_n1 = date_n1 or flag_n1
 
                 multiplier = -1.0 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1.0
                 ht = multiplier * abs(float(f.total_ht or 0.0))
                 ttc = multiplier * abs(float(f.total_ttc or 0.0))
 
-                apply_to_n = True
-                if is_n1 and self._mode_n_minus_1 == "date":
-                    apply_to_n = False
-
-                if apply_to_n and m_decl in monthly_data:
-                    monthly_data[m_decl]["achats"] += ht
+                ratio_n = ratio_exercice_n(f, force_n1=date_n1) if (is_n1 and self._mode_n_minus_1 == "date") else 1.0
+                if ratio_n > 0.0 and m_decl in monthly_data:
+                    monthly_data[m_decl]["achats"] += round(ht * ratio_n, 3)
 
                 self._all_factures_cache.append({
                     "mois": m_decl,
@@ -464,7 +454,8 @@ class DetailMargeDialogQt(BaseDialogQt):
                     "tiers": f.fournisseur or "-",
                     "ht": ht,
                     "ttc": ttc,
-                    "is_n1": is_n1
+                    "is_n1": is_n1,
+                    "pct_n1": round((1.0 - ratio_n) * 100.0, 1) if is_n1 else 0.0,
                 })
 
             # ── Totaux Mois & Cumul Année (Remarque 7) ────────────────────────

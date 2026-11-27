@@ -177,11 +177,44 @@ class AchatFactureDialogQt(BaseDialogQt):
         gen_layout.setContentsMargins(16, 12, 16, 12)
         gen_layout.setSpacing(10)
 
-        # Ordre (lecture seule)
+        # Ordre + Rattachement marge N-1 (total ou partiel en %) sur la même ligne
+        ordre_row = QHBoxLayout()
+        ordre_row.setContentsMargins(0, 0, 0, 0)
+        ordre_row.setSpacing(12)
+
         self._ordre_lbl = QLabel("1")
         self._ordre_lbl.setFrameShape(QFrame.Shape.StyledPanel)
         self._ordre_lbl.setFixedWidth(60)
-        gen_layout.addRow("Ordre :", self._ordre_lbl)
+        ordre_row.addWidget(self._ordre_lbl)
+
+        self._chk_n1 = QCheckBox("📅 Rattacher à la marge N-1")
+        self._chk_n1.setToolTip(
+            "Cochez si tout ou partie de cette facture concerne l'exercice précédent (N-1).\n"
+            "Ajustez le pourcentage (100% = total, ou partiel ex. 40% N-1 / 60% N)."
+        )
+        self._chk_n1.setStyleSheet("color: #f59e0b; font-weight: 600;")
+        self._chk_n1.stateChanged.connect(self._on_n1_changed)
+        ordre_row.addWidget(self._chk_n1)
+
+        self._spin_pct_n1 = QDoubleSpinBox()
+        self._spin_pct_n1.setRange(1.0, 100.0)
+        self._spin_pct_n1.setDecimals(1)
+        self._spin_pct_n1.setSingleStep(5.0)
+        self._spin_pct_n1.setSuffix(" %")
+        self._spin_pct_n1.setValue(100.0)
+        self._spin_pct_n1.setMinimumWidth(85)
+        self._spin_pct_n1.setToolTip("Pourcentage du montant HT rattaché à l'exercice N-1 (100 % = intégralement N-1)")
+        self._spin_pct_n1.setVisible(False)
+        self._spin_pct_n1.valueChanged.connect(lambda _v: self._on_n1_changed(self._chk_n1.isChecked()))
+        ordre_row.addWidget(self._spin_pct_n1)
+        ordre_row.addStretch()
+        gen_layout.addRow("Ordre :", ordre_row)
+
+        self._lbl_n1_warning = QLabel("")
+        self._lbl_n1_warning.setWordWrap(True)
+        self._lbl_n1_warning.setStyleSheet("color: #f59e0b; font-size: 8.5pt;")
+        self._lbl_n1_warning.setVisible(False)
+        gen_layout.addRow("", self._lbl_n1_warning)
 
         # Fournisseur (champ pleine largeur + boutons sur ligne dédiée du QFormLayout)
         self._fourn_display = QLineEdit()
@@ -260,21 +293,6 @@ class AchatFactureDialogQt(BaseDialogQt):
         for val, label in [("Normal", "Facture normale"), ("Avoir", "Facture d'avoir")]:
             self._type_facture_combo.addItem(label, userData=val)
         gen_layout.addRow("Type facture :", self._type_facture_combo)
-
-        # Case à cocher Remarque 9 : rattachement à la marge N-1
-        self._chk_n1 = QCheckBox("📅 Rattacher à la marge N-1 (exercice précédent)")
-        self._chk_n1.setToolTip(
-            "Cochez si cette facture date de l'année précédente (N-1) mais est saisie dans N.\n"
-            "Elle sera exclue de la marge brute de N et rattachée à l'exercice N-1."
-        )
-        self._chk_n1.setStyleSheet("color: #f59e0b; font-weight: 600;")
-        self._chk_n1.stateChanged.connect(self._on_n1_changed)
-        gen_layout.addRow("Exercice :", self._chk_n1)
-        self._lbl_n1_warning = QLabel("")
-        self._lbl_n1_warning.setWordWrap(True)
-        self._lbl_n1_warning.setStyleSheet("color: #f59e0b; font-size: 8.5pt;")
-        self._lbl_n1_warning.setVisible(False)
-        gen_layout.addRow("", self._lbl_n1_warning)
 
         # Timbre
         self._timbre_spin = self._make_spin(0, 9999, 3)
@@ -619,6 +637,8 @@ class AchatFactureDialogQt(BaseDialogQt):
         self._total_ht_lbl.setText(f"{ht:.3f} D")
         self._total_tva_lbl.setText(f"{tva:.3f} D")
         self._total_ttc_lbl.setText(f"{ttc:.3f} D")
+        if hasattr(self, '_chk_n1') and self._chk_n1.isChecked():
+            self._update_n1_warning_text(ht)
 
     # ── Fournisseur & Autocomplétion ─────────────────────────────────────────
     def _setup_fourn_completer(self):
@@ -1169,13 +1189,41 @@ class AchatFactureDialogQt(BaseDialogQt):
             self._montant_paye_spin.setValue(0.0)
         self._mark_dirty()
 
-    def _on_n1_changed(self, state: int):
-        """Affiche un avertissement si la facture est marquée comme N-1."""
+    def _update_n1_warning_text(self, ht_override: Optional[float] = None):
+        """Met à jour le texte informatif de rattachement N-1 (total ou partiel en %)."""
+        if not hasattr(self, '_lbl_n1_warning'):
+            return
+        is_n1 = self._chk_n1.isChecked()
+        if not is_n1:
+            self._lbl_n1_warning.setText("")
+            self._lbl_n1_warning.setVisible(False)
+            return
+        pct = self._spin_pct_n1.value() if hasattr(self, '_spin_pct_n1') else 100.0
+        if ht_override is not None:
+            ht = ht_override
+        else:
+            ht = round(
+                self._base_0_spin.value() + self._base_7_spin.value()
+                + self._base_13_spin.value() + self._base_19_spin.value(), 3
+            )
+        if pct >= 99.95:
+            msg = "⚠ 100 % rattaché à la marge N-1 (exclu de la marge de l'exercice N)."
+        else:
+            part_n1 = round(ht * pct / 100.0, 3)
+            part_n = round(ht - part_n1, 3)
+            msg = (
+                f"⚠ Affectation partielle : {pct:.1f} % → N-1 ({part_n1:,.3f} D HT) "
+                f"| {100.0 - pct:.1f} % → N ({part_n:,.3f} D HT)"
+            ).replace(",", " ")
+        self._lbl_n1_warning.setText(msg)
+        self._lbl_n1_warning.setVisible(True)
+
+    def _on_n1_changed(self, state):
+        """Affiche/masque le pourcentage d'affectation N-1 et l'avertissement."""
         is_n1 = bool(state)
-        self._lbl_n1_warning.setText(
-            "⚠ Cette facture sera exclue de la marge brute de l'exercice N." if is_n1 else ""
-        )
-        self._lbl_n1_warning.setVisible(is_n1)
+        if hasattr(self, '_spin_pct_n1'):
+            self._spin_pct_n1.setVisible(is_n1)
+        self._update_n1_warning_text()
         self._mark_dirty()
 
     def _mark_dirty(self):
@@ -1318,9 +1366,19 @@ class AchatFactureDialogQt(BaseDialogQt):
             self._base_13_spin.setValue(f.base_13 or 0)
             self._base_19_spin.setValue(f.base_19 or 0)
             self._recalc()
-            # Charger flag N-1
+            # Charger flag N-1 + pourcentage partiel
             if hasattr(self, '_chk_n1'):
-                self._chk_n1.setChecked(bool(getattr(f, 'is_facture_n1', False)))
+                is_n1 = bool(getattr(f, 'is_facture_n1', False))
+                pct_n1 = getattr(f, 'pourcentage_n1', None)
+                if hasattr(self, '_spin_pct_n1'):
+                    self._spin_pct_n1.blockSignals(True)
+                    self._spin_pct_n1.setValue(float(pct_n1) if (pct_n1 is not None and float(pct_n1) > 0) else 100.0)
+                    self._spin_pct_n1.setVisible(is_n1)
+                    self._spin_pct_n1.blockSignals(False)
+                self._chk_n1.blockSignals(True)
+                self._chk_n1.setChecked(is_n1)
+                self._chk_n1.blockSignals(False)
+                self._update_n1_warning_text()
             # Charger suivi règlements (Sprint 2 — net à payer = TTC - RS)
             if hasattr(self, '_montant_paye_spin'):
                 mp_val = float(getattr(f, 'montant_paye', 0.0) or 0.0)
@@ -1481,6 +1539,9 @@ class AchatFactureDialogQt(BaseDialogQt):
             'type_achat':         self._type_combo.currentData(),
             'type_facture':       self._type_facture_combo.currentData(),
             'is_facture_n1':      self._chk_n1.isChecked() if hasattr(self, '_chk_n1') else False,
+            'pourcentage_n1':     (round(self._spin_pct_n1.value(), 2)
+                                   if (hasattr(self, '_chk_n1') and self._chk_n1.isChecked() and hasattr(self, '_spin_pct_n1'))
+                                   else 100.0),
             'montant_paye':       round(self._montant_paye_spin.value(), 3) if hasattr(self, '_montant_paye_spin') else 0.0,
             'mode_paiement':      self._mode_paiement_combo.currentData() if hasattr(self, '_mode_paiement_combo') else None,
             'date_echeance':      (self._date_echeance_edit.date().toPython()
@@ -1549,6 +1610,8 @@ class AchatFactureDialogQt(BaseDialogQt):
                     f.base_0 = data['base_0']
                 if hasattr(f, 'is_facture_n1'):
                     f.is_facture_n1 = data.get('is_facture_n1', False)
+                if hasattr(f, 'pourcentage_n1'):
+                    f.pourcentage_n1 = data.get('pourcentage_n1', 100.0)
                 for regl_attr in ('montant_paye', 'mode_paiement', 'date_echeance', 'date_paiement'):
                     if hasattr(f, regl_attr):
                         setattr(f, regl_attr, data.get(regl_attr))

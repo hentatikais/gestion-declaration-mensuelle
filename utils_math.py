@@ -124,3 +124,27 @@ def sum_flt(iterable, decimals: int = 3) -> float:
     """
     total = sum(float(v) if v is not None else 0.0 for v in iterable)
     return flt(total, decimals)
+
+
+def ratio_exercice_n(facture, force_n1: bool = False) -> float:
+    """Retourne la fraction (0.0 à 1.0) du montant HT d'une facture imputable à l'exercice N.
+
+    - Si la facture n'est pas rattachée à N-1 (`is_facture_n1=False` et `force_n1=False`) → `1.0`.
+    - Si rattachée à N-1 avec `pourcentage_n1` (ex. 40.0 %) → `0.6` (60 % restent sur N).
+    - Si `pourcentage_n1` est absent/None ou >= 100 → `0.0` (100 % sur N-1, rétrocompatible).
+    """
+    is_n1_flag = bool(getattr(facture, "is_facture_n1", False))
+    if not is_n1_flag and not force_n1:
+        return 1.0
+    raw_pct = getattr(facture, "pourcentage_n1", None)
+    if raw_pct is None or (not is_n1_flag and force_n1):
+        pct_n1 = 100.0
+    else:
+        try:
+            pct_n1 = float(raw_pct)
+        except (TypeError, ValueError):
+            pct_n1 = 100.0
+        if pct_n1 <= 0.0:
+            pct_n1 = 100.0
+    pct_n1 = min(100.0, max(0.0, pct_n1))
+    return round(1.0 - pct_n1 / 100.0, 6)

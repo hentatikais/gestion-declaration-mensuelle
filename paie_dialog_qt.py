@@ -9,6 +9,7 @@ Saisie des données de la Paie Mensuelle & Synchronisation automatique vers :
 from __future__ import annotations
 
 import logging
+from datetime import date
 from typing import Any, Optional, Callable
 
 from PySide6.QtWidgets import (
@@ -184,9 +185,12 @@ class _PaieLigneDialog(QDialog):
                     or_(Tiers.societe_id == self.societe_id, Tiers.societe_id.is_(None)),
                 ).order_by(Tiers.nom).all()
                 for t in salaries:
+                    dn = getattr(t, "date_naissance", None)
+                    dn_str = dn.strftime("%d/%m/%Y") if dn else ""
+                    lbl_info = f"{t.cin or 'sans CIN'}" + (f" · né(e) {dn_str}" if dn_str else "")
                     self._cb_tiers.addItem(
-                        f"{t.nom} ({t.cin or 'sans CIN'})",
-                        userData=(t.id, t.nom or "", t.cin or ""),
+                        f"{t.nom} ({lbl_info})",
+                        userData=(t.id, t.nom or "", t.cin or "", dn),
                     )
             finally:
                 session.close()
@@ -195,9 +199,18 @@ class _PaieLigneDialog(QDialog):
 
         self._ed_nom = QLineEdit()
         self._ed_cin = QLineEdit()
+        self._ed_cin.setPlaceholderText("8 chiffres (obligatoire)")
+        self._ed_cin.setMaxLength(8)
+        from PySide6.QtWidgets import QDateEdit
+        from PySide6.QtCore import QDate
+        self._ed_dn = QDateEdit()
+        self._ed_dn.setDisplayFormat("dd/MM/yyyy")
+        self._ed_dn.setCalendarPopup(True)
+        self._ed_dn.setDate(QDate(1990, 1, 1))
         self._ed_cnss = QLineEdit()
         fl.addRow("Nom & Prénom * :", self._ed_nom)
-        fl.addRow("CIN :", self._ed_cin)
+        fl.addRow("CIN (PP) * :", self._ed_cin)
+        fl.addRow("Date de naissance * :", self._ed_dn)
         fl.addRow("N° CNSS :", self._ed_cnss)
 
         self._sp_brut = QDoubleSpinBox()
@@ -259,9 +272,12 @@ class _PaieLigneDialog(QDialog):
     def _on_tiers_pick(self):
         data = self._cb_tiers.currentData()
         if data:
-            _tid, nom, cin = data
+            _tid, nom, cin, dn = data
             self._ed_nom.setText(nom)
             self._ed_cin.setText(cin)
+            if dn is not None and hasattr(dn, "year"):
+                from PySide6.QtCore import QDate
+                self._ed_dn.setDate(QDate(dn.year, dn.month, dn.day))
 
     def _load(self):
         l = self.ligne
@@ -309,11 +325,18 @@ class _PaieLigneDialog(QDialog):
         if not nom:
             styled_warning(self, "Attention", "Le nom du salarié est obligatoire.")
             return
+        cin_raw = "".join(ch for ch in self._ed_cin.text() if ch.isdigit())
+        if cin_raw and len(cin_raw) < 8:
+            cin_raw = cin_raw.zfill(8)
+            self._ed_cin.setText(cin_raw)
+        qd = self._ed_dn.date()
+        dn_val = date(qd.year(), qd.month(), qd.day()) if qd.isValid() else None
         tdata = self._cb_tiers.currentData()
         self.result_data = {
             "tiers_id": tdata[0] if tdata else (self.ligne.tiers_id if self.ligne else None),
             "salarie_nom": nom,
-            "cin": self._ed_cin.text().strip() or None,
+            "cin": cin_raw or None,
+            "date_naissance": dn_val,
             "matricule_cnss": self._ed_cnss.text().strip() or None,
             "salaire_brut": self._sp_brut.value(),
             "taux_cnss": self._sp_taux_cnss.value(),
@@ -333,16 +356,76 @@ class _PaieLigneDialog(QDialog):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Dialogue principal : Saisie Paie Mensuelle & Sync RS / TFP / FOPROLOS
+# Tableau façon Excel (édition directe, Entrée, Ctrl+V depuis Excel)
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _parse_float_cell(text: str) -> float:
+    """Parse une cellule numérique (virgule ou point, espaces insécables, suffixe D/DT)."""
+    s = (text or "").strip().replace("\u202f", "").replace("\xa0", "").replace(" ", "")
+    s = s.replace("DT", "").replace("D", "").replace(",", ".")
+    if not s or s in ("—", "-"):
+        return 0.0
+    try:
+        return round(float(s), 3)
+    except ValueError:
+        return 0.0
+
+
+def _parse_date_cell(text: str) -> Optional[date]:
+    """Parse une date JJ/MM/AAAA ou AAAA-MM-JJ."""
+    s = (text or "").strip()
+    if not s or s in ("—", "-"):
+        return None
+    from datetime import datetime as _dt
+    for fmt in ("%d/%m/%Y", "%Y-%m-%d", "%d-%m-%Y", "%d/%m/%y"):
+        try:
+            return _dt.strptime(s[:10], fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+class _ExcelPaieTable(QTableWidget):
+    """QTableWidget avec comportement Excel : saisie directe, Entrée et Ctrl+V multi-lignes."""
+
+    def __init__(self, rows: int, cols: int, on_paste: Optional[Callable[[], None]] = None, parent=None):
+        super().__init__(rows, cols, parent)
+        self._on_paste = on_paste
+
+    def keyPressEvent(self, event):
+        from PySide6.QtGui import QKeySequence
+        if event.matches(QKeySequence.StandardKey.Paste) and self._on_paste is not None:
+            self._on_paste()
+            event.accept()
+            return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            r = self.currentRow()
+            c = self.currentColumn()
+            if self.state() == QAbstractItemView.State.EditingState:
+                super().keyPressEvent(event)
+            if c + 1 < self.columnCount() - 2:
+                self.setCurrentCell(r, c + 1)
+            elif r + 1 < self.rowCount():
+                self.setCurrentCell(r + 1, 0)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Dialogue principal : Saisie Paie Mensuelle façon Excel (Journal de Paie)
 # ─────────────────────────────────────────────────────────────────────────────
 
 class PaieDialogQt(QDialog):
-    """Fenêtre de saisie de la paie mensuelle liée à RS (code 1), TFP et FOPROLOS."""
+    """Fenêtre de saisie de la paie mensuelle façon Excel (reprise Journal de Paie),
+    tous champs modifiables directement, liée aux Tiers Salariés (PP/CIN/DN), RS (code 1), TFP et FOPROLOS."""
 
     COLS = [
-        "Salarié", "CIN", "Salaire Brut", "CNSS (9.18%)",
-        "Imposable", "RS / IRPP", "CSS (0.5%)", "Net à payer", "TFP", "FOPRO"
+        "Salarié", "CIN", "Date naiss.", "Salaire Brut",
+        "CNSS Sal.", "CNSS Pat.", "Imposable", "RS / IRPP",
+        "CSS", "Net à payer", "TFP", "FOPRO"
     ]
+    NUM_COLS = (3, 4, 5, 6, 7, 8, 9)
 
     def __init__(
         self,
@@ -358,13 +441,17 @@ class PaieDialogQt(QDialog):
         self._societe_id: Optional[int] = None
         self._mois: int = 1
         self._annee: int = 2026
-        self._row_ids: dict[int, int] = {}
+        self._row_ids: dict[int, Optional[int]] = {}
+        self._loading_grid: bool = False
+        self._dirty: bool = False
 
-        self.setWindowTitle("💼 Saisie de la Paie Mensuelle (Liaison RS · TFP · FOPROLOS)")
+        self.setWindowTitle("💼 Journal de Paie Mensuelle — Saisie façon Excel (RS · TFP · FOPROLOS)")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
-        self.setMinimumSize(940, 580)
-        self.resize(1040, 640)
+        self.setMinimumSize(1020, 580)
+        self.resize(1180, 660)
         self._build_ui()
+        from theme_qt import clamp_dialog_to_screen
+        clamp_dialog_to_screen(self)
         self._load_data()
 
     def _build_ui(self):
@@ -373,47 +460,84 @@ class PaieDialogQt(QDialog):
         vl.setSpacing(10)
 
         self._lbl_header = QLabel("<b>Paie Mensuelle</b>")
+        self._lbl_header.setWordWrap(True)
         self._lbl_header.setStyleSheet("font-size: 11pt;")
         vl.addWidget(self._lbl_header)
 
-        # Barre d'actions
+        # Barre d'actions — ligne 1 : saisie rapide Excel & outils
         bar = QHBoxLayout()
-        btn_add = QPushButton("➕ Ajouter salarié")
-        btn_add.setStyleSheet(_btn_style(COLORS.get("success", "#10B981"), "#FFFFFF"))
-        btn_add.clicked.connect(self._add_ligne)
+        bar.setSpacing(6)
+        btn_add_row = QPushButton("➕ Nouvelle ligne")
+        btn_add_row.setToolTip("Ajoute une ligne vierge directement modifiable dans le tableau (façon Excel)")
+        btn_add_row.setStyleSheet(_btn_style(COLORS.get("success", "#10B981"), "#FFFFFF"))
+        btn_add_row.clicked.connect(self._add_blank_row)
 
-        btn_edit = QPushButton("✏️ Modifier")
-        btn_edit.setStyleSheet(_btn_style(COLORS.get("primary", "#2563EB"), "#FFFFFF"))
-        btn_edit.clicked.connect(self._edit_ligne)
+        btn_paste = QPushButton("📋 Coller Excel (Ctrl+V)")
+        btn_paste.setToolTip("Coller des lignes copiées depuis Excel / Journal de Paie (colonnes séparées par tabulation)")
+        btn_paste.setStyleSheet(_btn_style("#0284C7", "#FFFFFF"))
+        btn_paste.clicked.connect(self._paste_from_clipboard)
+
+        btn_save_grid = QPushButton("💾 Enregistrer")
+        btn_save_grid.setToolTip("Enregistre toutes les modifications de la grille en base de données")
+        btn_save_grid.setStyleSheet(_btn_style("#059669", "#FFFFFF"))
+        btn_save_grid.clicked.connect(lambda: self._save_grid(show_feedback=True))
+
+        btn_form = QPushButton("✏️ Fiche détaillée")
+        btn_form.setToolTip("Ouvrir la fiche détaillée pour la ligne sélectionnée (ou ajouter via formulaire)")
+        btn_form.setStyleSheet(_btn_style(COLORS.get("primary", "#2563EB"), "#FFFFFF"))
+        btn_form.clicked.connect(self._open_form_for_current)
 
         btn_del = QPushButton("🗑️ Supprimer")
         btn_del.setStyleSheet(_btn_style("#DC2626", "#FFFFFF"))
         btn_del.clicked.connect(self._delete_ligne)
 
-        btn_copy_prev = QPushButton("📋 Reprendre mois précédent")
+        btn_copy_prev = QPushButton("📋 Mois précédent")
+        btn_copy_prev.setToolTip("Reprendre les salariés et montants du mois précédent")
         btn_copy_prev.setStyleSheet(_btn_style("#0F766E", "#FFFFFF"))
         btn_copy_prev.clicked.connect(self._copy_previous_month)
 
-        for b in (btn_add, btn_edit, btn_del, btn_copy_prev):
+        for b in (btn_add_row, btn_paste, btn_save_grid, btn_form, btn_del, btn_copy_prev):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             bar.addWidget(b)
         bar.addStretch()
         vl.addLayout(bar)
 
-        # Tableau salariés
-        self._table = QTableWidget(0, len(self.COLS))
+        # Barre d'options saisie Journal de Paie
+        opt_bar = QHBoxLayout()
+        opt_bar.setSpacing(10)
+        self._chk_auto_calc = QCheckBox("🧮 Pré-calculer CNSS/Imposable/RS/Net lors de la saisie du Brut (modifiable ensuite librement)")
+        self._chk_auto_calc.setChecked(False)
+        self._chk_auto_calc.setToolTip(
+            "Décoché (recommandé pour reprise du Journal de Paie) : chaque cellule garde exactement la valeur saisie.\n"
+            "Coché : modifier le Salaire Brut pré-remplit CNSS (9.18%/16.57%), Imposable, RS, CSS et Net, tout en restant modifiable."
+        )
+        opt_bar.addWidget(self._chk_auto_calc)
+        opt_bar.addStretch()
+        lbl_hint = QLabel("💡 Saisie directe dans chaque cellule · Entrée / Tab pour avancer · Ctrl+V pour coller depuis Excel")
+        lbl_hint.setStyleSheet("color:#64748B; font-size:8.5pt; font-style:italic;")
+        opt_bar.addWidget(lbl_hint)
+        vl.addLayout(opt_bar)
+
+        # Tableau salariés 100 % éditable façon Excel
+        self._table = _ExcelPaieTable(0, len(self.COLS), on_paste=self._paste_from_clipboard)
         self._table.setHorizontalHeaderLabels(self.COLS)
         self._table.setAlternatingRowColors(True)
-        self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self._table.verticalHeader().setVisible(False)
-        self._table.doubleClicked.connect(self._edit_ligne)
+        self._table.setEditTriggers(
+            QAbstractItemView.EditTrigger.DoubleClicked
+            | QAbstractItemView.EditTrigger.EditKeyPressed
+            | QAbstractItemView.EditTrigger.AnyKeyPressed
+        )
+        self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectItems)
+        self._table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self._table.verticalHeader().setVisible(True)
+        self._table.itemChanged.connect(self._on_cell_changed)
         apply_table_theme(self._table)
         h = self._table.horizontalHeader()
         h.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        col_widths = {1: 88, 2: 92, 3: 98, 4: 86, 5: 86, 6: 96, 7: 88, 8: 74, 9: 98, 10: 48, 11: 56}
         for i in range(1, len(self.COLS)):
-            h.setSectionResizeMode(i, QHeaderView.ResizeMode.ResizeToContents)
+            h.setSectionResizeMode(i, QHeaderView.ResizeMode.Interactive)
+            self._table.setColumnWidth(i, col_widths.get(i, 85))
         vl.addWidget(self._table, stretch=1)
 
         # Bandeau totaux
@@ -424,13 +548,14 @@ class PaieDialogQt(QDialog):
         )
         tl = QHBoxLayout(tot_frame)
         self._lbl_totals = QLabel("Totaux : —")
+        self._lbl_totals.setWordWrap(True)
         self._lbl_totals.setStyleSheet("font-weight:bold; font-size:9.5pt; border:none;")
         tl.addWidget(self._lbl_totals)
         vl.addWidget(tot_frame)
 
         # Pied de fenêtre : Synchronisation vers RS, TFP & FOPROLOS
         foot = QHBoxLayout()
-        btn_sync = QPushButton("🔗 Synchroniser vers RS (Salaires), TFP & FOPROLOS")
+        btn_sync = QPushButton("🔗 Enregistrer && Synchroniser vers RS (Salaires), TFP && FOPROLOS")
         btn_sync.setStyleSheet(_btn_style("#7C3AED", "#FFFFFF"))
         btn_sync.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_sync.clicked.connect(self._sync_to_declaration)
@@ -439,18 +564,257 @@ class PaieDialogQt(QDialog):
 
         btn_close = QPushButton("Fermer")
         btn_close.setStyleSheet(_btn_style("#64748B", "#FFFFFF"))
-        btn_close.clicked.connect(self.accept)
+        btn_close.clicked.connect(self._on_close)
         foot.addWidget(btn_close)
         vl.addLayout(foot)
 
+    def _make_grid_item(self, col: int, value: Any) -> QTableWidgetItem:
+        if col in (10, 11):
+            it = QTableWidgetItem("")
+            it.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Checked if bool(value) else Qt.CheckState.Unchecked)
+            it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            return it
+        if col in self.NUM_COLS:
+            txt = f"{float(value or 0.0):.3f}"
+            it = QTableWidgetItem(txt)
+            it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            return it
+        it = QTableWidgetItem(str(value or ""))
+        if col in (1, 2):
+            it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        return it
+
+    def _populate_row(self, r: int, vals: list[Any], ligne_id: Optional[int] = None) -> None:
+        self._row_ids[r] = ligne_id
+        for c, v in enumerate(vals):
+            self._table.setItem(r, c, self._make_grid_item(c, v))
+
+    def _recalc_totals_bar(self) -> None:
+        n = self._table.rowCount()
+        tot_brut = tot_cnss = tot_pat = tot_imp = tot_rs = tot_css = tot_net = 0.0
+        for r in range(n):
+            def _val(col: int) -> float:
+                it = self._table.item(r, col)
+                return _parse_float_cell(it.text()) if it else 0.0
+            tot_brut += _val(3)
+            tot_cnss += _val(4)
+            tot_pat += _val(5)
+            tot_imp += _val(6)
+            tot_rs += _val(7)
+            tot_css += _val(8)
+            tot_net += _val(9)
+        self._lbl_totals.setText(
+            f"Effectif : {n}  |  Brut : {tot_brut:,.3f} D  |  CNSS Sal. : {tot_cnss:,.3f} D  |  "
+            f"CNSS Pat. : {tot_pat:,.3f} D  |  Coût Emp. : {tot_brut + tot_pat:,.3f} D  |  "
+            f"RS+CSS : {tot_rs + tot_css:,.3f} D  |  Net : {tot_net:,.3f} D"
+        )
+
+    def _on_cell_changed(self, item: QTableWidgetItem) -> None:
+        if self._loading_grid:
+            return
+        r, c = item.row(), item.column()
+        self._dirty = True
+        self._loading_grid = True
+        try:
+            if c == 1:
+                digits = "".join(ch for ch in item.text() if ch.isdigit())
+                if digits:
+                    item.setText(digits.zfill(8) if len(digits) <= 8 else digits[:8])
+            elif c == 2:
+                dn = _parse_date_cell(item.text())
+                if dn is not None:
+                    item.setText(dn.strftime("%d/%m/%Y"))
+            elif c in self.NUM_COLS:
+                val = _parse_float_cell(item.text())
+                item.setText(f"{val:.3f}")
+                # Si l'utilisateur a activé le pré-calcul auto sur Brut
+                if c == 3 and self._chk_auto_calc.isChecked():
+                    res = calculer_ligne_paie(salaire_brut=val)
+                    for col_idx, key in (
+                        (4, "retenue_cnss"), (5, "cnss_patronale"), (6, "salaire_imposable"),
+                        (7, "rs_irpp"), (8, "css_salarie"), (9, "net_a_payer"),
+                    ):
+                        it_t = self._table.item(r, col_idx)
+                        if it_t is not None:
+                            it_t.setText(f"{res[key]:.3f}")
+        finally:
+            self._loading_grid = False
+        self._recalc_totals_bar()
+
+    def _add_blank_row(self) -> None:
+        self._loading_grid = True
+        try:
+            r = self._table.rowCount()
+            self._table.insertRow(r)
+            self._populate_row(r, ["", "", "", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, True, True], ligne_id=None)
+        finally:
+            self._loading_grid = False
+        self._dirty = True
+        self._table.setCurrentCell(r, 0)
+        self._table.editItem(self._table.item(r, 0))
+        self._recalc_totals_bar()
+
+    def _paste_from_clipboard(self) -> None:
+        """Colle des lignes tabulées depuis Excel / Journal de Paie à partir de la cellule active."""
+        from PySide6.QtWidgets import QApplication
+        cb = QApplication.clipboard()
+        raw = cb.text() if cb else ""
+        if not raw.strip():
+            return
+        lines = [ln for ln in raw.splitlines() if ln.strip()]
+        if not lines:
+            return
+        start_r = self._table.currentRow()
+        start_c = self._table.currentColumn()
+        if start_r < 0:
+            start_r = self._table.rowCount()
+            start_c = 0
+        if start_c < 0:
+            start_c = 0
+
+        self._loading_grid = True
+        try:
+            for offset_r, line in enumerate(lines):
+                cells = line.split("\t")
+                r = start_r + offset_r
+                if r >= self._table.rowCount():
+                    self._table.insertRow(r)
+                    self._populate_row(r, ["", "", "", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, True, True], ligne_id=None)
+                for offset_c, val in enumerate(cells):
+                    c = start_c + offset_c
+                    if c >= len(self.COLS):
+                        break
+                    it = self._table.item(r, c)
+                    if it is None:
+                        it = self._make_grid_item(c, "")
+                        self._table.setItem(r, c, it)
+                    v_clean = val.strip()
+                    if c in (10, 11):
+                        checked = v_clean.lower() not in ("0", "non", "no", "false", "❌", "n")
+                        it.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+                    elif c in self.NUM_COLS:
+                        it.setText(f"{_parse_float_cell(v_clean):.3f}")
+                    elif c == 1:
+                        digits = "".join(ch for ch in v_clean if ch.isdigit())
+                        it.setText(digits.zfill(8) if digits and len(digits) <= 8 else v_clean)
+                    elif c == 2:
+                        dn = _parse_date_cell(v_clean)
+                        it.setText(dn.strftime("%d/%m/%Y") if dn else v_clean)
+                    else:
+                        it.setText(v_clean)
+        finally:
+            self._loading_grid = False
+        self._dirty = True
+        self._recalc_totals_bar()
+
+    def _save_grid(self, show_feedback: bool = False) -> bool:
+        """Persiste toutes les lignes de la grille Excel en base (création/mise à jour PaieMensuelle + Tiers Salarié PP)."""
+        if self._societe_id is None:
+            return False
+        session = self.db_manager.get_session() if self.db_manager else None
+        if not session:
+            return False
+        try:
+            from models import PaieMensuelle
+            saved_count = 0
+            for r in range(self._table.rowCount()):
+                nom = (self._table.item(r, 0).text() if self._table.item(r, 0) else "").strip()
+                if not nom:
+                    continue
+                cin_txt = (self._table.item(r, 1).text() if self._table.item(r, 1) else "").strip()
+                if cin_txt in ("—", "-"):
+                    cin_txt = ""
+                dn_txt = (self._table.item(r, 2).text() if self._table.item(r, 2) else "").strip()
+                dn_val = _parse_date_cell(dn_txt)
+                brut = _parse_float_cell(self._table.item(r, 3).text() if self._table.item(r, 3) else "0")
+                cnss_sal = _parse_float_cell(self._table.item(r, 4).text() if self._table.item(r, 4) else "0")
+                cnss_pat = _parse_float_cell(self._table.item(r, 5).text() if self._table.item(r, 5) else "0")
+                imposable = _parse_float_cell(self._table.item(r, 6).text() if self._table.item(r, 6) else "0")
+                rs_irpp = _parse_float_cell(self._table.item(r, 7).text() if self._table.item(r, 7) else "0")
+                css_sal = _parse_float_cell(self._table.item(r, 8).text() if self._table.item(r, 8) else "0")
+                net_pay = _parse_float_cell(self._table.item(r, 9).text() if self._table.item(r, 9) else "0")
+                it_tfp = self._table.item(r, 10)
+                it_fop = self._table.item(r, 11)
+                soumis_tfp = (it_tfp.checkState() == Qt.CheckState.Checked) if it_tfp else True
+                soumis_fop = (it_fop.checkState() == Qt.CheckState.Checked) if it_fop else True
+
+                payload = {
+                    "salarie_nom": nom,
+                    "cin": cin_txt or None,
+                    "date_naissance": dn_val,
+                    "salaire_brut": brut,
+                    "retenue_cnss": cnss_sal,
+                    "cnss_patronale": cnss_pat,
+                    "salaire_imposable": imposable,
+                    "rs_irpp": rs_irpp,
+                    "css_salarie": css_sal,
+                    "net_a_payer": net_pay,
+                    "soumis_tfp": soumis_tfp,
+                    "soumis_foprolos": soumis_fop,
+                }
+                lid = self._row_ids.get(r)
+                if lid is not None:
+                    row = session.get(PaieMensuelle, lid)
+                else:
+                    row = None
+
+                if row is None:
+                    tid = self._ensure_salarie_tiers(session, payload)
+                    payload["tiers_id"] = tid
+                    row = PaieMensuelle(
+                        declaration_id=self.declaration_id,
+                        societe_id=self._societe_id,
+                        mois=self._mois,
+                        annee=self._annee,
+                        **payload,
+                    )
+                    session.add(row)
+                    session.flush()
+                    self._row_ids[r] = row.id
+                else:
+                    payload["tiers_id"] = getattr(row, "tiers_id", None)
+                    tid = self._ensure_salarie_tiers(session, payload)
+                    payload["tiers_id"] = tid
+                    for k, v in payload.items():
+                        setattr(row, k, v)
+                saved_count += 1
+            session.commit()
+            self._dirty = False
+            if show_feedback:
+                styled_info(self, "Journal de Paie enregistré", f"✅ {saved_count} ligne(s) enregistrée(s) avec succès.")
+            return True
+        except Exception as e:
+            session.rollback()
+            styled_critical(self, "Erreur d'enregistrement", str(e))
+            return False
+        finally:
+            session.close()
+
+    def _open_form_for_current(self) -> None:
+        if self._dirty:
+            self._save_grid(show_feedback=False)
+        r = self._table.currentRow()
+        if r >= 0 and self._row_ids.get(r) is not None:
+            self._edit_ligne()
+        else:
+            self._add_ligne()
+
+    def _on_close(self) -> None:
+        if self._dirty:
+            self._save_grid(show_feedback=False)
+        self.accept()
+
     def _load_data(self):
+        self._loading_grid = True
         self._row_ids.clear()
         self._table.setRowCount(0)
         session = self.db_manager.get_session() if self.db_manager else None
         if not session:
+            self._loading_grid = False
             return
         try:
-            from models import DeclarationMensuelle, PaieMensuelle
+            from models import DeclarationMensuelle, PaieMensuelle, Tiers
             decl = session.get(DeclarationMensuelle, self.declaration_id)
             if not decl:
                 return
@@ -459,50 +823,46 @@ class PaieDialogQt(QDialog):
             self._annee = decl.annee
             soc_nom = decl.societe.raison_sociale if decl.societe else ""
             mois_nom = MOIS_NOMS.get(decl.mois, str(decl.mois))
-            self._lbl_header.setText(f"<b>💼 Paie Mensuelle — {soc_nom} · {mois_nom} {decl.annee}</b>")
+            self._lbl_header.setText(f"<b>💼 Journal de Paie — {soc_nom} · {mois_nom} {decl.annee}</b>")
 
             lignes = session.query(PaieMensuelle).filter_by(
                 declaration_id=self.declaration_id
             ).order_by(PaieMensuelle.salarie_nom).all()
 
-            tot_brut = tot_cnss = tot_pat = tot_imp = tot_rs = tot_css = tot_net = 0.0
+            tiers_ids = [l.tiers_id for l in lignes if getattr(l, "tiers_id", None)]
+            dn_map: dict[int, Any] = {}
+            if tiers_ids:
+                for t in session.query(Tiers).filter(Tiers.id.in_(tiers_ids)).all():
+                    if getattr(t, "date_naissance", None):
+                        dn_map[t.id] = t.date_naissance
+
             for l in lignes:
                 r = self._table.rowCount()
                 self._table.insertRow(r)
-                self._row_ids[r] = l.id
+                dn = dn_map.get(l.tiers_id) if getattr(l, "tiers_id", None) else None
+                dn_str = dn.strftime("%d/%m/%Y") if dn else ""
+                pat_v = getattr(l, "cnss_patronale", None)
+                pat_val = float(pat_v if pat_v is not None else round(float(l.salaire_brut or 0.0) * 0.1657, 3))
                 vals = [
                     l.salarie_nom or "",
-                    l.cin or "—",
-                    f"{l.salaire_brut or 0:.3f}",
-                    f"{l.retenue_cnss or 0:.3f}",
-                    f"{l.salaire_imposable or 0:.3f}",
-                    f"{l.rs_irpp or 0:.3f}",
-                    f"{l.css_salarie or 0:.3f}",
-                    f"{l.net_a_payer or 0:.3f}",
-                    "✅" if l.soumis_tfp else "❌",
-                    "✅" if l.soumis_foprolos else "❌",
+                    l.cin or "",
+                    dn_str,
+                    float(l.salaire_brut or 0.0),
+                    float(l.retenue_cnss or 0.0),
+                    pat_val,
+                    float(l.salaire_imposable or 0.0),
+                    float(l.rs_irpp or 0.0),
+                    float(l.css_salarie or 0.0),
+                    float(l.net_a_payer or 0.0),
+                    bool(l.soumis_tfp),
+                    bool(l.soumis_foprolos),
                 ]
-                for c, v in enumerate(vals):
-                    it = QTableWidgetItem(v)
-                    if c in (2, 3, 4, 5, 6, 7):
-                        it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                    elif c in (1, 8, 9):
-                        it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                    self._table.setItem(r, c, it)
-                tot_brut += float(l.salaire_brut or 0.0)
-                tot_cnss += float(l.retenue_cnss or 0.0)
-                pat_v = getattr(l, "cnss_patronale", None)
-                tot_pat += float(pat_v if pat_v is not None else round(float(l.salaire_brut or 0.0) * 0.1657, 3))
-                tot_imp += float(l.salaire_imposable or 0.0)
-                tot_rs += float(l.rs_irpp or 0.0)
-                tot_css += float(l.css_salarie or 0.0)
-                tot_net += float(l.net_a_payer or 0.0)
+                self._populate_row(r, vals, ligne_id=l.id)
 
-            self._lbl_totals.setText(
-                f"Effectif : {len(lignes)}  |  Brut : {tot_brut:,.3f} D  |  CNSS Pat. : {tot_pat:,.3f} D  |  "
-                f"Coût Emp. : {tot_brut + tot_pat:,.3f} D  |  RS+CSS : {tot_rs + tot_css:,.3f} D  |  Net : {tot_net:,.3f} D"
-            )
+            self._dirty = False
+            self._recalc_totals_bar()
         finally:
+            self._loading_grid = False
             session.close()
 
     def _ensure_salarie_tiers(self, session, data: dict) -> Optional[int]:
@@ -514,6 +874,7 @@ class PaieDialogQt(QDialog):
         nom = (data.get("salarie_nom") or "").strip()
         cin_raw = (data.get("cin") or "").strip()
         cin_norm = cin_raw.zfill(8) if cin_raw.isdigit() and len(cin_raw) <= 8 else cin_raw
+        dn_val = data.pop("date_naissance", None)
 
         existing = None
         if cin_norm:
@@ -528,6 +889,14 @@ class PaieDialogQt(QDialog):
                 or_(Tiers.societe_id == self._societe_id, Tiers.societe_id.is_(None)),
             ).first()
         if existing is not None:
+            # S'assurer que le salarié est bien PP avec CIN + date de naissance (et sans MF)
+            existing.type_personne = "PP"
+            if cin_norm and not existing.cin:
+                existing.cin = cin_norm
+            if dn_val and not getattr(existing, "date_naissance", None):
+                existing.date_naissance = dn_val
+            if getattr(existing, "type_tiers", None) == TypeTiers.SALARIE:
+                existing.identifiant_fiscal = None
             eid = getattr(existing, "id", None)
             return int(eid) if eid is not None else None
 
@@ -537,6 +906,8 @@ class PaieDialogQt(QDialog):
             type_personne="PP",
             nom=nom,
             cin=cin_norm or None,
+            date_naissance=dn_val,
+            identifiant_fiscal=None,
         )
         session.add(new_t)
         session.flush()
@@ -556,6 +927,7 @@ class PaieDialogQt(QDialog):
             from models import PaieMensuelle
             payload = dict(dlg.result_data)
             payload["tiers_id"] = self._ensure_salarie_tiers(session, payload)
+            payload.pop("date_naissance", None)
             row = PaieMensuelle(
                 declaration_id=self.declaration_id,
                 societe_id=self._societe_id,
@@ -588,7 +960,10 @@ class PaieDialogQt(QDialog):
             dlg = _PaieLigneDialog(self, self.db_manager, self._societe_id, ligne=ligne)
             if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.result_data:
                 return
-            for k, v in dlg.result_data.items():
+            payload = dict(dlg.result_data)
+            payload["tiers_id"] = self._ensure_salarie_tiers(session, payload)
+            payload.pop("date_naissance", None)
+            for k, v in payload.items():
                 setattr(ligne, k, v)
             session.commit()
             self._load_data()
@@ -600,10 +975,22 @@ class PaieDialogQt(QDialog):
 
     def _delete_ligne(self):
         r = self._table.currentRow()
-        lid = self._row_ids.get(r)
-        if not lid:
+        if r < 0:
             return
+        lid = self._row_ids.get(r)
         if not styled_question(self, "Confirmation", "Supprimer cette ligne de paie ?"):
+            return
+        if lid is None:
+            self._table.removeRow(r)
+            # Recalculer l'indexation de _row_ids après suppression d'une ligne non persistée
+            new_ids: dict[int, Optional[int]] = {}
+            for old_r, val in sorted(self._row_ids.items()):
+                if old_r < r:
+                    new_ids[old_r] = val
+                elif old_r > r:
+                    new_ids[old_r - 1] = val
+            self._row_ids = new_ids
+            self._recalc_totals_bar()
             return
         session = self.db_manager.get_session()
         if not session:
@@ -650,6 +1037,8 @@ class PaieDialogQt(QDialog):
                     salaire_brut=p.salaire_brut,
                     taux_cnss=p.taux_cnss,
                     retenue_cnss=p.retenue_cnss,
+                    taux_cnss_patronale=getattr(p, "taux_cnss_patronale", 16.57),
+                    cnss_patronale=getattr(p, "cnss_patronale", 0.0),
                     salaire_imposable=p.salaire_imposable,
                     rs_irpp=p.rs_irpp,
                     css_salarie=p.css_salarie,
@@ -669,6 +1058,9 @@ class PaieDialogQt(QDialog):
             session.close()
 
     def _sync_to_declaration(self):
+        if self._dirty:
+            if not self._save_grid(show_feedback=False):
+                return
         session = self.db_manager.get_session()
         if not session:
             return

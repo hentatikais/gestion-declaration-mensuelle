@@ -75,39 +75,42 @@ def calculer_etat_resultat_annuel(
     ).all()
     decl_ids = [d.id for d in decls]
 
-    # 1. Ventes HT (hors N-1, avoirs soustraits)
+    # 1. Ventes HT (hors part N-1, avoirs soustraits)
+    from utils_math import ratio_exercice_n
     ventes_ht = 0.0
     if decl_ids:
         for fv in session.query(FactureVente).filter(FactureVente.declaration_id.in_(decl_ids)).all():
-            if getattr(fv, "is_facture_n1", False):
+            ratio_n = ratio_exercice_n(fv)
+            if ratio_n <= 0.0:
                 continue
             sign = -1.0 if (getattr(fv, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
-            ventes_ht += sign * float(fv.total_ht or 0.0)
+            ventes_ht += round(sign * float(fv.total_ht or 0.0) * ratio_n, 3)
     ventes_ht = round(ventes_ht, 3)
 
-    # 2. Achats HT (hors N-1, avoirs soustraits) + Immobilisations + TVA non déductible
+    # 2. Achats HT (hors part N-1, avoirs soustraits) + Immobilisations + TVA non déductible
     achats_ht = 0.0
     achats_immo_ht = 0.0
     tva_non_ded = 0.0
     if decl_ids:
         for fa in session.query(FactureAchat).filter(FactureAchat.declaration_id.in_(decl_ids)).all():
-            if getattr(fa, "is_facture_n1", False):
+            ratio_n = ratio_exercice_n(fa)
+            if ratio_n <= 0.0:
                 continue
             sign = -1.0 if (getattr(fa, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
-            ht = sign * float(fa.total_ht or 0.0)
+            ht = round(sign * float(fa.total_ht or 0.0) * ratio_n, 3)
             if _is_immobilisation(getattr(fa, "type_achat", None)):
                 achats_immo_ht += ht
                 if not exclure_immobilisations:
                     achats_ht += ht
             else:
                 achats_ht += ht
-            # TVA non déductible cochée par taux
+            # TVA non déductible cochée par taux (au prorata N)
             if getattr(fa, "tva_7_non_ded", False):
-                tva_non_ded += sign * float(fa.tva_7 or 0.0)
+                tva_non_ded += round(sign * float(fa.tva_7 or 0.0) * ratio_n, 3)
             if getattr(fa, "tva_13_non_ded", False):
-                tva_non_ded += sign * float(fa.tva_13 or 0.0)
+                tva_non_ded += round(sign * float(fa.tva_13 or 0.0) * ratio_n, 3)
             if getattr(fa, "tva_19_non_ded", False):
-                tva_non_ded += sign * float(fa.tva_19 or 0.0)
+                tva_non_ded += round(sign * float(fa.tva_19 or 0.0) * ratio_n, 3)
 
     achats_ht = round(achats_ht, 3)
     achats_immo_ht = round(achats_immo_ht, 3)
