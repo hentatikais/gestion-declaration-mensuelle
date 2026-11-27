@@ -1,9 +1,0 @@
-1- lire le répertoire CbC-Schema-v2.0-1 et le cahier de charge et vérifier si le module export tej est bien conforme
-2- Le rapprochement entre retenue importé et factures achats se fait seulement automatiquement. ajouter la possibilité d'un rapprochement manuel.
-3- Ajouter la possibilité de rapprocher les retenues a la sources des mois précèdent pas encore rapproché.
-4- Vérifier si après rapprochement les factures rapproché sont marqué comme retenue a la source effectué
-5- toutes les facture d'une sélection sont coché par defaut si on modifie le cochage et apres modification d'une selection les factures coché sont réinitialisé.
-6- ajouter plein écran et minimiser a la fenêtre "importer tej" et "exporter tej"
-7- optimiser les dispositions pour faciliter et améliorer la lisibilité de "exporter tej"
-8- le regroupement de factures d'un fournisseur se fait pour des factures selectionné et pas tous les fournisseurs et tous les factures.
-9- verifier la possibilité de classer les anciennes retenues a la source par mois de declaration

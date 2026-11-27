@@ -230,16 +230,16 @@ class TaxesMunicipalesTabQt(QWidget):
         return w
 
     @Slot()
-    def _recalc_tcl(self, auto_save: bool = True):
+    def _recalc_tcl(self, auto_save: bool = True, emit_refresh: bool = True):
         ca  = self._tcl_ca.value()
         due = round(ca * 0.002, 3)
         self._tcl_due_lbl.setText(f"{due:.3f} D")
         restant = max(due, self._tcl_min.value())
         self._tcl_result_lbl.setText(f"{restant:.3f} D")
         if auto_save:
-            self._auto_save_tcl()
+            self._auto_save_tcl(emit_refresh=emit_refresh)
 
-    def _auto_save_tcl(self):
+    def _auto_save_tcl(self, emit_refresh: bool = True):
         """Sauvegarde immédiatement la TCL en base pour synchronisation instantanée du récapitulatif."""
         decl = self.get_current_declaration()
         if not decl:
@@ -252,6 +252,7 @@ class TaxesMunicipalesTabQt(QWidget):
             due = round(ca * 0.002, 3)
             reste = round(max(due, min_), 3)
 
+            changed = False
             with self._db_session() as session:
                 d = session.query(DeclarationMensuelle).filter_by(id=decl.id).first()
                 if not d:
@@ -260,6 +261,18 @@ class TaxesMunicipalesTabQt(QWidget):
                 if not tm:
                     tm = TaxesMunicipales(declaration_id=decl.id)
                     session.add(tm)
+                    changed = True
+
+                if (
+                    abs((tm.tcl_base or 0.0) - ca) > 0.0005
+                    or abs((tm.tcl_restant_du or 0.0) - reste) > 0.0005
+                    or abs((tm.tcl_ir_is_du or 0.0) - ir) > 0.0005
+                    or abs((tm.tcl_minimum or 0.0) - min_) > 0.0005
+                ):
+                    changed = True
+
+                if not changed:
+                    return
 
                 tm.tcl_base = ca
                 tm.tcl_taux = 0.002
@@ -268,14 +281,9 @@ class TaxesMunicipalesTabQt(QWidget):
                 tm.tcl_minimum = min_
                 tm.tcl_restant_du = reste
                 tm.calculate_totals()
-                from models import DeclarationMensuelle
-                dm = session.query(DeclarationMensuelle).filter_by(id=decl.id).first()
-                if dm:
-                    dm.calculate_total()
-                
-                
+                d.calculate_total()
 
-            if callable(self.refresh_callback):
+            if emit_refresh and changed and callable(self.refresh_callback):
                 self.refresh_callback()
         except Exception as e:
             logger.debug(f"_auto_save_tcl error: {e}")
@@ -296,7 +304,9 @@ class TaxesMunicipalesTabQt(QWidget):
             self._tcl_ca.blockSignals(True)
             self._tcl_ca.setValue(total)
             self._tcl_ca.blockSignals(False)
-            self._recalc_tcl(auto_save=True)
+            # En mode silent (appelé depuis load_data), ne pas émettre refresh_callback
+            # pour éviter une boucle infinie declaration_loaded -> load_data -> data_refreshed
+            self._recalc_tcl(auto_save=True, emit_refresh=not silent)
             
             if not silent:
                 styled_info(self, "✅",

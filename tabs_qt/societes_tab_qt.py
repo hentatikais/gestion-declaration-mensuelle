@@ -159,6 +159,7 @@ class SocietesTabQt(QWidget):
         for r, (lbl, key) in enumerate([
             ("Raison sociale :",       "raison_sociale"),
             ("Nature du dossier :",    "nature_dossier"),
+            ("Télédéclaration :",      "teledeclaration"),
             ("Identifiant fiscal :",   "identifiant_fiscal"),
             ("Identifiant TVA :",      "identifiant_tva"),
             ("Code catégorie :",       "code_categorie"),
@@ -366,6 +367,10 @@ class SocietesTabQt(QWidget):
                     if key == "nature_dossier":
                         nat = (getattr(s, "nature_dossier", None) or "PM").strip().upper()
                         lbl.setText("👤 Personne Physique (PP)" if nat == "PP" else "🏢 Personne Morale (PM)")
+                    elif key == "teledeclaration":
+                        td = getattr(s, "teledeclaration", True)
+                        td = True if td is None else bool(td)
+                        lbl.setText("🌐 Oui (PM : échéance le 20)" if td else "📄 Non (PM : échéance le 28)")
                     else:
                         val = getattr(s, key, None) or "—"
                         lbl.setText(str(val))
@@ -753,6 +758,10 @@ class SocieteDialog(QDialog):
         self._nature_combo.addItem("👤 Personne Physique (PP)", userData="PP")
         fl.addRow("Nature du dossier * :", self._nature_combo)
 
+        self._teledecl_check = QCheckBox("Télédéclaration (échéance PM : 20 du mois suivant au lieu du 28)")
+        self._teledecl_check.setChecked(True)
+        fl.addRow("", self._teledecl_check)
+
         self._fields: dict[str, QLineEdit] = {}
         for key, label, required in [
             ("raison_sociale",     "Raison sociale *",       True),
@@ -803,6 +812,8 @@ class SocieteDialog(QDialog):
         nat_idx = self._nature_combo.findData(nat)
         if nat_idx >= 0:
             self._nature_combo.setCurrentIndex(nat_idx)
+        td = getattr(s, 'teledeclaration', True)
+        self._teledecl_check.setChecked(True if td is None else bool(td))
         for key, field in self._fields.items():
             field.setText(getattr(s, key, "") or "")
         idx = self._type_combo.findText(getattr(s, 'type_activite', '') or "")
@@ -826,6 +837,7 @@ class SocieteDialog(QDialog):
                     s = Societe()
                     session.add(s)
                 setattr(s, 'nature_dossier', self._nature_combo.currentData() or "PM")
+                setattr(s, 'teledeclaration', self._teledecl_check.isChecked())
                 for key, field in self._fields.items():
                     setattr(s, key, field.text().strip() or None)
                 setattr(s, 'type_activite', self._type_combo.currentText() or "")

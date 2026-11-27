@@ -35,6 +35,26 @@ class TFPFoprolosTabQt(QWidget):
         self._annuel_avance_autres_mois = 0.0
         self._build_ui()
 
+    def _open_paie(self):
+        """Ouvre le module de saisie de la paie et recharge TFP/FOPROLOS après synchro."""
+        decl = self.get_current_declaration() if callable(self.get_current_declaration) else None
+        if not decl:
+            styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+            return
+        try:
+            from paie_dialog_qt import PaieDialogQt
+            def _after_sync():
+                if hasattr(self, "load_data"):
+                    self.load_data()
+                if callable(self.refresh_callback):
+                    self.refresh_callback()
+                self.data_changed.emit()
+            dlg = PaieDialogQt(self, self.db_manager, declaration_id=decl.id, on_synced=_after_sync)
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_paie: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
+
     def _build_ui(self):
         vl = QVBoxLayout(self)
         vl.setContentsMargins(16, 12, 16, 12)
@@ -49,6 +69,8 @@ class TFPFoprolosTabQt(QWidget):
         btn_save = self._btn("💾 Sauvegarder", "success", self._save_all)
         btn_save.setFixedWidth(160)
         bar.addWidget(btn_save)
+        btn_paie = self._btn("💼 Saisie Paie (Sync RS / TFP / FOPROLOS)", "primary", self._open_paie)
+        bar.addWidget(btn_paie)
         bar.addStretch()
         vl.addLayout(bar)
         vl.addStretch()

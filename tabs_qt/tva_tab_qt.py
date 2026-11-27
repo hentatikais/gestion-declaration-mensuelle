@@ -680,7 +680,8 @@ class TVATabQt(QWidget):
                 decl_obj.calculate_total()
 
             self.load_data()
-            self.refresh_callback() # ✅ Toujours rafraîchir pour que la barre de statut se mette à jour
+            if not silent:
+                self.refresh_callback()
             
             if not silent:
                 msg_txt = (

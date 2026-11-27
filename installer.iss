@@ -16,11 +16,11 @@ AppName=GestionDeclarations
 SetupIconFile=assets\icon.ico
 AppVersion=0.9
 AppPublisher=CinqEtoiles
-AppSupportURL=https://github.com/henta/GestionDeclarations
+AppSupportURL=https://github.com/hentatikais/gestion-declaration-mensuelle
 WizardStyle=modern
 DefaultDirName={autopf}\GestionDeclarations
 DefaultGroupName=GestionDeclarations
-UninstallDisplayIcon={app}\GestionDeclarations_v5.exe
+UninstallDisplayIcon={app}\GestionDeclarations.exe
 Compression=lzma2
 SolidCompression=yes
 PrivilegesRequired=admin
@@ -32,11 +32,11 @@ Password=
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
-Source: "dist_nuitka\GestionDeclarations_v5.dist\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist_nuitka\GestionDeclarations.dist\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
-Name: "{group}\GestionDeclarations{#AppSuffix}"; Filename: "{app}\GestionDeclarations_v5.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\GestionDeclarations{#AppSuffix}"; Filename: "{app}\GestionDeclarations_v5.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\GestionDeclarations{#AppSuffix}"; Filename: "{app}\GestionDeclarations.exe"; WorkingDir: "{app}"
+Name: "{autodesktop}\GestionDeclarations{#AppSuffix}"; Filename: "{app}\GestionDeclarations.exe"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\GestionDeclarations_v5.exe"; Description: "{cm:LaunchProgram,GestionDeclarations}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\GestionDeclarations.exe"; Description: "{cm:LaunchProgram,GestionDeclarations}"; Flags: nowait postinstall skipifsilent

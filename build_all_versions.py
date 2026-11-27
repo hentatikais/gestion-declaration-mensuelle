@@ -1,63 +1,78 @@
 # -*- coding: utf-8 -*-
+"""
+build_all_versions.py — Compile GestionDeclarations v0.9 avec Nuitka (standalone)
+et génère les 2 installeurs Inno Setup dans Output/ :
+  1. Output/GestionDeclarations_Setup_Full.exe        (Version complète)
+  2. Output/GestionDeclarations_Setup_Trial_60J.exe   (Version d'essai 60 jours)
+"""
 from __future__ import annotations
+
 import os
-import subprocess
-import time
-import sys
 import shutil
+import subprocess
+import sys
+import time
 
 STARTUP_FILE = "startup_fix_qt.py"
 INNO_SCRIPT = "installer.iss"
 ISCC_PATH = r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+EXE_NAME = "GestionDeclarations.exe"
+DIST_FOLDER = os.path.join("dist_nuitka", "GestionDeclarations.dist")
 
-def set_trial_mode(enabled):
-    """Configure le mode essai de l'application."""
+
+def set_trial_mode(enabled: bool) -> None:
+    """Configure le mode essai de l'application dans startup_fix_qt.py."""
     with open(STARTUP_FILE, "r", encoding="utf-8") as f:
         content = f.read()
-    
+
     if enabled:
         content = content.replace("IS_TRIAL_VERSION = False", "IS_TRIAL_VERSION = True")
     else:
         content = content.replace("IS_TRIAL_VERSION = True", "IS_TRIAL_VERSION = False")
-        
+
     with open(STARTUP_FILE, "w", encoding="utf-8") as f:
         f.write(content)
 
-def build_version(is_trial):
-    """Construit une version de l'application."""
-    print("\n" + "="*50)
-    print(f" DÉMARRAGE DE LA COMPILATION NUITKA : {'VERSION ESSAI (60 Jours)' if is_trial else 'VERSION COMPLÈTE'}")
-    print("="*50 + "\n")
-    
+
+def build_version(is_trial: bool) -> str:
+    """Construit une version (complète ou essai) avec Nuitka + Inno Setup."""
+    label = "VERSION ESSAI (60 Jours)" if is_trial else "VERSION COMPLÈTE"
+    print("\n" + "=" * 60)
+    print(f" DÉMARRAGE DE LA COMPILATION NUITKA : {label}")
+    print("=" * 60 + "\n")
+
     set_trial_mode(is_trial)
-    
-    # 1. Nettoyage
-    if os.path.exists("dist_nuitka"):
-        print(">> Nettoyage de dist_nuitka...")
-        shutil.rmtree("dist_nuitka", ignore_errors=True)
+
+    # 1. Nettoyage ciblé : conserver startup_fix_qt.build (cache C/clcache)
+    #    pour que la 2e compilation (Essai) réutilise les .obj et termine en ~1 min !
     os.makedirs("dist_nuitka", exist_ok=True)
-    
-    # 2. Command Nuitka
-    print(">> Étape 1 : Compilation Nuitka (Ceci prend plusieurs minutes...)")
+    for folder in (DIST_FOLDER, os.path.join("dist_nuitka", "startup_fix_qt.dist")):
+        if os.path.exists(folder):
+            shutil.rmtree(folder, ignore_errors=True)
+
+    # 2. Commande Nuitka (standalone pour Inno Setup, optimisée sans pandas.tests)
+    print(">> Étape 1 : Compilation Nuitka (standalone)...")
     nuitka_cmd = [
         sys.executable, "-m", "nuitka",
-        "--msvc=latest",         # Forcer l'utilisation de Microsoft Visual C++
+        "--msvc=latest",
         "--standalone",
+        "--assume-yes-for-downloads",
         "--enable-plugin=pyside6",
         "--windows-console-mode=disable",
         "--windows-icon-from-ico=assets/icon.ico",
-        "--follow-imports",
-        "--include-package=sqlalchemy",
+        "--windows-file-version=0.9.0.0",
+        "--windows-product-version=0.9.0.0",
+        "--windows-product-name=GestionDeclarations",
         "--include-package=sqlalchemy.dialects.postgresql",
         "--include-package=sqlalchemy.dialects.sqlite",
-        "--include-package=sqlalchemy.orm",
         "--include-package=pgserver",
         "--include-package=psycopg2",
-        "--include-package=pandas",
-        "--include-package=openpyxl",
-        "--include-package=reportlab",
-        "--include-package=pypdf",
         "--include-package=tabs_qt",
+        "--nofollow-import-to=pandas.tests",
+        "--nofollow-import-to=sqlalchemy.testing",
+        "--nofollow-import-to=pytest",
+        "--nofollow-import-to=unittest",
+        "--nofollow-import-to=tkinter",
         "--include-module=models",
         "--include-module=database_pg",
         "--include-module=app_qt",
@@ -66,111 +81,124 @@ def build_version(is_trial):
         "--include-module=base_dialog_qt",
         "--include-module=login_users_qt",
         "--include-module=theme_qt",
+        "--include-module=msgbox_qt",
+        "--include-module=constants",
         "--include-module=config_manager",
+        "--include-module=i18n",
         "--include-module=performance_qt",
         "--include-module=workflow_dialogs_qt",
-        "--include-module=workflow_bar_qt",
         "--include-module=export_reports_qt",
+        "--include-module=export_tej",
+        "--include-module=import_tej_qt",
         "--include-module=pdf_generator",
         "--include-module=export_pdf",
         "--include-module=dec_employeur_pdf",
         "--include-module=retenues_etat_pdf",
+        "--include-module=retenues_etat_dialog_qt",
         "--include-module=import_excel",
         "--include-module=tiers_dialogs_qt",
+        "--include-module=tiers_factures_widget_qt",
         "--include-module=achat_facture_dialog_qt",
         "--include-module=vente_facture_dialog_qt",
+        "--include-module=contrats_location_dialog_qt",
+        "--include-module=marge_detail_dialog_qt",
+        "--include-module=factures_sans_tiers_dialog_qt",
+        "--include-module=echeances_fiscales_dialog_qt",
+        "--include-module=etat_resultat_dialog_qt",
+        "--include-module=immobilisations_dialog_qt",
+        "--include-module=charges_diverses_dialog_qt",
+        "--include-module=irpp_is_acomptes_dialog_qt",
+        "--include-module=paie_dialog_qt",
+        "--include-module=dashboard_annuel_dialog_qt",
+        "--include-module=recherche_globale_dialog_qt",
+        "--include-module=societe_backup_manager",
+        "--include-module=calculatrice_qt",
+        "--include-module=db_setup_qt",
+        "--include-module=pdf_coords_editor_qt",
         "--include-module=beneficiaires_qt",
         "--include-module=settings_qt",
         "--include-module=logs_about_qt",
         "--include-module=users_management_qt",
+        "--include-module=utils_fiscal",
+        "--include-module=utils_math",
         "--noinclude-pytest-mode=nofollow",
+        "--include-data-dir=assets=assets",
+        "--include-data-dir=locales=locales",
         "--include-data-dir=templates=templates",
-        # "--include-data-dir=tabs_qt=tabs_qt",  # Retiré car le dossier ne contient que des fichiers code (.py)
-        # "--include-data-dir=resources=resources", # Retiré car le dossier est actuellement vide
         "--include-data-files=qt.conf=qt.conf",
+        "--include-data-files=GUIDE_UTILISATION.md=GUIDE_UTILISATION.md",
         "--output-dir=dist_nuitka",
-        "--output-filename=GestionDeclarations_v5.exe",
-        STARTUP_FILE
+        f"--output-filename={EXE_NAME}",
+        STARTUP_FILE,
     ]
-    
+
     result = subprocess.run(nuitka_cmd)
     if result.returncode != 0:
-        raise RuntimeError("La compilation Nuitka a échoué.")
-        
-    print(">> Étape 1.5 : Post-traitement (Recopie du répertoire pginstall)...")
-    
-    # Renommer le dossier si besoin pour coller à l'attente de installer.iss
-    nuitka_dist_folder = os.path.join("dist_nuitka", "GestionDeclarations_v5.dist")
+        raise RuntimeError(f"La compilation Nuitka a échoué ({label}).")
+
+    print(">> Étape 1.5 : Post-traitement (Renommage dist + copie PostgreSQL pginstall)...")
     old_folder = os.path.join("dist_nuitka", "startup_fix_qt.dist")
-    
     if os.path.exists(old_folder):
-        os.rename(old_folder, nuitka_dist_folder)
-        
-    if not os.path.exists(nuitka_dist_folder):
-        raise RuntimeError(f"Le dossier compilé {nuitka_dist_folder} n'a pas été trouvé après Nuitka.")
-        
-    # Copie PostgreSQL
-    try:
-        import pgserver
-        pg_src = os.path.join(os.path.dirname(pgserver.__file__), "pginstall")
-        pg_dest = os.path.join(nuitka_dist_folder, "pgserver", "pginstall")
-        if not os.path.exists(os.path.dirname(pg_dest)):
-            os.makedirs(os.path.dirname(pg_dest), exist_ok=True)
-        if os.path.exists(pg_dest):
-            shutil.rmtree(pg_dest)
-        shutil.copytree(pg_src, pg_dest)
-    except Exception as e:
-        print(f"Erreur mineure pendant la copie de PostgreSQL: {e}")
-        
-    # Copie de l'icône dans dist_nuitka pour que Inno Setup la trouve lors du raccourci
-    # (Bien que l'icône soit déjà dans assets\icon.ico qu'InnoSetup attrape via Source:)
-    
+        if os.path.exists(DIST_FOLDER):
+            shutil.rmtree(DIST_FOLDER, ignore_errors=True)
+        os.rename(old_folder, DIST_FOLDER)
+
+    if not os.path.exists(DIST_FOLDER):
+        raise RuntimeError(f"Dossier compilé introuvable : {DIST_FOLDER}")
+
+    # Copie PostgreSQL embarqué (pginstall)
+    import pgserver
+    pg_src = os.path.join(os.path.dirname(pgserver.__file__), "pginstall")
+    pg_dest = os.path.join(DIST_FOLDER, "pgserver", "pginstall")
+    os.makedirs(os.path.dirname(pg_dest), exist_ok=True)
+    if os.path.exists(pg_dest):
+        shutil.rmtree(pg_dest)
+    shutil.copytree(pg_src, pg_dest)
+    print(f"   pginstall copié -> {pg_dest}")
+
     # 3. Inno Setup
-    print("\n>> Étape 2 : Inno Setup (Création de l'installeur)")
+    print("\n>> Étape 2 : Inno Setup (Création de l'installeur)...")
+    os.makedirs("Output", exist_ok=True)
     base_filename = "GestionDeclarations_Setup_Trial_60J" if is_trial else "GestionDeclarations_Setup_Full"
     trial_flag = "1" if is_trial else "0"
-    
+
     cmd = [
         ISCC_PATH,
-        '/OOutput',
-        f'/F{base_filename}',
-        f'/DIsTrial={trial_flag}',
-        INNO_SCRIPT
+        "/OOutput",
+        f"/F{base_filename}",
+        f"/DIsTrial={trial_flag}",
+        INNO_SCRIPT,
     ]
     result = subprocess.run(cmd)
     if result.returncode != 0:
-        raise RuntimeError("La création de l'installeur Inno Setup a échoué.")
-        
-    print(f"\n[SUCCÈS] Version {'Essai' if is_trial else 'Complète'} packagée avec succès !\n")
+        raise RuntimeError(f"La création de l'installeur Inno Setup a échoué ({label}).")
+
+    out_exe = os.path.join("Output", f"{base_filename}.exe")
+    size_mb = os.path.getsize(out_exe) / (1024 * 1024) if os.path.exists(out_exe) else 0.0
+    print(f"\n[SUCCÈS] {label} -> {out_exe} ({size_mb:.1f} Mo)\n")
+    return out_exe
+
 
 if __name__ == "__main__":
+    t0 = time.time()
     try:
         if not os.path.exists(ISCC_PATH):
-            print(f"ERREUR: Inno Setup n'a pas été trouvé à l'emplacement : {ISCC_PATH}")
-            print("Veuillez vérifier l'installation d'Inno Setup 6.")
+            print(f"ERREUR: Inno Setup 6 introuvable : {ISCC_PATH}")
             sys.exit(1)
-            
-        print(">> Vérification des dépendances...")
-        subprocess.run([sys.executable, "-m", "pip", "install", "--upgrade", "nuitka"], check=False)
-        subprocess.run([sys.executable, "-m", "pip", "install", "-r", "requirements_qt.txt"], check=False)
-        
-        # Le build complet
-        build_version(is_trial=False)
-        
-        # Le build essai
-        build_version(is_trial=True)
-        
-        print("\n" + "="*50)
-        print(" OPÉRATION TERMINÉE ! Les deux installeurs sont prêts.")
-        print(" Dossier de destination : Output/")
-        print("="*50 + "\n")
-        
-        time.sleep(3)
-        
+
+        out_full = build_version(is_trial=False)
+        out_trial = build_version(is_trial=True)
+
+        elapsed = (time.time() - t0) / 60.0
+        print("\n" + "=" * 60)
+        print(f" OPÉRATION TERMINÉE en {elapsed:.1f} min !")
+        print(f"   1. Complet : {out_full}")
+        print(f"   2. Essai   : {out_trial}")
+        print("=" * 60 + "\n")
     except Exception as e:
         import traceback
         traceback.print_exc()
         print(f"\n[ERREUR FATALE] {e}")
-        time.sleep(5)
+        sys.exit(1)
     finally:
         set_trial_mode(False)

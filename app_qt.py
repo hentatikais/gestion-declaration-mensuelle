@@ -384,25 +384,27 @@ class MainWindowQt(QMainWindow):
         m_decl.addAction(rw_act("Init taxes CA par défaut", self._init_default_autres_taxes))
         m_decl.addSeparator()
         m_decl.addAction(act("📅 Calendrier des échéances fiscales…", self._open_echeances_fiscales))
+        m_decl.addAction(act("📈 État de Résultat Comptable & Fiscal…", self._open_etat_resultat))
+        m_decl.addAction(rw_act("🏗️ Immobilisations & Amortissements…", self._open_immobilisations))
+        m_decl.addAction(rw_act("🧾 Frais Généraux & Charges Diverses…", self._open_charges_diverses))
+        m_decl.addAction(act("🏛️ IRPP / IS & Acomptes provisionnels…", self._open_irpp_is_acomptes))
+        m_decl.addAction(rw_act("💼 Saisie de la Paie (RS · TFP · FOPROLOS)…", self._open_paie_mensuelle))
         m_decl.addAction(act("📊 Tableau de bord annuel…", self._open_dashboard_annuel))
         m_decl.addAction(act("🔍 Recherche globale factures (Ctrl+F)", self._open_global_search, "Ctrl+F"))
         m_decl.addAction(rw_act("⏭️ Préparer mois suivant…", self._prepare_next_month))
 
-        # ── Bénéficiaires (lecture autorisée) ─────────────────────────────
-        m_ben = mb.addMenu(tr("Bénéficiaires"))
-        m_ben.addAction(act("Recherche avancée", self._open_beneficiaires))
-        m_ben.addAction(act("Fiche bénéficiaire PDF", lambda: self._generate_etats_retenues("fiche")))
-        m_ben.addAction(act("État global retenues PDF", lambda: self._generate_etats_retenues("global")))
-        m_ben.addAction(act("État annuel retenues PDF", lambda: self._generate_etats_retenues("annuel")))
-        m_ben.addSeparator()
-        m_ben.addAction(act("📋  Déclaration Employeur (template officiel)", self._generate_dec_employeur))
-
-        # ── Fichier Tiers ──────────────────────────────────────────────────
-        m_tiers = mb.addMenu(tr("📁 Tiers"))
+        # ── Fichier Tiers & Bénéficiaires (unifié) ─────────────────────────
+        m_tiers = mb.addMenu(tr("📁 Tiers & Bénéficiaires"))
         m_tiers.addAction(act("Tous les tiers (Ctrl+T)", self._open_tiers_file, "Ctrl+T"))
         m_tiers.addAction(act("Fournisseurs", lambda: self._open_tiers_file("fournisseur")))
         m_tiers.addAction(act("Clients", lambda: self._open_tiers_file("client")))
         m_tiers.addAction(act("Salariés", lambda: self._open_tiers_file("salarie")))
+        m_tiers.addSeparator()
+        m_tiers.addAction(act("🔍 Recherche bénéficiaires RS", self._open_beneficiaires))
+        m_tiers.addAction(act("Fiche bénéficiaire PDF", lambda: self._generate_etats_retenues("fiche")))
+        m_tiers.addAction(act("État global retenues PDF", lambda: self._generate_etats_retenues("global")))
+        m_tiers.addAction(act("État annuel retenues PDF", lambda: self._generate_etats_retenues("annuel")))
+        m_tiers.addAction(act("📋  Déclaration Employeur (template officiel)", self._generate_dec_employeur))
         m_tiers.addSeparator()
         m_tiers.addAction(rw_act("⚡ Fusionner doublons auto", self._merge_all_tiers_duplicates))
         m_tiers.addAction(act("⚠️ Factures sans tiers...", self._open_factures_sans_tiers))
@@ -1313,6 +1315,78 @@ class MainWindowQt(QMainWindow):
             logger.error(f"_open_dashboard_annuel: {e}", exc_info=True)
             styled_critical(self, "Erreur", str(e))
 
+    def _open_etat_resultat(self):
+        """Ouvre l'État de Résultat Comptable (SCE) & Passage au Résultat Fiscal."""
+        try:
+            from etat_resultat_dialog_qt import EtatResultatDialogQt
+            soc_id = self.current_societe.id if self.current_societe else None
+            if not soc_id and hasattr(self, 'societes_tab'):
+                soc_id = getattr(self.societes_tab, '_current_societe_id', None)
+            annee = self.current_declaration.annee if self.current_declaration else None
+            dlg = EtatResultatDialogQt(self, self.db_manager, societe_id=soc_id, annee=annee)
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_etat_resultat: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
+
+    def _open_immobilisations(self):
+        """Ouvre le registre des Immobilisations & Amortissements (Phase 2)."""
+        try:
+            from immobilisations_dialog_qt import ImmobilisationsDialogQt
+            soc_id = self.current_societe.id if self.current_societe else None
+            if not soc_id and hasattr(self, 'societes_tab'):
+                soc_id = getattr(self.societes_tab, '_current_societe_id', None)
+            annee = self.current_declaration.annee if self.current_declaration else None
+            ImmobilisationsDialogQt(self, self.db_manager, societe_id=soc_id, annee=annee).exec()
+        except Exception as e:
+            logger.error(f"_open_immobilisations: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
+
+    def _open_charges_diverses(self):
+        """Ouvre le registre des Frais Généraux, Charges Financières & Autres Produits (Phase 2)."""
+        try:
+            from charges_diverses_dialog_qt import ChargesDiversesDialogQt
+            soc_id = self.current_societe.id if self.current_societe else None
+            if not soc_id and hasattr(self, 'societes_tab'):
+                soc_id = getattr(self.societes_tab, '_current_societe_id', None)
+            annee = self.current_declaration.annee if self.current_declaration else None
+            ChargesDiversesDialogQt(self, self.db_manager, societe_id=soc_id, annee=annee).exec()
+        except Exception as e:
+            logger.error(f"_open_charges_diverses: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
+
+    def _open_irpp_is_acomptes(self):
+        """Ouvre la gestion de l'IRPP, de l'IS et des 3 Acomptes Provisionnels."""
+        try:
+            from irpp_is_acomptes_dialog_qt import IrppIsAcomptesDialogQt
+            soc_id = self.current_societe.id if self.current_societe else None
+            if not soc_id and hasattr(self, 'societes_tab'):
+                soc_id = getattr(self.societes_tab, '_current_societe_id', None)
+            annee = self.current_declaration.annee if self.current_declaration else None
+            dlg = IrppIsAcomptesDialogQt(self, self.db_manager, societe_id=soc_id, annee=annee)
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_irpp_is_acomptes: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
+
+    def _open_paie_mensuelle(self):
+        """Ouvre la saisie de la paie mensuelle liée à la RS (salaires), TFP et FOPROLOS."""
+        if not self.current_declaration:
+            styled_warning(self, "Attention", "Veuillez charger une déclaration mensuelle avant d'ouvrir la paie.")
+            return
+        try:
+            from paie_dialog_qt import PaieDialogQt
+            dlg = PaieDialogQt(
+                self,
+                self.db_manager,
+                declaration_id=self.current_declaration.id,
+                on_synced=lambda: self.bridge.data_refreshed.emit(),
+            )
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_paie_mensuelle: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
+
     def _open_global_search(self):
         """Ouvre la recherche globale sur toutes les factures (Ctrl+F, Sprint 4)."""
         try:
@@ -1944,6 +2018,10 @@ class MainWindowQt(QMainWindow):
 
     @Slot(int)
     def _on_declaration_changed(self, decl_id):
+        if getattr(self, "_loading_declaration", False):
+            logger.debug(f"_on_declaration_changed: ré-entrée ignorée pour ID={decl_id}")
+            return
+        self._loading_declaration = True
         logger.info(f"_on_declaration_changed: ID={decl_id}")
         try:
             from models import DeclarationMensuelle
@@ -1993,6 +2071,8 @@ class MainWindowQt(QMainWindow):
             logger.info("_on_declaration_changed: Session closed")
         except Exception as e:
             logger.error(f"_on_declaration_changed: {e}", exc_info=True)
+        finally:
+            self._loading_declaration = False
 
     @Slot()
     def _menu_print_pdf(self):
@@ -2136,7 +2216,7 @@ class MainWindowQt(QMainWindow):
 
     @Slot()
     def _on_data_refreshed(self):
-        if self.current_declaration:
+        if self.current_declaration and not getattr(self, "_loading_declaration", False):
             self._on_declaration_changed(self.current_declaration.id)
 
     def _update_status_bar(self, decl):

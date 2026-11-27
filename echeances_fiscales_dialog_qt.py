@@ -114,7 +114,8 @@ class EcheancesFiscalesDialogQt(QDialog):
         top.addSpacing(10)
         top.addWidget(QLabel("Délai légal :"))
         self._combo_regime = QComboBox()
-        self._combo_regime.addItem("Personne Morale (28 du mois suivant)", userData=28)
+        self._combo_regime.addItem("Personne Morale — Télédéclaration (20 du mois suivant)", userData=20)
+        self._combo_regime.addItem("Personne Morale — Autres / Papier (28 du mois suivant)", userData=28)
         self._combo_regime.addItem("Personne Physique (15 du mois suivant)", userData=15)
         self._combo_regime.currentIndexChanged.connect(self._load_data)
         top.addWidget(self._combo_regime)
@@ -202,16 +203,24 @@ class EcheancesFiscalesDialogQt(QDialog):
                     soc = session.get(Societe, self.societe_id)
                     self._soc_nom = soc.raison_sociale if soc else f"Société #{self.societe_id}"
                     nat = (getattr(soc, "nature_dossier", None) or "PM").strip().upper() if soc else "PM"
+                    td_raw = getattr(soc, "teledeclaration", True) if soc else True
+                    is_teledecl = True if td_raw is None else bool(td_raw)
                     if not self._regime_initialized:
                         self._regime_initialized = True
-                        target_day = 15 if nat == "PP" else 28
+                        if nat == "PP":
+                            target_day = 15
+                        else:
+                            target_day = 20 if is_teledecl else 28
                         r_idx = self._combo_regime.findData(target_day)
                         if r_idx >= 0 and r_idx != self._combo_regime.currentIndex():
                             self._combo_regime.blockSignals(True)
                             self._combo_regime.setCurrentIndex(r_idx)
                             self._combo_regime.blockSignals(False)
                             jour_limite = target_day
-                    nat_badge = "👤 PP" if nat == "PP" else "🏢 PM"
+                    if nat == "PP":
+                        nat_badge = "👤 PP"
+                    else:
+                        nat_badge = "🏢 PM · 🌐 Télédécl." if is_teledecl else "🏢 PM · 📄 Papier"
                     self._lbl_soc.setText(f"<b>Société :</b> {self._soc_nom}  <span style='color:#64748B;'>({nat_badge})</span>")
                     decls = (
                         session.query(DeclarationMensuelle)

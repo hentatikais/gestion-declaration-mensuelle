@@ -72,24 +72,23 @@ echo.
 python -m nuitka ^
     --standalone ^
     --onefile ^
+    --assume-yes-for-downloads ^
     --enable-plugin=pyside6 ^
     --windows-console-mode=disable ^
     --windows-icon-from-ico=assets/icon.ico ^
     --windows-file-version=0.9.0.0 ^
     --windows-product-version=0.9.0.0 ^
     --windows-product-name="GestionDeclarations" ^
-    --follow-imports ^
-    --include-package=sqlalchemy ^
     --include-package=sqlalchemy.dialects.postgresql ^
     --include-package=sqlalchemy.dialects.sqlite ^
-    --include-package=sqlalchemy.orm ^
     --include-package=pgserver ^
     --include-package=psycopg2 ^
-    --include-package=pandas ^
-    --include-package=openpyxl ^
-    --include-package=reportlab ^
-    --include-package=pypdf ^
     --include-package=tabs_qt ^
+    --nofollow-import-to=pandas.tests ^
+    --nofollow-import-to=sqlalchemy.testing ^
+    --nofollow-import-to=pytest ^
+    --nofollow-import-to=unittest ^
+    --nofollow-import-to=tkinter ^
     --include-module=models ^
     --include-module=database_pg ^
     --include-module=app_qt ^
@@ -121,6 +120,11 @@ python -m nuitka ^
     --include-module=marge_detail_dialog_qt ^
     --include-module=factures_sans_tiers_dialog_qt ^
     --include-module=echeances_fiscales_dialog_qt ^
+    --include-module=etat_resultat_dialog_qt ^
+    --include-module=immobilisations_dialog_qt ^
+    --include-module=charges_diverses_dialog_qt ^
+    --include-module=irpp_is_acomptes_dialog_qt ^
+    --include-module=paie_dialog_qt ^
     --include-module=dashboard_annuel_dialog_qt ^
     --include-module=recherche_globale_dialog_qt ^
     --include-module=societe_backup_manager ^

@@ -103,10 +103,16 @@ PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 if PROJECT_DIR not in sys.path:
     sys.path.insert(0, PROJECT_DIR)
 
-logging.basicConfig(level=logging.WARNING,
+logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-                    datefmt="%H:%M:%S")
+                    datefmt="%Y-%m-%d %H:%M:%S")
+try:
+    from logs_about_qt import setup_file_logging
+    _log_file = setup_file_logging(logging.INFO)
+except Exception:
+    _log_file = None
 logger = logging.getLogger(__name__)
+logger.info("=== Démarrage GestionDeclarations v0.9 (log: %s) ===", _log_file)
 
 # Variables GPU (lecture seule, pas de calcul)
 os.environ.setdefault("QT_OPENGL",                       "angle")
@@ -249,7 +255,7 @@ class LazyTabLoader(QObject):
         mw  = self._mw
         db  = self._db
         get = lambda: mw.current_declaration
-        ref = lambda: mw.bridge.data_refreshed.emit()
+        ref = lambda: None if self._loading else mw.bridge.data_refreshed.emit()
         try:
             w = None
             if name == "contrats":
@@ -738,8 +744,8 @@ def main():
     # Chargeur paresseux d'onglets
     loader = LazyTabLoader(main_win, legacy_db)
     main_win.declaration_loaded.connect(loader.on_declaration_loaded)
-    main_win.bridge.data_refreshed.connect(
-        lambda: loader.on_declaration_loaded(main_win.current_declaration))
+    # Note: data_refreshed déclenche déjà _on_declaration_changed -> declaration_loaded
+    # (pas besoin de reconnecter loader.on_declaration_loaded une 2e fois sur data_refreshed)
 
     # Connexion du chargement immédiat au changement de vue latérale (anti-écran blanc)
     orig_nav_to = main_win._nav_to

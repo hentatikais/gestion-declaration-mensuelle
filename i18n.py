@@ -64,7 +64,7 @@ def apply_layout_direction(app=None, lang: Optional[str] = None) -> None:
         from PySide6.QtCore import Qt
         from PySide6.QtWidgets import QApplication
         app_inst = app or QApplication.instance()
-        if app_inst is None:
+        if not isinstance(app_inst, QApplication):
             return
         code = lang or _current_lang
         direction = Qt.LayoutDirection.RightToLeft if code == "ar" else Qt.LayoutDirection.LeftToRight

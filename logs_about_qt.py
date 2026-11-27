@@ -24,7 +24,69 @@ from theme_qt import COLORS
 
 logger = logging.getLogger(__name__)
 
-LOG_FILE = Path("logs/app.log")
+
+def get_log_file() -> Path:
+    """Retourne le chemin absolu et inscriptible du fichier app.log.
+    - En mode compilé (PyInstaller/Nuitka) : %APPDATA%/GestionDeclarations/logs/app.log
+    - En mode développement : <dossier_projet>/logs/app.log (repli sur APPDATA si lecture seule)
+    """
+    is_frozen = getattr(sys, "frozen", False) or ("__compiled__" in globals())
+    candidates: list[Path] = []
+    if not is_frozen:
+        candidates.append(Path(os.path.dirname(os.path.abspath(__file__))) / "logs")
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        candidates.append(Path(appdata) / "GestionDeclarations" / "logs")
+    candidates.append(Path.home() / ".gestion_declarations" / "logs")
+
+    for folder in candidates:
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            return folder / "app.log"
+        except OSError:
+            continue
+    return Path("logs/app.log")
+
+
+def setup_file_logging(level: int = logging.INFO) -> Path:
+    """Configure la journalisation rotative dans app.log (UTF-8, 2 Mo x 3 fichiers)."""
+    from logging.handlers import RotatingFileHandler
+
+    log_path = get_log_file()
+    root = logging.getLogger()
+    root.setLevel(level)
+
+    fmt = logging.Formatter(
+        "%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+
+    # Éviter d'attacher deux fois le même RotatingFileHandler
+    target_abs = str(log_path.resolve())
+    has_file_handler = any(
+        isinstance(h, logging.FileHandler)
+        and getattr(h, "baseFilename", None) == target_abs
+        for h in root.handlers
+    )
+    if not has_file_handler:
+        try:
+            fh = RotatingFileHandler(
+                log_path, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8"
+            )
+            fh.setLevel(level)
+            fh.setFormatter(fmt)
+            root.addHandler(fh)
+        except OSError as e:
+            logger.warning(f"Impossible d'initialiser le fichier de log {log_path}: {e}")
+
+    # Limiter le bruit des bibliothèques tierces
+    for noisy in ("sqlalchemy.engine", "matplotlib", "PIL", "fontTools", "urllib3"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+    return log_path
+
+
+LOG_FILE = get_log_file()
 
 
 class LogsViewerDialog(QDialog):
@@ -181,76 +243,295 @@ class LogsViewerDialog(QDialog):
 # Dialog À propos
 # ─────────────────────────────────────────────────────────────────────────────
 class AboutDialog(QDialog):
-    """Dialog À propos de l'application."""
+    """Dialog À propos moderne avec logo, onglets Présentation / Nouveautés / Système et actions rapides."""
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
-        self.setWindowTitle("À propos")
+        from i18n import tr, is_rtl
+        self._tr = tr
+        self.setWindowTitle(tr("À propos"))
         self.setModal(True)
-        self.setFixedSize(480, 360)
+        self.setMinimumSize(560, 480)
+        self.resize(600, 520)
+        if is_rtl():
+            self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self._sys_info_text = ""
         self._build()
 
-    def _build(self):
-        vl = QVBoxLayout(self)
-        vl.setSpacing(16)
-        vl.setContentsMargins(30, 24, 30, 24)
+    @staticmethod
+    def _find_logo_path() -> Optional[Path]:
+        candidates = [
+            Path(getattr(sys, "_MEIPASS", "")) / "assets" / "icon.png" if getattr(sys, "_MEIPASS", "") else None,
+            Path(os.path.dirname(os.path.abspath(__file__))) / "assets" / "icon.png",
+            Path.cwd() / "assets" / "icon.png",
+        ]
+        for c in candidates:
+            if c is not None and c.exists():
+                return c
+        return None
 
-        # Logo / titre
-        logo = QLabel("📋")
-        logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        logo.setStyleSheet("font-size:48pt; background:transparent;")
-        vl.addWidget(logo)
+    def _collect_system_info(self) -> list[tuple[str, str]]:
+        import platform
+        tr = self._tr
 
-        title = QLabel("GestionDeclarations")
-        title.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title.setStyleSheet(
-            f"color:{COLORS['primary_dark']}; font-size:18pt; font-weight:700;")
-        vl.addWidget(title)
-
-        version = QLabel("Version 0.9 — PySide6")
-        version.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        version.setStyleSheet(
-            f"color:{COLORS['text_secondary']}; font-size:11pt;")
-        vl.addWidget(version)
-
-        sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet(f"color:{COLORS['border']};")
-        vl.addWidget(sep)
-
-        desc = QLabel(
-            "Application de gestion des déclarations fiscales mensuelles\n"
-            "conforme à la réglementation tunisienne.\n\n"
-            "TVA · Retenues à la source · TFP · FOPROLOS\n"
-            "Droit de consommation · Taxes municipales"
-        )
-        desc.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        desc.setWordWrap(True)
-        desc.setStyleSheet(
-            f"color:{COLORS['text_primary']}; font-size:10pt; "
-            "line-height:1.5;")
-        vl.addWidget(desc)
-
-        sep2 = QFrame(); sep2.setFrameShape(QFrame.Shape.HLine)
-        sep2.setStyleSheet(f"color:{COLORS['border']};")
-        vl.addWidget(sep2)
-
+        try:
+            from constants import APP_VERSION
+        except Exception:
+            APP_VERSION = "0.9"
         try:
             import PySide6
             qt_ver = PySide6.__version__
-        except (ImportError, AttributeError):
+        except Exception:
             qt_ver = "?"
-        import sys
+        try:
+            import sqlalchemy
+            sa_ver = sqlalchemy.__version__
+        except Exception:
+            sa_ver = "?"
+
         py_ver = sys.version.split()[0]
+        os_info = f"{platform.system()} {platform.release()} ({platform.machine()})"
 
-        tech = QLabel(f"Python {py_ver}  ·  PySide6 {qt_ver}  ·  PostgreSQL")
-        tech.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        tech.setStyleSheet(
-            f"color:{COLORS['text_hint']}; font-size:8pt;")
-        vl.addWidget(tech)
+        if "__compiled__" in globals():
+            run_mode = tr("Exécutable compilé (Nuitka)")
+        elif getattr(sys, "frozen", False):
+            run_mode = tr("Exécutable compilé (PyInstaller)")
+        else:
+            run_mode = tr("Développement (Python)")
 
-        ok = QPushButton("OK")
-        ok.setStyleSheet(
-            f"background:{COLORS['primary']};color:white;border-radius:6px;"
-            "padding:7px 30px;font-weight:600;")
-        ok.clicked.connect(self.accept)
-        vl.addWidget(ok, alignment=Qt.AlignmentFlag.AlignCenter)
+        # Détection réelle du moteur DB depuis la fenêtre parente
+        db_info = tr("Non connecté")
+        parent = self.parent()
+        db_mgr = getattr(parent, "db_manager", None) if parent is not None else None
+        if db_mgr is not None:
+            db_type = str(getattr(db_mgr, "db_type", "") or "").lower()
+            if "postgres" in db_type or "pg" in db_type:
+                db_info = "PostgreSQL"
+                if getattr(db_mgr, "is_embedded", False) or getattr(db_mgr, "pg_server", None):
+                    db_info = tr("PostgreSQL embarqué (pgserver)")
+            elif "sqlite" in db_type:
+                db_path = getattr(db_mgr, "db_path", "") or ""
+                db_info = f"SQLite ({db_path})" if db_path else "SQLite"
+            else:
+                db_info = db_type or "SQLAlchemy"
+
+        log_path = str(get_log_file())
+
+        rows = [
+            (tr("Version"), f"GestionDéclarations v{APP_VERSION} (Release Candidate)"),
+            (tr("Moteur base de données"), db_info),
+            (tr("Mode d'exécution"), run_mode),
+            ("Python", py_ver),
+            ("PySide6 / Qt", qt_ver),
+            ("SQLAlchemy", sa_ver),
+            (tr("Système"), os_info),
+            (tr("Fichier de logs"), log_path),
+        ]
+        self._sys_info_text = "\n".join(f"{k}: {v}" for k, v in rows)
+        return rows
+
+    def _build(self):
+        from PySide6.QtWidgets import QTabWidget, QFormLayout, QTextBrowser, QApplication
+        from PySide6.QtGui import QPixmap, QDesktopServices
+        from PySide6.QtCore import QUrl, QTimer
+        from msgbox_qt import _btn_style
+
+        tr = self._tr
+        try:
+            from constants import APP_VERSION
+        except Exception:
+            APP_VERSION = "0.9"
+
+        vl = QVBoxLayout(self)
+        vl.setSpacing(12)
+        vl.setContentsMargins(20, 18, 20, 18)
+
+        # ── En-tête : Logo + Titre + Badge version ────────────────────────
+        header_frame = QFrame()
+        header_frame.setStyleSheet(f"""
+            QFrame {{
+                background: {COLORS.get('surface', '#FFFFFF')};
+                border: 1px solid {COLORS.get('border', '#CBD5E1')};
+                border-radius: 10px;
+            }}
+        """)
+        hl = QHBoxLayout(header_frame)
+        hl.setContentsMargins(16, 12, 16, 12)
+        hl.setSpacing(14)
+
+        logo_lbl = QLabel()
+        logo_lbl.setStyleSheet("background: transparent; border: none;")
+        logo_lbl.setFixedSize(72, 72)
+        logo_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        logo_path = self._find_logo_path()
+        if logo_path:
+            pix = QPixmap(str(logo_path))
+            if not pix.isNull():
+                logo_lbl.setPixmap(
+                    pix.scaled(68, 68, Qt.AspectRatioMode.KeepAspectRatio,
+                               Qt.TransformationMode.SmoothTransformation)
+                )
+            else:
+                logo_lbl.setText("📋")
+                logo_lbl.setStyleSheet("font-size: 36pt; background: transparent; border: none;")
+        else:
+            logo_lbl.setText("📋")
+            logo_lbl.setStyleSheet("font-size: 36pt; background: transparent; border: none;")
+        hl.addWidget(logo_lbl)
+
+        title_col = QVBoxLayout()
+        title_col.setSpacing(4)
+        lbl_title = QLabel("GestionDéclarations")
+        lbl_title.setStyleSheet(
+            f"color: {COLORS.get('primary_dark', '#1E3A8A')}; font-size: 16pt; "
+            "font-weight: 700; background: transparent; border: none;"
+        )
+        title_col.addWidget(lbl_title)
+
+        lbl_sub = QLabel(tr("Gestion des déclarations fiscales mensuelles — Tunisie"))
+        lbl_sub.setWordWrap(True)
+        lbl_sub.setStyleSheet(
+            f"color: {COLORS.get('text_secondary', '#475569')}; font-size: 9.5pt; "
+            "background: transparent; border: none;"
+        )
+        title_col.addWidget(lbl_sub)
+
+        badge_row = QHBoxLayout()
+        badge = QLabel(f"  v{APP_VERSION} · Release Candidate  ")
+        badge.setStyleSheet(
+            f"background: {COLORS.get('primary', '#2563EB')}22; "
+            f"color: {COLORS.get('primary', '#2563EB')}; "
+            f"border: 1px solid {COLORS.get('primary', '#2563EB')}66; "
+            "border-radius: 10px; padding: 2px 8px; font-size: 8.5pt; font-weight: 700;"
+        )
+        badge_row.addWidget(badge)
+        badge_row.addStretch()
+        title_col.addLayout(badge_row)
+        hl.addLayout(title_col, stretch=1)
+        vl.addWidget(header_frame)
+
+        # ── Onglets : Présentation / Nouveautés / Système ─────────────────
+        tabs = QTabWidget()
+
+        # Onglet 1 : Présentation
+        tab_pres = QWidget()
+        pl = QVBoxLayout(tab_pres)
+        pl.setContentsMargins(12, 12, 12, 12)
+        pres_view = QTextBrowser()
+        pres_view.setOpenExternalLinks(True)
+        pres_view.setStyleSheet(
+            f"background: {COLORS.get('surface', '#FFFFFF')}; "
+            f"color: {COLORS.get('text_primary', '#0F172A')}; "
+            "border: none; font-size: 9.5pt;"
+        )
+        pres_view.setHtml(
+            f"<p><b>GestionDéclarations v{APP_VERSION}</b> — {tr('Solution complète de gestion des déclarations fiscales mensuelles conforme à la réglementation tunisienne (DGI).')}</p>"
+            f"<p><b>{tr('Modules inclus :')}</b></p>"
+            "<ul>"
+            f"<li>{tr('Déclarations mensuelles : TVA, Retenues à la source (49 codes DGI), TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA (FODEC), Timbre fiscal')}</li>"
+            f"<li>{tr('Factures Achats / Ventes, Avoirs, Rattachement N-1 & suivi des règlements avec déduction RS')}</li>"
+            f"<li>{tr('Plateforme TEJ : Export XML DGI, Import XML/Excel, Tableau de bord & Rapprochement automatique')}</li>"
+            f"<li>{tr('Fichier Tiers complet : CIN 8 chiffres, MAJ depuis TEJ, détection/fusion de doublons, renumérotation atomique')}</li>"
+            f"<li>{tr('Contrats de location & historique des augmentations de loyer')}</li>"
+            f"<li>{tr('Pilotage : Tableau de bord annuel, Calendrier des échéances fiscales (PM/PP), Comparaison N vs N-1, Recherche globale')}</li>"
+            f"<li>{tr('Exports officiels : PDF DGI, Déclaration Employeur, Sage 100, Excel & Sauvegarde complète (.gdbackup)')}</li>"
+            "</ul>"
+        )
+        pl.addWidget(pres_view)
+        tabs.addTab(tab_pres, tr("📌 Présentation"))
+
+        # Onglet 2 : Nouveautés v0.9
+        tab_news = QWidget()
+        nl = QVBoxLayout(tab_news)
+        nl.setContentsMargins(12, 12, 12, 12)
+        news_view = QTextBrowser()
+        news_view.setStyleSheet(pres_view.styleSheet())
+        news_view.setHtml(
+            f"<p><b>{tr('Nouveautés principales de la version 0.9 :')}</b></p>"
+            "<ul>"
+            f"<li><b>{tr('Multilingue (FR / AR / EN)')}</b> — {tr('Interface, menus et guide complet traduits avec mode RTL automatique pour l’arabe.')}</li>"
+            f"<li><b>{tr('Nature du dossier (PM / PP)')}</b> — {tr('Définition Personne Morale / Personne Physique sur chaque société avec présélection automatique du délai légal (28 / 15 du mois suivant).')}</li>"
+            f"<li><b>{tr('Règlements & Retenue à la source')}</b> — {tr('Calcul automatique du Net à payer (TTC − RS) avec option de déduction RS même sous 1 000 DT.')}</li>"
+            f"<li><b>{tr('Guide intégré interactif (F1)')}</b> — {tr('Navigation directe par raccourcis du sommaire, recherche plein texte et changement de langue à la volée.')}</li>"
+            f"<li><b>{tr('Pilotage & Productivité')}</b> — {tr('Tableau de bord annuel, calendrier des échéances, préparation du mois suivant en 1 clic, recherche globale Ctrl+F.')}</li>"
+            f"<li><b>{tr('Journalisation fiable')}</b> — {tr('Fichier de logs rotatif (app.log) actif en mode développement et exécutable compilé.')}</li>"
+            "</ul>"
+        )
+        nl.addWidget(news_view)
+        tabs.addTab(tab_news, tr("✨ Nouveautés"))
+
+        # Onglet 3 : Informations système
+        tab_sys = QWidget()
+        sl = QVBoxLayout(tab_sys)
+        sl.setContentsMargins(14, 14, 14, 14)
+        sl.setSpacing(10)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+        for key, val in self._collect_system_info():
+            k_lbl = QLabel(f"<b>{key} :</b>")
+            v_lbl = QLabel(val)
+            v_lbl.setWordWrap(True)
+            v_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            v_lbl.setStyleSheet(f"color: {COLORS.get('text_primary', '#0F172A')};")
+            form.addRow(k_lbl, v_lbl)
+        sl.addLayout(form)
+        sl.addStretch()
+
+        copy_row = QHBoxLayout()
+        btn_copy = QPushButton(tr("📋 Copier les infos système"))
+        btn_copy.setStyleSheet(_btn_style(COLORS.get("primary", "#2563EB"), "#FFFFFF"))
+        btn_copy.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        def _copy_sys():
+            cb = QApplication.clipboard()
+            if cb is not None:
+                cb.setText(self._sys_info_text)
+            btn_copy.setText(tr("✅ Copié !"))
+            QTimer.singleShot(1800, lambda: btn_copy.setText(tr("📋 Copier les infos système")))
+
+        btn_copy.clicked.connect(_copy_sys)
+        copy_row.addWidget(btn_copy)
+        copy_row.addStretch()
+        sl.addLayout(copy_row)
+        tabs.addTab(tab_sys, tr("🖥️ Système"))
+
+        vl.addWidget(tabs, stretch=1)
+
+        # ── Pied de fenêtre : Actions rapides + Fermer ────────────────────
+        foot = QHBoxLayout()
+        foot.setSpacing(8)
+
+        btn_guide = QPushButton(tr("📖 Guide (F1)"))
+        btn_guide.setStyleSheet(_btn_style("#0F766E", "#FFFFFF"))
+        btn_guide.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        def _open_guide():
+            p = self.parent()
+            self.accept()
+            if p is not None and hasattr(p, "_show_help"):
+                p._show_help()
+
+        btn_guide.clicked.connect(_open_guide)
+        foot.addWidget(btn_guide)
+
+        btn_logs = QPushButton(tr("📋 Voir les logs"))
+        btn_logs.setStyleSheet(_btn_style("#475569", "#FFFFFF"))
+        btn_logs.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_logs.clicked.connect(lambda: LogsViewerDialog(self, "recent").exec())
+        foot.addWidget(btn_logs)
+
+        btn_tej = QPushButton(tr("🌐 Portail TEJ"))
+        btn_tej.setStyleSheet(_btn_style("#1D4ED8", "#FFFFFF"))
+        btn_tej.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_tej.clicked.connect(lambda: QDesktopServices.openUrl(QUrl("https://tej.finances.gov.tn")))
+        foot.addWidget(btn_tej)
+
+        foot.addStretch()
+
+        btn_close = QPushButton(tr("Fermer"))
+        btn_close.setStyleSheet(_btn_style("#64748B", "#FFFFFF"))
+        btn_close.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_close.clicked.connect(self.accept)
+        foot.addWidget(btn_close)
+        vl.addLayout(foot)

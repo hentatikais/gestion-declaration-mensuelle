@@ -1028,6 +1028,10 @@ class DatabaseManager:  # noqa: SIM115
             ("factures_vente", "mode_paiement",              "VARCHAR(30)"),
             # Nature du dossier société : 'PM' (Personne Morale) ou 'PP' (Personne Physique)
             ("societes",       "nature_dossier",             "VARCHAR(10) DEFAULT 'PM'"),
+            ("societes",       "teledeclaration",            "BOOLEAN DEFAULT TRUE"),
+            # Paie mensuelle : CNSS patronale
+            ("paies_mensuelles", "taux_cnss_patronale",      "FLOAT DEFAULT 16.57"),
+            ("paies_mensuelles", "cnss_patronale",           "FLOAT DEFAULT 0"),
         ]
         for table, col, col_def in migrations:
             try:

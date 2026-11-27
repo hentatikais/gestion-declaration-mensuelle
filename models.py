@@ -261,6 +261,7 @@ class Societe(Base):
     activite = Column(String(200))
     type_activite = Column(String(50))
     nature_dossier = Column(String(10), default='PM')  # 'PM' (Personne Morale) ou 'PP' (Personne Physique)
+    teledeclaration = Column(Boolean, default=True)     # True = Télédéclaration (PM échéance 20), False = 28
     date_creation = Column(DateTime, default=datetime.now)
     is_active = Column(Boolean, default=True)
     
@@ -1381,3 +1382,190 @@ class TejSubmissionLog(Base):
     def __repr__(self):
         acte_label = "Initial" if self.acte_depot == 0 else f"Rectificatif {self.acte_depot}"
         return f"<TejSubmissionLog(id={self.id}, decl={self.declaration_id}, acte={acte_label}, statut='{self.statut}')>"
+
+
+# ==================== MODÈLE IRPP / IS & ACOMPTES PROVISIONNELS ====================
+
+class DeclarationIrppIs(Base):
+    """Déclaration annuelle IRPP (Personne Physique) ou IS (Personne Morale) + 3 Acomptes Provisionnels."""
+    __tablename__ = 'declarations_irpp_is'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'annee', name='uq_irpp_is_societe_annee'),
+    )
+
+    id = Column(Integer, primary_key=True)
+    societe_id = Column(Integer, ForeignKey('societes.id'), nullable=False, index=True)
+    annee = Column(Integer, nullable=False)
+    regime = Column(String(10), default='IS')  # 'IS' (PM) ou 'IRPP' (PP)
+
+    # Données communes / IS
+    benefice_fiscal = Column(Float, default=0.0)
+    ca_ttc_local = Column(Float, default=0.0)
+    ca_ttc_export = Column(Float, default=0.0)
+    taux_is = Column(Float, default=20.0)          # En % : 10, 15, 20, 25, 35...
+    is_brut = Column(Float, default=0.0)
+    minimum_impot = Column(Float, default=0.0)
+    css_taux = Column(Float, default=3.0)          # CSS (%) : 0.5/1% (IRPP) ou 3%/4% (IS)
+    css_montant = Column(Float, default=0.0)
+
+    # Données spécifiques IRPP (PP)
+    chef_famille = Column(Boolean, default=False)
+    nb_enfants = Column(Integer, default=0)
+    frais_pro_auto = Column(Boolean, default=True)
+    autres_deductions = Column(Float, default=0.0)
+    revenu_imposable = Column(Float, default=0.0)
+    irpp_brut = Column(Float, default=0.0)
+
+    # Acomptes provisionnels (3 × 30% de l'impôt N-1)
+    impot_n_minus_1 = Column(Float, default=0.0)
+    acompte_1 = Column(Float, default=0.0)
+    acompte_1_date = Column(String(20), nullable=True)
+    acompte_1_paye = Column(Boolean, default=False)
+    acompte_2 = Column(Float, default=0.0)
+    acompte_2_date = Column(String(20), nullable=True)
+    acompte_2_paye = Column(Boolean, default=False)
+    acompte_3 = Column(Float, default=0.0)
+    acompte_3_date = Column(String(20), nullable=True)
+    acompte_3_paye = Column(Boolean, default=False)
+
+    # Imputations et liquidation
+    rs_subies = Column(Float, default=0.0)
+    credit_reporte = Column(Float, default=0.0)
+    impot_du_total = Column(Float, default=0.0)    # max(impot_brut, minimum) + CSS
+    solde_a_payer = Column(Float, default=0.0)
+    credit_a_reporter = Column(Float, default=0.0)
+
+    statut = Column(String(30), default='Brouillon')
+    notes = Column(Text, nullable=True)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    societe = relationship("Societe")
+
+
+# ==================== MODÈLE PAIE MENSUELLE ====================
+
+class PaieMensuelle(Base):
+    """Ligne de paie mensuelle d'un salarié, liée à la déclaration (RS salaires, TFP, FOPROLOS)."""
+    __tablename__ = 'paies_mensuelles'
+
+    id = Column(Integer, primary_key=True)
+    declaration_id = Column(Integer, ForeignKey('declarations_mensuelles.id'), nullable=False, index=True)
+    societe_id = Column(Integer, ForeignKey('societes.id'), nullable=False, index=True)
+    tiers_id = Column(Integer, ForeignKey('tiers.id'), nullable=True)
+    mois = Column(Integer, nullable=False)
+    annee = Column(Integer, nullable=False)
+
+    salarie_nom = Column(String(200), nullable=False)
+    cin = Column(String(20), nullable=True)
+    matricule_cnss = Column(String(50), nullable=True)
+
+    salaire_brut = Column(Float, default=0.0)
+    taux_cnss = Column(Float, default=9.18)        # Part salariale CNSS (9.18% Tunisie)
+    retenue_cnss = Column(Float, default=0.0)
+    taux_cnss_patronale = Column(Float, default=16.57)  # Part patronale CNSS (+ AT)
+    cnss_patronale = Column(Float, default=0.0)
+    salaire_imposable = Column(Float, default=0.0)
+    rs_irpp = Column(Float, default=0.0)           # Retenue à la source IRPP salaires
+    css_salarie = Column(Float, default=0.0)       # Contribution Sociale de Solidarité (0.5%)
+    net_a_payer = Column(Float, default=0.0)
+
+    soumis_tfp = Column(Boolean, default=True)
+    soumis_foprolos = Column(Boolean, default=True)
+    chef_famille = Column(Boolean, default=False)
+    nb_enfants = Column(Integer, default=0)
+    notes = Column(String(300), nullable=True)
+
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    declaration = relationship("DeclarationMensuelle")
+    societe = relationship("Societe")
+    tiers = relationship("Tiers")
+
+
+# ==================== MODÈLE ÉTAT DE RÉSULTAT COMPTABLE & FISCAL ====================
+
+class EtatResultatAnnuel(Base):
+    """Ajustements comptables et fiscaux annuels pour approcher le Résultat Comptable Réel & Fiscal."""
+    __tablename__ = 'etats_resultat_annuels'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'annee', name='uq_etat_resultat_societe_annee'),
+    )
+
+    id = Column(Integer, primary_key=True)
+    societe_id = Column(Integer, ForeignKey('societes.id'), nullable=False, index=True)
+    annee = Column(Integer, nullable=False)
+
+    # Options d'agrégation depuis les factures
+    exclure_immobilisations = Column(Boolean, default=True)
+    inclure_tva_non_ded = Column(Boolean, default=True)
+
+    # Variation de stocks (603 / 713)
+    stock_initial = Column(Float, default=0.0)
+    stock_final = Column(Float, default=0.0)
+
+    # Charges & produits hors factures TVA (Classes 61/62/65/68/75)
+    autres_charges_exploitation = Column(Float, default=0.0)
+    charges_financieres = Column(Float, default=0.0)
+    dotations_amortissements = Column(Float, default=0.0)
+    autres_produits = Column(Float, default=0.0)
+
+    # Passage Résultat Comptable -> Résultat Fiscal
+    reintegrations_fiscales = Column(Float, default=0.0)
+    deductions_fiscales = Column(Float, default=0.0)
+    deficits_reportables = Column(Float, default=0.0)
+
+    notes = Column(Text, nullable=True)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    societe = relationship("Societe")
+
+
+# ==================== MODÈLE IMMOBILISATIONS & AMORTISSEMENTS ====================
+
+class Immobilisation(Base):
+    """Registre des immobilisations corporelles/incorporelles (Classe 2) et calcul des amortissements (681)."""
+    __tablename__ = 'immobilisations'
+
+    id = Column(Integer, primary_key=True)
+    societe_id = Column(Integer, ForeignKey('societes.id'), nullable=False, index=True)
+    facture_achat_id = Column(Integer, ForeignKey('factures_achat.id'), nullable=True)
+
+    designation = Column(String(250), nullable=False)
+    categorie = Column(String(100), default='Matériel & outillage')
+    compte_sce = Column(String(20), default='223')
+    date_acquisition = Column(String(20), nullable=False)       # YYYY-MM-DD
+    date_cession = Column(String(20), nullable=True)            # YYYY-MM-DD (optionnel)
+
+    valeur_origine = Column(Float, default=0.0)                 # Valeur HT d'acquisition
+    taux_amortissement = Column(Float, default=15.0)            # En % (ex: 33.33, 20, 15, 10, 5)
+    est_voiture_sup_9cv = Column(Boolean, default=False)        # Amortissement non déductible (Tunisie)
+    is_actif = Column(Boolean, default=True)
+    notes = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+    societe = relationship("Societe")
+
+
+# ==================== MODÈLE CHARGES DIVERSES & FRAIS GÉNÉRAUX ====================
+
+class ChargeDiverse(Base):
+    """Frais généraux, charges financières et autres produits hors factures TVA (Classes 61/62/63/65/75)."""
+    __tablename__ = 'charges_diverses'
+
+    id = Column(Integer, primary_key=True)
+    societe_id = Column(Integer, ForeignKey('societes.id'), nullable=False, index=True)
+    annee = Column(Integer, nullable=False, index=True)
+    mois = Column(Integer, nullable=False, default=1)
+    date_operation = Column(String(20), nullable=False)         # YYYY-MM-DD
+
+    type_flux = Column(String(30), default='CHARGE_EXPLOITATION')  # CHARGE_EXPLOITATION | CHARGE_FINANCIERE | PRODUIT
+    categorie = Column(String(100), default='Assurances & Entretien')
+    libelle = Column(String(250), nullable=False)
+    montant = Column(Float, default=0.0)
+    non_deductible_fiscal = Column(Boolean, default=False)      # Ex: Amendes & pénalités -> réintégration fiscale
+    reference = Column(String(100), nullable=True)
+    notes = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+    societe = relationship("Societe")
