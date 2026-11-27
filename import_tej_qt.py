@@ -429,7 +429,7 @@ class TejImportPreviewDialog(QDialog):
     Affiche la répartition par case de retenue (code) et la liste détaillée des bénéficiaires.
     """
 
-    def __init__(self, parent: QWidget, certificates: List[Dict[str, Any]],
+    def __init__(self, parent: Optional[QWidget], certificates: List[Dict[str, Any]],
                  default_mois: int, default_annee: int, societe_nom: str = ""):
         super().__init__(parent)
         self.setWindowTitle("📥 Prévisualisation de l'importation TEJ — Retenues à la source")

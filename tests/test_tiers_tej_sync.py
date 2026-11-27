@@ -2,6 +2,7 @@
 """Tests unitaires pour la synchronisation/MAJ des tiers depuis un fichier bénéficiaires TEJ."""
 import os
 from datetime import date
+from typing import Any
 import pytest
 
 from database_pg import DatabaseManager
@@ -27,6 +28,7 @@ def test_sync_tiers_from_tej_csv_update_and_create(tmp_path):
     db.create_tables()
 
     session = db.get_session()
+    assert session is not None
     soc = Societe(raison_sociale="STE TEST", identifiant_fiscal="1234567A/M/000")
     session.add(soc)
     session.flush()
@@ -53,7 +55,8 @@ def test_sync_tiers_from_tej_csv_update_and_create(tmp_path):
     )
     session.add_all([t_existing_mf, t_existing_cin, t_existing_name])
     session.commit()
-    soc_id = soc.id
+    soc_id_raw: Any = soc.id
+    soc_id: int = int(soc_id_raw)
     t_mf_id, t_cin_id, t_name_id = t_existing_mf.id, t_existing_cin.id, t_existing_name.id
     session.close()
 
@@ -66,7 +69,9 @@ def test_sync_tiers_from_tej_csv_update_and_create(tmp_path):
     assert res1["created"] == 0
 
     session = db.get_session()
+    assert session is not None
     t_mf = session.get(Tiers, t_mf_id)
+    assert t_mf is not None
     assert t_mf.identifiant_fiscal == "1709529Y/A/M/000"  # MF complet préservé !
     assert t_mf.telephone == "28804464"
     assert t_mf.email == "sayedzeiri1978@gmail.com"
@@ -74,6 +79,7 @@ def test_sync_tiers_from_tej_csv_update_and_create(tmp_path):
     assert "VTE GROS PDTS DIVERS" in (t_mf.notes or "")
 
     t_fl = session.get(Tiers, t_name_id)
+    assert t_fl is not None
     assert t_fl.identifiant_fiscal == "0504974Z"
     assert t_fl.telephone is None  # "0" ignoré !
     assert t_fl.email is None      # "neant@neant.tn" ignoré !
@@ -89,6 +95,7 @@ def test_sync_tiers_from_tej_csv_update_and_create(tmp_path):
     assert res2["unchanged"] == 2
 
     session = db.get_session()
+    assert session is not None
     t_pp = session.query(Tiers).filter_by(cin="00028675").first()
     assert t_pp is not None
     assert t_pp.type_personne == "PP"

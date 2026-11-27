@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Tests unitaires Sprint 3 : Comparaison N vs N-1 dans DetailMargeDialogQt + Dashboard Annuel."""
 from datetime import datetime, date
+from typing import Any
 import pytest
 
 from database_pg import DatabaseManager
@@ -15,6 +16,7 @@ def test_dashboard_annuel_and_comp_n_vs_n1(qapp_session, tmp_path):
     db.create_tables()
 
     session = db.get_session()
+    assert session is not None
     soc = Societe(raison_sociale="STE SPRINT3", identifiant_fiscal="1234567A/M/000")
     session.add(soc)
     session.flush()
@@ -50,7 +52,10 @@ def test_dashboard_annuel_and_comp_n_vs_n1(qapp_session, tmp_path):
         date_echeance=date(2025, 12, 31), montant_paye=0.0,
     ))
     session.commit()
-    soc_id, d_n_id = soc.id, d_n.id
+    soc_id_raw: Any = soc.id
+    d_n_id_raw: Any = d_n.id
+    soc_id: int = int(soc_id_raw)
+    d_n_id: int = int(d_n_id_raw)
     session.close()
 
     # 1. Vérifier les calculs du Tableau de bord annuel
@@ -71,6 +76,8 @@ def test_dashboard_annuel_and_comp_n_vs_n1(qapp_session, tmp_path):
     marge_dlg = DetailMargeDialogQt(None, db, d_n_id)
     assert marge_dlg._tabs.count() == 4
     assert marge_dlg._table_comp.rowCount() == 13  # 12 mois + TOTAL
-    assert "+50.0%" in marge_dlg._table_comp.item(0, 3).text()  # CA +50%
-    assert "+75.0%" in marge_dlg._table_comp.item(0, 7).text()  # Marge 7000 vs 4000 -> +75%
+    it_ca = marge_dlg._table_comp.item(0, 3)
+    it_mg = marge_dlg._table_comp.item(0, 7)
+    assert it_ca is not None and "+50.0%" in it_ca.text()  # CA +50%
+    assert it_mg is not None and "+75.0%" in it_mg.text()  # Marge 7000 vs 4000 -> +75%
     marge_dlg.close()

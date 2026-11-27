@@ -1223,7 +1223,7 @@ class ContratEditDialogQt(QDialog):
 class AugmentationLoyerDialogQt(QDialog):
     """Enregistre une augmentation de loyer avec calcul automatique et historique."""
 
-    def __init__(self, parent: QWidget, db_session_factory: Callable, contrat_id: int):
+    def __init__(self, parent: Optional[QWidget], db_session_factory: Callable, contrat_id: int):
         super().__init__(parent)
         self.db_session = (lambda s=db_session_factory: safe_db_session(s))
         self.contrat_id = contrat_id
@@ -1384,7 +1384,7 @@ class AugmentationLoyerDialogQt(QDialog):
 class AugmentationEditDialogQt(QDialog):
     """Permet de corriger une augmentation de loyer existante (Remarque 6)."""
 
-    def __init__(self, parent: QWidget, db_session_factory: Callable, aug_id: int):
+    def __init__(self, parent: Optional[QWidget], db_session_factory: Callable, aug_id: int):
         super().__init__(parent)
         self.db_session = (lambda s=db_session_factory: safe_db_session(s))
         self.aug_id = aug_id
@@ -1543,7 +1543,7 @@ class AugmentationEditDialogQt(QDialog):
 class HistoriqueAugmentationsDialogQt(QDialog):
     """Affiche la chronologie des augmentations pour un contrat avec correction et impression (Remarque 6)."""
 
-    def __init__(self, parent: QWidget, db_session_factory: Callable, contrat_id: int):
+    def __init__(self, parent: Optional[QWidget], db_session_factory: Callable, contrat_id: int):
         super().__init__(parent)
         self.db_session = (lambda s=db_session_factory: safe_db_session(s))
         self.contrat_id = contrat_id

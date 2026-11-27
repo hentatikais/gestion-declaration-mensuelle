@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 import pytest
-from typing import Any
+from typing import Any, cast
 from datetime import datetime
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
@@ -231,8 +231,8 @@ def test_augmentation_edit_and_history_dialog(qapp_session, monkeypatch):
         )
         session.add(aug)
         session.commit()
-        aug_id = getattr(aug, "id")
-        c_id = getattr(c, "id")
+        aug_id: int = cast(int, getattr(aug, "id"))
+        c_id: int = cast(int, getattr(c, "id"))
 
     # 1. Tester la modification / correction via AugmentationEditDialogQt
     dlg_edit = AugmentationEditDialogQt(None, Session, aug_id)
@@ -261,7 +261,8 @@ def test_augmentation_edit_and_history_dialog(qapp_session, monkeypatch):
     # 2. Tester le dialogue Historique (présence des boutons Modifier, Supprimer, Imprimer)
     dlg_hist = HistoriqueAugmentationsDialogQt(None, Session, c_id)
     assert dlg_hist._table.rowCount() == 1
-    assert "1150.000 DT" in dlg_hist._table.item(0, 2).text()
+    it_loy = dlg_hist._table.item(0, 2)
+    assert it_loy is not None and "1150.000 DT" in it_loy.text()
 
     # Supprimer l'augmentation via le dialogue
     import contrats_location_dialog_qt
@@ -347,7 +348,7 @@ def test_generer_historique_augmentations_auto(monkeypatch, qapp_session):
         assert len(created_again) == 0
 
     # 3. Tester le bouton auto dans HistoriqueAugmentationsDialogQt
-    dlg_hist = HistoriqueAugmentationsDialogQt(None, Session, c_id)
+    dlg_hist = HistoriqueAugmentationsDialogQt(None, Session, cast(int, c_id))
     assert dlg_hist._table.rowCount() == 4
     dlg_hist._auto_fill_history()
     dlg_hist.close()

@@ -32,7 +32,9 @@ def temp_db():
     os.close(fd)
     db = DatabaseManager(db_path=path, db_type="sqlite")
     # Création d'une société de test avec données riches
-    with db.get_session() as session:
+    sess = db.get_session()
+    assert sess is not None
+    with sess as session:
         soc = Societe(
             raison_sociale="STE TEST SAUVEGARDE",
             identifiant_fiscal="1234567A",

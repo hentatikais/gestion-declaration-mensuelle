@@ -10,6 +10,7 @@ import sys
 import pytest
 from datetime import date, datetime
 from pathlib import Path
+from typing import cast
 
 PROJECT = Path(__file__).parent.parent
 sys.path.insert(0, str(PROJECT))
@@ -627,7 +628,7 @@ class TestApplyTejImport:
 
         result = apply_tej_import_to_db(
             session=session,
-            declaration_id=decl2.id,
+            declaration_id=cast(int, decl2.id),
             societe_id=soc.id,
             certificates=[],  # aucun actif
             replace_existing=True,
@@ -678,7 +679,7 @@ class TestApplyTejImport:
 
         result = apply_tej_import_to_db(
             session=session,
-            declaration_id=decl3.id,
+            declaration_id=cast(int, decl3.id),
             societe_id=soc.id,
             certificates=[cert_rectifie],
             replace_existing=False,  # mode fusion (ne supprime pas tout)
@@ -736,7 +737,7 @@ class TestApplyTejImport:
 
         result = apply_tej_import_to_db(
             session=session,
-            declaration_id=decl_m8.id,
+            declaration_id=cast(int, decl_m8.id),
             societe_id=soc.id,
             certificates=[cert_rectifie_m8],
             replace_existing=False,
@@ -765,7 +766,7 @@ class TestApplyTejImport:
 
         result = apply_tej_import_to_db(
             session=session,
-            declaration_id=decl4.id,
+            declaration_id=cast(int, decl4.id),
             societe_id=soc.id,
             certificates=[cert_actif],
             replace_existing=True,

@@ -1072,7 +1072,7 @@ class TestImportExcelRefactoring:
         tree = ast.parse(self._get_src())
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name == "import_factures_vente":
-                end = getattr(node, "end_lineno", node.lineno)
+                end = node.end_lineno or node.lineno
                 assert end - node.lineno <= 30, f"Trop long : {end - node.lineno}L"
 
     def test_detect_header_is_static(self):

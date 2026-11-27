@@ -9,7 +9,14 @@ Tests automatisés validant la résolution des 5 remarques :
 """
 
 import xml.etree.ElementTree as ET
+from typing import Any
 import pytest
+
+
+def _xml_text(parent: ET.Element, tag: str) -> str:
+    el = parent.find(tag)
+    assert el is not None, f"Balise <{tag}> introuvable"
+    return el.text or ""
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
@@ -167,7 +174,8 @@ def test_point4_menu_tiers_dossier_filtering(app, db):
 
         session.add_all([t1, t2, t3])
         session.commit()
-        s1_id = soc1.id
+        s1_raw: Any = soc1.id
+        s1_id: int = int(s1_raw)
 
     # Ouvrir le dialogue pour Dossier 1
     dlg = TiersSearchDialogQt(None, db, societe_id=s1_id, mode="manage")
@@ -226,7 +234,8 @@ def test_point3_export_tej_xml(db):
         )
         session.add(det)
         session.commit()
-        decl_id = decl.id
+        decl_raw: Any = decl.id
+        decl_id: int = int(decl_raw)
 
     exporter = TejXmlExporter(db)
     xml_content, warnings = exporter.generate_xml(decl_id, acte_depot=0)
@@ -362,7 +371,8 @@ def test_tej_load_invoices_threshold_and_rates(db):
         )
         session.add_all([fa1, fa2, fa3])
         session.commit()
-        decl_id = decl.id
+        decl_raw: Any = decl.id
+        decl_id: int = int(decl_raw)
 
     exporter = TejXmlExporter(db)
 
@@ -502,7 +512,8 @@ def test_point4_multi_tva_operations_xml(db):
         )
         session.add(fa)
         session.commit()
-        decl_id = decl.id
+        decl_raw: Any = decl.id
+        decl_id: int = int(decl_raw)
 
     exporter = TejXmlExporter(db)
     items = exporter.load_invoices_for_tej(decl_id, include_under_threshold=False)
@@ -521,30 +532,30 @@ def test_point4_multi_tva_operations_xml(db):
 
     # Opération 1 : 7%
     op1 = ops[0]
-    assert op1.find("TauxTVA").text == "7"
-    assert op1.find("MontantHT").text == "181200"
-    assert op1.find("MontantTVA").text == "12684"
-    assert op1.find("MontantTTC").text == "193884"
-    assert op1.find("MontantRS").text == "1938"
-    assert op1.find("MontantNetServi").text == "191946"
+    assert _xml_text(op1, "TauxTVA") == "7"
+    assert _xml_text(op1, "MontantHT") == "181200"
+    assert _xml_text(op1, "MontantTVA") == "12684"
+    assert _xml_text(op1, "MontantTTC") == "193884"
+    assert _xml_text(op1, "MontantRS") == "1938"
+    assert _xml_text(op1, "MontantNetServi") == "191946"
 
     # Opération 2 : 19%
     op2 = ops[1]
-    assert op2.find("TauxTVA").text == "19"
-    assert op2.find("MontantHT").text == "1563600"
-    assert op2.find("MontantTVA").text == "297084"
-    assert op2.find("MontantTTC").text == "1860684"
-    assert op2.find("MontantRS").text == "18606"
-    assert op2.find("MontantNetServi").text == "1842078"
+    assert _xml_text(op2, "TauxTVA") == "19"
+    assert _xml_text(op2, "MontantHT") == "1563600"
+    assert _xml_text(op2, "MontantTVA") == "297084"
+    assert _xml_text(op2, "MontantTTC") == "1860684"
+    assert _xml_text(op2, "MontantRS") == "18606"
+    assert _xml_text(op2, "MontantNetServi") == "1842078"
 
     # Vérification des totaux dont TotalMontantTTC
     tot = cert.find("TotalPayement")
     assert tot is not None
-    assert tot.find("TotalMontantHT").text == "1744800"
-    assert tot.find("TotalMontantTVA").text == "309768"
-    assert tot.find("TotalMontantTTC").text == "2054568"
-    assert tot.find("TotalMontantRS").text == "20544"
-    assert tot.find("TotalMontantNetServi").text == "2034024"
+    assert _xml_text(tot, "TotalMontantHT") == "1744800"
+    assert _xml_text(tot, "TotalMontantTVA") == "309768"
+    assert _xml_text(tot, "TotalMontantTTC") == "2054568"
+    assert _xml_text(tot, "TotalMontantRS") == "20544"
+    assert _xml_text(tot, "TotalMontantNetServi") == "2034024"
 
 
 def test_point3_supplier_data_import_cleaning(db):
@@ -586,7 +597,8 @@ def test_point3_supplier_data_import_cleaning(db):
         )
         session.add(fa)
         session.commit()
-        decl_id = decl.id
+        decl_raw: Any = decl.id
+        decl_id: int = int(decl_raw)
 
     exporter = TejXmlExporter(db)
     items = exporter.load_invoices_for_tej(decl_id, include_under_threshold=False)

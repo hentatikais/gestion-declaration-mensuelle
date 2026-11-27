@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Tests unitaires Sprint 4 : Préparer mois suivant, Recherche globale Ctrl+F et Renumérotation IDs tiers."""
 from datetime import datetime
+from typing import Any
 import pytest
 
 from database_pg import DatabaseManager
@@ -16,6 +17,7 @@ def test_prepare_next_month_declaration_reports_tva_and_loyers(tmp_path):
     db.create_tables()
 
     session = db.get_session()
+    assert session is not None
     soc = Societe(raison_sociale="STE SPRINT4", identifiant_fiscal="1234567A/M/000")
     session.add(soc)
     session.flush()
@@ -35,7 +37,8 @@ def test_prepare_next_month_declaration_reports_tva_and_loyers(tmp_path):
         report_mois_precedent=200.0,
     ))
     session.commit()
-    decl_dec_id = decl_dec.id
+    decl_dec_id_raw: Any = decl_dec.id
+    decl_dec_id: int = int(decl_dec_id_raw)
     session.close()
 
     res = db.prepare_next_month_declaration(decl_dec_id)
@@ -46,7 +49,9 @@ def test_prepare_next_month_declaration_reports_tva_and_loyers(tmp_path):
 
     # Vérifier le report TVA en base
     session = db.get_session()
+    assert session is not None
     new_decl = session.get(DeclarationMensuelle, res["declaration_id"])
+    assert new_decl is not None
     assert new_decl.tax_selection == "tva,retenue_source"
     new_tva = session.query(TVA).filter_by(declaration_id=new_decl.id).first()
     assert new_tva is not None
@@ -64,6 +69,7 @@ def test_reindex_tiers_ids_preserves_all_foreign_keys(tmp_path):
     db.create_tables()
 
     session = db.get_session()
+    assert session is not None
     soc = Societe(raison_sociale="STE REINDEX", identifiant_fiscal="1234567A/M/000")
     session.add(soc)
     session.flush()
@@ -103,12 +109,15 @@ def test_reindex_tiers_ids_preserves_all_foreign_keys(tmp_path):
     assert res["next_id"] == 3
 
     session = db.get_session()
+    assert session is not None
     ids = [t.id for t in session.query(Tiers).order_by(Tiers.id).all()]
     assert ids == [1, 2]
-    assert session.get(FactureAchat, fa_id).fournisseur_tiers_id == 2
-    assert session.get(ContratLocation, cl_id).bailleur_tiers_id == 2
+    fa_after = session.get(FactureAchat, fa_id)
+    cl_after = session.get(ContratLocation, cl_id)
     t_new_2 = session.get(Tiers, 2)
-    assert len(t_new_2.societes_associees) == 1
+    assert fa_after is not None and fa_after.fournisseur_tiers_id == 2
+    assert cl_after is not None and cl_after.bailleur_tiers_id == 2
+    assert t_new_2 is not None and len(t_new_2.societes_associees) == 1
     session.close()
 
 
@@ -117,6 +126,7 @@ def test_global_search_factures(qapp_session, tmp_path):
     db.create_tables()
 
     session = db.get_session()
+    assert session is not None
     soc = Societe(raison_sociale="STE SEARCH", identifiant_fiscal="1234567A/M/000")
     session.add(soc)
     session.flush()
@@ -135,7 +145,8 @@ def test_global_search_factures(qapp_session, tmp_path):
         total_ht=2000.0, total_tva=380.0, total_ttc=2381.0,
     ))
     session.commit()
-    soc_id = soc.id
+    soc_id_raw: Any = soc.id
+    soc_id: int = int(soc_id_raw)
     session.close()
 
     res_all = search_all_factures(db, "", societe_id=soc_id)

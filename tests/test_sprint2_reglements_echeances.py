@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Tests unitaires Sprint 2 : suivi règlements factures + calendrier échéances fiscales."""
 from datetime import date, datetime
+from typing import Any
 import pytest
 
 from database_pg import DatabaseManager
@@ -33,6 +34,7 @@ def test_reglements_factures_et_echeances_dialog(qapp_session, tmp_path):
     db.create_tables()
 
     session = db.get_session()
+    assert session is not None
     soc = Societe(raison_sociale="STE SPRINT2", identifiant_fiscal="1234567A/M/000")
     session.add(soc)
     session.flush()
@@ -69,13 +71,17 @@ def test_reglements_factures_et_echeances_dialog(qapp_session, tmp_path):
     )
     session.add_all([fa, fv])
     session.commit()
-    soc_id, fa_id, fv_id = soc.id, fa.id, fv.id
+    soc_id_raw: Any = soc.id
+    soc_id: int = int(soc_id_raw)
+    fa_id, fv_id = fa.id, fv.id
     session.close()
 
     # Vérifier la persistance des règlements
     session = db.get_session()
+    assert session is not None
     fa_db = session.get(FactureAchat, fa_id)
     fv_db = session.get(FactureVente, fv_id)
+    assert fa_db is not None and fv_db is not None
     assert fa_db.montant_paye == 500.0
     assert fa_db.mode_paiement == "Virement"
     assert fa_db.date_echeance == date(2026, 2, 10)
@@ -86,5 +92,6 @@ def test_reglements_factures_et_echeances_dialog(qapp_session, tmp_path):
     # Vérifier l'ouverture du dialogue Calendrier des Échéances
     dlg = EcheancesFiscalesDialogQt(None, db, societe_id=soc_id, annee=2026)
     assert dlg._table.rowCount() == 12
-    assert "Déposée dans les délais" in dlg._table.item(0, 6).text()
+    it_note = dlg._table.item(0, 6)
+    assert it_note is not None and "Déposée dans les délais" in it_note.text()
     dlg.close()
