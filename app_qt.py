@@ -27,7 +27,6 @@ logger = logging.getLogger(__name__)  # ✅ Correction 2
 
 NAV_ITEMS = [
     ("societes", "🏢 ", "Sociétés"),
-    ("contrats", "📄 ", "Contrats Location"),
     ("retenues", "👤 ", "Retenues"),
     ("tfp", "📊 ", "TFP / FOPROLOS"),
     ("dc", "🏭 ", "Droit Conso."),
@@ -39,7 +38,6 @@ NAV_ITEMS = [
 ]
 
 ID_TO_TAB = {
-    "contrats": "Contrats de location",
     "retenues": "Retenues à la source",
     "tfp": "TFP / FOPROLOS",
     "dc": "Droit de consommation",
@@ -189,7 +187,7 @@ class StatusChip(QWidget):
 class MainWindowQt(QMainWindow):
     declaration_loaded = Signal(object)
     DECL_TABS = [
-        "Contrats de location", "Retenues à la source", "TFP / FOPROLOS", "Droit de consommation",
+        "Retenues à la source", "TFP / FOPROLOS", "Droit de consommation",
         "TVA", "Autres taxes CA", "Factures", "Taxes municipales", "Récapitulatif",
     ]
 
@@ -367,31 +365,45 @@ class MainWindowQt(QMainWindow):
                 a.setToolTip("Non disponible en mode lecture seule")
             return a
 
-        # ── Déclaration ────────────────────────────────────────────────────
+        # ── Déclaration (regroupé par nature) ──────────────────────────────
         m_decl = mb.addMenu(tr("Déclaration"))
-        m_decl.addAction(act("Recalculer (F5)",
-                              lambda: self.bridge.data_refreshed.emit(), "F5"))
+
+        # 1. Déclaration Mensuelle
+        m_dm = m_decl.addMenu(tr("📄 Déclaration Mensuelle"))
+        m_dm.addAction(rw_act("Sauvegarder (Ctrl+S)", self.save_current_declaration, "Ctrl+S"))
+        m_dm.addAction(act("Recalculer (F5)",
+                           lambda: self.bridge.data_refreshed.emit(), "F5"))
+        m_dm.addAction(rw_act("⏭️ Préparer mois suivant…", self._prepare_next_month))
+        m_dm.addSeparator()
+        m_dm.addAction(rw_act("Valider déclaration", self._menu_validate))
+        m_dm.addAction(rw_act("Enregistrer paiement", self._menu_pay))
+        m_dm.addAction(rw_act("Créer rectificative", self._menu_rectify))
+        m_dm.addSeparator()
+        m_dm.addAction(rw_act("Type de déclaration…", self._select_type_declaration))
+        m_dm.addAction(rw_act("Taxes applicables…", self._show_tax_selection_dialog))
+        m_dm.addAction(rw_act("Init retenues par défaut", self._init_default_retenues))
+        m_dm.addAction(rw_act("Init taxes CA par défaut", self._init_default_autres_taxes))
+
+        # 2. IRPP / IS & Comptabilité fiscale annuelle
+        m_irpp = m_decl.addMenu(tr("🏛️ IRPP / IS & Acomptes"))
+        m_irpp.addAction(act("🏛️ IRPP / IS & Acomptes provisionnels…", self._open_irpp_is_acomptes))
+        m_irpp.addSeparator()
+        m_irpp.addAction(act("📈 État de Résultat Comptable & Fiscal…", self._open_etat_resultat))
+        m_irpp.addAction(rw_act("🏗️ Immobilisations & Amortissements…", self._open_immobilisations))
+        m_irpp.addAction(rw_act("🧾 Frais Généraux & Charges Diverses…", self._open_charges_diverses))
+
+        # 3. Paie & Déclaration Employeur
+        m_emp = m_decl.addMenu(tr("💼 Paie & Déclaration Employeur"))
+        m_emp.addAction(rw_act("💼 Saisie de la Paie (RS · TFP · FOPROLOS)…", self._open_paie_mensuelle))
+        m_emp.addAction(act("📋 Déclaration Employeur (template officiel)", self._generate_dec_employeur))
+
         m_decl.addSeparator()
-        m_decl.addAction(rw_act("Sauvegarder (Ctrl+S)", self.save_current_declaration, "Ctrl+S"))
-        m_decl.addAction(rw_act("Valider déclaration", self._menu_validate))
-        m_decl.addAction(rw_act("Enregistrer paiement", self._menu_pay))
-        m_decl.addAction(rw_act("Créer rectificative", self._menu_rectify))
-        m_decl.addSeparator()
-        m_decl.addAction(rw_act("Type de déclaration…", self._select_type_declaration))
-        m_decl.addAction(rw_act("Taxes applicables…", self._show_tax_selection_dialog))
-        m_decl.addSeparator()
-        m_decl.addAction(rw_act("Init retenues par défaut", self._init_default_retenues))
-        m_decl.addAction(rw_act("Init taxes CA par défaut", self._init_default_autres_taxes))
-        m_decl.addSeparator()
-        m_decl.addAction(act("📅 Calendrier des échéances fiscales…", self._open_echeances_fiscales))
-        m_decl.addAction(act("📈 État de Résultat Comptable & Fiscal…", self._open_etat_resultat))
-        m_decl.addAction(rw_act("🏗️ Immobilisations & Amortissements…", self._open_immobilisations))
-        m_decl.addAction(rw_act("🧾 Frais Généraux & Charges Diverses…", self._open_charges_diverses))
-        m_decl.addAction(act("🏛️ IRPP / IS & Acomptes provisionnels…", self._open_irpp_is_acomptes))
-        m_decl.addAction(rw_act("💼 Saisie de la Paie (RS · TFP · FOPROLOS)…", self._open_paie_mensuelle))
-        m_decl.addAction(act("📊 Tableau de bord annuel…", self._open_dashboard_annuel))
-        m_decl.addAction(act("🔍 Recherche globale factures (Ctrl+F)", self._open_global_search, "Ctrl+F"))
-        m_decl.addAction(rw_act("⏭️ Préparer mois suivant…", self._prepare_next_month))
+
+        # 4. Pilotage & Suivi
+        m_pil = m_decl.addMenu(tr("📊 Pilotage & Suivi"))
+        m_pil.addAction(act("📅 Calendrier des échéances fiscales…", self._open_echeances_fiscales))
+        m_pil.addAction(act("📊 Tableau de bord annuel…", self._open_dashboard_annuel))
+        m_pil.addAction(act("🔍 Recherche globale factures (Ctrl+F)", self._open_global_search, "Ctrl+F"))
 
         # ── Fichier Tiers & Bénéficiaires (unifié) ─────────────────────────
         m_tiers = mb.addMenu(tr("📁 Tiers & Bénéficiaires"))
@@ -404,7 +416,6 @@ class MainWindowQt(QMainWindow):
         m_tiers.addAction(act("Fiche bénéficiaire PDF", lambda: self._generate_etats_retenues("fiche")))
         m_tiers.addAction(act("État global retenues PDF", lambda: self._generate_etats_retenues("global")))
         m_tiers.addAction(act("État annuel retenues PDF", lambda: self._generate_etats_retenues("annuel")))
-        m_tiers.addAction(act("📋  Déclaration Employeur (template officiel)", self._generate_dec_employeur))
         m_tiers.addSeparator()
         m_tiers.addAction(rw_act("⚡ Fusionner doublons auto", self._merge_all_tiers_duplicates))
         m_tiers.addAction(act("⚠️ Factures sans tiers...", self._open_factures_sans_tiers))

@@ -62,6 +62,57 @@ def set_language(lang: str) -> None:
     config["language"] = lang
     save_app_config(config)
 
+
+# ── Paramètres globaux Paie, CNSS & Barème IRPP (Tunisie LF 2025/2026) ───────
+# CNSS salariale : 9.18 % (base) + 0.50 % (Fonds perte d'emploi LF 2025) = 9.68 %
+# CNSS patronale : 16.57 % (base) + 0.50 % (Fonds perte d'emploi LF 2025) = 17.07 % (+ AT par dossier)
+DEFAULT_CNSS_SALARIE = 9.68
+DEFAULT_CNSS_PATRONALE = 17.07
+PAIE_CONFIG_FILE = APP_DIR / "paie_config.json"
+
+DEFAULT_BAREME_IRPP = [
+    {"plafond": 5000.0,  "taux": 0.0},
+    {"plafond": 10000.0, "taux": 15.0},
+    {"plafond": 20000.0, "taux": 25.0},
+    {"plafond": 30000.0, "taux": 30.0},
+    {"plafond": 40000.0, "taux": 33.0},
+    {"plafond": 50000.0, "taux": 36.0},
+    {"plafond": 70000.0, "taux": 38.0},
+    {"plafond": None,    "taux": 40.0},
+]
+
+
+def get_paie_config() -> dict[str, Any]:
+    """Retourne les paramètres globaux CNSS & barème IRPP de l'application."""
+    defaults: dict[str, Any] = {
+        "taux_cnss_salarie": DEFAULT_CNSS_SALARIE,
+        "taux_cnss_patronale": DEFAULT_CNSS_PATRONALE,
+        "bareme_irpp": [dict(r) for r in DEFAULT_BAREME_IRPP],
+    }
+    if not os.path.exists(PAIE_CONFIG_FILE):
+        return defaults
+    try:
+        with open(PAIE_CONFIG_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            defaults["taux_cnss_salarie"] = float(data.get("taux_cnss_salarie", DEFAULT_CNSS_SALARIE))
+            defaults["taux_cnss_patronale"] = float(data.get("taux_cnss_patronale", DEFAULT_CNSS_PATRONALE))
+            if isinstance(data.get("bareme_irpp"), list) and data["bareme_irpp"]:
+                defaults["bareme_irpp"] = data["bareme_irpp"]
+    except (json.JSONDecodeError, OSError, ValueError, TypeError):
+        pass
+    return defaults
+
+
+def save_paie_config(cfg: dict[str, Any]) -> None:
+    """Enregistre les paramètres globaux CNSS & barème IRPP dans paie_config.json."""
+    try:
+        with open(PAIE_CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, ensure_ascii=False, indent=2)
+    except OSError as e:
+        import logging
+        logging.getLogger(__name__).warning(f"save_paie_config: {e}")
+
 # ── Sécurité réseau PostgreSQL (mode serveur) ─────────────────────────────────
 import secrets as _secrets
 

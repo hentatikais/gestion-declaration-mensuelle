@@ -1,7 +1,7 @@
 # 📖 Complete User Guide & Reference Manual — GestionDéclarations v0.9 (Qt Edition)
 
 > **Target Audience:** Accountants, financial managers, accounting firms, and business owners in Tunisia.  
-> **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Third-Party Directory, Annual Dashboard, and Accounting Exports.
+> **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Multi-role Third-Party Directory, Payroll (CNSS · IRPP · CSS), IRPP / Corporate Tax & Provisional Installments, Annual Dashboard, and Accounting Exports.
 
 ---
 
@@ -50,8 +50,8 @@ At each startup, `DatabaseManager.create_tables()` automatically checks the data
 ## 2. Interface, Navigation, Themes & Multilingual (FR / AR / EN)
 
 ### 2.1 Main Window Layout
-1. **Top Menu Bar**: *File*, *Declaration*, *Beneficiaries*, *📁 Contacts / Third Parties*, *Settings*, *Users*, *Tools*, *Help*.
-2. **Collapsible Left Sidebar**: direct access to the 10 modules (*Companies*, *Lease Contracts*, *Withholding Tax*, *TFP / FOPROLOS*, *Excise Duty*, *VAT*, *Other Turnover Taxes*, *Invoices*, *Municipal Taxes*, *Summary*). Only taxes enabled on the current declaration are displayed.
+1. **Top Menu Bar**: *File*, *Declaration* *(grouped into 4 sub-menus by nature: **📄 Monthly Declaration**, **🏛️ IRPP / Corporate Tax & Installments**, **💼 Payroll & Employer Declaration**, **📊 Dashboard & Tracking**)*, *📁 Contacts & Beneficiaries*, *Settings*, *Users*, *Tools*, *Help*.
+2. **Collapsible Left Sidebar**: direct access to the 9 modules (*Companies*, *Withholding Tax*, *TFP / FOPROLOS*, *Excise Duty*, *VAT*, *Other Turnover Taxes*, *Invoices*, *Municipal Taxes*, *Summary*). Only taxes enabled on the current declaration are displayed. *Lease Contracts are no longer in the sidebar: they remain available from the **🏢 Companies** tab (**🏢 Lease contracts** button), see §8.*
 3. **Header Banner**: displays the active company name, period (`MM/YYYY`), **◀ / ▶** buttons (previous / next month), and the **🌙 / ☀️** button (dark / light theme toggle).
 4. **Bottom Status Bar**: displays the declaration **status**, live recalculated **Total Net Payable (D)**, and active database engine.
 
@@ -90,6 +90,7 @@ On first launch with an empty database, an `admin` account is created with a ran
    * **Company Name**, **Tax ID (Matricule Fiscal)** (`1234567A/A/M/000`), **VAT Code**, **Category Code**, **Trade Register**.
    * **Activity Type**: *Industry* (TFP `1%` + FODEC `1%` on sales) or *Commerce / Services* (TFP `2%`, no FODEC).
    * **Contact Details**: address, city, phone, email.
+   * **Work Accident rate (AT %)**: specific to each company file (depends on the business sector). It is automatically added to the global employer CNSS rate defined in *Settings → 💼 Payroll & CNSS*.
 
 ### 4.2 Free Notes on Each Declaration
 * In the **Declarations** table of the Companies tab, a **📝** column flags declarations with a note (hover to read the tooltip).
@@ -119,7 +120,7 @@ On first launch with an empty database, an `admin` account is created with a ran
 * **CORRECTIVE (`RECTIFICATIVE`)**: *Declaration → Create corrective filing* creates a corrective filing linked to the original declaration while preserving history.
 
 ### 5.2 Prepare Next Month in 1 Click
-* Menu **Declaration → ⏭️ Prepare Next Month…**:
+* Menu **Declaration → 📄 Monthly Declaration → ⏭️ Prepare Next Month…**:
   1. Automatically computes the next month (e.g., `12/2025` → `01/2026`).
   2. Checks if it already exists (if so, simply opens the existing declaration).
   3. Creates the new declaration copying `tax_selection`, `code_acte`, and `numero_etablissement_secondaire`.
@@ -179,6 +180,19 @@ Accessible via **📁 Contacts / Third Parties → All contacts (`Ctrl+T`)** (or
 * **Clickable sorting on all columns** (numeric `ID`, `Name`, `Type`, `Company(ies)`, `Account`, `CIN`, `Tax ID`, `Phone`, numeric `WHT Rate`).
 
 ### 7.2 Creating / Editing a Contact
+* **Combined roles (multi-role on a single profile)**: in the *👤 Identity* tab, the **Combined roles** row lets you tick **☑ Supplier**, **☑ Customer** and/or **☑ Employee** on the same profile (e.g. *Customer + Supplier*, *Employee + Customer*) — **without creating a duplicate** CIN / Tax ID. The *Main type* remains selectable in the drop-down list.
+  * The contact automatically appears in **Purchases** searches (Supplier role), **Sales** (Customer role) and **Payroll** (Employee role). The *Type* column of the directory shows combined roles (e.g. `Supplier / Customer`).
+  * **Tab visibility by role**:
+    | Combination | 💼 Payroll & IRPP | ⚙️ Tax settings | 📄 Invoices | Tax ID |
+    |---|:---:|:---:|:---:|:---:|
+    | **Employee only** | ✅ | ❌ hidden | ❌ hidden | ❌ hidden |
+    | **Employee + Customer / Supplier** | ✅ | ✅ | ✅ | ✅ optional |
+    | **Customer and/or Supplier** | ❌ hidden | ✅ | ✅ | ✅ |
+  * Any contact with the **Employee** role must be an **Individual (PP)** with an **8-digit CIN + date of birth**.
+* **💼 Payroll & IRPP tab** *(shown as soon as the Employee role is ticked)*:
+  * **Contract & CNSS**: *CNSS number*, *Position*, *Base salary*, *Hire date*.
+  * **Status**: **Active employee** checkbox (checked by default). Unchecking it reveals the **Leaving date** field: the employee is no longer preloaded in payroll months after leaving (still present in the leaving month for the final payslip).
+  * **Family situation & IRPP allowances**: *Head of household* (`300 D/yr`), *Dependent children* (`100 D/yr`, max 4), *Non-scholarship student children* (`1,000 D/yr`), *Disabled children* (`2,000 D/yr`), *Dependent parents* (`5 %` capped at `450 D/yr` per parent, max 2), *Other IRPP deductions* (life insurance, housing loan interest, CEA…) + live summary of annual allowances. These data drive the **automatic IRPP and CSS calculation** in payroll (§12.3).
 * **Individual (PP)**:
   * **8-digit CIN**: accepts digits only and **automatically left-pads with `0`** on focus-out or save (e.g., `28675` → `00028675`, `1234567` → `01234567`).
   * **Date of Birth**: aligned on the same row as CIN (required for CIN-based TEJ certificates).
@@ -227,7 +241,7 @@ The duplicate detector groups matching profiles using 4 prioritized criteria:
 ## 8. Lease Contracts & Rent Increase History
 
 ### 8.1 Creating a Contract
-1. Open **📄 Lease Contracts** → **➕ New Contract**.
+1. Open the **🏢 Companies** tab, select the company and click **🏢 Lease contracts** → **➕ New Contract** *(the "Lease Contracts" entry was removed from the sidebar; rent synchronization stays automatic)*.
 2. Click **Choose from contacts**: a dialog with **instant search** (by name, CIN, Tax ID, type) and **sorting** lets you select the landlord and auto-fill their details and WHT settings.
 3. Enter the premises description, start/end dates, **Initial Excl. VAT Rent**, **Current Monthly Rent**, **WHT Rate** (`15%`, `10%`, or custom), and **DGI Code**.
 
@@ -317,11 +331,47 @@ Accessible from the **Declaration** menu:
    * KPI cards (`✅ Up to date`, `🔴 Overdue`, `⏳ Upcoming`, `💰 Total declared`) + color-coded 12-month table (`D+N` overdue, `D-N` upcoming).
    * Double-click any row to open that month's declaration + **📊 Export Excel**.
 3. **💼 Monthly Payroll Entry (WHT · TFP · FOPROLOS)**:
-   * Per-employee payroll entry automatically synced with **Contacts → Employees**: Gross Salary, Employee CNSS (`9.18%`), Employer CNSS (`16.57% + AT`), auto/manual Payroll WHT & CSS (`0.5%`), Net Pay, copy from previous month, and 1-click **🔗 Sync to WHT (Code 1), TFP & FOPROLOS**.
+   * **Excel-like grid**: type directly in cells, `Enter` / `Tab` to move, **`Ctrl+V`** to paste several rows from Excel or a payroll journal.
+   * Per-employee entry automatically synced with **Contacts → Employees** (any new employee entered in payroll creates their contact). When opening an empty month, **only active employees** (or those leaving during the month) are preloaded.
+   * **Global CNSS rates** (*Settings → 💼 Payroll & CNSS*): **Employee CNSS `9.68 %`** (`9.18 %` + `0.50 %` job-loss fund) and **Employer CNSS `17.07 %`** (`16.57 %` + `0.50 %`) **+ the company's AT rate**.
+   * **Automatic calculation rules** (every cell remains **manually editable**):
+     | Entry | Automatic recalculation |
+     |---|---|
+     | **Gross Salary** | Employee CNSS, Employer CNSS, Taxable, **IRPP**, **CSS**, Net |
+     | **Employee CNSS** edited (non-subject portion) | Taxable, IRPP, CSS, Net |
+     | **Taxable** edited | IRPP, CSS, Net |
+     | **IRPP** or **CSS** edited manually | value kept → only **Net** is recalculated |
+   * **IRPP & CSS** are computed from the **employee profile** (head of household, children, students, disabled, parents, other deductions) and the **IRPP scale** from settings: `Taxable × 12` − `10 %` professional expenses (cap `2,000 D`) − allowances → annual scale ÷ 12; CSS `0.5 %` if annual taxable income > `5,000 D`.
+   * **Net Pay = Taxable − IRPP − CSS** *(employer CNSS is an employer cost and is never deducted from net pay)*.
+   * Example for a `2,000.000 D` gross salary (single):
+     * **Employee CNSS (9.68 %)** = `193.600 D` → **Taxable** = `1,806.400 D`
+     * **Employer CNSS (17.07 % + AT)** = `341.400 D` (excl. AT) → **Employer cost** = `2,341.400 D`
+     * **IRPP** = `264.100 D` · **CSS** = `8.199 D` → **Net Pay** = `1,534.101 D`
+   * **📋 Copy previous month** and 1-click **🔗 Sync to WHT (Code 1), TFP & FOPROLOS**.
 4. **📈 Accounting Income Statement (SCE) & Tax Result**:
    * Automatically aggregates Sales, Purchases (excluding fixed assets + including non-deductible VAT), Inventory Variation, Rents, Payroll + Employer CNSS, Taxes (TFP/FOPROLOS/TCL), **Depreciation (681)** from **🏗️ Fixed Assets**, and **🧾 General Expenses / Financial Charges**, with 1-click **🏛️ Transfer → IRPP / IS** and Excel export.
 5. **🏛️ IRPP / Corporate Tax (IS) & 3 Installments**:
-   * Tunisian **IS** (`10%–35%` + minimum tax + CSS) and progressive **IRPP** (LF 2025/2026) calculator, **3 provisional installments (`3 × 30%` of N-1 tax)**, WHT credits, final balance/credit, and Excel export.
+   * **📊 Import Accounting Result** (IS & IRPP): pulls the pre-tax result of the year's Income Statement in 1 click.
+   * **IS (Legal Entity)**: rates `10%`–`35%`, **minimum tax** (`0.2%` local TTC turnover min `500 D` / `0.1%` export min `300 D`), automatic turnover import from sales invoices and **CSS** (`3%` / `4%`). Separate display of **Gross IS**, **Minimum**, **Retained IS** (`max(Gross, Minimum)`) and **CSS**.
+   * **IRPP (Individual)**: progressive Tunisian scale (LF 2025/2026) taken from *Settings → 💼 Payroll & CNSS*, with a **bracket-by-bracket** breakdown. Allowances: professional expenses (`10%` capped at `2,000 D`), head of household (`300 D`), children (`100 D`, max 4), students (`1,000 D`), disabled children (`2,000 D`), dependent parents (`5%` capped `450 D`, max 2), other deductions + CSS (`0.5%` above `5,000 D`).
+   * **💼 Non-business income (IRPP only)**: added to business income to form the **Global net income** subject to the scale:
+     | Category | Legal allowance |
+     |---|---|
+     | Wages & Salaries | `10 %` capped at `2,000 D/yr` *(no double deduction with the Professional expenses checkbox)* |
+     | Property income (rents received) | `20 %` flat |
+     | Pensions & Annuities | `25 %` |
+     | Investment income (interest, bonds) | none (20 % WHT creditable in WHT suffered) |
+     | Other net income (foreign source, board fees…) | none |
+     *Dividends subject to the 10 % final WHT are not entered.* Net income per category is shown live.
+   * **3 Provisional Installments (Art. 51 — `3 × 30%` of N-1 tax excl. CSS)**:
+     * N-1 base **automatically prefilled** from the previous year (`max(Gross IS, Minimum)` or gross IRPP, excl. CSS); **⚡ Compute 3 × 30%** button.
+     * Dynamic due dates: **Legal Entity** `28/06`, `28/09`, `28/12` (IS settlement by `25/03/N+1`) — **Individual** `25/06`, `25/09`, `25/12`.
+     * **Cascade offsetting**: each installment first absorbs the **N-1 carried-forward credit**, then the **WHT suffered during the period**; any surplus moves to the next installment, then to final settlement → columns *Gross*, *Period WHT*, *Offset*, *Net payable*.
+     * Tracking: *Payment date*, **Receipt #**, *Paid* checkbox and **colored status** (`✅ Paid`, `🟢 Covered (Credit/WHT)`, `🟡 Due D-N`, `🔴 Overdue (D+N)`, `⏳ Upcoming`).
+     * **First-year exemption** checkbox sets the 3 installments to zero.
+     * **🔄 Sum installment WHT** button copies the total period WHT into annual WHT.
+   * **Settlement**: `Total tax − (Installments paid + WHT suffered + N-1 credit)` → **Balance due** or **Credit carried forward** to N+1.
+   * **Exports**: formatted **📊 Excel** (summary + 3-installment schedule) and printable **📄 PDF**.
 6. **🔍 Global Invoice Search (`Ctrl+F`)**:
    * Instant search across all purchases and sales of the company (all months / all years) by invoice #, contact name, amount, or date; double-click to open the corresponding declaration.
 
@@ -331,7 +381,7 @@ Accessible from the **Declaration** menu:
 
 * **Official Monthly Declaration PDF (`Ctrl+P`)**: direct printout onto the official Arabic/French DGI form.
 * **PDF Coordinates Editor** (*Tools → 🎯 PDF Coordinates Editor*): millimeter-precise visual adjustment of every print field.
-* **Employer Declaration PDF** (*Beneficiaries → 📋 Employer Declaration*) and individual / annual withholding reports.
+* **Employer Declaration PDF** (*Declaration → 💼 Payroll & Employer Declaration → 📋 Employer Declaration*) and individual / annual withholding reports (*📁 Contacts & Beneficiaries*).
 * **Sage 100 Export (Sales)**: Windows-1252 formatted text file with per-company account memory.
 * **Accounting CSV Export (`Ctrl+E`)** and **Consolidated Annual Excel Report**.
 
@@ -339,7 +389,7 @@ Accessible from the **Declaration** menu:
 
 ## 14. Standard Monthly Workflow (Accounting Checklist)
 
-1. **Preparation**: open previous month's declaration → *Declaration → ⏭️ Prepare Next Month…* (creates the month, carries forward VAT credit, syncs rents).
+1. **Preparation**: open previous month's declaration → *Declaration → 📄 Monthly Declaration → ⏭️ Prepare Next Month…* (creates the month, carries forward VAT credit, syncs rents).
 2. **Invoices**: enter or import purchase & sales invoices; check *N-1 Invoice* if belonging to the previous year; record payments in the *💳 Payment* tab.
 3. **Contact Check**: click *⚠️ Missing Contacts* to link any invoices without a contact record.
 4. **Withholdings & TEJ**: generate TEJ XML (*🌐 TEJ Export*), upload to https://tej.finances.gov.tn, record the *🔑 Confirmation #*, then verify in *🔍 TEJ Reconciliation*.
@@ -363,6 +413,11 @@ Accessible from the **Declaration** menu:
 | `Ctrl + Q` | Quit application |
 | `Esc` | Deselect rows in tables |
 
+**Application Settings → 💼 Payroll & CNSS tab** *(shared by all companies)*:
+* **Employee CNSS** rate (default `9.68 %`) and **Employer CNSS excl. AT** (default `17.07 %`).
+* **IRPP scale** (brackets and rates) used by payroll and by the IRPP / IS module.
+* The **AT rate** stays specific to each company (company profile, §4.1).
+
 ---
 
 ## 16. FAQ & Advanced Troubleshooting
@@ -377,3 +432,9 @@ Accessible from the **Declaration** menu:
 | **How to remove gaps in contact IDs?** | In *📁 Contacts & Beneficiaries → All contacts (`Ctrl+T`)*, click **🔢 Reindex IDs** (atomically updates all foreign keys). |
 | **How to handle 1 WHT certificate covering multiple invoices?** | In *🔍 TEJ Reconciliation*, select multiple invoices (`Ctrl+Click`) + the certificate and click **Link manually**. Each invoice's *💳 Payment* tab automatically computes its **proportional WHT share**. |
 | **Why are equipment/fixed-asset purchases excluded from direct expenses in the Income Statement?** | Under accounting rules, fixed assets are depreciated over their useful life. Import them in *🏗️ Fixed Assets & Depreciation* so only the **annual depreciation (681)** is expensed. |
+| **A contact is both customer and supplier (or employee and customer): do I need 2 profiles?** | No. Open the profile and tick the roles in **Combined roles** (§7.2). The same profile then appears in Purchases, Sales and/or Payroll. |
+| **I can't see the Tax settings and Invoices tabs on an employee profile** | Normal for an **employee only**. Tick the *Customer* or *Supplier* role if this employee also has invoices. |
+| **A former employee still appears in payroll** | In the profile (*💼 Payroll & IRPP*), untick **Active employee** and enter the **Leaving date**: they will no longer be preloaded from the following month. |
+| **The payroll IRPP doesn't match my payroll journal** | Check the family situation and allowances in the employee profile, and the scale in *Settings*. You can always **enter IRPP / CSS manually** in the grid: the value is kept. |
+| **Where are the Lease Contracts?** | Removed from the sidebar: **🏢 Companies tab → 🏢 Lease contracts**. Rent synchronization to withholdings remains automatic. |
+| **How do I declare property income or a salary received by an individual business owner?** | In *IRPP / IS*, **IRPP** regime, **💼 Non-business income** section: enter gross amounts, legal allowances are applied automatically. |

@@ -74,6 +74,7 @@ class SettingsDialog(QDialog):
         tabs = QTabWidget()
         tabs.addTab(self._build_tva_tab(),      "💰  Taux TVA")
         tabs.addTab(self._build_tfp_tab(),      "📊  Taux TFP")
+        tabs.addTab(self._build_paie_tab(),     "💼  Paie & CNSS")
         tabs.addTab(self._build_retenues_tab(), "👤  Retenues")
         tabs.addTab(self._build_backup_tab(),   "💾  Backup")
         vl.addWidget(tabs, stretch=1)
@@ -151,6 +152,107 @@ class SettingsDialog(QDialog):
         vl.addLayout(fl)
         vl.addStretch()
         return w
+
+    # ── Onglet Paie, CNSS & Tableau d'imposition IRPP ─────────────────────────
+    def _build_paie_tab(self) -> QWidget:
+        from config_manager import DEFAULT_CNSS_SALARIE, DEFAULT_CNSS_PATRONALE
+        w = QWidget()
+        vl = QVBoxLayout(w)
+        vl.setContentsMargins(16, 12, 16, 12)
+        vl.setSpacing(10)
+
+        info = QLabel(
+            "ℹ️ Taux CNSS nationaux (LF 2025/2026 : 9,68 % salarié = 9,18 % + 0,50 % perte d'emploi ; "
+            "17,07 % patronal = 16,57 % + 0,50 %). Le taux Accident du Travail (AT) se règle dans chaque dossier."
+        )
+        info.setWordWrap(True)
+        info.setStyleSheet(f"color:{COLORS['info']}; font-style:italic;")
+        vl.addWidget(info)
+
+        fl = QFormLayout()
+        fl.setSpacing(8)
+        self._spin_cnss_sal = QDoubleSpinBox()
+        self._spin_cnss_sal.setRange(0.0, 50.0)
+        self._spin_cnss_sal.setDecimals(2)
+        self._spin_cnss_sal.setSuffix(" %")
+        self._spin_cnss_sal.setValue(DEFAULT_CNSS_SALARIE)
+        self._spin_cnss_sal.setMinimumWidth(110)
+        fl.addRow("Taux CNSS salariale :", self._spin_cnss_sal)
+
+        self._spin_cnss_pat = QDoubleSpinBox()
+        self._spin_cnss_pat.setRange(0.0, 60.0)
+        self._spin_cnss_pat.setDecimals(2)
+        self._spin_cnss_pat.setSuffix(" %")
+        self._spin_cnss_pat.setValue(DEFAULT_CNSS_PATRONALE)
+        self._spin_cnss_pat.setMinimumWidth(110)
+        fl.addRow("Taux CNSS patronale (hors AT) :", self._spin_cnss_pat)
+        vl.addLayout(fl)
+
+        lbl_bar = QLabel("<b>📊 Tableau d'imposition IRPP (tranches annuelles en DT)</b>")
+        vl.addWidget(lbl_bar)
+
+        self._bareme_table = QTableWidget(0, 2)
+        self._bareme_table.setHorizontalHeaderLabels(["Plafond annuel (D) — vide = ∞", "Taux IRPP (%)"])
+        self._bareme_table.horizontalHeader().setStretchLastSection(True)
+        self._bareme_table.setAlternatingRowColors(True)
+        self._bareme_table.setColumnWidth(0, 240)
+        vl.addWidget(self._bareme_table, stretch=1)
+
+        bbar = QHBoxLayout()
+        b_add = self._small_btn("➕ Tranche", COLORS['success'], self._add_bareme_row)
+        b_del = self._small_btn("🗑 Supprimer", COLORS['error'], self._del_bareme_row)
+        b_rst = self._small_btn("↺ Barème légal LF 2025/2026", COLORS['primary'], self._reset_bareme_default)
+        bbar.addWidget(b_add)
+        bbar.addWidget(b_del)
+        bbar.addStretch()
+        bbar.addWidget(b_rst)
+        vl.addLayout(bbar)
+
+        self._reset_bareme_default()
+        return w
+
+    def _populate_bareme_table(self, tranches: list[dict]):
+        self._bareme_table.setRowCount(0)
+        for row in tranches:
+            r = self._bareme_table.rowCount()
+            self._bareme_table.insertRow(r)
+            cap = row.get("plafond")
+            cap_str = "" if (cap is None or str(cap).strip() == "") else f"{float(cap):.3f}"
+            self._bareme_table.setItem(r, 0, QTableWidgetItem(cap_str))
+            self._bareme_table.setItem(r, 1, QTableWidgetItem(f"{float(row.get('taux', 0.0)):.2f}"))
+
+    def _reset_bareme_default(self):
+        from config_manager import DEFAULT_BAREME_IRPP
+        self._populate_bareme_table(DEFAULT_BAREME_IRPP)
+
+    def _add_bareme_row(self):
+        r = self._bareme_table.rowCount()
+        self._bareme_table.insertRow(r)
+        self._bareme_table.setItem(r, 0, QTableWidgetItem(""))
+        self._bareme_table.setItem(r, 1, QTableWidgetItem("0.00"))
+
+    def _del_bareme_row(self):
+        r = self._bareme_table.currentRow()
+        if r >= 0:
+            self._bareme_table.removeRow(r)
+
+    def _collect_bareme_rows(self) -> list[dict]:
+        rows: list[dict] = []
+        for r in range(self._bareme_table.rowCount()):
+            it_cap = self._bareme_table.item(r, 0)
+            it_rate = self._bareme_table.item(r, 1)
+            cap_s = (it_cap.text() if it_cap else "").strip().replace(" ", "").replace(",", ".")
+            rate_s = (it_rate.text() if it_rate else "").strip().replace("%", "").replace(" ", "").replace(",", ".")
+            try:
+                cap_v = None if (not cap_s or cap_s in ("∞", "inf", "Inf")) else float(cap_s)
+            except ValueError:
+                cap_v = None
+            try:
+                rate_v = float(rate_s) if rate_s else 0.0
+            except ValueError:
+                rate_v = 0.0
+            rows.append({"plafond": cap_v, "taux": rate_v})
+        return rows
 
     # ── Onglet Retenues ───────────────────────────────────────────────────────
     def _build_retenues_tab(self) -> QWidget:
@@ -362,6 +464,15 @@ class SettingsDialog(QDialog):
                         loader(json.load(f))
                 except Exception as e:
                     logger.warning(f"_load_config {cfg_file}: {e}")
+        # Paie, CNSS & Barème IRPP
+        try:
+            from config_manager import get_paie_config
+            pcfg = get_paie_config()
+            self._spin_cnss_sal.setValue(float(pcfg["taux_cnss_salarie"]))
+            self._spin_cnss_pat.setValue(float(pcfg["taux_cnss_patronale"]))
+            self._populate_bareme_table(pcfg["bareme_irpp"])
+        except Exception as e:
+            logger.warning(f"_load_config paie: {e}")
 
     def _load_tva_config(self, cfg):
         if "tva_standard" in cfg:
@@ -397,6 +508,14 @@ class SettingsDialog(QDialog):
             }
             with open(APP_DIR / "tfp_config.json", "w", encoding="utf-8") as f:
                 json.dump(tfp_cfg, f, indent=2)
+
+            # Paie, CNSS & Barème IRPP
+            from config_manager import save_paie_config
+            save_paie_config({
+                "taux_cnss_salarie": round(self._spin_cnss_sal.value(), 2),
+                "taux_cnss_patronale": round(self._spin_cnss_pat.value(), 2),
+                "bareme_irpp": self._collect_bareme_rows(),
+            })
 
             styled_info(self, "✅ Succès", "Paramètres sauvegardés.")
         except Exception as e:

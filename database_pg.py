@@ -523,33 +523,44 @@ def _start_pgserver(listen_all: bool = False):  # -> MockServer
             # Initialisation cluster si nécessaire
             _pg_initdb(_ps, PG_DATA)
 
-            # Démarrage
-            logger.info("Lancement pg_ctl start...")
+            # Configuration AVANT le démarrage unique (évite start -> stop -> restart !)
+            _optimize_pgconf(PG_DATA)
+            target_port = _server_port if listen_all else 5432
+            _configure_pg_for_mode(PG_DATA, listen_all=listen_all, port=target_port)
+
+            if listen_all:
+                # Pré-configurer pg_hba.conf et password_encryption avant le start unique
+                try:
+                    _hba = PG_DATA / "pg_hba.conf"
+                    if _hba.exists():
+                        _hc = _hba.read_text(encoding="utf-8")
+                        if "# GD_NETWORK_AUTH" not in _hc:
+                            _hc += (
+                                "\n# GD_NETWORK_AUTH — connexions distantes (mode serveur) : mot de passe requis\n"
+                                "host    all             all             0.0.0.0/0               scram-sha-256\n"
+                                "host    all             all             ::/0                    scram-sha-256\n"
+                            )
+                            _hba.write_text(_hc, encoding="utf-8")
+                    _conf = PG_DATA / "postgresql.conf"
+                    if _conf.exists():
+                        _cc = _conf.read_text(encoding="utf-8")
+                        if "# GD_PASSWORD_ENC" not in _cc:
+                            _cc += "\n# GD_PASSWORD_ENC\npassword_encryption = scram-sha-256\n"
+                            _conf.write_text(_cc, encoding="utf-8")
+                except Exception as _pre_e:
+                    logger.warning(f"Pré-configuration réseau PG : {_pre_e}")
+
+            # Démarrage UNIQUE sur le bon port et avec la bonne config
+            logger.info(f"Lancement pg_ctl start (port={target_port}, listen_all={listen_all})...")
             _pg_run_start(pg_ctl_path, PG_DATA, si)
 
-            srv = MockServer(_server_port if listen_all else 5432, password="")
-            logger.info(f"PostgreSQL (pgserver) démarré sur le port {srv._gd_server_port}")
-
-            # Optimisation postgresql.conf
-            _optimize_pgconf(PG_DATA)
-
-            # Mode serveur : reconfigurer + redémarrer
+            pg_network_password = ""
             if listen_all:
-                # 🔒 Sécuriser l'accès avant d'ouvrir l'écoute réseau : mot de
-                # passe fort pour 'postgres' + pg_hba.conf exigeant ce mot de
-                # passe pour toute connexion non locale.
-                pg_network_password = _secure_network_access(PG_DATA, candidate_ports=(_server_port, 5432))
-                _configure_pg_for_mode(PG_DATA, listen_all=True, port=_server_port)
-                logger.info(f"Restart pour port={_server_port} et listen_addresses='*'...")
-                try:
-                    _pg_stop(pg_ctl_path, PG_DATA, si)
-                    import time as _t; _t.sleep(1)
-                    _pg_run_start(pg_ctl_path, PG_DATA, si)
-                    srv._gd_server_port = _server_port
-                    srv._gd_password = pg_network_password  # 🔒 requis pour toute connexion réseau distante
-                    logger.info(f"Restart OK sur port {srv._gd_server_port}")
-                except Exception as _re:
-                    logger.error(f"Erreur restart pgserver : {_re}")
+                # Applique le mot de passe réseau sur le rôle postgres (sans redémarrer le serveur)
+                pg_network_password = _secure_network_access(PG_DATA, candidate_ports=(target_port, 5432))
+
+            srv = MockServer(target_port, password=pg_network_password)
+            logger.info(f"PostgreSQL (pgserver) démarré en une seule passe sur le port {srv._gd_server_port}")
 
             _pg_server = srv
             atexit.register(_pg_atexit_stop)
@@ -1031,9 +1042,47 @@ class DatabaseManager:  # noqa: SIM115
             # Nature du dossier société : 'PM' (Personne Morale) ou 'PP' (Personne Physique)
             ("societes",       "nature_dossier",             "VARCHAR(10) DEFAULT 'PM'"),
             ("societes",       "teledeclaration",            "BOOLEAN DEFAULT TRUE"),
+            # Paramètres Paie & Imposition par dossier (CNSS, AT & Barème IRPP)
+            ("societes",       "taux_cnss_salarie",          "FLOAT DEFAULT 9.18"),
+            ("societes",       "taux_cnss_patronale",        "FLOAT DEFAULT 16.57"),
+            ("societes",       "taux_accident_travail",      "FLOAT DEFAULT 0"),
+            ("societes",       "bareme_irpp_json",           "TEXT"),
             # Paie mensuelle : CNSS patronale
             ("paies_mensuelles", "taux_cnss_patronale",      "FLOAT DEFAULT 16.57"),
             ("paies_mensuelles", "cnss_patronale",           "FLOAT DEFAULT 0"),
+            # Fiche Tiers Salarié : champs spécifiques Paie & abattements IRPP
+            ("tiers",          "matricule_cnss",             "VARCHAR(30)"),
+            ("tiers",          "poste_salarie",              "VARCHAR(100)"),
+            ("tiers",          "date_entree",                "DATE"),
+            ("tiers",          "salarie_actif",              "BOOLEAN DEFAULT TRUE"),
+            ("tiers",          "date_sortie",                "DATE"),
+            ("tiers",          "salaire_base",               "FLOAT DEFAULT 0"),
+            ("tiers",          "chef_famille",               "BOOLEAN DEFAULT FALSE"),
+            ("tiers",          "nb_enfants_charge",          "INTEGER DEFAULT 0"),
+            ("tiers",          "nb_enfants_etudiants",       "INTEGER DEFAULT 0"),
+            ("tiers",          "nb_enfants_handicapes",      "INTEGER DEFAULT 0"),
+            ("tiers",          "parents_charge",             "INTEGER DEFAULT 0"),
+            ("tiers",          "autres_deductions_irpp",     "FLOAT DEFAULT 0"),
+            # Fiche Tiers multi-rôles (Fournisseur / Client / Salarié cumulables)
+            ("tiers",          "is_fournisseur",             "BOOLEAN DEFAULT FALSE"),
+            ("tiers",          "is_client",                  "BOOLEAN DEFAULT FALSE"),
+            ("tiers",          "is_salarie",                 "BOOLEAN DEFAULT FALSE"),
+            # IRPP / IS & Acomptes Provisionnels enrichis
+            ("declarations_irpp_is", "nb_enfants_etudiants",  "INTEGER DEFAULT 0"),
+            ("declarations_irpp_is", "nb_enfants_handicapes", "INTEGER DEFAULT 0"),
+            ("declarations_irpp_is", "parents_charge",        "INTEGER DEFAULT 0"),
+            ("declarations_irpp_is", "dispense_1ere_annee",   "BOOLEAN DEFAULT FALSE"),
+            ("declarations_irpp_is", "acompte_1_rs",          "FLOAT DEFAULT 0"),
+            ("declarations_irpp_is", "acompte_1_ref",         "VARCHAR(50)"),
+            ("declarations_irpp_is", "acompte_2_rs",          "FLOAT DEFAULT 0"),
+            ("declarations_irpp_is", "acompte_2_ref",         "VARCHAR(50)"),
+            ("declarations_irpp_is", "acompte_3_rs",          "FLOAT DEFAULT 0"),
+            ("declarations_irpp_is", "acompte_3_ref",         "VARCHAR(50)"),
+            ("declarations_irpp_is", "rev_salaires_brut",     "FLOAT DEFAULT 0"),
+            ("declarations_irpp_is", "rev_fonciers_brut",     "FLOAT DEFAULT 0"),
+            ("declarations_irpp_is", "rev_pensions_brut",     "FLOAT DEFAULT 0"),
+            ("declarations_irpp_is", "rev_capitaux_mob",      "FLOAT DEFAULT 0"),
+            ("declarations_irpp_is", "rev_autres_hors_act",   "FLOAT DEFAULT 0"),
         ]
         for table, col, col_def in migrations:
             try:
@@ -1064,6 +1113,21 @@ class DatabaseManager:  # noqa: SIM115
                     logger.warning(f"Migration DDL {table}.{col} : {e}")
 
         # Normalisation des valeurs d'énumération legacy dans tiers (ex: 'Fournisseur' -> 'FOURNISSEUR')
+        try:
+            assert self.engine is not None
+            with self.engine.connect() as conn:
+                conn.execute(_text(
+                    "UPDATE tiers SET is_fournisseur = TRUE WHERE UPPER(CAST(type_tiers AS TEXT)) IN ('FOURNISSEUR') AND (is_fournisseur IS NULL OR is_fournisseur = FALSE)"
+                ))
+                conn.execute(_text(
+                    "UPDATE tiers SET is_client = TRUE WHERE UPPER(CAST(type_tiers AS TEXT)) IN ('CLIENT') AND (is_client IS NULL OR is_client = FALSE)"
+                ))
+                conn.execute(_text(
+                    "UPDATE tiers SET is_salarie = TRUE WHERE UPPER(CAST(type_tiers AS TEXT)) IN ('SALARIE', 'SALARIÉ') AND (is_salarie IS NULL OR is_salarie = FALSE)"
+                ))
+                conn.commit()
+        except Exception as e:
+            logger.debug(f"Backfill rôles tiers : {e}")
         try:
             assert self.engine is not None
             with self.engine.connect() as conn:

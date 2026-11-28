@@ -750,8 +750,11 @@ class SocieteDialog(QDialog):
 
 
     def _build(self):
+        from PySide6.QtWidgets import QDoubleSpinBox
+        from config_manager import get_paie_config
+        self.setMinimumWidth(500)
         vl = QVBoxLayout(self)
-        fl = QFormLayout(); fl.setSpacing(10)
+        fl = QFormLayout(); fl.setSpacing(9)
 
         self._nature_combo = QComboBox()
         self._nature_combo.addItem("🏢 Personne Morale (PM)", userData="PM")
@@ -787,6 +790,33 @@ class SocieteDialog(QDialog):
             self._type_combo.addItem(t)
         fl.addRow("Type d'activité :", self._type_combo)
 
+        # Taux Accident du Travail (AT) spécifique au secteur de ce dossier
+        pcfg = get_paie_config()
+        base_pat = float(pcfg.get("taux_cnss_patronale", 17.07))
+        at_row = QHBoxLayout()
+        self._spin_taux_at = QDoubleSpinBox()
+        self._spin_taux_at.setRange(0.0, 20.0)
+        self._spin_taux_at.setDecimals(2)
+        self._spin_taux_at.setSingleStep(0.10)
+        self._spin_taux_at.setSuffix(" %")
+        self._spin_taux_at.setValue(0.00)
+        self._spin_taux_at.setMinimumWidth(90)
+        self._spin_taux_at.setToolTip(
+            "Taux Accident du Travail (AT) variable selon le secteur du dossier (ex. 0.40 % à 4.00 %).\n"
+            "Les taux CNSS nationaux et le barème IRPP se règlent dans Paramètres → Paie & CNSS."
+        )
+        self._lbl_cnss_pat_total = QLabel(f"Total CNSS Pat. : <b>{base_pat:.2f} %</b>")
+        self._lbl_cnss_pat_total.setStyleSheet("color: #0369A1; font-size: 9pt;")
+        self._spin_taux_at.valueChanged.connect(
+            lambda v, bp=base_pat: self._lbl_cnss_pat_total.setText(
+                f"Total CNSS Pat. : <b>{bp + v:.2f} %</b> ({bp:.2f} % + {v:.2f} % AT)"
+            )
+        )
+        at_row.addWidget(self._spin_taux_at)
+        at_row.addWidget(self._lbl_cnss_pat_total)
+        at_row.addStretch()
+        fl.addRow("Taux Accident du Travail (AT) :", at_row)
+
         self._active_check = QCheckBox("Société active")
         self._active_check.setChecked(True)
         fl.addRow("", self._active_check)
@@ -819,6 +849,8 @@ class SocieteDialog(QDialog):
         idx = self._type_combo.findText(getattr(s, 'type_activite', '') or "")
         if idx >= 0:
             self._type_combo.setCurrentIndex(idx)
+        t_at = getattr(s, 'taux_accident_travail', None)
+        self._spin_taux_at.setValue(float(t_at) if t_at is not None else 0.0)
         is_act = bool(s.is_active) if s.is_active is not None else True
         self._active_check.setChecked(is_act)
 
@@ -841,6 +873,7 @@ class SocieteDialog(QDialog):
                 for key, field in self._fields.items():
                     setattr(s, key, field.text().strip() or None)
                 setattr(s, 'type_activite', self._type_combo.currentText() or "")
+                setattr(s, 'taux_accident_travail', round(self._spin_taux_at.value(), 2))
                 setattr(s, 'is_active', self._active_check.isChecked())
                 session.commit()
             self.accept()

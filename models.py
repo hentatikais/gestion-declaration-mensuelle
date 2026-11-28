@@ -262,6 +262,11 @@ class Societe(Base):
     type_activite = Column(String(50))
     nature_dossier = Column(String(10), default='PM')  # 'PM' (Personne Morale) ou 'PP' (Personne Physique)
     teledeclaration = Column(Boolean, default=True)     # True = Télédéclaration (PM échéance 20), False = 28
+    # Paramètres Paie & Imposition propres au dossier
+    taux_cnss_salarie     = Column(Float, default=9.18, nullable=True)
+    taux_cnss_patronale   = Column(Float, default=16.57, nullable=True)
+    taux_accident_travail = Column(Float, default=0.0, nullable=True)   # Taux AT secteur (s'ajoute au 16.57%)
+    bareme_irpp_json      = Column(Text, nullable=True)   # JSON des tranches IRPP du dossier (None = barème légal LF 2025/2026)
     date_creation = Column(DateTime, default=datetime.now)
     is_active = Column(Boolean, default=True)
     
@@ -1246,6 +1251,10 @@ class Tiers(Base):
     societe_id = Column(Integer, ForeignKey('societes.id'), nullable=True, index=True)
     # ─────────────────────────────────────────────────────────────────────
     type_tiers = Column(TypeTiersType(), nullable=False)
+    # Rôles cumulables (multi-rôles : ex. Client + Fournisseur, Salarié + Client)
+    is_fournisseur = Column(Boolean, default=False, nullable=True)
+    is_client      = Column(Boolean, default=False, nullable=True)
+    is_salarie     = Column(Boolean, default=False, nullable=True)
     nom = Column(String(200), nullable=False)
     cin = Column(String(20), nullable=True)
     identifiant_fiscal = Column(String(50), nullable=True)
@@ -1269,6 +1278,19 @@ class Tiers(Base):
     mf_code_tva       = Column(String(5), nullable=True) # Code TVA (A, B, D, N, P)
     mf_categorie      = Column(String(5), nullable=True) # Code Catégorie (M, P, C, etc.)
     mf_etablissement  = Column(String(5), default="000") # Code Établissement (000 par défaut)
+    # Champs spécifiques Paie & IRPP (uniquement pour TypeTiers.SALARIE)
+    matricule_cnss         = Column(String(30), nullable=True)
+    poste_salarie          = Column(String(100), nullable=True)
+    date_entree            = Column(Date, nullable=True)
+    salarie_actif          = Column(Boolean, default=True, nullable=True)
+    date_sortie            = Column(Date, nullable=True)
+    salaire_base           = Column(Float, default=0.0, nullable=True)
+    chef_famille           = Column(Boolean, default=False, nullable=True)
+    nb_enfants_charge      = Column(Integer, default=0, nullable=True)
+    nb_enfants_etudiants   = Column(Integer, default=0, nullable=True)
+    nb_enfants_handicapes  = Column(Integer, default=0, nullable=True)
+    parents_charge         = Column(Integer, default=0, nullable=True)
+    autres_deductions_irpp = Column(Float, default=0.0, nullable=True)
     created_at = Column(DateTime, default=datetime.now)
     
     # Relation vers la société propriétaire (dossier principal)
@@ -1287,6 +1309,36 @@ class Tiers(Base):
         back_populates="tiers_client",
         foreign_keys="FactureVente.client_tiers_id"
     )
+
+
+def tiers_role_filter(role: TypeTiers):
+    """Retourne un filtre SQLAlchemy incluant les tiers dont le type principal OU un rôle cumulé correspond."""
+    from sqlalchemy import or_
+    if role == TypeTiers.FOURNISSEUR:
+        return or_(Tiers.type_tiers == TypeTiers.FOURNISSEUR, Tiers.is_fournisseur == True)
+    if role == TypeTiers.CLIENT:
+        return or_(Tiers.type_tiers == TypeTiers.CLIENT, Tiers.is_client == True)
+    if role == TypeTiers.SALARIE:
+        return or_(Tiers.type_tiers == TypeTiers.SALARIE, Tiers.is_salarie == True)
+    return Tiers.type_tiers == role
+
+
+def tiers_roles_label(tiers) -> str:
+    """Retourne un libellé lisible des rôles d'un tiers (ex. 'Client / Fournisseur', 'Salarié / Client')."""
+    roles: list[str] = []
+    tt = getattr(tiers, "type_tiers", None)
+    is_f = bool(getattr(tiers, "is_fournisseur", False)) or tt == TypeTiers.FOURNISSEUR
+    is_c = bool(getattr(tiers, "is_client", False)) or tt == TypeTiers.CLIENT
+    is_s = bool(getattr(tiers, "is_salarie", False)) or tt == TypeTiers.SALARIE
+    if is_f:
+        roles.append("Fournisseur")
+    if is_c:
+        roles.append("Client")
+    if is_s:
+        roles.append("Salarié")
+    if not roles:
+        return getattr(tt, "value", str(tt)) if tt else "—"
+    return " / ".join(roles)
 
 # ==================== MODÈLE DROIT DE CONSOMMATION ====================
 
@@ -1413,21 +1465,37 @@ class DeclarationIrppIs(Base):
     # Données spécifiques IRPP (PP)
     chef_famille = Column(Boolean, default=False)
     nb_enfants = Column(Integer, default=0)
+    nb_enfants_etudiants = Column(Integer, default=0, nullable=True)
+    nb_enfants_handicapes = Column(Integer, default=0, nullable=True)
+    parents_charge = Column(Integer, default=0, nullable=True)
     frais_pro_auto = Column(Boolean, default=True)
     autres_deductions = Column(Float, default=0.0)
+    # Revenus hors activité (Catégories IRPP Tunisie)
+    rev_salaires_brut = Column(Float, default=0.0, nullable=True)
+    rev_fonciers_brut = Column(Float, default=0.0, nullable=True)
+    rev_pensions_brut = Column(Float, default=0.0, nullable=True)
+    rev_capitaux_mob = Column(Float, default=0.0, nullable=True)
+    rev_autres_hors_act = Column(Float, default=0.0, nullable=True)
     revenu_imposable = Column(Float, default=0.0)
     irpp_brut = Column(Float, default=0.0)
 
-    # Acomptes provisionnels (3 × 30% de l'impôt N-1)
+    # Acomptes provisionnels (3 × 30% de l'impôt N-1 hors CSS, Art. 51 Code IRPP/IS)
+    dispense_1ere_annee = Column(Boolean, default=False, nullable=True)
     impot_n_minus_1 = Column(Float, default=0.0)
     acompte_1 = Column(Float, default=0.0)
+    acompte_1_rs = Column(Float, default=0.0, nullable=True)
     acompte_1_date = Column(String(20), nullable=True)
+    acompte_1_ref = Column(String(50), nullable=True)
     acompte_1_paye = Column(Boolean, default=False)
     acompte_2 = Column(Float, default=0.0)
+    acompte_2_rs = Column(Float, default=0.0, nullable=True)
     acompte_2_date = Column(String(20), nullable=True)
+    acompte_2_ref = Column(String(50), nullable=True)
     acompte_2_paye = Column(Boolean, default=False)
     acompte_3 = Column(Float, default=0.0)
+    acompte_3_rs = Column(Float, default=0.0, nullable=True)
     acompte_3_date = Column(String(20), nullable=True)
+    acompte_3_ref = Column(String(50), nullable=True)
     acompte_3_paye = Column(Boolean, default=False)
 
     # Imputations et liquidation

@@ -692,11 +692,11 @@ class AchatFactureDialogQt(BaseDialogQt):
             return
         self._fourn_model.clear()
         try:
-            from models import Tiers, TypeTiers, Societe
+            from models import Tiers, TypeTiers, Societe, tiers_role_filter
             from sqlalchemy import or_
             with self._db_readonly_session() as session:
                 q = session.query(Tiers)
-                q = q.filter(Tiers.type_tiers == TypeTiers.FOURNISSEUR)
+                q = q.filter(tiers_role_filter(TypeTiers.FOURNISSEUR))
                 if self._societe_id is not None:
                     q = q.filter(or_(
                         Tiers.societe_id == self._societe_id,
@@ -775,7 +775,7 @@ class AchatFactureDialogQt(BaseDialogQt):
             return False
 
         try:
-            from models import Tiers, TypeTiers, Societe
+            from models import Tiers, TypeTiers, Societe, tiers_role_filter
             from sqlalchemy import or_, func
             with self._db_readonly_session() as session:
                 q = session.query(Tiers).filter(
@@ -785,7 +785,7 @@ class AchatFactureDialogQt(BaseDialogQt):
                         Tiers.societes_associees.any(Societe.id == self._societe_id)
                     ),
                     func.lower(Tiers.nom) == search_nom.lower(),
-                    Tiers.type_tiers == TypeTiers.FOURNISSEUR
+                    tiers_role_filter(TypeTiers.FOURNISSEUR)
                 )
                 matching = q.first()
                 if matching:

@@ -638,11 +638,11 @@ class VenteFactureDialogQt(BaseDialogQt):
             return
         self._client_model.clear()
         try:
-            from models import Tiers, TypeTiers, Societe
+            from models import Tiers, TypeTiers, Societe, tiers_role_filter
             from sqlalchemy import or_
             with self._db_session() as session:
                 q = session.query(Tiers)
-                q = q.filter(Tiers.type_tiers == TypeTiers.CLIENT)
+                q = q.filter(tiers_role_filter(TypeTiers.CLIENT))
                 if self._societe_id is not None:
                     q = q.filter(or_(
                         Tiers.societe_id == self._societe_id,
@@ -712,7 +712,7 @@ class VenteFactureDialogQt(BaseDialogQt):
             return False
 
         try:
-            from models import Tiers, TypeTiers, Societe
+            from models import Tiers, TypeTiers, Societe, tiers_role_filter
             from sqlalchemy import or_, func
             with self._db_session() as session:
                 q = session.query(Tiers).filter(
@@ -722,7 +722,7 @@ class VenteFactureDialogQt(BaseDialogQt):
                         Tiers.societes_associees.any(Societe.id == self._societe_id)
                     ),
                     func.lower(Tiers.nom) == search_nom.lower(),
-                    Tiers.type_tiers == TypeTiers.CLIENT
+                    tiers_role_filter(TypeTiers.CLIENT)
                 )
                 matching = q.first()
                 if matching:

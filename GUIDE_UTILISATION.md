@@ -1,7 +1,7 @@
 # 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v0.9 (Édition Qt)
 
 > **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
-> **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers, Pilotage annuel et Exports comptables.
+> **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
 
 ---
 
@@ -50,8 +50,8 @@ L'application supporte deux moteurs de base de données de façon transparente :
 ## 2. Interface, Navigation, Thèmes & Multilingue (FR / AR / EN)
 
 ### 2.1 Découpage de la fenêtre principale
-1. **Barre de menus supérieure** : *Fichier*, *Déclaration*, *Bénéficiaires*, *📁 Tiers*, *Paramètres*, *Utilisateurs*, *Outils*, *Aide*.
-2. **Barre latérale gauche (repliable)** : accès direct aux 10 modules (*Sociétés*, *Contrats Location*, *Retenues*, *TFP / FOPROLOS*, *Droit Conso.*, *TVA*, *Autres taxes CA*, *Factures*, *Taxes Munic.*, *Récapitulatif*). Seules les taxes activées sur la déclaration courante s'affichent.
+1. **Barre de menus supérieure** : *Fichier*, *Déclaration* *(regroupé en 4 sous-menus par nature : **📄 Déclaration Mensuelle**, **🏛️ IRPP / IS & Acomptes**, **💼 Paie & Déclaration Employeur**, **📊 Pilotage & Suivi**)*, *📁 Tiers & Bénéficiaires*, *Paramètres*, *Utilisateurs*, *Outils*, *Aide*.
+2. **Barre latérale gauche (repliable)** : accès direct aux 9 modules (*Sociétés*, *Retenues*, *TFP / FOPROLOS*, *Droit Conso.*, *TVA*, *Autres taxes CA*, *Factures*, *Taxes Munic.*, *Récapitulatif*). Seules les taxes activées sur la déclaration courante s'affichent. *Les Contrats de location ne figurent plus dans la barre latérale : ils restent accessibles depuis l'onglet **🏢 Sociétés** (bouton **🏢 Contrats de location**), voir §8.*
 3. **Bandeau d'en-tête** : affiche le nom de la société active, la période (`MM/AAAA`), les boutons **◀ / ▶** (mois précédent / suivant) et le bouton **🌙 / ☀️** (bascule thème sombre / clair).
 4. **Barre d'état inférieure** : affiche le **statut** de la déclaration, le **Net à payer total (D)** recalculé en direct, et le moteur DB actif.
 
@@ -91,6 +91,7 @@ Au premier lancement sur une base vierge, un compte `admin` est créé avec un m
    * **Raison sociale**, **Matricule Fiscal** (`1234567A/A/M/000`), **Code TVA**, **Code catégorie**, **Registre de commerce**.
    * **Type d'activité** : *Industrie* (TFP `1%` + FODEC `1%` sur ventes) ou *Commerce / Services* (TFP `2%`, sans FODEC).
    * **Coordonnées** : adresse, ville, téléphone, email.
+   * **Taux Accident de Travail (AT %)** : propre à chaque dossier (variable selon le secteur d'activité). Il s'ajoute automatiquement au taux de CNSS patronale global défini dans *Paramètres → 💼 Paie & CNSS*.
 
 ### 4.2 Notes libres sur chaque déclaration
 * Dans le tableau **Déclarations** de l'onglet Sociétés, une colonne **📝** signale les déclarations comportant une note (survolez l'icône pour lire le texte en infobulle).
@@ -120,7 +121,7 @@ Au premier lancement sur une base vierge, un compte `admin` est créé avec un m
 * **RECTIFICATIVE** : *Déclaration → Créer rectificative* crée un dépôt rectificatif lié à la déclaration initiale tout en conservant l'historique.
 
 ### 5.2 Préparer le mois suivant en 1 clic
-* Menu **Déclaration → ⏭️ Préparer mois suivant…** :
+* Menu **Déclaration → 📄 Déclaration Mensuelle → ⏭️ Préparer mois suivant…** :
   1. Calcule automatiquement le mois suivant (ex. `12/2025` → `01/2026`).
   2. Vérifie s'il existe déjà (si oui, ouvre simplement la déclaration existante).
   3. Crée la nouvelle déclaration en reprenant `tax_selection`, `code_acte` et `numero_etablissement_secondaire`.
@@ -172,7 +173,7 @@ Comporte également **3 onglets** (*Général*, *Taux TVA*, *💳 Règlement*) :
 
 ## 7. Fichier Tiers : Fiche Complète, Tri, Export, MAJ TEJ, Doublons & Renumérotation
 
-Accessible via le menu unifié **📁 Tiers & Bénéficiaires → Tous les tiers (`Ctrl+T`)** (regroupant *Fournisseurs*, *Clients*, *Salariés*, *🔍 Recherche bénéficiaires RS*, *Fiches/États PDF* et *📋 Déclaration Employeur*). Les salariés créés dans le module **💼 Paie** sont automatiquement créés et synchronisés dans **Tiers → Salariés**.
+Accessible via le menu unifié **📁 Tiers & Bénéficiaires → Tous les tiers (`Ctrl+T`)** (regroupant *Fournisseurs*, *Clients*, *Salariés*, *🔍 Recherche bénéficiaires RS* et *Fiches/États PDF de retenues*). Les salariés créés dans le module **💼 Paie** sont automatiquement créés et synchronisés dans **Tiers → Salariés**. *(La **📋 Déclaration Employeur** est désormais regroupée dans **Déclaration → 💼 Paie & Déclaration Employeur**.)*
 
 ### 7.1 Recherche, filtres et tri
 * Recherche en direct par **Nom**, **CIN** ou **Matricule Fiscal**.
@@ -180,6 +181,19 @@ Accessible via le menu unifié **📁 Tiers & Bénéficiaires → Tous les tiers
 * **Tri cliquable sur toutes les colonnes** (`ID` numérique, `Nom`, `Type`, `Dossier(s)`, `Compte`, `CIN`, `IF`, `Tél.`, `Taux RS` numérique).
 
 ### 7.2 Création / Modification d'un tiers
+* **Rôles cumulés (multi-rôles sur une seule fiche)** : dans l'onglet *👤 Identité*, la ligne **Rôles cumulés** permet de cocher **☑ Fournisseur**, **☑ Client** et/ou **☑ Salarié** sur une même fiche (ex. *Client + Fournisseur*, *Salarié + Client*) — **sans créer de doublon** CIN / MF. Le *Type principal* reste sélectionnable dans la liste déroulante.
+  * Le tiers apparaît automatiquement dans les recherches **Achats** (rôle Fournisseur), **Ventes** (rôle Client) et **Paie** (rôle Salarié). La colonne *Type* du fichier Tiers affiche les rôles cumulés (ex. `Fournisseur / Client`).
+  * **Affichage des onglets selon les rôles** :
+    | Combinaison | 💼 Paie & IRPP | ⚙️ Fiscalité | 📄 Factures | Matricule Fiscal |
+    |---|:---:|:---:|:---:|:---:|
+    | **Salarié uniquement** | ✅ | ❌ masqué | ❌ masqué | ❌ masqué |
+    | **Salarié + Client / Fournisseur** | ✅ | ✅ | ✅ | ✅ optionnel |
+    | **Client et/ou Fournisseur** | ❌ masqué | ✅ | ✅ | ✅ |
+  * Tout tiers ayant le rôle **Salarié** est obligatoirement **PP** avec **CIN 8 chiffres + date de naissance**.
+* **Onglet 💼 Paie & IRPP** *(visible dès que le rôle Salarié est coché)* :
+  * **Contrat & CNSS** : *Matricule CNSS*, *Poste / Fonction*, *Salaire de base*, *Date d'entrée*.
+  * **Statut** : case **Salarié actif** (cochée par défaut). En la décochant, le champ **Date de sortie** apparaît : le salarié n'est plus pré-chargé dans les mois de paie postérieurs à sa sortie (il reste présent le mois de sa sortie pour son dernier bulletin).
+  * **Situation familiale & abattements IRPP** : *Chef de famille* (`300 D/an`), *Enfants à charge* (`100 D/an`, max 4), *Enfants étudiants non boursiers* (`1 000 D/an`), *Enfants handicapés / infirmes* (`2 000 D/an`), *Parents à charge* (`5 %` plafonné à `450 D/an` par parent, max 2), *Autres déductions IRPP* (assurance-vie, intérêts logement, CEA…) + résumé dynamique des abattements annuels. Ces données servent au **calcul automatique de l'IRPP et de la CSS** dans la paie (§12.3).
 * **Personne Physique (PP)** :
   * **CIN sur 8 chiffres** : n'accepte que des chiffres et **complète automatiquement à gauche par des `0`** dès la sortie du champ ou à l'enregistrement (ex. `28675` → `00028675`, `1234567` → `01234567`).
   * **Date de naissance** : placée **sur la même ligne que le CIN** (obligatoire pour les certificats TEJ sur CIN).
@@ -229,7 +243,7 @@ Le détecteur de doublons (`find_duplicate_tiers_clusters`) regroupe les fiches 
 ## 8. Contrats de Location & Augmentations de Loyer
 
 ### 8.1 Création d'un contrat
-1. Ouvrez **📄 Contrats Location** → **➕ Nouveau contrat**.
+1. Ouvrez l'onglet **🏢 Sociétés**, sélectionnez la société puis cliquez sur **🏢 Contrats de location** → **➕ Nouveau contrat** *(l'entrée « Contrats Location » a été retirée de la barre latérale ; la synchronisation des loyers reste automatique)*.
 2. Cliquez sur **Choisir parmi les tiers** : une fenêtre avec **recherche instantanée** (par nom, CIN, MF, type) et **tri** permet de sélectionner le bailleur et de pré-remplir automatiquement ses coordonnées et sa RS.
 3. Renseignez la désignation du local, les dates de début/fin, le **Loyer initial HT**, le **Loyer mensuel en vigueur**, le **Taux RS** (`15%` ou `10%` ou personnalisé) et le **Code DGI**.
 
@@ -325,11 +339,23 @@ Accessibles depuis le menu **Déclaration** :
    * Double-clic sur une ligne pour ouvrir la déclaration du mois + **📊 Exporter Excel**.
 
 3. **💼 Saisie de la Paie Mensuelle (RS · TFP · FOPROLOS)** :
-   * Saisie par salarié **100 % synchronisée avec `📁 Tiers & Bénéficiaires → Salariés`** (tout nouveau salarié saisi dans la Paie crée automatiquement sa fiche Tiers).
-   * Exemple concret pour un salarié à `2 000.000 D` brut (services, TFP 2%) :
-     * **CNSS salarié (9.18%)** = `183.600 D` → **Salaire imposable** = `1 816.400 D`
-     * **CNSS patronale (16.57% + AT)** = `331.400 D` → **Coût total employeur** = `2 331.400 D`
-     * **IRPP/RS Salaires + CSS (0.5%)** calculés automatiquement selon le barème tunisien (ou saisissables manuellement).
+   * **Grille façon Excel** : saisie directe dans les cellules, `Entrée` / `Tab` pour avancer, **`Ctrl+V`** pour coller plusieurs lignes depuis Excel ou un journal de paie.
+   * Saisie par salarié **100 % synchronisée avec `📁 Tiers & Bénéficiaires → Salariés`** (tout nouveau salarié saisi dans la Paie crée automatiquement sa fiche Tiers). À l'ouverture d'un mois vide, **seuls les salariés actifs** (ou sortis durant le mois) sont pré-chargés.
+   * **Taux CNSS globaux** (*Paramètres → 💼 Paie & CNSS*) : **CNSS salariale `9.68 %`** (`9.18 %` + `0.50 %` fonds perte d'emploi) et **CNSS patronale `17.07 %`** (`16.57 %` + `0.50 %`) **+ taux AT du dossier** (fiche société).
+   * **Règles de calcul automatique** (toutes les cellules restent **modifiables manuellement**) :
+     | Saisie | Recalcul automatique |
+     |---|---|
+     | **Salaire Brut** | CNSS Sal., CNSS Pat., Imposable, **IRPP**, **CSS**, Net |
+     | **CNSS Sal.** modifiée (part non assujettie) | Imposable, IRPP, CSS, Net |
+     | **Imposable** modifié | IRPP, CSS, Net |
+     | **IRPP** ou **CSS** modifiés manuellement | valeur conservée → seul le **Net** est recalculé |
+   * **IRPP & CSS** calculés selon la **fiche du salarié** (chef de famille, enfants, étudiants, handicapés, parents, autres déductions) et le **barème IRPP** des paramètres : `Imposable × 12` − frais pro `10 %` (plaf. `2 000 D`) − abattements → barème annuel ÷ 12 ; CSS `0.5 %` si revenu imposable annuel > `5 000 D`.
+   * **Net à payer = Imposable − IRPP − CSS** *(la CNSS patronale est une charge employeur, elle n'est jamais déduite du net)*.
+   * Exemple concret pour un salarié à `2 000.000 D` brut (célibataire) :
+     * **CNSS salariale (9.68 %)** = `193.600 D` → **Imposable** = `1 806.400 D`
+     * **CNSS patronale (17.07 % + AT)** = `341.400 D` (hors AT) → **Coût employeur** = `2 341.400 D`
+     * **IRPP** = `264.100 D` · **CSS** = `8.199 D` → **Net à payer** = `1 534.101 D`
+     * *Même salaire, chef de famille + 2 enfants + 1 étudiant + 1 000 D de déductions : IRPP `212.017 D`, CSS `7.157 D`, Net `1 587.226 D`.*
    * Bouton **📋 Reprendre mois précédent** pour reconduire la paie en 1 clic.
    * Bouton **🔗 Synchroniser vers RS (Salaires), TFP & FOPROLOS** : reporte automatiquement **RS Code 1**, **TFP** (`40.000 D`) et **FOPROLOS** (`20.000 D`) dans la déclaration courante (aussi accessible depuis l'onglet *TFP / FOPROLOS*).
 
@@ -348,7 +374,8 @@ Accessibles depuis le menu **Déclaration** :
    * Bouton **🏛️ Transférer → IRPP / IS** : envoie directement le **Résultat Fiscal Imposable** dans le module IRPP / IS + **📊 Exporter Excel**.
 
 5. **🏛️ IRPP / IS & 3 Acomptes Provisionnels** :
-   * **IS (Personne Morale)** : taux `10%` (agriculture/export), `15%` (PME/spécifique), `20%` (droit commun LF 2025), `25%` / `35%` (banques/télécoms), **minimum d'impôt** (`0.2%` CA TTC local min `500 D` / `0.1%` export min `300 D`), import auto du CA TTC depuis vos factures de vente, et **CSS** (`3%` / `4%`).
+   * **📊 Importer Résultat Comptable** (IS & IRPP) : reprend en 1 clic le résultat avant impôt de l'État de Résultat de l'exercice.
+   * **IS (Personne Morale)** : taux `10%` (agriculture/export), `15%` (PME/spécifique), `20%` (droit commun LF 2025), `25%` / `35%` (banques/télécoms), **minimum d'impôt** (`0.2%` CA TTC local min `500 D` / `0.1%` export min `300 D`), import auto du CA TTC depuis vos factures de vente, et **CSS** (`3%` / `4%`). Affichage distinct de l'**IS brut**, du **Minimum**, de l'**IS retenu** (`max(Brut, Minimum)`) et de la **CSS**.
    * **IRPP (Personne Physique)** : barème progressif tunisien (LF 2025/2026) :
      | Tranche annuelle (DT) | Taux | Tranche annuelle (DT) | Taux |
      |---|:---:|---|:---:|
@@ -356,8 +383,26 @@ Accessibles depuis le menu **Déclaration** :
      | `5 000` → `10 000` | `15%` | `40 000` → `50 000` | `36%` |
      | `10 000` → `20 000` | `25%` | `50 000` → `70 000` | `38%` |
      | `20 000` → `30 000` | `30%` | `> 70 000` | `40%` |
-     Déductions automatiques : frais professionnels (`10%` plafonnés à `2 000 D`), chef de famille (`300 D`), enfants à charge (`100 D × nb`), autres déductions + CSS (`0.5%` si > `5 000 D`).
-   * **3 Acomptes Provisionnels (`3 × 30%` de l'impôt N-1)** : échéances **Juin / Septembre / Décembre** (`28` PM / `25` PP), suivi payé/date, imputation des RS subies et du crédit reporté N-1 → **Solde à payer** ou **Crédit à reporter** + **📊 Exporter Excel**.
+     Le barème utilisé est celui des *Paramètres → 💼 Paie & CNSS* (modifiable). Le détail de l'impôt **tranche par tranche** est affiché sous le calcul.
+     Déductions automatiques : frais professionnels (`10%` plafonnés à `2 000 D`), chef de famille (`300 D`), enfants à charge (`100 D`, max 4), enfants étudiants (`1 000 D`), enfants handicapés (`2 000 D`), parents à charge (`5%` plaf. `450 D`, max 2), autres déductions + CSS (`0.5%` si > `5 000 D`).
+   * **💼 Revenus hors activité (IRPP uniquement)** : s'ajoutent au revenu d'activité pour former le **Revenu net global** soumis au barème :
+     | Catégorie | Abattement légal |
+     |---|---|
+     | Traitements & Salaires | `10 %` plafonné à `2 000 D/an` *(pas de double abattement avec la case Frais professionnels)* |
+     | Revenus fonciers (loyers perçus) | `20 %` forfaitaire |
+     | Pensions & Rentes viagères | `25 %` |
+     | Capitaux mobiliers (intérêts, obligations) | aucun (RS 20 % imputable dans les RS subies) |
+     | Autres revenus nets (source étrangère, jetons…) | aucun |
+     *Les dividendes soumis à la RS libératoire de 10 % ne sont pas à saisir.* Le net de chaque catégorie s'affiche en direct.
+   * **3 Acomptes Provisionnels (Art. 51 — `3 × 30%` de l'impôt N-1 hors CSS)** :
+     * Base **N-1 pré-remplie automatiquement** depuis l'exercice précédent (`max(IS brut, Minimum)` ou IRPP brut, hors CSS) ; bouton **⚡ Calculer 3 × 30%**.
+     * Échéances dynamiques : **PM** `28/06`, `28/09`, `28/12` (liquidation IS au `25/03/N+1`) — **PP** `25/06`, `25/09`, `25/12`.
+     * **Imputation en cascade** : chaque acompte impute d'abord le **crédit reporté N-1**, puis les **RS subies de la période** ; l'excédent éventuel est reporté sur l'acompte suivant, puis sur la liquidation → colonnes *Brut*, *RS période*, *Imputé*, *Net à payer*.
+     * Suivi : *Date de paiement*, **N° de quittance**, case *Payé* et **statut coloré** (`✅ Payé`, `🟢 Couvert (Crédit/RS)`, `🟡 Échéance J-N`, `🔴 En retard (J+N)`, `⏳ À venir`).
+     * Case **Dispense 1re année d'activité** : met les 3 acomptes à zéro.
+     * Bouton **🔄 Somme RS acomptes** pour reporter le total des RS de période dans les RS annuelles.
+   * **Liquidation** : `Impôt total − (Acomptes payés + RS subies + Crédit N-1)` → **Solde à payer** ou **Crédit à reporter** sur N+1.
+   * **Exports** : **📊 Excel** mis en forme (synthèse + échéancier des 3 acomptes) et **📄 PDF** imprimable.
 
 6. **🔍 Recherche globale factures (`Ctrl+F`)** :
    * Recherche instantanée dans tous les achats et ventes de la société (tous mois / toutes années) par N° facture, nom tiers, montant ou date ; double-clic pour ouvrir la déclaration correspondante.
@@ -368,7 +413,7 @@ Accessibles depuis le menu **Déclaration** :
 
 * **Déclaration Mensuelle PDF officielle (`Ctrl+P`)** : impression directe sur le formulaire DGI arabe/français.
 * **Éditeur de coordonnées PDF** (*Outils → 🎯 Éditeur coordonnées PDF*) : ajustement visuel au millimètre de chaque zone d'impression.
-* **Déclaration Employeur PDF** (*Bénéficiaires → 📋 Déclaration Employeur*) et fiches individuelles / états annuels de retenues.
+* **Déclaration Employeur PDF** (*Déclaration → 💼 Paie & Déclaration Employeur → 📋 Déclaration Employeur*) et fiches individuelles / états annuels de retenues (*📁 Tiers & Bénéficiaires*).
 * **Export Sage 100 (Ventes)** : fichier texte normalisé Windows-1252 avec mémorisation des comptes par société.
 * **Export CSV comptable (`Ctrl+E`)** et **Rapport annuel consolidé Excel**.
 
@@ -376,7 +421,7 @@ Accessibles depuis le menu **Déclaration** :
 
 ## 14. Workflow Mensuel Type (Check-list Comptable)
 
-1. **Préparation** : ouvrir la déclaration du mois précédent → *Déclaration → ⏭️ Préparer mois suivant…* (crée le mois, reporte le crédit TVA, synchronise les loyers).
+1. **Préparation** : ouvrir la déclaration du mois précédent → *Déclaration → 📄 Déclaration Mensuelle → ⏭️ Préparer mois suivant…* (crée le mois, reporte le crédit TVA, synchronise les loyers).
 2. **Factures** : saisir ou importer les factures d'achat et de vente ; cocher *Facture N-1* si une facture appartient à l'exercice précédent ; renseigner les règlements dans l'onglet *💳 Règlement*.
 3. **Contrôle Tiers** : cliquer sur *⚠️ Tiers manquants* pour lier d'éventuelles factures sans fiche tiers.
 4. **Retenues & TEJ** : générer le fichier XML TEJ (*🌐 Export TEJ*), le déposer sur https://tej.finances.gov.tn, saisir le *🔑 N° Confirmation*, puis vérifier dans *🔍 Rapprochement TEJ*.
@@ -400,6 +445,11 @@ Accessibles depuis le menu **Déclaration** :
 | `Ctrl + Q` | Quitter l'application |
 | `Échap` | Désélectionner les lignes dans les tableaux |
 
+**Paramètres de l'application → onglet 💼 Paie & CNSS** *(communs à tous les dossiers)* :
+* Taux **CNSS salariale** (défaut `9.68 %`) et **CNSS patronale hors AT** (défaut `17.07 %`).
+* **Barème IRPP** (tranches et taux) utilisé par la paie et par le module IRPP / IS.
+* Le **taux AT** reste propre à chaque dossier (fiche société, §4.1).
+
 ---
 
 ## 16. FAQ & Dépannage Avancé
@@ -414,3 +464,9 @@ Accessibles depuis le menu **Déclaration** :
 | **Comment supprimer les trous dans les IDs des tiers ?** | Dans *📁 Tiers & Bénéficiaires → Tous les tiers (`Ctrl+T`)*, cliquez sur **🔢 Renuméroter IDs** (met à jour toutes les clés étrangères de façon atomique). |
 | **Comment gérer 1 retenue à la source couvrant plusieurs factures ?** | Dans *🔍 Rapprochement TEJ*, sélectionnez les factures avec `Ctrl+Clic` + le certificat global puis cliquez **Lier manuellement**. Chaque facture calculera automatiquement sa **quote-part proportionnelle de RS** dans son onglet *💳 Règlement*. |
 | **Pourquoi mes achats d'équipements n'apparaissent pas en charge directe dans l'État de Résultat ?** | En comptabilité (SCE), une immobilisation s'amortit sur sa durée de vie. Importez-la dans *🏗️ Immobilisations & Amortissements* : seule la **dotation annuelle (681)** est imputée en charge. |
+| **Un tiers est à la fois client et fournisseur (ou salarié et client) : faut-il créer 2 fiches ?** | Non. Ouvrez sa fiche et cochez les rôles voulus dans **Rôles cumulés** (§7.2). La même fiche apparaît alors dans les Achats, les Ventes et/ou la Paie. |
+| **Je ne vois pas les onglets Fiscalité et Factures sur une fiche salarié** | Normal pour un **salarié uniquement**. Cochez le rôle *Client* ou *Fournisseur* si ce salarié a aussi des factures. |
+| **Un salarié parti continue d'apparaître dans la paie** | Dans sa fiche (*💼 Paie & IRPP*), décochez **Salarié actif** et renseignez la **Date de sortie** : il ne sera plus pré-chargé à partir du mois suivant. |
+| **L'IRPP calculé dans la paie ne correspond pas à mon journal de paie** | Vérifiez la situation familiale et les abattements de la fiche salarié, ainsi que le barème des *Paramètres*. Vous pouvez toujours **saisir l'IRPP / la CSS manuellement** dans la grille : la valeur est conservée. |
+| **Où sont passés les Contrats de location ?** | Ils ont été retirés de la barre latérale : onglet **🏢 Sociétés → 🏢 Contrats de location**. La synchronisation des loyers vers les retenues reste automatique. |
+| **Comment déclarer des revenus fonciers ou un salaire perçu par un exploitant PP ?** | Dans *IRPP / IS*, régime **IRPP**, section **💼 Revenus hors activité** : saisissez les montants bruts, les abattements légaux sont appliqués automatiquement. |

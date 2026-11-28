@@ -33,15 +33,20 @@ logger = logging.getLogger(__name__)
 
 def calculer_ligne_paie(
     salaire_brut: float,
-    taux_cnss_pct: float = 9.18,
-    taux_cnss_patronale_pct: float = 16.57,
+    taux_cnss_pct: float = 9.68,
+    taux_cnss_patronale_pct: float = 17.07,
     chef_famille: bool = False,
     nb_enfants: int = 0,
     auto_irpp: bool = True,
     rs_irpp_manuel: float = 0.0,
     css_taux_pct: float = 0.5,
+    nb_enfants_etudiants: int = 0,
+    nb_enfants_handicapes: int = 0,
+    parents_charge: int = 0,
+    autres_deductions_irpp: float = 0.0,
+    bareme: Optional[list[tuple[float, float]]] = None,
 ) -> dict[str, float]:
-    """Calcule CNSS salariale (9.18%), CNSS patronale (16.57%+AT), imposable, IRPP/RS, CSS et Net."""
+    """Calcule CNSS salariale, CNSS patronale (+AT), imposable, IRPP/RS, CSS et Net."""
     brut = max(0.0, float(salaire_brut or 0.0))
     cnss = round(brut * (max(0.0, float(taux_cnss_pct or 0.0)) / 100.0), 3)
     cnss_pat = round(brut * (max(0.0, float(taux_cnss_patronale_pct or 0.0)) / 100.0), 3)
@@ -53,7 +58,12 @@ def calculer_ligne_paie(
             chef_famille=chef_famille,
             nb_enfants=nb_enfants,
             frais_pro_auto=True,
+            autres_deductions=autres_deductions_irpp,
             css_taux_pct=css_taux_pct,
+            bareme=bareme,
+            nb_enfants_etudiants=nb_enfants_etudiants,
+            nb_enfants_handicapes=nb_enfants_handicapes,
+            parents_charge=parents_charge,
         )
         rs_irpp = round(ann["irpp_brut"] / 12.0, 3)
         css_m = round(ann["css_montant"] / 12.0, 3)
@@ -179,18 +189,29 @@ class _PaieLigneDialog(QDialog):
         if session:
             try:
                 from sqlalchemy import or_
-                from models import Tiers, TypeTiers
+                from models import Tiers, TypeTiers, tiers_role_filter
                 salaries = session.query(Tiers).filter(
-                    Tiers.type_tiers == TypeTiers.SALARIE,
+                    tiers_role_filter(TypeTiers.SALARIE),
                     or_(Tiers.societe_id == self.societe_id, Tiers.societe_id.is_(None)),
                 ).order_by(Tiers.nom).all()
                 for t in salaries:
                     dn = getattr(t, "date_naissance", None)
                     dn_str = dn.strftime("%d/%m/%Y") if dn else ""
+                    actif_flag = getattr(t, "salarie_actif", True)
+                    tag_inactif = " [Sorti]" if actif_flag is False else ""
                     lbl_info = f"{t.cin or 'sans CIN'}" + (f" · né(e) {dn_str}" if dn_str else "")
                     self._cb_tiers.addItem(
-                        f"{t.nom} ({lbl_info})",
-                        userData=(t.id, t.nom or "", t.cin or "", dn),
+                        f"{t.nom}{tag_inactif} ({lbl_info})",
+                        userData=(
+                            t.id,
+                            t.nom or "",
+                            t.cin or "",
+                            dn,
+                            getattr(t, "matricule_cnss", None) or "",
+                            bool(getattr(t, "chef_famille", False)),
+                            int(getattr(t, "nb_enfants_charge", 0) or 0),
+                            float(getattr(t, "salaire_base", 0.0) or 0.0),
+                        ),
                     )
             finally:
                 session.close()
@@ -272,12 +293,20 @@ class _PaieLigneDialog(QDialog):
     def _on_tiers_pick(self):
         data = self._cb_tiers.currentData()
         if data:
-            _tid, nom, cin, dn = data
+            _tid, nom, cin, dn = data[0], data[1], data[2], data[3]
             self._ed_nom.setText(nom)
             self._ed_cin.setText(cin)
             if dn is not None and hasattr(dn, "year"):
                 from PySide6.QtCore import QDate
                 self._ed_dn.setDate(QDate(dn.year, dn.month, dn.day))
+            if len(data) >= 8:
+                mat_cnss, chef, nb_enf, sal_base = data[4], data[5], data[6], data[7]
+                if mat_cnss:
+                    self._ed_cnss.setText(mat_cnss)
+                self._chk_chef.setChecked(bool(chef))
+                self._sp_enf.setValue(int(nb_enf or 0))
+                if sal_base and self._sp_brut.value() == 0.0:
+                    self._sp_brut.setValue(float(sal_base))
 
     def _load(self):
         l = self.ligne
@@ -441,7 +470,11 @@ class PaieDialogQt(QDialog):
         self._societe_id: Optional[int] = None
         self._mois: int = 1
         self._annee: int = 2026
+        self._taux_cnss_sal: float = 9.68
+        self._taux_cnss_pat: float = 17.07
+        self._bareme_irpp: Optional[list[tuple[float, float]]] = None
         self._row_ids: dict[int, Optional[int]] = {}
+        self._row_sal_profile: dict[int, dict[str, Any]] = {}
         self._loading_grid: bool = False
         self._dirty: bool = False
 
@@ -507,20 +540,16 @@ class PaieDialogQt(QDialog):
         bar.addStretch()
         vl.addLayout(bar)
 
-        # Barre d'options saisie Journal de Paie
+        # Barre d'information saisie Journal de Paie
         opt_bar = QHBoxLayout()
         opt_bar.setSpacing(10)
-        self._chk_auto_calc = QCheckBox("🧮 Pré-calculer CNSS/Imposable/RS/Net lors de la saisie du Brut (modifiable ensuite librement)")
-        self._chk_auto_calc.setChecked(False)
-        self._chk_auto_calc.setToolTip(
-            "Décoché (recommandé pour reprise du Journal de Paie) : chaque cellule garde exactement la valeur saisie.\n"
-            "Coché : modifier le Salaire Brut pré-remplit CNSS (9.18%/16.57%), Imposable, RS, CSS et Net, tout en restant modifiable."
+        self._lbl_regles_paie = QLabel(
+            "💡 CNSS salariale & patronale, IRPP et CSS calculés automatiquement selon les données du salarié "
+            "et le barème IRPP (tous modifiables manuellement) · Entrée/Tab · Ctrl+V Excel"
         )
-        opt_bar.addWidget(self._chk_auto_calc)
-        opt_bar.addStretch()
-        lbl_hint = QLabel("💡 Saisie directe dans chaque cellule · Entrée / Tab pour avancer · Ctrl+V pour coller depuis Excel")
-        lbl_hint.setStyleSheet("color:#64748B; font-size:8.5pt; font-style:italic;")
-        opt_bar.addWidget(lbl_hint)
+        self._lbl_regles_paie.setWordWrap(True)
+        self._lbl_regles_paie.setStyleSheet("color:#475569; font-size:8.5pt; font-style:italic;")
+        opt_bar.addWidget(self._lbl_regles_paie, stretch=1)
         vl.addLayout(opt_bar)
 
         # Tableau salariés 100 % éditable façon Excel
@@ -615,6 +644,39 @@ class PaieDialogQt(QDialog):
             f"RS+CSS : {tot_rs + tot_css:,.3f} D  |  Net : {tot_net:,.3f} D"
         )
 
+    @staticmethod
+    def _extract_sal_profile(t) -> dict[str, Any]:
+        """Extrait les paramètres d'abattements IRPP d'une fiche Tiers Salarié."""
+        if t is None:
+            return {}
+        return {
+            "chef_famille": bool(getattr(t, "chef_famille", False)),
+            "nb_enfants": int(getattr(t, "nb_enfants_charge", 0) or 0),
+            "nb_enfants_etudiants": int(getattr(t, "nb_enfants_etudiants", 0) or 0),
+            "nb_enfants_handicapes": int(getattr(t, "nb_enfants_handicapes", 0) or 0),
+            "parents_charge": int(getattr(t, "parents_charge", 0) or 0),
+            "autres_deductions": float(getattr(t, "autres_deductions_irpp", 0.0) or 0.0),
+        }
+
+    def _calc_irpp_css_for_row(self, r: int, imposable_mensuel: float) -> tuple[float, float]:
+        """Calcule l'IRPP mensuel et la CSS mensuelle selon le profil IRPP du salarié et le barème global."""
+        if imposable_mensuel <= 0.0:
+            return 0.0, 0.0
+        prof = self._row_sal_profile.get(r, {})
+        ann = calculer_irpp_annuel(
+            revenu_net_avant_deductions=imposable_mensuel * 12.0,
+            chef_famille=bool(prof.get("chef_famille", False)),
+            nb_enfants=int(prof.get("nb_enfants", 0) or 0),
+            frais_pro_auto=True,
+            autres_deductions=float(prof.get("autres_deductions", 0.0) or 0.0),
+            css_taux_pct=0.5,
+            bareme=self._bareme_irpp,
+            nb_enfants_etudiants=int(prof.get("nb_enfants_etudiants", 0) or 0),
+            nb_enfants_handicapes=int(prof.get("nb_enfants_handicapes", 0) or 0),
+            parents_charge=int(prof.get("parents_charge", 0) or 0),
+        )
+        return round(ann["irpp_brut"] / 12.0, 3), round(ann["css_montant"] / 12.0, 3)
+
     def _on_cell_changed(self, item: QTableWidgetItem) -> None:
         if self._loading_grid:
             return
@@ -633,16 +695,51 @@ class PaieDialogQt(QDialog):
             elif c in self.NUM_COLS:
                 val = _parse_float_cell(item.text())
                 item.setText(f"{val:.3f}")
-                # Si l'utilisateur a activé le pré-calcul auto sur Brut
-                if c == 3 and self._chk_auto_calc.isChecked():
-                    res = calculer_ligne_paie(salaire_brut=val)
-                    for col_idx, key in (
-                        (4, "retenue_cnss"), (5, "cnss_patronale"), (6, "salaire_imposable"),
-                        (7, "rs_irpp"), (8, "css_salarie"), (9, "net_a_payer"),
-                    ):
-                        it_t = self._table.item(r, col_idx)
-                        if it_t is not None:
-                            it_t.setText(f"{res[key]:.3f}")
+
+                def _get_num(col_i: int) -> float:
+                    it_x = self._table.item(r, col_i)
+                    return _parse_float_cell(it_x.text()) if it_x else 0.0
+
+                def _set_num(col_i: int, num_v: float) -> None:
+                    it_x = self._table.item(r, col_i)
+                    if it_x is not None:
+                        it_x.setText(f"{round(num_v, 3):.3f}")
+
+                if c == 3:
+                    # Salaire Brut modifié -> calcul auto CNSS Salariale & Patronale + Imposable + IRPP & CSS + Net
+                    cnss_s = round(val * (self._taux_cnss_sal / 100.0), 3)
+                    cnss_p = round(val * (self._taux_cnss_pat / 100.0), 3)
+                    imp = round(max(0.0, val - cnss_s), 3)
+                    rs_auto, css_auto = self._calc_irpp_css_for_row(r, imp)
+                    net = round(max(0.0, imp - rs_auto - css_auto), 3)
+                    _set_num(4, cnss_s)
+                    _set_num(5, cnss_p)
+                    _set_num(6, imp)
+                    _set_num(7, rs_auto)
+                    _set_num(8, css_auto)
+                    _set_num(9, net)
+                elif c == 4:
+                    # CNSS Salariale modifiée manuellement (ex. part non assujettie) -> recalc Imposable, IRPP, CSS & Net
+                    brut_cur = _get_num(3)
+                    imp = round(max(0.0, brut_cur - val), 3)
+                    rs_auto, css_auto = self._calc_irpp_css_for_row(r, imp)
+                    net = round(max(0.0, imp - rs_auto - css_auto), 3)
+                    _set_num(6, imp)
+                    _set_num(7, rs_auto)
+                    _set_num(8, css_auto)
+                    _set_num(9, net)
+                elif c == 6:
+                    # Salaire Imposable modifié manuellement -> recalc IRPP, CSS & Net
+                    rs_auto, css_auto = self._calc_irpp_css_for_row(r, val)
+                    net = round(max(0.0, val - rs_auto - css_auto), 3)
+                    _set_num(7, rs_auto)
+                    _set_num(8, css_auto)
+                    _set_num(9, net)
+                elif c in (7, 8):
+                    # RS/IRPP ou CSS modifié manuellement -> conserve la valeur manuelle et recalc Net à payer
+                    imp = _get_num(6)
+                    net = round(max(0.0, imp - _get_num(7) - _get_num(8)), 3)
+                    _set_num(9, net)
         finally:
             self._loading_grid = False
         self._recalc_totals_bar()
@@ -657,7 +754,9 @@ class PaieDialogQt(QDialog):
             self._loading_grid = False
         self._dirty = True
         self._table.setCurrentCell(r, 0)
-        self._table.editItem(self._table.item(r, 0))
+        it_first = self._table.item(r, 0)
+        if it_first is not None:
+            self._table.editItem(it_first)
         self._recalc_totals_bar()
 
     def _paste_from_clipboard(self) -> None:
@@ -722,34 +821,40 @@ class PaieDialogQt(QDialog):
             return False
         try:
             from models import PaieMensuelle
+            def _cell_txt(row_i: int, col_i: int) -> str:
+                it_c = self._table.item(row_i, col_i)
+                return it_c.text() if it_c is not None else ""
+
             saved_count = 0
             for r in range(self._table.rowCount()):
-                nom = (self._table.item(r, 0).text() if self._table.item(r, 0) else "").strip()
+                nom = _cell_txt(r, 0).strip()
                 if not nom:
                     continue
-                cin_txt = (self._table.item(r, 1).text() if self._table.item(r, 1) else "").strip()
+                cin_txt = _cell_txt(r, 1).strip()
                 if cin_txt in ("—", "-"):
                     cin_txt = ""
-                dn_txt = (self._table.item(r, 2).text() if self._table.item(r, 2) else "").strip()
+                dn_txt = _cell_txt(r, 2).strip()
                 dn_val = _parse_date_cell(dn_txt)
-                brut = _parse_float_cell(self._table.item(r, 3).text() if self._table.item(r, 3) else "0")
-                cnss_sal = _parse_float_cell(self._table.item(r, 4).text() if self._table.item(r, 4) else "0")
-                cnss_pat = _parse_float_cell(self._table.item(r, 5).text() if self._table.item(r, 5) else "0")
-                imposable = _parse_float_cell(self._table.item(r, 6).text() if self._table.item(r, 6) else "0")
-                rs_irpp = _parse_float_cell(self._table.item(r, 7).text() if self._table.item(r, 7) else "0")
-                css_sal = _parse_float_cell(self._table.item(r, 8).text() if self._table.item(r, 8) else "0")
-                net_pay = _parse_float_cell(self._table.item(r, 9).text() if self._table.item(r, 9) else "0")
+                brut = _parse_float_cell(_cell_txt(r, 3))
+                cnss_sal = _parse_float_cell(_cell_txt(r, 4))
+                cnss_pat = _parse_float_cell(_cell_txt(r, 5))
+                imposable = _parse_float_cell(_cell_txt(r, 6))
+                rs_irpp = _parse_float_cell(_cell_txt(r, 7))
+                css_sal = _parse_float_cell(_cell_txt(r, 8))
+                net_pay = _parse_float_cell(_cell_txt(r, 9))
                 it_tfp = self._table.item(r, 10)
                 it_fop = self._table.item(r, 11)
-                soumis_tfp = (it_tfp.checkState() == Qt.CheckState.Checked) if it_tfp else True
-                soumis_fop = (it_fop.checkState() == Qt.CheckState.Checked) if it_fop else True
+                soumis_tfp = (it_tfp.checkState() == Qt.CheckState.Checked) if it_tfp is not None else True
+                soumis_fop = (it_fop.checkState() == Qt.CheckState.Checked) if it_fop is not None else True
 
                 payload = {
                     "salarie_nom": nom,
                     "cin": cin_txt or None,
                     "date_naissance": dn_val,
                     "salaire_brut": brut,
+                    "taux_cnss": self._taux_cnss_sal,
                     "retenue_cnss": cnss_sal,
+                    "taux_cnss_patronale": self._taux_cnss_pat,
                     "cnss_patronale": cnss_pat,
                     "salaire_imposable": imposable,
                     "rs_irpp": rs_irpp,
@@ -780,7 +885,8 @@ class PaieDialogQt(QDialog):
                     )
                     session.add(row)
                     session.flush()
-                    self._row_ids[r] = row.id
+                    rid_val: Any = getattr(row, "id", None)
+                    self._row_ids[r] = int(rid_val) if rid_val is not None else None
                 else:
                     payload["tiers_id"] = getattr(row, "tiers_id", None)
                     tid = self._ensure_salarie_tiers(session, payload)
@@ -817,6 +923,7 @@ class PaieDialogQt(QDialog):
     def _load_data(self, auto_preload: bool = False):
         self._loading_grid = True
         self._row_ids.clear()
+        self._row_sal_profile.clear()
         self._table.setRowCount(0)
         session = self.db_manager.get_session() if self.db_manager else None
         if not session:
@@ -830,9 +937,29 @@ class PaieDialogQt(QDialog):
             self._societe_id = decl.societe_id
             self._mois = decl.mois
             self._annee = decl.annee
-            soc_nom = decl.societe.raison_sociale if decl.societe else ""
+            from config_manager import get_paie_config
+            from irpp_is_acomptes_dialog_qt import parse_bareme_irpp_json
+            import json as _json
+            pcfg = get_paie_config()
+            soc = decl.societe
+            self._taux_cnss_sal = float(pcfg.get("taux_cnss_salarie", 9.68))
+            base_pat = float(pcfg.get("taux_cnss_patronale", 17.07))
+            raw_bar = pcfg.get("bareme_irpp")
+            self._bareme_irpp = parse_bareme_irpp_json(_json.dumps(raw_bar)) if raw_bar else None
+            t_at = getattr(soc, "taux_accident_travail", None) if soc else None
+            at_val = float(t_at) if t_at is not None else 0.0
+            self._taux_cnss_pat = round(base_pat + at_val, 4)
+            soc_nom = soc.raison_sociale if soc else ""
             mois_nom = MOIS_NOMS.get(decl.mois, str(decl.mois))
-            self._lbl_header.setText(f"<b>💼 Journal de Paie — {soc_nom} · {mois_nom} {decl.annee}</b>")
+            pat_desc = (
+                f"CNSS Pat. {base_pat:.2f} % + AT {at_val:.2f} % = {self._taux_cnss_pat:.2f} %"
+                if at_val > 0 else f"CNSS Pat. {self._taux_cnss_pat:.2f} %"
+            )
+            self._lbl_header.setText(
+                f"<b>💼 Journal de Paie — {soc_nom} · {mois_nom} {decl.annee}</b>  "
+                f"<span style='color:#475569; font-size:9.5pt;'>"
+                f"(CNSS Sal. {self._taux_cnss_sal:.2f} % · {pat_desc})</span>"
+            )
 
             lignes = session.query(PaieMensuelle).filter_by(
                 declaration_id=self.declaration_id
@@ -840,15 +967,25 @@ class PaieDialogQt(QDialog):
 
             tiers_ids = [l.tiers_id for l in lignes if getattr(l, "tiers_id", None)]
             dn_map: dict[int, Any] = {}
+            prof_map: dict[int, dict[str, Any]] = {}
             if tiers_ids:
                 for t in session.query(Tiers).filter(Tiers.id.in_(tiers_ids)).all():
                     if getattr(t, "date_naissance", None):
                         dn_map[t.id] = t.date_naissance
+                    prof_map[t.id] = self._extract_sal_profile(t)
 
             for l in lignes:
                 r = self._table.rowCount()
                 self._table.insertRow(r)
-                dn = dn_map.get(l.tiers_id) if getattr(l, "tiers_id", None) else None
+                tid_l = getattr(l, "tiers_id", None)
+                dn = dn_map.get(tid_l) if tid_l else None
+                if tid_l and tid_l in prof_map:
+                    self._row_sal_profile[r] = dict(prof_map[tid_l])
+                else:
+                    self._row_sal_profile[r] = {
+                        "chef_famille": bool(getattr(l, "chef_famille", False)),
+                        "nb_enfants": int(getattr(l, "nb_enfants", 0) or 0),
+                    }
                 dn_str = dn.strftime("%d/%m/%Y") if dn else ""
                 pat_v = getattr(l, "cnss_patronale", None)
                 pat_val = float(pat_v if pat_v is not None else round(float(l.salaire_brut or 0.0) * 0.1657, 3))
@@ -890,9 +1027,9 @@ class PaieDialogQt(QDialog):
         added = 0
         try:
             from sqlalchemy import or_
-            from models import Tiers, TypeTiers, Societe
+            from models import Tiers, TypeTiers, Societe, tiers_role_filter
             salaries = session.query(Tiers).filter(
-                Tiers.type_tiers == TypeTiers.SALARIE,
+                tiers_role_filter(TypeTiers.SALARIE),
                 or_(
                     Tiers.societe_id == self._societe_id,
                     Tiers.societe_id.is_(None),
@@ -915,6 +1052,14 @@ class PaieDialogQt(QDialog):
             self._loading_grid = True
             try:
                 for t in salaries:
+                    # Exclure les salariés inactifs (sauf si date de sortie tombe dans ou après le mois de la déclaration)
+                    actif_flag = getattr(t, "salarie_actif", True)
+                    if actif_flag is False:
+                        ds = getattr(t, "date_sortie", None)
+                        if ds is None or not hasattr(ds, "year"):
+                            continue
+                        if (ds.year, ds.month) < (self._annee, self._mois):
+                            continue
                     cin_raw = "".join(ch for ch in (t.cin or "") if ch.isdigit())
                     cin_norm = cin_raw.zfill(8) if cin_raw and len(cin_raw) <= 8 else (t.cin or "").strip()
                     nom_clean = (t.nom or "").strip()
@@ -926,6 +1071,7 @@ class PaieDialogQt(QDialog):
                     dn_str = dn.strftime("%d/%m/%Y") if dn else ""
                     r = self._table.rowCount()
                     self._table.insertRow(r)
+                    self._row_sal_profile[r] = self._extract_sal_profile(t)
                     self._populate_row(
                         r,
                         [nom_clean, cin_norm, dn_str, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, True, True],
@@ -957,7 +1103,7 @@ class PaieDialogQt(QDialog):
         if data.get("tiers_id"):
             return data["tiers_id"]
         from sqlalchemy import or_
-        from models import Tiers, TypeTiers
+        from models import Tiers, TypeTiers, tiers_role_filter
         nom = (data.get("salarie_nom") or "").strip()
         cin_raw = (data.get("cin") or "").strip()
         cin_norm = cin_raw.zfill(8) if cin_raw.isdigit() and len(cin_raw) <= 8 else cin_raw
@@ -971,18 +1117,24 @@ class PaieDialogQt(QDialog):
             ).first()
         if existing is None and nom:
             existing = session.query(Tiers).filter(
-                Tiers.type_tiers == TypeTiers.SALARIE,
+                tiers_role_filter(TypeTiers.SALARIE),
                 Tiers.nom.ilike(nom),
                 or_(Tiers.societe_id == self._societe_id, Tiers.societe_id.is_(None)),
             ).first()
         if existing is not None:
-            # S'assurer que le salarié est bien PP avec CIN + date de naissance (et sans MF)
+            # S'assurer que le salarié est bien PP avec CIN + date de naissance et rôle Salarié actif
             existing.type_personne = "PP"
+            existing.is_salarie = True
             if cin_norm and not existing.cin:
                 existing.cin = cin_norm
             if dn_val and not getattr(existing, "date_naissance", None):
                 existing.date_naissance = dn_val
-            if getattr(existing, "type_tiers", None) == TypeTiers.SALARIE:
+            is_comm = (
+                bool(getattr(existing, "is_client", False))
+                or bool(getattr(existing, "is_fournisseur", False))
+                or getattr(existing, "type_tiers", None) in (TypeTiers.CLIENT, TypeTiers.FOURNISSEUR)
+            )
+            if not is_comm:
                 existing.identifiant_fiscal = None
             eid = getattr(existing, "id", None)
             return int(eid) if eid is not None else None
@@ -990,6 +1142,7 @@ class PaieDialogQt(QDialog):
         new_t = Tiers(
             societe_id=self._societe_id,
             type_tiers=TypeTiers.SALARIE,
+            is_salarie=True,
             type_personne="PP",
             nom=nom,
             cin=cin_norm or None,
