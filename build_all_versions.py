@@ -1,31 +1,73 @@
 # -*- coding: utf-8 -*-
 """
-build_all_versions.py — Compile GestionDeclarations v0.9.1 avec Nuitka (standalone)
+build_all_versions.py — Compile GestionDeclarations v0.9.2 avec Nuitka (standalone)
 et génère les 2 installeurs Inno Setup dans Output/ :
   1. Output/GestionDeclarations_Setup_Full.exe        (Version complète)
   2. Output/GestionDeclarations_Setup_Trial_60J.exe   (Version d'essai 60 jours)
 
 Options CLI :
-  python build_all_versions.py              -> compile Complet + Essai
-  python build_all_versions.py --full-only  -> compile uniquement la version complète
-  python build_all_versions.py --trial-only -> compile uniquement la version d'essai
+  python build_all_versions.py                -> compile Complet + Essai
+  python build_all_versions.py --full-only    -> compile uniquement la version complète
+  python build_all_versions.py --trial-only   -> compile uniquement la version d'essai
+  python build_all_versions.py --clean-cache  -> purge aussi le cache C Nuitka avant build
+  python build_all_versions.py --check-only   -> vérifie fichiers/modules sans compiler
 """
 from __future__ import annotations
 
 import os
+import py_compile
 import re
 import shutil
 import subprocess
 import sys
 import time
 
-APP_VERSION = "0.9.1"
-APP_VERSION_4 = "0.9.1.0"
+APP_VERSION = "0.9.2"
+APP_VERSION_4 = "0.9.2.0"
 STARTUP_FILE = "startup_fix_qt.py"
 INNO_SCRIPT = "installer.iss"
-ISCC_PATH = r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+ISCC_CANDIDATES = [
+    r"C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+    r"C:\Program Files\Inno Setup 6\ISCC.exe",
+]
 EXE_NAME = "GestionDeclarations.exe"
 DIST_FOLDER = os.path.join("dist_nuitka", "GestionDeclarations.dist")
+
+
+def find_iscc() -> str | None:
+    """Localise ISCC.exe (Inno Setup 6)."""
+    for cand in ISCC_CANDIDATES:
+        if os.path.exists(cand):
+            return cand
+    return shutil.which("ISCC.exe") or shutil.which("iscc")
+
+
+def preflight_check() -> None:
+    """Vérifie la présence des ressources critiques et la syntaxe avant compilation."""
+    required_paths = [
+        STARTUP_FILE,
+        INNO_SCRIPT,
+        "qt.conf",
+        "GUIDE_UTILISATION.md",
+        os.path.join("assets", "icon.ico"),
+        os.path.join("locales", "ar.json"),
+        os.path.join("locales", "en.json"),
+        os.path.join("locales", "GUIDE_UTILISATION_ar.md"),
+        os.path.join("locales", "GUIDE_UTILISATION_en.md"),
+        "templates",
+    ]
+    missing = [p for p in required_paths if not os.path.exists(p)]
+    if missing:
+        raise FileNotFoundError(f"Fichiers/dossiers requis manquants : {', '.join(missing)}")
+
+    critical_py = [
+        "startup_fix_qt.py", "app_qt.py", "models.py", "database_pg.py",
+        "tiers_dialogs_qt.py", "paie_dialog_qt.py", "irpp_is_acomptes_dialog_qt.py",
+        "settings_qt.py", "config_manager.py",
+    ]
+    for fpy in critical_py:
+        py_compile.compile(fpy, doraise=True)
+    print(f">> Pré-vérification OK (v{APP_VERSION}, ressources + syntaxe valides).")
 
 
 def set_trial_mode(enabled: bool) -> None:
@@ -48,19 +90,21 @@ def set_trial_mode(enabled: bool) -> None:
         f.write(new_content)
 
 
-def build_version(is_trial: bool) -> str:
+def build_version(is_trial: bool, iscc_path: str, clean_cache: bool = False) -> str:
     """Construit une version (complète ou essai) avec Nuitka + Inno Setup."""
     label = "VERSION ESSAI (60 Jours)" if is_trial else "VERSION COMPLÈTE"
     print("\n" + "=" * 60)
-    print(f" DÉMARRAGE DE LA COMPILATION NUITKA : {label}")
+    print(f" DÉMARRAGE DE LA COMPILATION NUITKA v{APP_VERSION} : {label}")
     print("=" * 60 + "\n")
 
     set_trial_mode(is_trial)
 
-    # 1. Nettoyage ciblé : conserver startup_fix_qt.build (cache C/clcache)
-    #    pour que la 2e compilation (Essai) réutilise les .obj et termine en ~1 min !
+    # 1. Nettoyage ciblé : conserver startup_fix_qt.build (cache C/clcache) sauf si --clean-cache
     os.makedirs("dist_nuitka", exist_ok=True)
-    for folder in (DIST_FOLDER, os.path.join("dist_nuitka", "startup_fix_qt.dist")):
+    folders_to_clean = [DIST_FOLDER, os.path.join("dist_nuitka", "startup_fix_qt.dist")]
+    if clean_cache:
+        folders_to_clean.append(os.path.join("dist_nuitka", "startup_fix_qt.build"))
+    for folder in folders_to_clean:
         if os.path.exists(folder):
             shutil.rmtree(folder, ignore_errors=True)
 
@@ -72,6 +116,8 @@ def build_version(is_trial: bool) -> str:
         "--standalone",
         "--assume-yes-for-downloads",
         "--enable-plugin=pyside6",
+        "--include-qt-plugins=printsupport",
+        "--include-module=PySide6.QtPrintSupport",
         "--windows-console-mode=disable",
         "--windows-icon-from-ico=assets/icon.ico",
         f"--windows-file-version={APP_VERSION_4}",
@@ -188,10 +234,11 @@ def build_version(is_trial: bool) -> str:
     trial_flag = "1" if is_trial else "0"
 
     cmd = [
-        ISCC_PATH,
+        iscc_path,
         "/OOutput",
         f"/F{base_filename}",
         f"/DIsTrial={trial_flag}",
+        f"/DAppVersion={APP_VERSION}",
         INNO_SCRIPT,
     ]
     result = subprocess.run(cmd)
@@ -209,13 +256,20 @@ if __name__ == "__main__":
     args = set(sys.argv[1:])
     do_full = "--trial-only" not in args
     do_trial = "--full-only" not in args
+    clean_cache = "--clean-cache" in args
+    check_only = "--check-only" in args
     try:
-        if not os.path.exists(ISCC_PATH):
-            print(f"ERREUR: Inno Setup 6 introuvable : {ISCC_PATH}")
+        preflight_check()
+        iscc = find_iscc()
+        if check_only:
+            print(f">> ISCC détecté : {iscc or 'NON TROUVÉ'}")
+            sys.exit(0)
+        if not iscc:
+            print(f"ERREUR: Inno Setup 6 introuvable : {ISCC_CANDIDATES}")
             sys.exit(1)
 
-        out_full = build_version(is_trial=False) if do_full else None
-        out_trial = build_version(is_trial=True) if do_trial else None
+        out_full = build_version(is_trial=False, iscc_path=iscc, clean_cache=clean_cache) if do_full else None
+        out_trial = build_version(is_trial=True, iscc_path=iscc, clean_cache=False) if do_trial else None
 
         elapsed = (time.time() - t0) / 60.0
         print("\n" + "=" * 60)

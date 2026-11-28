@@ -5,6 +5,10 @@
   #define IsTrial "0"
 #endif
 
+#ifndef AppVersion
+  #define AppVersion "0.9.2"
+#endif
+
 #if IsTrial == "1"
   #define AppSuffix " (Essai)"
 #else
@@ -17,7 +21,7 @@
 AppId=GestionDeclarations
 AppName=GestionDeclarations
 SetupIconFile=assets\icon.ico
-AppVersion=0.9.1
+AppVersion={#AppVersion}
 AppPublisher=CinqEtoiles
 AppSupportURL=https://github.com/hentatikais/gestion-declaration-mensuelle
 WizardStyle=modern

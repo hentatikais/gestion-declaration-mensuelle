@@ -67,6 +67,7 @@ hiddenimports = [
     'PySide6.QtWidgets',
     'PySide6.QtNetwork',
     'PySide6.QtSql',
+    'PySide6.QtPrintSupport',
 
     # SQLAlchemy + PostgreSQL
     'sqlalchemy',
@@ -115,11 +116,21 @@ hiddenimports = [
     'marge_detail_dialog_qt',
     'factures_sans_tiers_dialog_qt',
     'echeances_fiscales_dialog_qt',
+    'etat_resultat_dialog_qt',
+    'immobilisations_dialog_qt',
+    'charges_diverses_dialog_qt',
+    'irpp_is_acomptes_dialog_qt',
+    'paie_dialog_qt',
     'dashboard_annuel_dialog_qt',
     'recherche_globale_dialog_qt',
     'export_tej',
     'import_tej_qt',
     'societe_backup_manager',
+    'settings_qt',
+    'logs_about_qt',
+    'users_management_qt',
+    'utils_fiscal',
+    'utils_math',
     'i18n',
 
     # tabs_qt
