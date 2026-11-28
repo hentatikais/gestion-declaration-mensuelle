@@ -2425,7 +2425,6 @@ class MainWindowQt(QMainWindow):
         if is_current:
             self._decl_stack.setCurrentWidget(widget)
         old.deleteLater()
-        logger.info(f"Tab '{tab_name}' migré Qt")
 
     def show_status(self, msg, timeout_ms=4000):
         """Affiche le widget."""

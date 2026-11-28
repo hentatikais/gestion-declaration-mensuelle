@@ -243,7 +243,7 @@ Le détecteur de doublons (`find_duplicate_tiers_clusters`) regroupe les fiches 
 ## 8. Contrats de Location & Augmentations de Loyer
 
 ### 8.1 Création d'un contrat
-1. Ouvrez l'onglet **🏢 Sociétés**, sélectionnez la société puis cliquez sur **🏢 Contrats de location** → **➕ Nouveau contrat** *(l'entrée « Contrats Location » a été retirée de la barre latérale ; la synchronisation des loyers reste automatique)*.
+1. Ouvrez l'onglet **🏢 Sociétés** (bouton **🏢 Contrats de location**) ou l'onglet **👤 Retenues** (bouton **🏢 Contrats Location**) → **➕ Nouveau contrat** *(l'entrée « Contrats Location » a été retirée de la barre latérale ; la synchronisation des loyers reste automatique)*.
 2. Cliquez sur **Choisir parmi les tiers** : une fenêtre avec **recherche instantanée** (par nom, CIN, MF, type) et **tri** permet de sélectionner le bailleur et de pré-remplir automatiquement ses coordonnées et sa RS.
 3. Renseignez la désignation du local, les dates de début/fin, le **Loyer initial HT**, le **Loyer mensuel en vigueur**, le **Taux RS** (`15%` ou `10%` ou personnalisé) et le **Code DGI**.
 
@@ -468,5 +468,5 @@ Accessibles depuis le menu **Déclaration** :
 | **Je ne vois pas les onglets Fiscalité et Factures sur une fiche salarié** | Normal pour un **salarié uniquement**. Cochez le rôle *Client* ou *Fournisseur* si ce salarié a aussi des factures. |
 | **Un salarié parti continue d'apparaître dans la paie** | Dans sa fiche (*💼 Paie & IRPP*), décochez **Salarié actif** et renseignez la **Date de sortie** : il ne sera plus pré-chargé à partir du mois suivant. |
 | **L'IRPP calculé dans la paie ne correspond pas à mon journal de paie** | Vérifiez la situation familiale et les abattements de la fiche salarié, ainsi que le barème des *Paramètres*. Vous pouvez toujours **saisir l'IRPP / la CSS manuellement** dans la grille : la valeur est conservée. |
-| **Où sont passés les Contrats de location ?** | Ils ont été retirés de la barre latérale : onglet **🏢 Sociétés → 🏢 Contrats de location**. La synchronisation des loyers vers les retenues reste automatique. |
+| **Où sont passés les Contrats de location ?** | Ils ont été retirés de la barre latérale : accessibles directement depuis **🏢 Sociétés → 🏢 Contrats de location** ou **👤 Retenues → 🏢 Contrats Location**. La synchronisation des loyers vers les retenues reste automatique. |
 | **Comment déclarer des revenus fonciers ou un salaire perçu par un exploitant PP ?** | Dans *IRPP / IS*, régime **IRPP**, section **💼 Revenus hors activité** : saisissez les montants bruts, les abattements légaux sont appliqués automatiquement. |

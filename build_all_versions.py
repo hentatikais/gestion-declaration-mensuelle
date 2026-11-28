@@ -116,7 +116,6 @@ def build_version(is_trial: bool, iscc_path: str, clean_cache: bool = False) -> 
         "--standalone",
         "--assume-yes-for-downloads",
         "--enable-plugin=pyside6",
-        "--include-qt-plugins=printsupport",
         "--include-module=PySide6.QtPrintSupport",
         "--windows-console-mode=disable",
         "--windows-icon-from-ico=assets/icon.ico",

@@ -536,10 +536,6 @@ class SocietesTabQt(QWidget):
         if not soc_id:
             styled_warning(self, "Attention", "Sélectionnez d'abord une société.")
             return
-        mw = self.window()
-        if mw and hasattr(mw, "_nav_to"):
-            mw._nav_to("contrats")
-            return
         from contrats_location_dialog_qt import ContratsLocationDialogQt
         dlg = ContratsLocationDialogQt(self, self._db_session, societe_id=soc_id)
         dlg.exec()

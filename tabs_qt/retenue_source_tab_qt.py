@@ -648,10 +648,6 @@ class RetenueSourceTabQt(QWidget):
     # ── Contrats de Location & Loyers ──────────────────────────────────────────
     @Slot()
     def _open_contrats_location(self):
-        mw = self.window()
-        if mw and hasattr(mw, "_nav_to"):
-            mw._nav_to("contrats")
-            return
         decl = self.get_current_declaration()
         if not decl:
             styled_warning(self, "Attention", "Veuillez charger une déclaration.")

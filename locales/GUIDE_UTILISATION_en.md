@@ -241,7 +241,7 @@ The duplicate detector groups matching profiles using 4 prioritized criteria:
 ## 8. Lease Contracts & Rent Increase History
 
 ### 8.1 Creating a Contract
-1. Open the **🏢 Companies** tab, select the company and click **🏢 Lease contracts** → **➕ New Contract** *(the "Lease Contracts" entry was removed from the sidebar; rent synchronization stays automatic)*.
+1. Open the **🏢 Companies** tab (**🏢 Lease contracts** button) or the **👤 Withholding Tax** tab (**🏢 Lease Contracts** button) → **➕ New Contract** *(the "Lease Contracts" entry was removed from the sidebar; rent synchronization stays automatic)*.
 2. Click **Choose from contacts**: a dialog with **instant search** (by name, CIN, Tax ID, type) and **sorting** lets you select the landlord and auto-fill their details and WHT settings.
 3. Enter the premises description, start/end dates, **Initial Excl. VAT Rent**, **Current Monthly Rent**, **WHT Rate** (`15%`, `10%`, or custom), and **DGI Code**.
 
@@ -436,5 +436,5 @@ Accessible from the **Declaration** menu:
 | **I can't see the Tax settings and Invoices tabs on an employee profile** | Normal for an **employee only**. Tick the *Customer* or *Supplier* role if this employee also has invoices. |
 | **A former employee still appears in payroll** | In the profile (*💼 Payroll & IRPP*), untick **Active employee** and enter the **Leaving date**: they will no longer be preloaded from the following month. |
 | **The payroll IRPP doesn't match my payroll journal** | Check the family situation and allowances in the employee profile, and the scale in *Settings*. You can always **enter IRPP / CSS manually** in the grid: the value is kept. |
-| **Where are the Lease Contracts?** | Removed from the sidebar: **🏢 Companies tab → 🏢 Lease contracts**. Rent synchronization to withholdings remains automatic. |
+| **Where are the Lease Contracts?** | Removed from the sidebar: accessible directly from **🏢 Companies → 🏢 Lease contracts** or **👤 Withholding Tax → 🏢 Lease Contracts**. Rent synchronization to withholdings remains automatic. |
 | **How do I declare property income or a salary received by an individual business owner?** | In *IRPP / IS*, **IRPP** regime, **💼 Non-business income** section: enter gross amounts, legal allowances are applied automatically. |
