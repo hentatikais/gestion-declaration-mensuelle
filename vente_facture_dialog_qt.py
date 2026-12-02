@@ -476,13 +476,10 @@ class VenteFactureDialogQt(BaseDialogQt):
     # ── Helpers ──────────────────────────────────────────────────────────────
     @staticmethod
     def _make_spin() -> QDoubleSpinBox:
-        s = QDoubleSpinBox()
-        s.setMinimum(0)
-        s.setMaximum(999_999_999)
-        s.setDecimals(3)
+        from ui_components_qt import MoneySpinBox
+        s = MoneySpinBox(min_val=0.0, max_val=999_999_999.0, decimals=3)
         s.setValue(0.0)
-        s.setGroupSeparatorShown(False)
-        s.setMinimumWidth(130)
+        s.setMinimumWidth(140)
         return s
 
     @staticmethod
@@ -591,54 +588,58 @@ class VenteFactureDialogQt(BaseDialogQt):
     # ── Calcul ───────────────────────────────────────────────────────────────
     @Slot()
     def _recalc(self):
-        """Recalcule les totaux. Pour une société assujettie au FODEC (Industrie),
+        """Recalcule les totaux en Decimal exact. Pour une société assujettie au FODEC (Industrie),
         Base TVA = Base HT + FODEC (1%), et TVA = Base TVA * Taux TVA.
         La TVA spéciale (export/quai/suspension) est calculée mais NON ajoutée au total TVA collectée."""
         if not hasattr(self, '_base_spins'):
             return  # UI pas encore complète (appel depuis _build_general_tab)
-        
+        from decimal import Decimal
+        from ui_components_qt import format_tnd, to_decimal
+
         is_industrie = getattr(self, '_type_activite', "").strip().lower() == "industrie"
-        total_base = 0.0
-        total_tva  = 0.0
-        total_fodec = 0.0
+        total_base = Decimal("0.000")
+        total_tva  = Decimal("0.000")
+        total_fodec = Decimal("0.000")
 
         for rate_label, base_attr, tva_attr, rate in TVA_RATES:
-            b = self._base_spins[base_attr].value()
-            fod_b = round(b * 0.01, 3) if is_industrie else 0.0
-            base_tva_b = round(b + fod_b, 3)
-            t = round(base_tva_b * rate, 3)
-            self._tva_labels[tva_attr].setText(f"{t:.3f} D")
+            b = to_decimal(self._base_spins[base_attr].value())
+            fod_b = to_decimal(b * Decimal("0.01")) if is_industrie else Decimal("0.000")
+            base_tva_b = to_decimal(b + fod_b)
+            t = to_decimal(base_tva_b * Decimal(str(rate)))
+            self._tva_labels[tva_attr].setText(format_tnd(t))
             if is_industrie and b > 0:
-                self._tva_labels[tva_attr].setToolTip(f"Base TVA = {base_tva_b:.3f} D (HT {b:.3f} + FODEC {fod_b:.3f})")
+                self._tva_labels[tva_attr].setToolTip(
+                    f"Base TVA = {format_tnd(base_tva_b)} (HT {format_tnd(b)} + FODEC {format_tnd(fod_b)})"
+                )
             else:
                 self._tva_labels[tva_attr].setToolTip("")
             total_base  += b
             total_tva   += t
             total_fodec += fod_b
 
-        total_base = round(total_base, 3)
-        export_val = round(self._export_spin.value(), 3)
-        total_ht   = round(total_base + export_val, 3)
-        fodec      = round(total_fodec, 3) if is_industrie else 0.0
-        timbre     = round(self._timbre_spin.value(), 3)
+        total_base = to_decimal(total_base)
+        export_val = to_decimal(self._export_spin.value())
+        total_ht   = to_decimal(total_base + export_val)
+        fodec      = to_decimal(total_fodec) if is_industrie else Decimal("0.000")
+        timbre     = to_decimal(self._timbre_spin.value())
 
         # TVA vente spéciale : calculée (taux 19% par défaut) mais NON collectée
         type_v = self._type_vente_combo.currentData() if hasattr(self, '_type_vente_combo') else "normale"
-        base_sp = round(self._base_vente_sp_spin.value(), 3) if type_v != "normale" else 0.0
-        tva_sp  = round(base_sp * 0.19, 3)  # Taux standard — ajustable
+        base_sp = to_decimal(self._base_vente_sp_spin.value()) if type_v != "normale" else Decimal("0.000")
+        tva_sp  = to_decimal(base_sp * Decimal("0.19"))  # Taux standard — ajustable
         if hasattr(self, '_tva_vente_sp_lbl_val') and type_v != "normale":
-            self._tva_vente_sp_lbl_val.setText(f"{tva_sp:.3f} D")
+            self._tva_vente_sp_lbl_val.setText(format_tnd(tva_sp))
 
         # La TVA spéciale NE s'ajoute PAS à total_tva collectée
-        total_ttc = round(total_ht + base_sp + total_tva + fodec + timbre, 3)
+        total_ttc = to_decimal(total_ht + base_sp + total_tva + fodec + timbre)
 
-        self._tot_ht_lbl.setText(f"{total_ht:.3f} D")
-        self._tot_tva_lbl.setText(f"{total_tva:.3f} D")
-        self._tot_fodec_lbl.setText(f"{fodec:.3f} D")
-        self._tot_timbre_lbl.setText(f"{timbre:.3f} D")
-        self._tot_ttc_lbl.setText(f"{total_ttc:.3f} D")
+        self._tot_ht_lbl.setText(format_tnd(total_ht))
+        self._tot_tva_lbl.setText(format_tnd(total_tva))
+        self._tot_fodec_lbl.setText(format_tnd(fodec))
+        self._tot_timbre_lbl.setText(format_tnd(timbre))
+        self._tot_ttc_lbl.setText(format_tnd(total_ttc))
         if hasattr(self, '_chk_n1') and self._chk_n1.isChecked():
-            self._update_n1_warning_text(total_ht)
+            self._update_n1_warning_text(float(total_ht))
 
     # ── Client & Autocomplétion ──────────────────────────────────────────────
     def _setup_client_completer(self):

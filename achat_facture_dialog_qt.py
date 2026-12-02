@@ -593,13 +593,10 @@ class AchatFactureDialogQt(BaseDialogQt):
     # ── Helpers widgets ──────────────────────────────────────────────────────
     @staticmethod
     def _make_spin(minimum: float, maximum: float, decimals: int) -> QDoubleSpinBox:
-        s = QDoubleSpinBox()
-        s.setMinimum(minimum)
-        s.setMaximum(maximum)
-        s.setDecimals(decimals)
+        from ui_components_qt import MoneySpinBox
+        s = MoneySpinBox(min_val=minimum, max_val=maximum, decimals=decimals)
         s.setValue(0.0)
-        s.setGroupSeparatorShown(False)
-        s.setMinimumWidth(130)
+        s.setMinimumWidth(140)
         return s
 
     @staticmethod
@@ -627,32 +624,33 @@ class AchatFactureDialogQt(BaseDialogQt):
 
     @Slot()
     def _recalc(self):
+        from ui_components_qt import format_tnd, to_decimal
         if not getattr(self, '_loading', False):
             self._is_dirty = True
-        b0  = self._base_0_spin.value()
-        b7  = self._base_7_spin.value()
-        b13 = self._base_13_spin.value()
-        b19 = self._base_19_spin.value()
+        b0  = to_decimal(self._base_0_spin.value())
+        b7  = to_decimal(self._base_7_spin.value())
+        b13 = to_decimal(self._base_13_spin.value())
+        b19 = to_decimal(self._base_19_spin.value())
 
-        t7  = round(b7  * 0.07, 3)
-        t13 = round(b13 * 0.13, 3)
-        t19 = round(b19 * 0.19, 3)
+        t7  = to_decimal(b7  * to_decimal("0.07", 2))
+        t13 = to_decimal(b13 * to_decimal("0.13", 2))
+        t19 = to_decimal(b19 * to_decimal("0.19", 2))
 
-        ht  = round(b0 + b7 + b13 + b19, 3)
-        tva = round(t7 + t13 + t19, 3)
-        timbre = self._timbre_spin.value()
-        ttc = round(ht + tva + timbre, 3)
+        ht  = to_decimal(b0 + b7 + b13 + b19)
+        tva = to_decimal(t7 + t13 + t19)
+        timbre = to_decimal(self._timbre_spin.value())
+        ttc = to_decimal(ht + tva + timbre)
 
-        self._tva_7_lbl.setText(f"{t7:.3f} D")
-        self._tva_13_lbl.setText(f"{t13:.3f} D")
-        self._tva_19_lbl.setText(f"{t19:.3f} D")
-        self._update_reglement_rs_summary(ttc)
+        self._tva_7_lbl.setText(format_tnd(t7))
+        self._tva_13_lbl.setText(format_tnd(t13))
+        self._tva_19_lbl.setText(format_tnd(t19))
+        self._update_reglement_rs_summary(float(ttc))
 
-        self._total_ht_lbl.setText(f"{ht:.3f} D")
-        self._total_tva_lbl.setText(f"{tva:.3f} D")
-        self._total_ttc_lbl.setText(f"{ttc:.3f} D")
+        self._total_ht_lbl.setText(format_tnd(ht))
+        self._total_tva_lbl.setText(format_tnd(tva))
+        self._total_ttc_lbl.setText(format_tnd(ttc))
         if hasattr(self, '_chk_n1') and self._chk_n1.isChecked():
-            self._update_n1_warning_text(ht)
+            self._update_n1_warning_text(float(ht))
 
     # ── Fournisseur & Autocomplétion ─────────────────────────────────────────
     def _setup_fourn_completer(self):

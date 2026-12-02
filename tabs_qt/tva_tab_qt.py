@@ -300,13 +300,10 @@ class TVATabQt(QWidget):
     # ── Helpers UI ───────────────────────────────────────────────────────────
     @staticmethod
     def _make_spin(readonly: bool = True) -> QDoubleSpinBox:
-        s = QDoubleSpinBox()
-        s.setMinimum(0)
-        s.setMaximum(999_999_999)
-        s.setDecimals(3)
+        from ui_components_qt import MoneySpinBox
+        s = MoneySpinBox(min_val=0.0, max_val=999_999_999.0, decimals=3)
         s.setValue(0.0)
-        s.setGroupSeparatorShown(False)
-        s.setMinimumWidth(150)
+        s.setMinimumWidth(155)
         if readonly:
             s.setReadOnly(True)
             s.setStyleSheet("background:#f8f9fa; color:#495057;")

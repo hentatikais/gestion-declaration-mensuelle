@@ -804,9 +804,10 @@ class TaxesMunicipalesTabQt(QWidget):
     # ── Helpers ───────────────────────────────────────────────────────────────
     @staticmethod
     def _spin(dec=3, max_val=999_999_999) -> QDoubleSpinBox:
-        s = QDoubleSpinBox()
-        s.setMinimum(0); s.setMaximum(max_val); s.setDecimals(dec)
-        s.setValue(0.0); s.setMinimumWidth(150)
+        from ui_components_qt import MoneySpinBox
+        s = MoneySpinBox(min_val=0.0, max_val=float(max_val), decimals=dec)
+        s.setValue(0.0)
+        s.setMinimumWidth(155)
         return s
 
     @staticmethod

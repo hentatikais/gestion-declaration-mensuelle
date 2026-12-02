@@ -708,7 +708,8 @@ def optimize_form_fields(root: QWidget, force: bool = False) -> None:
         return
 
     try:
-        from PySide6.QtCore import Qt
+        from PySide6.QtCore import QLocale, Qt
+        _fr_tn = QLocale(QLocale.Language.French, QLocale.Country.Tunisia)
         from PySide6.QtGui import QFontMetrics
         from PySide6.QtWidgets import (
             QAbstractItemView, QAbstractSpinBox, QCheckBox, QComboBox,
@@ -754,6 +755,11 @@ def optimize_form_fields(root: QWidget, force: bool = False) -> None:
             try:
                 if isinstance(w, (QAbstractSpinBox, QComboBox)):
                     w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                if isinstance(w, QDoubleSpinBox):
+                    w.setAlignment(Qt.AlignmentFlag.AlignRight)
+                    w.setGroupSeparatorShown(True)
+                    if w.decimals() >= 2:
+                        w.setLocale(_fr_tn)
                 if w.property("_skip_form_optimize"):
                     continue
                 # Respecter toute contrainte de largeur déjà posée manuellement
@@ -851,8 +857,9 @@ class _GlobalFormOptimizer:
     def install(cls, app: QApplication) -> None:
         if app is None or cls._instance is not None:
             return
-        from PySide6.QtCore import QEvent, QObject
-        from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QDialog, QMainWindow
+        from PySide6.QtCore import QEvent, QObject, Qt
+        from PySide6.QtGui import QKeyEvent
+        from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QDialog, QDoubleSpinBox, QMainWindow
 
         class _Filter(QObject):
             def eventFilter(self, watched, event):
@@ -861,6 +868,20 @@ class _GlobalFormOptimizer:
                     if isinstance(watched, (QAbstractSpinBox, QComboBox)):
                         if not watched.hasFocus():
                             event.ignore()
+                            return True
+                elif et == QEvent.Type.KeyPress:
+                    if isinstance(watched, QDoubleSpinBox) and event.text() == ".":
+                        dec_sep = watched.locale().decimalPoint()
+                        if dec_sep and dec_sep != ".":
+                            mapped = QKeyEvent(
+                                event.type(),
+                                Qt.Key.Key_Comma,
+                                event.modifiers(),
+                                dec_sep,
+                                event.isAutoRepeat(),
+                                event.count(),
+                            )
+                            QApplication.sendEvent(watched, mapped)
                             return True
                 elif et == QEvent.Type.Show:
                     if isinstance(watched, (QDialog, QMainWindow)):
