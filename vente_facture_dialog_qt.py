@@ -133,6 +133,12 @@ class VenteFactureDialogQt(BaseDialogQt):
         self._build_general_tab()
         self._build_taux_tab()
 
+        # Bandeau de contrôles métier temps réel (non bloquant)
+        from ui_components_qt import ControlBadgeBar
+        self._control_bar = ControlBadgeBar(self)
+        self._root_layout.addWidget(self._control_bar)
+        self._client_display.textChanged.connect(lambda _t: self._update_control_badges())
+
         # Totaux
         totaux_box = QGroupBox("Totaux")
         tg = QGridLayout(totaux_box)
@@ -652,6 +658,49 @@ class VenteFactureDialogQt(BaseDialogQt):
         self._tot_ttc_lbl.setText(format_tnd(total_ttc))
         if hasattr(self, '_chk_n1') and self._chk_n1.isChecked():
             self._update_n1_warning_text(float(total_ht))
+        self._update_control_badges(float(total_ht), float(export_val), float(timbre))
+
+    def _update_control_badges(
+        self,
+        total_ht: Optional[float] = None,
+        export_val: Optional[float] = None,
+        timbre: Optional[float] = None,
+    ) -> None:
+        """Met à jour les alertes visuelles non bloquantes sur la facture de vente."""
+        if not hasattr(self, "_control_bar"):
+            return
+        from ui_components_qt import has_corrupted_encoding
+
+        badges: list[tuple[str, str, str]] = []
+        cli_txt = self._client_display.text().strip() if hasattr(self, "_client_display") else ""
+        if has_corrupted_encoding(cli_txt):
+            badges.append((
+                "warning",
+                "⚠️ Encodage client (???)",
+                "Le nom du client contient « ??? » (probable problème d'encodage arabe à l'import).",
+            ))
+
+        exp_v = export_val if export_val is not None else float(self._export_spin.value())
+        tv = self._type_vente_combo.currentData() if hasattr(self, "_type_vente_combo") else "normale"
+        if exp_v > 0 and tv != "export" and ("passager" in cli_txt.lower() or "(if:" not in cli_txt.lower()):
+            badges.append((
+                "warning",
+                "⚠️ Exonéré 0% sur client sans MF / passager",
+                "Vente exonérée (0%) saisie sur un client passager ou sans Matricule Fiscal : "
+                "vérifiez l'attestation d'exonération/suspension ou cochez « Vente Export » s'il s'agit d'exportation.",
+            ))
+
+        ht_v = total_ht if total_ht is not None else exp_v
+        timb_v = timbre if timbre is not None else float(self._timbre_spin.value())
+        tf = self._type_facture_combo.currentData() if hasattr(self, "_type_facture_combo") else "Normal"
+        if ht_v > 0 and timb_v == 0.0 and tf == "Normal" and tv == "normale":
+            badges.append((
+                "warning",
+                "⚠️ Timbre = 0,000 D",
+                "Facture de vente locale normale avec droit de timbre à 0,000 D.",
+            ))
+
+        self._control_bar.set_badges(badges)
 
     # ── Client & Autocomplétion ──────────────────────────────────────────────
     def _setup_client_completer(self):

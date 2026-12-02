@@ -253,3 +253,69 @@ class RecordNavigationBar(QWidget):
         self._lbl_pos.setText(f"{index + 1} / {total}")
         self._btn_prev.setEnabled(index > 0)
         self._btn_next.setEnabled(index < total - 1)
+
+
+def has_corrupted_encoding(text: Optional[str]) -> bool:
+    """Détecte les séquences typiques d'un encodage arabe/UTF-8 corrompu en lecture seule
+    (ex. '???' ou caractère de remplacement Unicode U+FFFD). Ne modifie jamais les données."""
+    if not text:
+        return False
+    return ("???" in text) or ("\ufffd" in text)
+
+
+def decode_bytes_safe(raw: bytes) -> str:
+    """Décode des octets (imports CSV/XML/texte) en lecture seule :
+    essaie UTF-8 (avec/sans BOM), puis Windows-1256 (arabe), puis Windows-1252."""
+    for enc in ("utf-8-sig", "utf-8", "cp1256", "cp1252"):
+        try:
+            return raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("utf-8", errors="replace")
+
+
+class ControlBadgeBar(QWidget):
+    """Bandeau compact de badges de contrôle métier non bloquants (temps réel).
+    Se masque automatiquement lorsqu'aucune alerte n'est active."""
+
+    _STYLES = {
+        "info":    ("background: rgba(37, 99, 235, 0.12); color: #1D4ED8; border: 1px solid rgba(37, 99, 235, 0.35);"),
+        "warning": ("background: rgba(245, 158, 11, 0.14); color: #B45309; border: 1px solid rgba(245, 158, 11, 0.45);"),
+        "error":   ("background: rgba(220, 38, 38, 0.12); color: #B91C1C; border: 1px solid rgba(220, 38, 38, 0.40);"),
+        "success": ("background: rgba(16, 185, 129, 0.12); color: #047857; border: 1px solid rgba(16, 185, 129, 0.35);"),
+    }
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self._lay = QHBoxLayout(self)
+        self._lay.setContentsMargins(0, 2, 0, 2)
+        self._lay.setSpacing(6)
+        self._lay.addStretch()
+        self.setVisible(False)
+        self._current_badges: list[tuple[str, str, str]] = []
+
+    @property
+    def badges(self) -> list[tuple[str, str, str]]:
+        return list(self._current_badges)
+
+    def set_badges(self, items: list[tuple[str, str, str]]) -> None:
+        """Remplace les badges affichés : items = [(level, text, tooltip), ...]."""
+        if items == self._current_badges:
+            return
+        self._current_badges = list(items)
+        while self._lay.count() > 0:
+            it = self._lay.takeAt(0)
+            if it is not None and it.widget() is not None:
+                it.widget().deleteLater()
+        for level, text, tip in items:
+            lbl = QLabel(text)
+            style = self._STYLES.get(level, self._STYLES["info"])
+            lbl.setStyleSheet(
+                f"{style} border-radius: 10px; padding: 2px 9px; "
+                f"font-size: 8.5pt; font-weight: 600;"
+            )
+            if tip:
+                lbl.setToolTip(tip)
+            self._lay.addWidget(lbl)
+        self._lay.addStretch()
+        self.setVisible(bool(items))

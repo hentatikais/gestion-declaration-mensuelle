@@ -524,6 +524,13 @@ class AchatFactureDialogQt(BaseDialogQt):
 
         self._tabs.addTab(regl_widget, "💳 Règlement")
 
+        # ── Bandeau de contrôles métier temps réel (non bloquant) ─────────
+        from ui_components_qt import ControlBadgeBar
+        self._control_bar = ControlBadgeBar(self)
+        self._root_layout.addWidget(self._control_bar)
+        self._fourn_display.textChanged.connect(lambda _t: self._update_control_badges())
+        self._facture_no.textChanged.connect(lambda _t: self._update_control_badges())
+
         # ── Zone totaux ───────────────────────────────────────────────────
         totaux_box = QGroupBox("Totaux")
         totaux_grid = QGridLayout(totaux_box)
@@ -663,6 +670,61 @@ class AchatFactureDialogQt(BaseDialogQt):
         self._total_ttc_lbl.setText(format_tnd(ttc))
         if hasattr(self, '_chk_n1') and self._chk_n1.isChecked():
             self._update_n1_warning_text(float(ht))
+        self._update_control_badges(float(ht), float(timbre), float(ttc))
+
+    def _update_control_badges(
+        self,
+        ht: Optional[float] = None,
+        timbre: Optional[float] = None,
+        ttc: Optional[float] = None,
+    ) -> None:
+        """Met à jour les alertes visuelles non bloquantes (encodage, timbre, N° facture, seuil RS)."""
+        if not hasattr(self, "_control_bar"):
+            return
+        import re
+        from ui_components_qt import has_corrupted_encoding
+
+        badges: list[tuple[str, str, str]] = []
+        fourn_txt = self._fourn_display.text().strip() if hasattr(self, "_fourn_display") else ""
+        if has_corrupted_encoding(fourn_txt):
+            badges.append((
+                "warning",
+                "⚠️ Encodage nom (???)",
+                "Le nom du fournisseur contient « ??? » (probable problème d'encodage arabe à l'import). "
+                "Vérifiez la fiche tiers avant l'export TEJ.",
+            ))
+
+        num_txt = self._facture_no.text().strip() if hasattr(self, "_facture_no") else ""
+        if num_txt and re.fullmatch(r"\d{2}/\d{2}/\d{4}", num_txt):
+            badges.append((
+                "warning",
+                "⚠️ N° facture = date",
+                f"Le numéro de facture « {num_txt} » ressemble à une date — vérifiez s'il s'agit bien du numéro officiel.",
+            ))
+
+        ht_v = ht if ht is not None else float(
+            self._base_0_spin.value() + self._base_7_spin.value()
+            + self._base_13_spin.value() + self._base_19_spin.value()
+        )
+        timb_v = timbre if timbre is not None else float(self._timbre_spin.value())
+        tf = self._type_facture_combo.currentData() if hasattr(self, "_type_facture_combo") else "Normal"
+        ta = str(self._type_combo.currentData() or "") if hasattr(self, "_type_combo") else ""
+        if ht_v > 0 and timb_v == 0.0 and tf == "Normal" and "import" not in ta.lower():
+            badges.append((
+                "warning",
+                "⚠️ Timbre = 0,000 D",
+                "Facture d'achat locale normale avec droit de timbre à 0,000 D.",
+            ))
+
+        ttc_v = ttc if ttc is not None else (ht_v + timb_v)
+        if ttc_v >= 1000.0 and getattr(self, "_fourn_rs_lbl", None) and self._fourn_rs_lbl.isVisible():
+            badges.append((
+                "info",
+                "ℹ️ Seuil RS ≥ 1 000 DT",
+                "Montant TTC ≥ 1 000 DT sur un fournisseur assujetti à la Retenue à la Source.",
+            ))
+
+        self._control_bar.set_badges(badges)
 
     # ── Fournisseur & Autocomplétion ─────────────────────────────────────────
     def _setup_fourn_completer(self):
