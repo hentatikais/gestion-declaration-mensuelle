@@ -248,7 +248,17 @@ class TaxesMunicipalesTabQt(QWidget):
         restant = max(due, self._tcl_min.value())
         self._tcl_result_lbl.setText(f"{restant:.3f} D")
         if auto_save:
-            self._auto_save_tcl(emit_refresh=emit_refresh)
+            if emit_refresh:
+                if not hasattr(self, "_tcl_save_debouncer"):
+                    from ui_components_qt import Debouncer
+                    self._tcl_save_debouncer = Debouncer(
+                        lambda: self._auto_save_tcl(emit_refresh=True),
+                        delay_ms=350,
+                        parent=self,
+                    )
+                self._tcl_save_debouncer.trigger()
+            else:
+                self._auto_save_tcl(emit_refresh=False)
 
     def _auto_save_tcl(self, emit_refresh: bool = True):
         """Sauvegarde immédiatement la TCL en base pour synchronisation instantanée du récapitulatif."""

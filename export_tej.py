@@ -1725,6 +1725,11 @@ class TejExportDialog(QDialog):
 
     def _load_data(self):
         """Charge les informations de la déclaration et les factures d'achat (en reprenant l'état sauvegardé)."""
+        from ui_components_qt import wait_cursor
+        with wait_cursor():
+            self._load_data_inner()
+
+    def _load_data_inner(self):
         try:
             from models import DeclarationMensuelle
             session = self.db_manager.get_session()

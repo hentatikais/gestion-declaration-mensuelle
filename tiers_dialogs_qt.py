@@ -436,7 +436,9 @@ class TiersSearchDialogQt(QDialog):
         self._search_field = QLineEdit()
         self._search_field.setPlaceholderText("Nom, CIN ou identifiant fiscal…")
         self._search_field.returnPressed.connect(self._search)
-        self._search_field.textChanged.connect(self._search)
+        from ui_components_qt import Debouncer
+        self._search_debouncer = Debouncer(self._search, delay_ms=200, parent=self)
+        self._search_field.textChanged.connect(self._search_debouncer.trigger)
         bar.addWidget(self._search_field, stretch=1)
 
         self._type_combo = QComboBox()

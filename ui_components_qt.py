@@ -319,3 +319,44 @@ class ControlBadgeBar(QWidget):
             self._lay.addWidget(lbl)
         self._lay.addStretch()
         self.setVisible(bool(items))
+
+
+from contextlib import contextmanager as _contextmanager
+from PySide6.QtCore import QObject as _QObject, QTimer as _QTimer
+from PySide6.QtWidgets import QApplication as _QApplication
+
+
+class Debouncer(_QObject):
+    """Regroupe les appels rapprochés (frappe clavier, spinbox) sur une fenêtre de `delay_ms`."""
+
+    def __init__(self, callback: Callable[[], None], delay_ms: int = 250, parent: Optional[_QObject] = None):
+        super().__init__(parent)
+        self._callback = callback
+        self._timer = _QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(delay_ms)
+        self._timer.timeout.connect(self._fire)
+
+    def trigger(self, *_args) -> None:
+        self._timer.start()
+
+    def flush(self) -> None:
+        if self._timer.isActive():
+            self._timer.stop()
+            self._callback()
+
+    def _fire(self) -> None:
+        self._callback()
+
+
+@_contextmanager
+def wait_cursor():
+    """Affiche le curseur d'attente Qt le temps d'une opération longue sur le thread UI."""
+    app = _QApplication.instance()
+    if app is not None:
+        _QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        yield
+    finally:
+        if app is not None:
+            _QApplication.restoreOverrideCursor()
