@@ -56,11 +56,10 @@ logger = logging.getLogger(__name__)
 # ── Mappage officiel des codes DGI / taux vers IdTypeOperation TEJ ──────────
 # Selon Cahier des charges TEJ (pages 37 à 45)
 DGI_TO_TEJ_OPERATION: Dict[int, str] = {
-    # Loyers
-    1:  "RS1_000002",  # Loyers servis à des résidents établis (10%)
-    4:  "RS1_000002",  # Loyers servis aux personnes physiques (Code DGI 4)
-    5:  "RS1_000002",  # Loyers servis aux personnes morales (Code DGI 5)
-    11: "RS1_000001",  # Loyers d'hôtels (Code DGI 11)
+    # Loyers (Art. 52 CIRPPIS : 10% immeubles/fonds de commerce ; 5% hôtels)
+    4:  "RS1_000002",  # Loyers servis aux personnes physiques (Code DGI 4, 10%)
+    5:  "RS1_000002",  # Loyers servis aux personnes morales (Code DGI 5, 10%)
+    11: "RS1_000001",  # Loyers d'hôtels (Code DGI 11, 5%)
     # Rémunérations activités non commerciales (Honoraires, commissions...)
     8:  "RS2_000001",  # Honoraires BNC forfait d'assiette (10%)
     9:  "RS2_000002",  # Honoraires BNC régime réel résidents établis (3%)
@@ -561,7 +560,8 @@ class TejXmlExporter:
         self,
         declaration_id: int,
         acte_depot: int = 0,
-        custom_items: Optional[List[Dict[str, Any]]] = None
+        custom_items: Optional[List[Dict[str, Any]]] = None,
+        rectif_action: str = "Ajouter",
     ) -> Tuple[str, List[str]]:
         """Génère le document XML conforme au cahier des charges TEJ pour une déclaration.
         
@@ -636,7 +636,15 @@ class TejXmlExporter:
             ET.SubElement(el_ref, "AnneeDepot").text = str(annee)
             ET.SubElement(el_ref, "MoisDepot").text = mois_str
 
-            el_ajouter = ET.SubElement(root, "AjouterCertificats")
+            # Bloc certificats : AjouterCertificats (Initial ou Rectif. ajout),
+            # ModifierCertificats ou SupprimerCertificats (Rectificatif uniquement — CDC TEJ v1.0)
+            if acte_depot == 1 and rectif_action == "Modifier":
+                container_tag = "ModifierCertificats"
+            elif acte_depot == 1 and rectif_action == "Supprimer":
+                container_tag = "SupprimerCertificats"
+            else:
+                container_tag = "AjouterCertificats"
+            el_ajouter = ET.SubElement(root, container_tag)
 
             # ── 3. Construction des certificats ───────────────────────────
             if custom_items is not None:
@@ -863,7 +871,9 @@ class TejXmlExporter:
                 # ── Cas B : Fallback automatique : Factures d'achat >= 1000 DT ou Retenues existantes ──
                 auto_invoices = self.load_invoices_for_tej(declaration_id, seuil_ttc=1000.0, include_under_threshold=False)
                 if auto_invoices:
-                    return self.generate_xml(declaration_id, acte_depot, custom_items=auto_invoices)
+                    return self.generate_xml(
+                        declaration_id, acte_depot, custom_items=auto_invoices, rectif_action=rectif_action
+                    )
 
                 # Si aucune facture d'achat >= 1000 DT, lire les lignes RetenueDetail
                 all_details: List[RetenueDetail] = []
@@ -1212,11 +1222,14 @@ class TejXmlExporter:
         declaration_id: int,
         filepath: str,
         acte_depot: int = 0,
-        custom_items: Optional[List[Dict[str, Any]]] = None
+        custom_items: Optional[List[Dict[str, Any]]] = None,
+        rectif_action: str = "Ajouter",
     ) -> Tuple[bool, str, List[str]]:
         """Génère et sauvegarde le fichier XML TEJ sur le disque."""
         try:
-            xml_content, warnings = self.generate_xml(declaration_id, acte_depot, custom_items=custom_items)
+            xml_content, warnings = self.generate_xml(
+                declaration_id, acte_depot, custom_items=custom_items, rectif_action=rectif_action
+            )
             os.makedirs(os.path.dirname(os.path.abspath(filepath)), exist_ok=True)
             with open(filepath, "w", encoding="utf-8") as f:
                 f.write(xml_content)
@@ -1255,7 +1268,7 @@ class TejExportDialog(QDialog):
         vl.setContentsMargins(14, 14, 14, 14)
 
         # ── 1. En-tête : Référence & Déclarant ───────────────────────
-        header = QGroupBox("📋 Référence de dépôt TEJ & Déclarant")
+        header = QGroupBox("📋 Référence de dépôt TEJ && Déclarant")
         hl = QHBoxLayout(header)
 
         self._lbl_info = QLabel("Chargement des informations de la déclaration...")
@@ -1269,14 +1282,42 @@ class TejExportDialog(QDialog):
         self._rb_rectif = QRadioButton("1 - Rectificatif")
         self._bg_acte.addButton(self._rb_initial, 0)
         self._bg_acte.addButton(self._rb_rectif, 1)
-        self._rb_initial.toggled.connect(self._regenerate_preview)
+        self._rb_initial.toggled.connect(self._on_acte_changed)
+        self._rb_rectif.toggled.connect(self._on_acte_changed)
+
+        self._cb_rectif_action = QComboBox()
+        self._cb_rectif_action.addItem("➕ Ajouter (<AjouterCertificats>)", userData="Ajouter")
+        self._cb_rectif_action.addItem("✏️ Modifier (<ModifierCertificats>)", userData="Modifier")
+        self._cb_rectif_action.addItem("🗑️ Supprimer (<SupprimerCertificats>)", userData="Supprimer")
+        self._cb_rectif_action.setToolTip(
+            "Opération TEJ en mode Rectificatif (Cahier des charges TEJ v1.0) :\n"
+            "• Ajouter : nouveaux certificats omis dans l'Initial\n"
+            "• Modifier : rectifier des certificats déjà transmis\n"
+            "• Supprimer : annuler des certificats déjà transmis"
+        )
+        self._cb_rectif_action.setVisible(False)
+        self._cb_rectif_action.currentIndexChanged.connect(self._regenerate_preview)
 
         hl.addWidget(self._rb_initial)
         hl.addWidget(self._rb_rectif)
+        hl.addWidget(self._cb_rectif_action)
+
+        btn_suivi = QPushButton("📜 Suivi / Confirmation TEJ")
+        btn_suivi.setToolTip(
+            "Consulter l'historique des dépôts TEJ (Initial et Rectificatifs), "
+            "marquer « Déposé sur TEJ » et saisir le N° de confirmation"
+        )
+        btn_suivi.setStyleSheet(
+            "QPushButton { background-color: #16a34a; color: white; font-weight: 600; "
+            "padding: 4px 10px; border-radius: 4px; } "
+            "QPushButton:hover { background-color: #15803d; }"
+        )
+        btn_suivi.clicked.connect(self._open_tej_dashboard)
+        hl.addWidget(btn_suivi)
         vl.addWidget(header)
 
         # ── 2. Panneau de contrôle : Source et Filtrage par Seuil ────
-        gb_src = QGroupBox("🎯 Configuration & Peuplement des Retenues TEJ")
+        gb_src = QGroupBox("🎯 Configuration && Peuplement des Retenues TEJ")
         vl_src = QVBoxLayout(gb_src)
         vl_src.setSpacing(8)
 
@@ -1493,7 +1534,7 @@ class TejExportDialog(QDialog):
         bar_tbl.addWidget(self._btn_sync_db)
         vl_c.addLayout(bar_tbl)
 
-        self._tabs.addTab(w_cert, "📑 Factures & Certificats TEJ")
+        self._tabs.addTab(w_cert, "📑 Factures && Certificats TEJ")
 
         # Onglet 2 : XML brut
         w_xml = QWidget()
@@ -1514,7 +1555,7 @@ class TejExportDialog(QDialog):
         self._warn_view.setReadOnly(True)
         self._warn_view.setStyleSheet(f"color: {COLORS.get('warning', '#d97706')}; font-size: 9pt;")
         vl_w.addWidget(self._warn_view)
-        self._tabs.addTab(w_warn, "⚠️ Contrôles & Avertissements")
+        self._tabs.addTab(w_warn, "⚠️ Contrôles && Avertissements")
 
         vl.addWidget(self._tabs, stretch=1)
 
@@ -1575,8 +1616,115 @@ class TejExportDialog(QDialog):
 
         vl.addLayout(bar)
 
+    # ── Persistance des valeurs saisies par déclaration (reprises après fermeture/réouverture) ──
+    @staticmethod
+    def _state_file_path():
+        from pathlib import Path
+        try:
+            from config_manager import APP_DIR
+            return Path(APP_DIR) / "tej_export_state.json"
+        except Exception:
+            return Path.home() / "tej_export_state.json"
+
+    def _load_saved_state(self) -> dict:
+        import json as _json
+        fp = self._state_file_path()
+        try:
+            if fp.exists():
+                data = _json.loads(fp.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    st = data.get(str(self.declaration_id))
+                    if isinstance(st, dict):
+                        return st
+        except Exception as e:
+            logger.debug(f"TejExportDialog._load_saved_state: {e}")
+        return {}
+
+    def _save_dialog_state(self) -> None:
+        import json as _json
+        fp = self._state_file_path()
+        try:
+            all_data: dict = {}
+            if fp.exists():
+                raw = _json.loads(fp.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    all_data = raw
+            inv_map: dict = {}
+            for inv in (self.invoices_data or []):
+                fid = inv.get("facture_id")
+                if fid is None:
+                    continue
+                dp = inv.get("date_paiement")
+                dp_str = dp.strftime("%Y-%m-%d") if hasattr(dp, "strftime") else (str(dp) if dp else None)
+                inv_map[str(fid)] = {
+                    "selected": bool(inv.get("selected", False)),
+                    "taux_rs_custom": inv.get("taux_rs_custom"),
+                    "date_paiement": dp_str,
+                    "ref_declarant": inv.get("ref_declarant"),
+                    "groupe_id": inv.get("groupe_id"),
+                }
+            all_data[str(self.declaration_id)] = {
+                "source_mode": "retenues" if self._rb_src_retenues.isChecked() else "factures",
+                "group_supplier": self._chk_group_supplier.isChecked(),
+                "seuil_ttc": float(self._spin_seuil.value()),
+                "include_under": self._chk_include_under.isChecked(),
+                "include_prev": self._chk_include_prev_months.isChecked() if hasattr(self, "_chk_include_prev_months") else False,
+                "rectif_action": self._current_rectif_action(),
+                "invoices": inv_map,
+            }
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(_json.dumps(all_data, indent=2, ensure_ascii=False), encoding="utf-8")
+        except Exception as e:
+            logger.debug(f"TejExportDialog._save_dialog_state: {e}")
+
+    def accept(self):
+        self._save_dialog_state()
+        super().accept()
+
+    def reject(self):
+        self._save_dialog_state()
+        super().reject()
+
+    def closeEvent(self, event):
+        self._save_dialog_state()
+        super().closeEvent(event)
+
+    def _current_rectif_action(self) -> str:
+        if hasattr(self, "_cb_rectif_action"):
+            val = self._cb_rectif_action.currentData()
+            if val in ("Ajouter", "Modifier", "Supprimer"):
+                return str(val)
+        return "Ajouter"
+
+    def _on_acte_changed(self):
+        is_rect = self._rb_rectif.isChecked()
+        if hasattr(self, "_cb_rectif_action"):
+            self._cb_rectif_action.setVisible(is_rect)
+        self._regenerate_preview()
+
+    def _open_tej_dashboard(self):
+        """Ouvre le tableau de bord TEJ pour cette déclaration afin de saisir Déposé sur TEJ + N° Confirmation
+        (Initial ou Rectificatif), puis met immédiatement à jour l'acte de dépôt."""
+        soc_id = None
+        try:
+            from models import DeclarationMensuelle
+            session = self.db_manager.get_session()
+            if session:
+                try:
+                    decl = session.query(DeclarationMensuelle).filter_by(id=self.declaration_id).first()
+                    if decl:
+                        soc_id = decl.societe_id
+                finally:
+                    session.close()
+        except Exception:
+            pass
+        dash = TejDashboardDialog(self, self.db_manager, societe_id=soc_id, declaration_id=self.declaration_id)
+        dash.exec()
+        self._detect_and_apply_acte_depot()
+        self._regenerate_preview()
+
     def _load_data(self):
-        """Charge les informations de la déclaration et les factures d'achat."""
+        """Charge les informations de la déclaration et les factures d'achat (en reprenant l'état sauvegardé)."""
         try:
             from models import DeclarationMensuelle
             session = self.db_manager.get_session()
@@ -1591,6 +1739,34 @@ class TejExportDialog(QDialog):
                 finally:
                     session.close()
 
+            # Restaurer les paramètres de filtrage / regroupement sauvegardés pour cette déclaration
+            saved_state = self._load_saved_state()
+            if saved_state:
+                for w_blk in (self._spin_seuil, self._chk_include_under, self._chk_group_supplier):
+                    w_blk.blockSignals(True)
+                if hasattr(self, "_chk_include_prev_months"):
+                    self._chk_include_prev_months.blockSignals(True)
+                try:
+                    if "seuil_ttc" in saved_state:
+                        self._spin_seuil.setValue(float(saved_state["seuil_ttc"]))
+                    if "include_under" in saved_state:
+                        self._chk_include_under.setChecked(bool(saved_state["include_under"]))
+                    if "include_prev" in saved_state and hasattr(self, "_chk_include_prev_months"):
+                        self._chk_include_prev_months.setChecked(bool(saved_state["include_prev"]))
+                    if "group_supplier" in saved_state:
+                        self._chk_group_supplier.setChecked(bool(saved_state["group_supplier"]))
+                    if "rectif_action" in saved_state and hasattr(self, "_cb_rectif_action"):
+                        idx_ra = self._cb_rectif_action.findData(saved_state["rectif_action"])
+                        if idx_ra >= 0:
+                            self._cb_rectif_action.blockSignals(True)
+                            self._cb_rectif_action.setCurrentIndex(idx_ra)
+                            self._cb_rectif_action.blockSignals(False)
+                finally:
+                    for w_blk in (self._spin_seuil, self._chk_include_under, self._chk_group_supplier):
+                        w_blk.blockSignals(False)
+                    if hasattr(self, "_chk_include_prev_months"):
+                        self._chk_include_prev_months.blockSignals(False)
+
             # Charger les factures d'achat du mois (et éventuellement des mois précédents sans retenue)
             seuil = self._spin_seuil.value()
             include_under = self._chk_include_under.isChecked()
@@ -1602,10 +1778,35 @@ class TejExportDialog(QDialog):
                 include_previous_months=include_prev
             )
 
+            # Réappliquer les sélections, taux, dates de paiement, références et groupes sauvegardés
+            saved_invs = saved_state.get("invoices") if isinstance(saved_state.get("invoices"), dict) else {}
+            if saved_invs:
+                for inv in self.invoices_data:
+                    fid = inv.get("facture_id")
+                    if fid is not None and str(fid) in saved_invs:
+                        st = saved_invs[str(fid)]
+                        if "selected" in st:
+                            inv["selected"] = bool(st["selected"])
+                        if st.get("taux_rs_custom") is not None:
+                            inv["taux_rs_custom"] = st["taux_rs_custom"]
+                            inv["montant_rs"] = round(float(inv.get("base_rs", 0.0) or 0.0) * float(st["taux_rs_custom"]), 3)
+                        if st.get("date_paiement"):
+                            try:
+                                inv["date_paiement"] = datetime.strptime(str(st["date_paiement"])[:10], "%Y-%m-%d").date()
+                            except Exception:
+                                pass
+                        if st.get("ref_declarant") is not None:
+                            inv["ref_declarant"] = st["ref_declarant"]
+                        if st.get("groupe_id") is not None:
+                            inv["groupe_id"] = st["groupe_id"]
+
             # ── Auto-détection Initial / Rectificatif ──────────────────────
             self._detect_and_apply_acte_depot()
 
-            # Si aucune facture d'achat n'est présente dans la déclaration, basculer sur les retenues existantes
+            # Restaurer le mode source sauvegardé ou basculer sur Retenues si aucune facture
+            if saved_state.get("source_mode") == "retenues":
+                self._rb_src_retenues.setChecked(True)
+                return
             if not self.invoices_data and self._rb_src_factures.isChecked():
                 self._rb_src_retenues.setChecked(True)
                 return
@@ -1618,11 +1819,13 @@ class TejExportDialog(QDialog):
             styled_critical(self, "Erreur", f"Échec du chargement des données TEJ :\n{e}")
 
     def _detect_and_apply_acte_depot(self):
-        """Auto-détecte si un dépôt Initial existe déjà et préselectionne le bon acte.
+        """Auto-détecte si un dépôt TEJ effectivement déposé ET confirmé existe déjà.
 
-        Règle :
-          - 0 dépôt enregistré  → 0 = Initial   (radio _rb_initial coché)
-          - ≥ 1 dépôt enregistré → 1 = Rectificatif (radio _rb_rectif coché + badge informatif)
+        Règle métier stricte :
+          - Aucun dépôt avec statut ('Déposé sur TEJ' / 'Confirmé') ET N° de confirmation renseigné
+            → 0 = Initial   (même si des fichiers XML ont déjà été générés localement)
+          - ≥ 1 dépôt avec statut ('Déposé sur TEJ' / 'Confirmé') ET N° de confirmation renseigné
+            → 1 = Rectificatif (chaque note rectificative dispose également de sa propre confirmation et de son N°)
         """
         try:
             from models import TejSubmissionLog
@@ -1630,24 +1833,52 @@ class TejExportDialog(QDialog):
             if not session:
                 return
             try:
-                count = session.query(TejSubmissionLog).filter_by(
+                logs = session.query(TejSubmissionLog).filter_by(
                     declaration_id=self.declaration_id
-                ).count()
+                ).order_by(TejSubmissionLog.date_soumission.desc()).all()
+                confirmed_logs = [
+                    lg for lg in logs
+                    if (lg.statut or "").strip() in ("Déposé sur TEJ", "Confirmé")
+                    and bool((lg.confirmation_num or "").strip())
+                ]
+                confirmed_count = len(confirmed_logs)
+                nb_init_conf = sum(1 for lg in confirmed_logs if int(lg.acte_depot or 0) == 0)
+                nb_rect_conf = sum(1 for lg in confirmed_logs if int(lg.acte_depot or 0) == 1)
+                last_conf_num = (confirmed_logs[0].confirmation_num or "").strip() if confirmed_logs else ""
             finally:
                 session.close()
 
-            if count >= 1:
-                # Un dépôt Initial existe → forcer Rectificatif
+            if confirmed_count >= 1:
+                self._rb_initial.setText("0 - Initial")
+                self._rb_initial.setStyleSheet("")
                 self._rb_rectif.setChecked(True)
-                # Avertir l'utilisateur visuellement
-                self._rb_rectif.setText(f"1 - Rectificatif  ⚠️ ({count} dépôt(s) existant(s))")
+                if hasattr(self, "_cb_rectif_action"):
+                    self._cb_rectif_action.setVisible(True)
+                detail = f"{nb_init_conf} Init."
+                if nb_rect_conf:
+                    detail += f" + {nb_rect_conf} Rectif."
+                self._rb_rectif.setText(f"1 - Rectificatif  ⚠️ ({detail} confirmé · N° {last_conf_num})")
                 self._rb_rectif.setStyleSheet("color: #d97706; font-weight: bold;")
-                logger.info(f"Auto-détection TEJ : {count} dépôt(s) pour déclaration {self.declaration_id} → Rectificatif")
+                logger.info(
+                    f"Auto-détection TEJ : {confirmed_count} dépôt(s) confirmé(s) "
+                    f"({detail}, dernier N°={last_conf_num}) pour déclaration {self.declaration_id} → Rectificatif"
+                )
             else:
+                self._rb_rectif.setText("1 - Rectificatif")
+                self._rb_rectif.setStyleSheet("")
                 self._rb_initial.setChecked(True)
+                if hasattr(self, "_cb_rectif_action"):
+                    self._cb_rectif_action.setVisible(False)
                 self._rb_initial.setText("0 - Initial  ✅")
                 self._rb_initial.setStyleSheet("color: #16a34a; font-weight: bold;")
-                logger.info(f"Auto-détection TEJ : aucun dépôt pour déclaration {self.declaration_id} → Initial")
+                self._rb_initial.setToolTip(
+                    "Reste en 0 - Initial tant qu'aucun dépôt n'est marqué « Déposé sur TEJ » "
+                    "avec son N° de confirmation."
+                )
+                logger.info(
+                    f"Auto-détection TEJ : aucun dépôt déposé+confirmé pour déclaration "
+                    f"{self.declaration_id} → Initial"
+                )
         except Exception as e:
             logger.warning(f"Impossible de détecter l'acte de dépôt TEJ : {e}")
 
@@ -2202,7 +2433,8 @@ class TejExportDialog(QDialog):
             xml_str, warnings = self.exporter.generate_xml(
                 self.declaration_id,
                 acte_depot=acte,
-                custom_items=custom_items
+                custom_items=custom_items,
+                rectif_action=self._current_rectif_action(),
             )
             self.generated_xml = xml_str
             self._xml_view.setPlainText(xml_str)
@@ -2271,7 +2503,8 @@ class TejExportDialog(QDialog):
             self.declaration_id,
             filepath,
             acte_depot=acte,
-            custom_items=custom_items
+            custom_items=custom_items,
+            rectif_action=self._current_rectif_action(),
         )
         if ok:
             # ── Synchronisation des fiches Tiers depuis les données TEJ ──
@@ -2476,11 +2709,15 @@ class TejDashboardDialog(QDialog):
         self._btn_refresh = _make_btn("🔄 Actualiser", "#0284c7", "#0369a1", self._load_data, "Recharger la liste des dépôts TEJ")
         bar.addWidget(self._btn_refresh)
 
-        self._btn_mark_depose = _make_btn("✅ Déposé sur TEJ", "#16a34a", "#15803d", self._mark_as_depose, "Marquer le dépôt sélectionné comme déposé sur la plateforme TEJ")
+        self._btn_mark_depose = _make_btn(
+            "✅ Déposé sur TEJ & N° Confirmation",
+            "#16a34a",
+            "#15803d",
+            self._mark_depose_and_confirm,
+            "Marquer le dépôt comme « Déposé sur TEJ » et saisir obligatoirement son N° de confirmation en même temps",
+        )
         bar.addWidget(self._btn_mark_depose)
-
-        self._btn_confirm_num = _make_btn("🔑 N° Confirmation", "#7c3aed", "#6d28d9", self._enter_confirmation_num, "Saisir le numéro de confirmation reçu depuis TEJ")
-        bar.addWidget(self._btn_confirm_num)
+        self._btn_confirm_num = self._btn_mark_depose
 
         self._btn_open_file = _make_btn("📄 Ouvrir XML", "#475569", "#334155", self._open_selected_file, "Ouvrir le fichier XML sélectionné")
         bar.addWidget(self._btn_open_file)
@@ -2626,29 +2863,40 @@ class TejDashboardDialog(QDialog):
             session.close()
 
     def _mark_as_depose(self):
-        """Marque le dépôt sélectionné comme 'Déposé sur TEJ'."""
-        log_id = self._selected_log_id()
-        if log_id is None:
-            return
-        self._update_log_field(log_id, statut='Déposé sur TEJ')
-        self._load_data()
-        styled_info(self, "Statut mis à jour", "Le dépôt a été marqué comme 'Déposé sur TEJ'.")
+        """Alias vers la saisie conjointe Déposé sur TEJ + N° de confirmation."""
+        self._mark_depose_and_confirm()
 
     def _enter_confirmation_num(self):
-        """Ouvre un dialogue stylisé pour saisir le numéro de confirmation TEJ."""
+        """Alias vers la saisie conjointe Déposé sur TEJ + N° de confirmation."""
+        self._mark_depose_and_confirm()
+
+    def _mark_depose_and_confirm(self):
+        """Ouvre un dialogue unique imposant la saisie conjointe de « Déposé sur TEJ »
+        et du « N° de confirmation TEJ » (condition requise pour passer les exports suivants en Rectificatif)."""
         log_id = self._selected_log_id()
         if log_id is None:
             return
 
-        # Pré-remplir avec le numéro existant éventuel dans le tableau
         current_num = ""
+        current_statut = ""
+        current_acte = ""
+        current_periode = ""
         row = self._table.currentRow()
         if row >= 0:
-            it_conf = self._table.item(row, 6)
+            it_per = self._table.item(row, self.COL_PERIODE)
+            it_acte = self._table.item(row, self.COL_ACTE)
+            it_st = self._table.item(row, self.COL_STATUT)
+            it_conf = self._table.item(row, self.COL_CONFIRM)
+            if it_per:
+                current_periode = it_per.text().strip()
+            if it_acte:
+                current_acte = it_acte.text().strip()
+            if it_st:
+                current_statut = it_st.text().strip()
             if it_conf:
                 current_num = it_conf.text().strip()
 
-        from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton
+        from PySide6.QtWidgets import QDialog, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton, QCheckBox
         from msgbox_qt import _get_colors, _btn_style
         colors = _get_colors()
         bg_surface = colors.get("surface", "#FFFFFF")
@@ -2657,13 +2905,14 @@ class TejDashboardDialog(QDialog):
         primary_col = colors.get("primary", "#3B82F6")
 
         dlg = QDialog(self)
-        dlg.setWindowTitle("N° Confirmation TEJ")
-        dlg.setMinimumWidth(440)
+        acte_title = f" — {current_acte}" if current_acte else ""
+        dlg.setWindowTitle(f"Déposé sur TEJ & N° Confirmation{acte_title}")
+        dlg.setMinimumWidth(470)
         dlg.setStyleSheet(f"""
             QDialog {{
                 background-color: {bg_surface};
             }}
-            QLabel {{
+            QLabel, QCheckBox {{
                 color: {txt_primary};
                 background: transparent;
                 font-size: 10pt;
@@ -2685,23 +2934,55 @@ class TejDashboardDialog(QDialog):
         lay.setContentsMargins(18, 16, 18, 16)
         lay.setSpacing(12)
 
-        lbl = QLabel("Saisissez le numéro de confirmation reçu depuis la plateforme TEJ :")
+        if current_acte or current_periode:
+            lbl_ctx = QLabel(f"📋 <b>{current_acte or 'Dépôt TEJ'}</b>" + (f" · {current_periode}" if current_periode else ""))
+            lbl_ctx.setStyleSheet("color: #1E3A8A; font-size: 10pt;")
+            lay.addWidget(lbl_ctx)
+
+        chk_depose = QCheckBox("✅ Déposé sur la plateforme TEJ")
+        chk_depose.setChecked(True if not current_statut or current_statut in ("Généré", "Déposé sur TEJ", "Confirmé") else False)
+        chk_depose.setStyleSheet("font-weight: 600;")
+        lay.addWidget(chk_depose)
+
+        lbl = QLabel("🔑 N° de confirmation reçu depuis la plateforme TEJ * :")
         lbl.setWordWrap(True)
         lay.addWidget(lbl)
 
         edit = QLineEdit()
         edit.setText(current_num)
-        edit.setPlaceholderText("Ex : TEJ-2026-XXXXXX")
+        edit.setPlaceholderText("Ex : TEJ-2026-XXXXXX (obligatoire si déposé)")
         edit.selectAll()
         lay.addWidget(edit)
 
+        lbl_info = QLabel(
+            "ℹ️ Valable aussi bien pour le dépôt Initial (0) que pour chaque note Rectificative (1). "
+            "Le passage en « 1 - Rectificatif » ne s'active qu'après confirmation avec N°."
+        )
+        lbl_info.setWordWrap(True)
+        lbl_info.setStyleSheet("color: #64748B; font-size: 8.8pt;")
+        lay.addWidget(lbl_info)
+
+        chk_depose.toggled.connect(edit.setEnabled)
+        edit.setEnabled(chk_depose.isChecked())
+
+        def _validate_and_accept():
+            if chk_depose.isChecked() and not edit.text().strip():
+                styled_warning(
+                    dlg,
+                    "N° de confirmation obligatoire",
+                    "Veuillez saisir le N° de confirmation TEJ en même temps que le statut « Déposé sur TEJ ».",
+                )
+                edit.setFocus()
+                return
+            dlg.accept()
+
         btn_row = QHBoxLayout()
         btn_row.addStretch()
-        btn_ok = QPushButton("✅ Enregistrer")
-        btn_ok.setStyleSheet(_btn_style("#7c3aed", "#FFFFFF"))
+        btn_ok = QPushButton("💾 Enregistrer")
+        btn_ok.setStyleSheet(_btn_style("#16a34a", "#FFFFFF"))
         btn_ok.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_ok.setDefault(True)
-        btn_ok.clicked.connect(dlg.accept)
+        btn_ok.clicked.connect(_validate_and_accept)
 
         btn_cancel = QPushButton("Annuler")
         btn_cancel.setStyleSheet(_btn_style("#64748B", "#FFFFFF"))
@@ -2712,15 +2993,28 @@ class TejDashboardDialog(QDialog):
         btn_row.addWidget(btn_cancel)
         lay.addLayout(btn_row)
 
-        edit.returnPressed.connect(dlg.accept)
+        edit.returnPressed.connect(_validate_and_accept)
         edit.setFocus()
 
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            num = edit.text().strip()
-            if num:
-                self._update_log_field(log_id, confirmation_num=num, statut='Confirmé')
+            if chk_depose.isChecked():
+                num = edit.text().strip()
+                self._update_log_field(log_id, confirmation_num=num, statut="Déposé sur TEJ")
                 self._load_data()
-                styled_info(self, "Confirmation enregistrée", f"N° de confirmation : {num}\nStatut mis à jour → Confirmé.")
+                styled_info(
+                    self,
+                    "Dépôt TEJ confirmé",
+                    f"Statut : Déposé sur TEJ\nN° de confirmation : {num}\n\n"
+                    "Les prochains exports TEJ de cette déclaration passeront automatiquement en « 1 - Rectificatif ».",
+                )
+            else:
+                self._update_log_field(log_id, confirmation_num=None, statut="Généré")
+                self._load_data()
+                styled_info(
+                    self,
+                    "Statut réinitialisé",
+                    "Le dépôt a été remis en statut « Généré » (sans N° de confirmation).",
+                )
 
     def _open_selected_file(self):
         """Ouvre le fichier XML sélectionné."""

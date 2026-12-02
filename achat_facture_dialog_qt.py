@@ -233,7 +233,7 @@ class AchatFactureDialogQt(BaseDialogQt):
         self._btn_choose_fourn.setToolTip("Rechercher dans les tiers")
         self._btn_choose_fourn.clicked.connect(self._choose_fournisseur)
 
-        self._btn_edit_fourn = QPushButton("✏️ Modifier")
+        self._btn_edit_fourn = QPushButton("✏️ Fiche tiers")
         self._btn_edit_fourn.setStyleSheet(
             f"QPushButton {{ background-color: {COLORS['warning']}; color: #ffffff; padding: 5px 12px; border-radius: 4px; font-weight: 600; }}"
             f"QPushButton:hover {{ background-color: {COLORS.get('warning_hover', COLORS['warning'])}; }}"
@@ -258,41 +258,52 @@ class AchatFactureDialogQt(BaseDialogQt):
         gen_layout.addRow("", fourn_btns)
 
         self._fourn_rs_lbl = QLabel("")
-        self._fourn_rs_lbl.setWordWrap(True)
+        self._fourn_rs_lbl.setWordWrap(False)
         self._fourn_rs_lbl.setStyleSheet("color:#0284c7;font-size:8.5pt;font-weight:600;padding-left:2px;")
         self._fourn_rs_lbl.setVisible(False)
         gen_layout.addRow("", self._fourn_rs_lbl)
 
         self._setup_fourn_completer()
 
-        # N° Facture
+        # N° Facture + Date sur la même ligne
+        row_num_date = QHBoxLayout()
+        row_num_date.setContentsMargins(0, 0, 0, 0)
+        row_num_date.setSpacing(10)
         self._facture_no = QLineEdit()
         self._facture_no.setPlaceholderText("Ex : FAC-2024-001")
-        gen_layout.addRow("N° Facture * :", self._facture_no)
+        self._facture_no.setFixedWidth(210)
+        row_num_date.addWidget(self._facture_no)
 
-        # Date — la date minimale (sentinelle) sert d'état "vide"
+        row_num_date.addWidget(QLabel("Date * :"))
         _DATE_SENTINEL = QDate(2000, 1, 1)
         self._date_edit = QDateEdit(QDate.currentDate())
         self._date_edit.setDisplayFormat("dd/MM/yyyy")
         self._date_edit.setCalendarPopup(True)
         self._date_edit.setMinimumDate(_DATE_SENTINEL)
         self._date_edit.setSpecialValueText("(date vide — obligatoire)")
-        self._date_edit.setFixedWidth(200)
+        self._date_edit.setFixedWidth(145)
         apply_calendar_style(self._date_edit)
-        gen_layout.addRow("Date * :", self._date_edit)
+        row_num_date.addWidget(self._date_edit)
+        row_num_date.addStretch()
+        gen_layout.addRow("N° Facture * :", row_num_date)
 
-        # Type achat
+        # Type achat + Type facture sur la même ligne
+        row_types = QHBoxLayout()
+        row_types.setContentsMargins(0, 0, 0, 0)
+        row_types.setSpacing(10)
         self._type_combo = QComboBox()
         for val, label in TYPE_ACHAT_CHOICES:
             self._type_combo.addItem(label, userData=val)
-        gen_layout.addRow("Type d'achat :", self._type_combo)
+        row_types.addWidget(self._type_combo)
 
-        # Type facture (Normal / Avoir)
+        row_types.addWidget(QLabel("Type facture :"))
         self._type_facture_combo = QComboBox()
         self._type_facture_combo.wheelEvent = lambda e: e.ignore()
         for val, label in [("Normal", "Facture normale"), ("Avoir", "Facture d'avoir")]:
             self._type_facture_combo.addItem(label, userData=val)
-        gen_layout.addRow("Type facture :", self._type_facture_combo)
+        row_types.addWidget(self._type_facture_combo)
+        row_types.addStretch()
+        gen_layout.addRow("Type d'achat :", row_types)
 
         # Timbre
         self._timbre_spin = self._make_spin(0, 9999, 3)
@@ -508,7 +519,10 @@ class AchatFactureDialogQt(BaseDialogQt):
 
         self._total_ht_lbl  = self._make_result_label(big=True)
         self._total_tva_lbl = self._make_result_label(big=True)
-        self._total_ttc_lbl = self._make_result_label(big=True, danger=True)
+        self._total_ttc_lbl = self._make_result_label(big=True, danger=False)
+        self._total_ttc_lbl.setStyleSheet(
+            f"font-size: 13pt; font-weight: bold; color: {COLORS['primary']}; background: transparent;"
+        )
 
         for col, (lbl_txt, widget) in enumerate([
             ("Total HT :",  self._total_ht_lbl),
@@ -556,7 +570,7 @@ class AchatFactureDialogQt(BaseDialogQt):
             self._update_nav_buttons()
 
         # ── Boutons principaux ───────────────────────────────────────────
-        btn_label = "✏️ Modifier" if self.facture else "➕ Créer"
+        btn_label = "💾 Enregistrer" if self.facture else "➕ Créer"
         self._root_layout.addWidget(
             self.make_button_bar(btn_label, "Annuler",
                                  self._on_save, self.reject)

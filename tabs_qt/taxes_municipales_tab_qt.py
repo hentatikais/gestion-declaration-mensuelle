@@ -178,34 +178,44 @@ class TaxesMunicipalesTabQt(QWidget):
         gl = QGridLayout(form_box)
         gl.setSpacing(12)
 
-        gl.addWidget(QLabel("CA brut TTC (D) :"), 0, 0,
+        gl.addWidget(QLabel("CA local brut TTC (0,2 %) :"), 0, 0,
                      alignment=Qt.AlignmentFlag.AlignRight)
         self._tcl_ca = self._spin(max_val=999_999_999)
         self._tcl_ca.valueChanged.connect(self._recalc_tcl)
         gl.addWidget(self._tcl_ca, 0, 1)
 
-        gl.addWidget(QLabel("Taux TCL :"), 1, 0,
+        gl.addWidget(QLabel("CA Export (0,1 %) :"), 1, 0,
                      alignment=Qt.AlignmentFlag.AlignRight)
-        taux_lbl = QLabel("0.200%")
-        taux_lbl.setStyleSheet(f"color:{COLORS['text_secondary']};")
-        gl.addWidget(taux_lbl, 1, 1)
+        self._tcl_ca_export = self._spin(max_val=999_999_999)
+        self._tcl_ca_export.setToolTip(
+            "Chiffre d'affaires réalisé à l'export / entreprises totalement exportatrices "
+            "(taux réduit 0,1 % — Art. 37 Code de la Fiscalité Locale)."
+        )
+        self._tcl_ca_export.valueChanged.connect(self._recalc_tcl)
+        gl.addWidget(self._tcl_ca_export, 1, 1)
 
-        gl.addWidget(QLabel("Taxe due (D) :"), 2, 0,
+        gl.addWidget(QLabel("Taux TCL :"), 2, 0,
+                     alignment=Qt.AlignmentFlag.AlignRight)
+        taux_lbl = QLabel("0,200 % (Local) · 0,100 % (Export)")
+        taux_lbl.setStyleSheet(f"color:{COLORS['text_secondary']};")
+        gl.addWidget(taux_lbl, 2, 1)
+
+        gl.addWidget(QLabel("Taxe due (D) :"), 3, 0,
                      alignment=Qt.AlignmentFlag.AlignRight)
         self._tcl_due_lbl = self._result_lbl()
-        gl.addWidget(self._tcl_due_lbl, 2, 1)
+        gl.addWidget(self._tcl_due_lbl, 3, 1)
 
-        gl.addWidget(QLabel("IR/IS dû (D) :"), 3, 0,
+        gl.addWidget(QLabel("IR/IS dû (D) :"), 4, 0,
                      alignment=Qt.AlignmentFlag.AlignRight)
         self._tcl_ir = self._spin()
         self._tcl_ir.valueChanged.connect(self._recalc_tcl)
-        gl.addWidget(self._tcl_ir, 3, 1)
+        gl.addWidget(self._tcl_ir, 4, 1)
 
-        gl.addWidget(QLabel("Minimum TCL (D) :"), 4, 0,
+        gl.addWidget(QLabel("Minimum TCL (D) :"), 5, 0,
                      alignment=Qt.AlignmentFlag.AlignRight)
         self._tcl_min = self._spin()
         self._tcl_min.valueChanged.connect(self._recalc_tcl)
-        gl.addWidget(self._tcl_min, 4, 1)
+        gl.addWidget(self._tcl_min, 5, 1)
 
         vl.addWidget(form_box)
 
@@ -214,7 +224,7 @@ class TaxesMunicipalesTabQt(QWidget):
         rl.addWidget(QLabel("TCL À PAYER :"))
         self._tcl_result_lbl = QLabel("0.000 D")
         self._tcl_result_lbl.setStyleSheet(
-            f"color:{COLORS['error']}; font-weight:700; font-size:14pt;")
+            f"color:{COLORS['primary']}; font-weight:700; font-size:14pt;")
         rl.addWidget(self._tcl_result_lbl)
         rl.addStretch()
         vl.addWidget(res_box)
@@ -231,8 +241,9 @@ class TaxesMunicipalesTabQt(QWidget):
 
     @Slot()
     def _recalc_tcl(self, auto_save: bool = True, emit_refresh: bool = True):
-        ca  = self._tcl_ca.value()
-        due = round(ca * 0.002, 3)
+        ca     = self._tcl_ca.value()
+        ca_exp = self._tcl_ca_export.value() if hasattr(self, "_tcl_ca_export") else 0.0
+        due    = round(ca * 0.002 + ca_exp * 0.001, 3)
         self._tcl_due_lbl.setText(f"{due:.3f} D")
         restant = max(due, self._tcl_min.value())
         self._tcl_result_lbl.setText(f"{restant:.3f} D")
@@ -247,9 +258,10 @@ class TaxesMunicipalesTabQt(QWidget):
         try:
             from models import TaxesMunicipales, DeclarationMensuelle
             ca = self._tcl_ca.value()
+            ca_exp = self._tcl_ca_export.value() if hasattr(self, "_tcl_ca_export") else 0.0
             ir = self._tcl_ir.value()
             min_ = self._tcl_min.value()
-            due = round(ca * 0.002, 3)
+            due = round(ca * 0.002 + ca_exp * 0.001, 3)
             reste = round(max(due, min_), 3)
 
             changed = False
@@ -265,6 +277,7 @@ class TaxesMunicipalesTabQt(QWidget):
 
                 if (
                     abs((tm.tcl_base or 0.0) - ca) > 0.0005
+                    or abs((getattr(tm, "tcl_ca_export", 0.0) or 0.0) - ca_exp) > 0.0005
                     or abs((tm.tcl_restant_du or 0.0) - reste) > 0.0005
                     or abs((tm.tcl_ir_is_du or 0.0) - ir) > 0.0005
                     or abs((tm.tcl_minimum or 0.0) - min_) > 0.0005
@@ -275,6 +288,7 @@ class TaxesMunicipalesTabQt(QWidget):
                     return
 
                 tm.tcl_base = ca
+                tm.tcl_ca_export = ca_exp
                 tm.tcl_taux = 0.002
                 tm.tcl_taxe_due = due
                 tm.tcl_ir_is_du = ir
@@ -295,23 +309,42 @@ class TaxesMunicipalesTabQt(QWidget):
             return
         try:
             from models import FactureVente
+            total_local = 0.0
+            total_export = 0.0
             with self._db_session() as session:
                 ventes = session.query(FactureVente).filter_by(declaration_id=decl.id).all()
-                total = sum(
-                    (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1) * abs(float(f.total_ttc or 0))
-                    for f in ventes
-                )
+                for f in ventes:
+                    sign = -1.0 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1.0
+                    tv = (getattr(f, 'type_vente', 'normale') or 'normale').strip().lower()
+                    if tv == 'export':
+                        # Vente export hors taxe -> CA Export (TCL 0,1 %)
+                        v_exp = float(getattr(f, 'ventes_export', 0.0) or 0.0) + float(getattr(f, 'base_vente_sp', 0.0) or 0.0)
+                        if v_exp <= 0.0:
+                            v_exp = float(getattr(f, 'total_ht', 0.0) or getattr(f, 'total_ttc', 0.0) or 0.0)
+                        total_export += sign * abs(v_exp)
+                    else:
+                        total_local += sign * abs(float(f.total_ttc or 0.0))
+
+            total_local = round(max(0.0, total_local), 3)
+            total_export = round(max(0.0, total_export), 3)
             self._tcl_ca.blockSignals(True)
-            self._tcl_ca.setValue(total)
+            self._tcl_ca.setValue(total_local)
             self._tcl_ca.blockSignals(False)
+            if hasattr(self, "_tcl_ca_export"):
+                self._tcl_ca_export.blockSignals(True)
+                self._tcl_ca_export.setValue(total_export)
+                self._tcl_ca_export.blockSignals(False)
             # En mode silent (appelé depuis load_data), ne pas émettre refresh_callback
             # pour éviter une boucle infinie declaration_loaded -> load_data -> data_refreshed
             self._recalc_tcl(auto_save=True, emit_refresh=not silent)
-            
+
             if not silent:
-                styled_info(self, "✅",
-                    f"CA recalculé depuis {decl.mois:02d}/{decl.annee} : "
-                    f"{total:.3f} D TTC")
+                styled_info(
+                    self, "✅",
+                    f"CA recalculé depuis {decl.mois:02d}/{decl.annee} :\n"
+                    f"• CA Local (0,2 %) : {total_local:,.3f} D TTC\n"
+                    f"• CA Export (0,1 %) : {total_export:,.3f} D HT"
+                )
         except Exception as e:
             if not silent:
                 styled_critical(self, "Erreur", str(e))
@@ -374,7 +407,7 @@ class TaxesMunicipalesTabQt(QWidget):
                      alignment=Qt.AlignmentFlag.AlignRight)
         self._hotel_montant_lbl = QLabel("0.000 D")
         self._hotel_montant_lbl.setStyleSheet(
-            f"color:{COLORS['error']}; font-weight:700; font-size:13pt;")
+            f"color:{COLORS['primary']}; font-weight:700; font-size:13pt;")
         gl.addWidget(self._hotel_montant_lbl, 5, 1)
 
         vl.addWidget(form_box)
@@ -493,7 +526,7 @@ class TaxesMunicipalesTabQt(QWidget):
         tot_bar.addWidget(QLabel("TOTAL LICENCE :"))
         self._lic_total_lbl = QLabel("0.000 D")
         self._lic_total_lbl.setStyleSheet(
-            f"color:{COLORS['error']}; font-weight:700; font-size:13pt;")
+            f"color:{COLORS['primary']}; font-weight:700; font-size:13pt;")
         tot_bar.addWidget(self._lic_total_lbl)
         tot_bar.addStretch()
         tot_bar.addWidget(self._btn("💾  Sauvegarder", COLORS['success'],
@@ -547,11 +580,12 @@ class TaxesMunicipalesTabQt(QWidget):
             
             # --- Préparation des données ---
             # TCL
-            tcl_ca    = self._tcl_ca.value()
-            tcl_ir    = self._tcl_ir.value()
-            tcl_min_  = self._tcl_min.value()
-            tcl_due   = round(tcl_ca * 0.002, 3)
-            tcl_reste = round(max(tcl_due, tcl_min_), 3)
+            tcl_ca     = self._tcl_ca.value()
+            tcl_ca_exp = self._tcl_ca_export.value() if hasattr(self, "_tcl_ca_export") else 0.0
+            tcl_ir     = self._tcl_ir.value()
+            tcl_min_   = self._tcl_min.value()
+            tcl_due    = round(tcl_ca * 0.002 + tcl_ca_exp * 0.001, 3)
+            tcl_reste  = round(max(tcl_due, tcl_min_), 3)
 
             # Hôtel
             h_key  = self._hotel_cat.currentData()
@@ -594,6 +628,7 @@ class TaxesMunicipalesTabQt(QWidget):
                 
                 # TCL
                 tm.tcl_base      = tcl_ca
+                tm.tcl_ca_export = tcl_ca_exp
                 tm.tcl_taux      = 0.002
                 tm.tcl_taxe_due  = tcl_due
                 tm.tcl_ir_is_du  = tcl_ir
@@ -721,6 +756,10 @@ class TaxesMunicipalesTabQt(QWidget):
         self._tcl_ca.blockSignals(True)
         self._tcl_ca.setValue(tm.tcl_base or 0)
         self._tcl_ca.blockSignals(False)
+        if hasattr(self, "_tcl_ca_export"):
+            self._tcl_ca_export.blockSignals(True)
+            self._tcl_ca_export.setValue(float(getattr(tm, "tcl_ca_export", 0.0) or 0.0))
+            self._tcl_ca_export.blockSignals(False)
         self._tcl_ir.setValue(tm.tcl_ir_is_du or 0)
         self._tcl_min.setValue(tm.tcl_minimum or 0)
         self._recalc_tcl()

@@ -16,7 +16,7 @@ import logging
 from typing import Optional, Any, cast, List
 
 from PySide6.QtWidgets import (
-    QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLineEdit, QPushButton, QComboBox,
+    QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout, QLineEdit, QPushButton, QComboBox,
     QTableWidget, QTableWidgetItem, QAbstractItemView, QCheckBox, QRadioButton, QGroupBox,
     QListWidget, QListWidgetItem, QLabel, QMessageBox, QTabWidget, QDateEdit, QButtonGroup,
     QScrollArea, QFrame, QSpinBox, QDoubleSpinBox
@@ -409,6 +409,8 @@ class TiersSearchDialogQt(QDialog):
         self.resize(1040, 620)
         self._build()
         self._apply_theme()
+        from ui_studio_manager import apply_window_customization
+        apply_window_customization(self, "TiersCreateDialogQt")
         self._search()
 
     @contextmanager
@@ -727,8 +729,8 @@ class TiersSearchDialogQt(QDialog):
         selected_soc_id = self._dossier_combo.currentData() if hasattr(self, '_dossier_combo') else self.societe_id
         inclure_globaux = self._chk_inclure_globaux.isChecked() if hasattr(self, '_chk_inclure_globaux') else True
         try:
-            from models import Tiers, Societe
-            from sqlalchemy import or_
+            from models import Tiers, Societe, TypeTiers
+            from sqlalchemy import and_, or_
             from sqlalchemy.orm import selectinload
             with self._db_session() as session:
                 q = session.query(Tiers).options(
@@ -739,7 +741,13 @@ class TiersSearchDialogQt(QDialog):
                     from models import tiers_role_filter
                     q = q.filter(tiers_role_filter(self.type_tiers))
                 if selected_soc_id is not None:
-                    if inclure_globaux:
+                    if self.type_tiers == TypeTiers.SALARIE:
+                        # Un tiers salarié n'apparaît comme salarié que dans sa société employeur unique
+                        q = q.filter(or_(
+                            Tiers.salarie_societe_id == selected_soc_id,
+                            and_(Tiers.salarie_societe_id.is_(None), Tiers.societe_id == selected_soc_id),
+                        ))
+                    elif inclure_globaux:
                         q = q.filter(or_(
                             Tiers.societe_id == None,
                             Tiers.societe_id == selected_soc_id,
@@ -758,11 +766,11 @@ class TiersSearchDialogQt(QDialog):
                         or query in (t.cin or "").lower()
                         or query in (t.identifiant_fiscal or "").lower()
                     ]
-                self._populate(tiers_list)
+                self._populate(tiers_list, selected_soc_id=selected_soc_id)
         except Exception as e:
             logger.error(f"TiersSearchDialogQt._search: {e}")
 
-    def _populate(self, tiers_list):
+    def _populate(self, tiers_list, selected_soc_id=None):
         t = self._table
         was_sorting = t.isSortingEnabled()
         t.setSortingEnabled(False)
@@ -773,7 +781,7 @@ class TiersSearchDialogQt(QDialog):
                 r = t.rowCount()
                 t.insertRow(r)
                 from models import tiers_roles_label
-                type_str = tiers_roles_label(tiers)
+                type_str = tiers_roles_label(tiers, societe_id=selected_soc_id)
                 if getattr(tiers, 'rs_applicable', False) and getattr(tiers, 'rs_defaut_taux', None) is not None:
                     code_str = f" (C{tiers.rs_defaut_code})" if getattr(tiers, 'rs_defaut_code', None) else ""
                     rs_str = f"{tiers.rs_defaut_taux * 100:.1f}%{code_str}"
@@ -1356,11 +1364,13 @@ class TiersCreateDialogQt(QDialog):
             self.setWindowTitle(title)
 
         self.setModal(True)
-        self.setMinimumWidth(620)
-        self.setMinimumHeight(560)
-        self.resize(680, 600)
+        self.setMinimumWidth(780)
+        self.setMinimumHeight(580)
+        self.resize(860, 620)
         self._build()
         self._apply_theme()
+        from ui_studio_manager import apply_window_customization
+        apply_window_customization(self, "TiersCreateDialogQt")
 
         if self.is_editing:
             self._load_tiers_data()
@@ -1524,21 +1534,43 @@ class TiersCreateDialogQt(QDialog):
             logger.debug(f"TiersCreateDialogQt type combo: {e}")
         fl_id.addRow("Type principal :", self._type_combo)
 
-        # ── Rôles cumulables (Multi-rôles : ex. Client + Fournisseur, Salarié + Client) ──
+        # ── Rôles cumulables (Multi-rôles : Fournisseur, Client, Salarié, Bailleur) ──
+        v_roles = QVBoxLayout()
+        v_roles.setSpacing(4)
         h_roles = QHBoxLayout()
-        h_roles.setSpacing(12)
+        h_roles.setSpacing(10)
         self._chk_role_fourn = QCheckBox("🏭 Fournisseur")
         self._chk_role_client = QCheckBox("👤 Client")
         self._chk_role_sal = QCheckBox("💼 Salarié")
-        for cb_r in (self._chk_role_fourn, self._chk_role_client, self._chk_role_sal):
+        self._chk_role_bailleur = QCheckBox("🏠 Bailleur")
+        # Rétrocompatibilité : alias vers _chk_bailleur_identite
+        self._chk_bailleur_identite = self._chk_role_bailleur
+        for cb_r in (self._chk_role_fourn, self._chk_role_client, self._chk_role_sal, self._chk_role_bailleur):
             cb_r.setToolTip(
                 "Cochez plusieurs rôles si ce tiers cumule plusieurs statuts "
-                "(ex. Client + Fournisseur, ou Salarié + Client) sans créer de doublon."
+                "(ex. Client + Fournisseur, Salarié + Client, Bailleur + Fournisseur) sans créer de doublon."
             )
             cb_r.toggled.connect(self._on_roles_changed)
             h_roles.addWidget(cb_r)
+        self._chk_role_bailleur.toggled.connect(self._on_bailleur_identite_chk_changed)
         h_roles.addStretch()
-        fl_id.addRow("Rôles cumulés :", h_roles)
+        v_roles.addLayout(h_roles)
+
+        self._lbl_bailleur_rs_badge = QLabel("")
+        self._lbl_bailleur_rs_badge.setStyleSheet(f"""
+            QLabel {{
+                background-color: {COLORS.get('surface_alt', '#f1f5f9')};
+                border: 1px solid {COLORS['border']};
+                border-radius: 4px;
+                padding: 2px 8px;
+                font-weight: 600;
+                font-size: 8.5pt;
+                color: #0369a1;
+            }}
+        """)
+        self._lbl_bailleur_rs_badge.setVisible(False)
+        v_roles.addWidget(self._lbl_bailleur_rs_badge)
+        fl_id.addRow("Rôles cumulés :", v_roles)
         # Initialisation des cases depuis le type sélectionné par défaut
         self._sync_role_checkbox_from_combo(reset_others=True)
 
@@ -1555,31 +1587,6 @@ class TiersCreateDialogQt(QDialog):
         h_type_pers.addWidget(self._rb_pp)
         h_type_pers.addStretch()
         fl_id.addRow("Forme juridique :", h_type_pers)
-
-        # ── Rubrique Bailleur (Qualité / Loyers) visible directement dans Identité ──
-        h_bailleur_id = QHBoxLayout()
-        self._chk_bailleur_identite = QCheckBox("🏠 Tiers Bailleur (Propriétaire de locaux loués)")
-        self._chk_bailleur_identite.setToolTip(
-            "Cochez si ce tiers perçoit des loyers. Active et configure automatiquement la retenue sur loyers (Code DGI 4 PP ou Code 5 PM à 15%)."
-        )
-        self._lbl_bailleur_rs_badge = QLabel("")
-        self._lbl_bailleur_rs_badge.setStyleSheet(f"""
-            QLabel {{
-                background-color: {COLORS.get('surface_alt', '#f1f5f9')};
-                border: 1px solid {COLORS['border']};
-                border-radius: 4px;
-                padding: 2px 8px;
-                font-weight: 600;
-                font-size: 8.5pt;
-                color: #0369a1;
-            }}
-        """)
-        self._lbl_bailleur_rs_badge.setVisible(False)
-        self._chk_bailleur_identite.toggled.connect(self._on_bailleur_identite_chk_changed)
-        h_bailleur_id.addWidget(self._chk_bailleur_identite)
-        h_bailleur_id.addWidget(self._lbl_bailleur_rs_badge)
-        h_bailleur_id.addStretch()
-        fl_id.addRow("Qualité :", h_bailleur_id)
 
         self._fields: dict[str, QLineEdit] = {}
         self._fields["nom"] = QLineEdit()
@@ -1717,9 +1724,26 @@ class TiersCreateDialogQt(QDialog):
         fl_coord.setSpacing(12)
         fl_coord.setContentsMargins(14, 16, 14, 14)
 
+        row_tel_em = QHBoxLayout()
+        row_tel_em.setContentsMargins(0, 0, 0, 0)
+        row_tel_em.setSpacing(10)
+        tel_f = QLineEdit()
+        tel_f.setFixedWidth(185)
+        tel_f.setPlaceholderText("Ex : 71 123 456")
+        self._fields["telephone"] = tel_f
+        email_f = QLineEdit()
+        email_f.setMinimumWidth(240)
+        email_f.setMaximumWidth(320)
+        email_f.setPlaceholderText("Ex : nom@domaine.tn")
+        self._fields["email"] = email_f
+        row_tel_em.addWidget(tel_f)
+        row_tel_em.addSpacing(8)
+        row_tel_em.addWidget(QLabel("Email :"))
+        row_tel_em.addWidget(email_f)
+        row_tel_em.addStretch()
+        fl_coord.addRow("Téléphone :", row_tel_em)
+
         for key, label in [
-            ("telephone", "Téléphone"),
-            ("email",     "Email"),
             ("adresse",   "Adresse"),
             ("notes",     "Notes"),
         ]:
@@ -1768,12 +1792,10 @@ class TiersCreateDialogQt(QDialog):
         self._rs_taux_combo.addItem("1.5% — Achats ≥ 1000 DT TTC (Autres personnes - Case 32)", {"taux": 0.015, "code": 32})
         self._rs_taux_combo.addItem("3.0% — Honoraires, commissions PM / PP réel (Case 9)", {"taux": 0.03, "code": 9})
         self._rs_taux_combo.addItem("10.0% — Honoraires PP non soumis au réel (Case 9)", {"taux": 0.10, "code": 9})
-        self._rs_taux_combo.addItem("15.0% — Loyers payés aux Personnes Physiques (Code DGI 4 / TEJ RS1_000002)", {"taux": 0.15, "code": 4})
-        self._rs_taux_combo.addItem("15.0% — Loyers payés aux Personnes Morales (Code DGI 5 / TEJ RS1_000002)", {"taux": 0.15, "code": 5})
-        self._rs_taux_combo.addItem("10.0% — Loyers non professionnels PP (Code DGI 4)", {"taux": 0.10, "code": 4})
-        self._rs_taux_combo.addItem("15.0% — Loyers servis à des résidents établis (Code DGI 1 / TEJ RS1_000002)", {"taux": 0.15, "code": 1})
-        self._rs_taux_combo.addItem("15.0% — Loyers d'hôtels PM / PP réel (Code DGI 11 / TEJ RS1_000001)", {"taux": 0.15, "code": 11})
-        self._rs_taux_combo.addItem("15.0% — Loyers d'immeubles / hôtels (Case 10)", {"taux": 0.15, "code": 10})
+        self._rs_taux_combo.addItem("10.0% — Loyers payés aux Personnes Physiques (Code DGI 4 / TEJ RS1_000002)", {"taux": 0.10, "code": 4})
+        self._rs_taux_combo.addItem("10.0% — Loyers payés aux Personnes Morales (Code DGI 5 / TEJ RS1_000002)", {"taux": 0.10, "code": 5})
+        self._rs_taux_combo.addItem("5.0% — Loyers d'hôtels PM / PP réel (Code DGI 11 / TEJ RS1_000001)", {"taux": 0.05, "code": 11})
+        self._rs_taux_combo.addItem("15.0% — Loyers non-résidents / cas spécifiques (Code DGI 10)", {"taux": 0.15, "code": 10})
         self._rs_taux_combo.addItem("20.0% — Jetons de présence / tantièmes (Case 12)", {"taux": 0.20, "code": 12})
         self._rs_taux_combo.addItem("5.0% — Redevances / Autres (Case 11)", {"taux": 0.05, "code": 11})
         self._rs_taux_combo.setVisible(False)
@@ -1801,35 +1823,42 @@ class TiersCreateDialogQt(QDialog):
         self._tabs.addTab(scroll_fisc, "⚙️ Fiscalité")
 
         # ── Onglet Paie & IRPP (visible uniquement pour TypeTiers.SALARIE) ──
+        # Disposition 2 colonnes exploitant pleinement l'espace de la fenêtre
         tab_paie = QWidget()
-        vl_paie = QVBoxLayout(tab_paie)
-        vl_paie.setSpacing(12)
-        vl_paie.setContentsMargins(14, 14, 14, 14)
+        grid_paie = QGridLayout(tab_paie)
+        grid_paie.setHorizontalSpacing(14)
+        grid_paie.setVerticalSpacing(12)
+        grid_paie.setContentsMargins(12, 12, 12, 12)
+        grid_paie.setColumnStretch(0, 11)
+        grid_paie.setColumnStretch(1, 10)
 
-        grp_contrat = QGroupBox("🏢 Contrat, CNSS & Statut")
+        # ── Colonne gauche (Haut) : Contrat, Employeur unique & CNSS ──
+        grp_contrat = QGroupBox("🏢 Contrat, Employeur unique && CNSS")
         fl_contrat = QFormLayout(grp_contrat)
-        fl_contrat.setSpacing(10)
-        fl_contrat.setContentsMargins(12, 14, 12, 12)
+        fl_contrat.setSpacing(8)
+        fl_contrat.setContentsMargins(12, 14, 12, 10)
+
+        self._cb_sal_societe = QComboBox()
+        self._cb_sal_societe.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self._cb_sal_societe.setMinimumContentsLength(18)
+        self._cb_sal_societe.setToolTip(
+            "Société employeur unique où ce tiers est salarié actif.\n"
+            "Dans toutes les autres sociétés, il n'intervient que comme Client, Fournisseur ou Bailleur."
+        )
+        fl_contrat.addRow("Employeur * :", self._cb_sal_societe)
 
         self._ed_mat_cnss = QLineEdit()
         self._ed_mat_cnss.setMaxLength(30)
         self._ed_mat_cnss.setPlaceholderText("Ex : 1672571500 (N° affilié CNSS)")
-        fl_contrat.addRow("Matricule CNSS :", self._ed_mat_cnss)
+        fl_contrat.addRow("N° CNSS :", self._ed_mat_cnss)
 
         self._ed_poste_sal = QLineEdit()
-        self._ed_poste_sal.setPlaceholderText("Ex : Serveur, Caissier, Comptable, Gérant...")
-        fl_contrat.addRow("Poste / Fonction :", self._ed_poste_sal)
-
-        self._sp_sal_base = QDoubleSpinBox()
-        self._sp_sal_base.setRange(0.0, 999_999.999)
-        self._sp_sal_base.setDecimals(3)
-        self._sp_sal_base.setSuffix(" D")
-        self._sp_sal_base.setToolTip("Salaire brut / de base mensuel de référence (en Dinars).")
-        fl_contrat.addRow("Salaire de base :", self._sp_sal_base)
+        self._ed_poste_sal.setPlaceholderText("Ex : Serveur, Caissier, Comptable...")
+        fl_contrat.addRow("Poste :", self._ed_poste_sal)
 
         row_entree = QHBoxLayout()
-        row_entree.setSpacing(8)
-        self._chk_has_entree = QCheckBox("Renseignée")
+        row_entree.setSpacing(6)
+        self._chk_has_entree = QCheckBox("Date")
         self._date_entree_edit = QDateEdit()
         self._date_entree_edit.setDisplayFormat("dd/MM/yyyy")
         self._date_entree_edit.setCalendarPopup(True)
@@ -1838,13 +1867,13 @@ class TiersCreateDialogQt(QDialog):
         self._chk_has_entree.toggled.connect(self._date_entree_edit.setEnabled)
         row_entree.addWidget(self._chk_has_entree)
         row_entree.addWidget(self._date_entree_edit, stretch=1)
-        fl_contrat.addRow("Date d'entrée :", row_entree)
+        fl_contrat.addRow("Entrée :", row_entree)
 
-        self._chk_sal_actif = QCheckBox("Salarié actif (présent dans l'entreprise)")
+        self._chk_sal_actif = QCheckBox("Salarié actif")
         self._chk_sal_actif.setChecked(True)
         self._chk_sal_actif.setToolTip(
-            "Décochez si le salarié a quitté l'entreprise. "
-            "Les salariés inactifs ne sont plus pré-chargés automatiquement dans les nouveaux mois de paie."
+            "Un tiers ne peut être salarié actif que dans une seule société.\n"
+            "Décochez si le salarié a quitté l'entreprise."
         )
         self._chk_sal_actif.toggled.connect(self._on_salarie_actif_changed)
         fl_contrat.addRow("Statut :", self._chk_sal_actif)
@@ -1859,37 +1888,110 @@ class TiersCreateDialogQt(QDialog):
         if self._lbl_date_sortie is not None:
             self._lbl_date_sortie.setVisible(False)
 
-        vl_paie.addWidget(grp_contrat)
+        lbl_emp_note = QLabel(
+            "ℹ️ Un salarié actif ne peut appartenir qu'à une seule société comme salarié "
+            "(autres sociétés : Client / Fournisseur / Bailleur uniquement)."
+        )
+        lbl_emp_note.setWordWrap(True)
+        lbl_emp_note.setStyleSheet("color: #64748B; font-size: 8.5pt;")
+        fl_contrat.addRow(lbl_emp_note)
 
-        grp_irpp = QGroupBox("📊 Situation familiale & Abattements IRPP (Tunisie)")
+        grid_paie.addWidget(grp_contrat, 0, 0)
+
+        # ── Colonne gauche (Bas) : Rémunération (Salaire de base + Primes → Brut) ──
+        grp_remun = QGroupBox("💰 Rémunération : Base + Primes → Salaire Brut")
+        vl_remun = QVBoxLayout(grp_remun)
+        vl_remun.setSpacing(8)
+        vl_remun.setContentsMargins(12, 14, 12, 10)
+
+        def _mk_money_spin(tip: str = "") -> QDoubleSpinBox:
+            sp = QDoubleSpinBox()
+            sp.setRange(0.0, 999_999.999)
+            sp.setDecimals(3)
+            sp.setSuffix(" D")
+            sp.setMinimumWidth(96)
+            sp.setMaximumWidth(135)
+            if tip:
+                sp.setToolTip(tip)
+            sp.valueChanged.connect(self._update_brut_resume)
+            return sp
+
+        g_remun = QGridLayout()
+        g_remun.setHorizontalSpacing(6)
+        g_remun.setVerticalSpacing(6)
+
+        self._sp_sal_base = _mk_money_spin("Salaire de base mensuel (avant primes, en Dinars).")
+        self._sp_prime_transport = _mk_money_spin("Indemnité / Prime de transport mensuelle.")
+        self._sp_prime_presence = _mk_money_spin("Prime de présence / assiduité mensuelle.")
+        self._sp_prime_rendement = _mk_money_spin("Prime de rendement / productivité mensuelle.")
+        self._sp_prime_anciennete = _mk_money_spin("Prime d'ancienneté mensuelle.")
+        self._sp_autres_primes = _mk_money_spin("Autres primes imposables / cotisables mensuelles.")
+
+        g_remun.addWidget(QLabel("Base :"), 0, 0)
+        g_remun.addWidget(self._sp_sal_base, 0, 1)
+        g_remun.addWidget(QLabel("Transport :"), 0, 2)
+        g_remun.addWidget(self._sp_prime_transport, 0, 3)
+
+        g_remun.addWidget(QLabel("Présence :"), 1, 0)
+        g_remun.addWidget(self._sp_prime_presence, 1, 1)
+        g_remun.addWidget(QLabel("Rendement :"), 1, 2)
+        g_remun.addWidget(self._sp_prime_rendement, 1, 3)
+
+        g_remun.addWidget(QLabel("Ancienneté :"), 2, 0)
+        g_remun.addWidget(self._sp_prime_anciennete, 2, 1)
+        g_remun.addWidget(QLabel("Autres :"), 2, 2)
+        g_remun.addWidget(self._sp_autres_primes, 2, 3)
+
+        g_remun.setColumnStretch(1, 1)
+        g_remun.setColumnStretch(3, 1)
+        vl_remun.addLayout(g_remun)
+
+        self._lbl_brut_resume = QLabel("")
+        self._lbl_brut_resume.setWordWrap(True)
+        self._lbl_brut_resume.setStyleSheet(
+            "background: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 6px; "
+            "color: #1E3A8A; font-weight: 700; font-size: 9pt; padding: 6px 8px;"
+        )
+        vl_remun.addWidget(self._lbl_brut_resume)
+        self._update_brut_resume()
+
+        grid_paie.addWidget(grp_remun, 1, 0)
+
+        # ── Colonne droite (Pleine hauteur) : Situation familiale & Abattements IRPP ──
+        grp_irpp = QGroupBox("📊 Situation familiale && Abattements IRPP")
         fl_irpp = QFormLayout(grp_irpp)
-        fl_irpp.setSpacing(10)
-        fl_irpp.setContentsMargins(12, 14, 12, 12)
+        fl_irpp.setSpacing(8)
+        fl_irpp.setContentsMargins(10, 14, 10, 10)
 
-        self._chk_chef_famille = QCheckBox("Chef de famille (abattement 300 D / an)")
+        self._chk_chef_famille = QCheckBox("Chef de famille (300 D/an)")
+        self._chk_chef_famille.setToolTip("Abattement chef de famille : 300 D / an.")
         self._chk_chef_famille.toggled.connect(self._update_irpp_ded_resume)
-        fl_irpp.addRow("Chef de famille :", self._chk_chef_famille)
+        fl_irpp.addRow(self._chk_chef_famille)
 
         self._sp_enf_charge = QSpinBox()
         self._sp_enf_charge.setRange(0, 10)
+        self._sp_enf_charge.setMaximumWidth(95)
         self._sp_enf_charge.setToolTip("100 D / an par enfant à charge (jusqu'à 4 enfants selon barème IRPP).")
         self._sp_enf_charge.valueChanged.connect(self._update_irpp_ded_resume)
         fl_irpp.addRow("Enfants à charge :", self._sp_enf_charge)
 
         self._sp_enf_etud = QSpinBox()
         self._sp_enf_etud.setRange(0, 10)
+        self._sp_enf_etud.setMaximumWidth(95)
         self._sp_enf_etud.setToolTip("1 000 D / an par enfant étudiant non boursier âgé de moins de 25 ans.")
         self._sp_enf_etud.valueChanged.connect(self._update_irpp_ded_resume)
-        fl_irpp.addRow("Enfants étudiants (non boursiers) :", self._sp_enf_etud)
+        fl_irpp.addRow("Enfants étudiants :", self._sp_enf_etud)
 
         self._sp_enf_hand = QSpinBox()
         self._sp_enf_hand.setRange(0, 10)
+        self._sp_enf_hand.setMaximumWidth(95)
         self._sp_enf_hand.setToolTip("2 000 D / an par enfant infirme / handicapé (quel que soit le rang).")
         self._sp_enf_hand.valueChanged.connect(self._update_irpp_ded_resume)
-        fl_irpp.addRow("Enfants handicapés / infirmes :", self._sp_enf_hand)
+        fl_irpp.addRow("Enfants handicapés :", self._sp_enf_hand)
 
         self._sp_parents_charge = QSpinBox()
         self._sp_parents_charge.setRange(0, 2)
+        self._sp_parents_charge.setMaximumWidth(95)
         self._sp_parents_charge.setToolTip("Parents à charge (5 % du revenu net, plafonné à 450 D / an par parent).")
         self._sp_parents_charge.valueChanged.connect(self._update_irpp_ded_resume)
         fl_irpp.addRow("Parents à charge :", self._sp_parents_charge)
@@ -1898,29 +2000,32 @@ class TiersCreateDialogQt(QDialog):
         self._sp_autres_ded_irpp.setRange(0.0, 999_999.999)
         self._sp_autres_ded_irpp.setDecimals(3)
         self._sp_autres_ded_irpp.setSuffix(" D/an")
+        self._sp_autres_ded_irpp.setMinimumWidth(115)
+        self._sp_autres_ded_irpp.setMaximumWidth(155)
         self._sp_autres_ded_irpp.setToolTip(
             "Assurance-vie, intérêts crédit logement (1re habitation), réinvestissement CEA, etc."
         )
         self._sp_autres_ded_irpp.valueChanged.connect(self._update_irpp_ded_resume)
-        fl_irpp.addRow("Autres déductions IRPP :", self._sp_autres_ded_irpp)
+        fl_irpp.addRow("Autres déductions :", self._sp_autres_ded_irpp)
 
         self._lbl_irpp_ded_resume = QLabel("")
         self._lbl_irpp_ded_resume.setWordWrap(True)
         self._lbl_irpp_ded_resume.setStyleSheet(
-            f"color: {COLORS.get('primary', '#2563EB')}; font-weight: 600; font-size: 9.5pt; padding-top: 4px;"
+            f"background: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 6px; "
+            f"color: {COLORS.get('primary', '#2563EB')}; font-weight: 600; font-size: 9pt; padding: 7px 9px;"
         )
-        fl_irpp.addRow("Résumé abattements :", self._lbl_irpp_ded_resume)
+        fl_irpp.addRow(self._lbl_irpp_ded_resume)
         self._update_irpp_ded_resume()
 
-        vl_paie.addWidget(grp_irpp)
-        vl_paie.addStretch()
+        grid_paie.addWidget(grp_irpp, 0, 1, 2, 1)
+        grid_paie.setRowStretch(2, 1)
 
         scroll_paie = QScrollArea()
         scroll_paie.setWidgetResizable(True)
         scroll_paie.setFrameShape(QFrame.Shape.NoFrame)
         scroll_paie.setWidget(tab_paie)
         self._tab_paie_scroll = scroll_paie
-        self._tabs.addTab(scroll_paie, "💼 Paie & IRPP")
+        self._tabs.addTab(scroll_paie, "💼 Paie && IRPP")
 
         # ── Onglet 4 : Disponibilité par dossier ──
         tab_dispo = QWidget()
@@ -2032,13 +2137,15 @@ class TiersCreateDialogQt(QDialog):
             return
         from models import TypeTiers
         tt = _resolve_type_tiers(self._type_combo.currentData()) if hasattr(self, "_type_combo") else None
-        for cb in (self._chk_role_fourn, self._chk_role_client, self._chk_role_sal):
+        role_cbs = (self._chk_role_fourn, self._chk_role_client, self._chk_role_sal, self._chk_role_bailleur)
+        for cb in role_cbs:
             cb.blockSignals(True)
         try:
             if reset_others:
                 self._chk_role_fourn.setChecked(tt == TypeTiers.FOURNISSEUR)
                 self._chk_role_client.setChecked(tt == TypeTiers.CLIENT)
                 self._chk_role_sal.setChecked(tt == TypeTiers.SALARIE)
+                self._chk_role_bailleur.setChecked(tt == TypeTiers.BAILLEUR)
             else:
                 if tt == TypeTiers.FOURNISSEUR:
                     self._chk_role_fourn.setChecked(True)
@@ -2046,9 +2153,13 @@ class TiersCreateDialogQt(QDialog):
                     self._chk_role_client.setChecked(True)
                 elif tt == TypeTiers.SALARIE:
                     self._chk_role_sal.setChecked(True)
+                elif tt == TypeTiers.BAILLEUR:
+                    self._chk_role_bailleur.setChecked(True)
         finally:
-            for cb in (self._chk_role_fourn, self._chk_role_client, self._chk_role_sal):
+            for cb in role_cbs:
                 cb.blockSignals(False)
+        if tt == TypeTiers.BAILLEUR and hasattr(self, "_chk_bailleur"):
+            self._on_bailleur_identite_chk_changed(True)
 
     def _on_roles_changed(self, *_args):
         """Gère le cochage/décochage d'un rôle cumulé et met à jour les onglets/règles."""
@@ -2060,6 +2171,7 @@ class TiersCreateDialogQt(QDialog):
                 (cur_tt == TypeTiers.FOURNISSEUR and self._chk_role_fourn.isChecked())
                 or (cur_tt == TypeTiers.CLIENT and self._chk_role_client.isChecked())
                 or (cur_tt == TypeTiers.SALARIE and self._chk_role_sal.isChecked())
+                or (cur_tt == TypeTiers.BAILLEUR and self._chk_role_bailleur.isChecked())
                 or (cur_tt == TypeTiers.AUTRE)
             )
             if not role_active:
@@ -2068,6 +2180,8 @@ class TiersCreateDialogQt(QDialog):
                     new_tt = TypeTiers.FOURNISSEUR
                 elif self._chk_role_client.isChecked():
                     new_tt = TypeTiers.CLIENT
+                elif self._chk_role_bailleur.isChecked():
+                    new_tt = TypeTiers.BAILLEUR
                 elif self._chk_role_sal.isChecked():
                     new_tt = TypeTiers.SALARIE
                 else:
@@ -2088,15 +2202,17 @@ class TiersCreateDialogQt(QDialog):
         return _resolve_type_tiers(raw) == TypeTiers.SALARIE
 
     def _has_commercial_role(self) -> bool:
-        """Retourne True si le tiers est Fournisseur, Client ou Autre (non salarié exclusif)."""
+        """Retourne True si le tiers est Fournisseur, Client, Bailleur ou Autre (non salarié exclusif)."""
         from models import TypeTiers
         if hasattr(self, "_chk_role_fourn") and (
-            self._chk_role_fourn.isChecked() or self._chk_role_client.isChecked()
+            self._chk_role_fourn.isChecked()
+            or self._chk_role_client.isChecked()
+            or self._chk_role_bailleur.isChecked()
         ):
             return True
         raw = self._type_combo.currentData() if hasattr(self, "_type_combo") else None
         tt = _resolve_type_tiers(raw)
-        return tt in (TypeTiers.FOURNISSEUR, TypeTiers.CLIENT, TypeTiers.AUTRE)
+        return tt in (TypeTiers.FOURNISSEUR, TypeTiers.CLIENT, TypeTiers.BAILLEUR, TypeTiers.AUTRE)
 
     def _on_type_tiers_changed(self, *_args):
         """Synchronise les rôles et applique les règles UI selon le type de tiers."""
@@ -2170,6 +2286,23 @@ class TiersCreateDialogQt(QDialog):
         if getattr(self, "_lbl_date_sortie", None) is not None:
             self._lbl_date_sortie.setVisible(show_sortie)
 
+    def _update_brut_resume(self):
+        """Calcule et affiche en temps réel : Salaire de base + Primes = Salaire Brut mensuel."""
+        if not hasattr(self, "_lbl_brut_resume"):
+            return
+        base = float(self._sp_sal_base.value())
+        primes = (
+            float(self._sp_prime_transport.value())
+            + float(self._sp_prime_presence.value())
+            + float(self._sp_prime_rendement.value())
+            + float(self._sp_prime_anciennete.value())
+            + float(self._sp_autres_primes.value())
+        )
+        brut = round(base + primes, 3)
+        self._lbl_brut_resume.setText(
+            f"Base : {base:,.3f} D   +   Primes : {primes:,.3f} D   =   Salaire Brut : {brut:,.3f} D"
+        )
+
     def _update_irpp_ded_resume(self):
         """Met à jour le résumé des abattements annuels IRPP du salarié."""
         if not hasattr(self, "_lbl_irpp_ded_resume"):
@@ -2216,18 +2349,18 @@ class TiersCreateDialogQt(QDialog):
         is_pp = self._rb_pp.isChecked() if hasattr(self, '_rb_pp') else True
         code = 4 if is_pp else 5
         type_lbl = "PP" if is_pp else "PM"
-        self._lbl_bailleur_rs_badge.setText(f"🏷️ RS Loyer : Code {code} ({type_lbl}) 15.0% | TEJ RS1_000002")
+        self._lbl_bailleur_rs_badge.setText(f"🏷️ RS Loyer : Code {code} ({type_lbl}) 10.0% | TEJ RS1_000002")
         self._lbl_bailleur_rs_badge.setVisible(True)
 
     def _select_rs_loyer_for_type(self):
-        """Sélectionne automatiquement Code 4 (PP) ou Code 5 (PM) pour les loyers."""
+        """Sélectionne automatiquement Code 4 (PP) ou Code 5 (PM) à 10 % (Art. 52 CIRPPIS) pour les loyers."""
         if not hasattr(self, '_rs_taux_combo') or not hasattr(self, '_rb_pp'):
             return
         is_pp = self._rb_pp.isChecked()
         target_code = 4 if is_pp else 5
         for i in range(self._rs_taux_combo.count()):
             d = self._rs_taux_combo.itemData(i)
-            if d and isinstance(d, dict) and d.get("code") == target_code and abs(d.get("taux", 0) - 0.15) < 0.001:
+            if d and isinstance(d, dict) and d.get("code") == target_code and abs(d.get("taux", 0) - 0.10) < 0.001:
                 self._rs_taux_combo.setCurrentIndex(i)
                 break
 
@@ -2452,6 +2585,9 @@ class TiersCreateDialogQt(QDialog):
 
     def _populate_dossiers_list(self):
         self._dossiers_list_widget.clear()
+        if hasattr(self, "_cb_sal_societe"):
+            self._cb_sal_societe.clear()
+            self._cb_sal_societe.addItem("— Sélectionner la société employeur —", userData=None)
         try:
             from models import Societe
             with self._db_session() as session:
@@ -2462,6 +2598,12 @@ class TiersCreateDialogQt(QDialog):
                     it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                     it.setCheckState(Qt.CheckState.Unchecked)
                     self._dossiers_list_widget.addItem(it)
+                    if hasattr(self, "_cb_sal_societe"):
+                        self._cb_sal_societe.addItem(f"🏢 {s.raison_sociale}", userData=s.id)
+            if hasattr(self, "_cb_sal_societe") and self.societe_id is not None:
+                idx_s = self._cb_sal_societe.findData(self.societe_id)
+                if idx_s >= 0:
+                    self._cb_sal_societe.setCurrentIndex(idx_s)
         except Exception as e:
             logger.debug(f"_populate_dossiers_list: {e}")
 
@@ -2512,12 +2654,17 @@ class TiersCreateDialogQt(QDialog):
                     if hasattr(self, "_chk_role_fourn"):
                         from models import TypeTiers
                         tt_db = _resolve_type_tiers(t.type_tiers)
-                        for cb in (self._chk_role_fourn, self._chk_role_client, self._chk_role_sal):
+                        rs_c_db = getattr(t, "rs_defaut_code", None)
+                        role_cbs = (self._chk_role_fourn, self._chk_role_client, self._chk_role_sal, self._chk_role_bailleur)
+                        for cb in role_cbs:
                             cb.blockSignals(True)
                         self._chk_role_fourn.setChecked(bool(getattr(t, "is_fournisseur", False)) or tt_db == TypeTiers.FOURNISSEUR)
                         self._chk_role_client.setChecked(bool(getattr(t, "is_client", False)) or tt_db == TypeTiers.CLIENT)
                         self._chk_role_sal.setChecked(bool(getattr(t, "is_salarie", False)) or tt_db == TypeTiers.SALARIE)
-                        for cb in (self._chk_role_fourn, self._chk_role_client, self._chk_role_sal):
+                        self._chk_role_bailleur.setChecked(
+                            bool(getattr(t, "is_bailleur", False)) or tt_db == TypeTiers.BAILLEUR or rs_c_db in (1, 4, 5, 11)
+                        )
+                        for cb in role_cbs:
                             cb.blockSignals(False)
 
                     self._fields["nom"].setText(t.nom or "")
@@ -2568,9 +2715,19 @@ class TiersCreateDialogQt(QDialog):
 
                     # Champs spécifiques Paie & IRPP
                     if hasattr(self, "_ed_mat_cnss"):
+                        if hasattr(self, "_cb_sal_societe"):
+                            emp_soc_id = getattr(t, "salarie_societe_id", None) or t.societe_id or self.societe_id
+                            idx_emp = self._cb_sal_societe.findData(emp_soc_id)
+                            self._cb_sal_societe.setCurrentIndex(idx_emp if idx_emp >= 0 else 0)
                         self._ed_mat_cnss.setText(getattr(t, "matricule_cnss", None) or "")
                         self._ed_poste_sal.setText(getattr(t, "poste_salarie", None) or "")
                         self._sp_sal_base.setValue(float(getattr(t, "salaire_base", 0.0) or 0.0))
+                        self._sp_prime_transport.setValue(float(getattr(t, "prime_transport", 0.0) or 0.0))
+                        self._sp_prime_presence.setValue(float(getattr(t, "prime_presence", 0.0) or 0.0))
+                        self._sp_prime_rendement.setValue(float(getattr(t, "prime_rendement", 0.0) or 0.0))
+                        self._sp_prime_anciennete.setValue(float(getattr(t, "prime_anciennete", 0.0) or 0.0))
+                        self._sp_autres_primes.setValue(float(getattr(t, "autres_primes", 0.0) or 0.0))
+                        self._update_brut_resume()
 
                         def _apply_qdate(edit_w: QDateEdit, val_d) -> bool:
                             if not val_d:
@@ -2708,6 +2865,7 @@ class TiersCreateDialogQt(QDialog):
             "role_fourn": self._chk_role_fourn.isChecked() if hasattr(self, "_chk_role_fourn") else False,
             "role_client": self._chk_role_client.isChecked() if hasattr(self, "_chk_role_client") else False,
             "role_sal": self._chk_role_sal.isChecked() if hasattr(self, "_chk_role_sal") else False,
+            "role_bailleur": self._chk_role_bailleur.isChecked() if hasattr(self, "_chk_role_bailleur") else False,
         }
 
     def _is_dirty(self) -> bool:
@@ -2842,6 +3000,51 @@ class TiersCreateDialogQt(QDialog):
                         )
                         self._date_naissance_edit.setFocus()
                         return False
+
+                    # Contrôle d'unicité : un tiers ne peut être salarié actif que dans UNE SEULE société
+                    if hasattr(self, "_chk_sal_actif") and self._chk_sal_actif.isChecked():
+                        emp_soc_chk = self._cb_sal_societe.currentData() if hasattr(self, "_cb_sal_societe") else None
+                        if emp_soc_chk is None:
+                            emp_soc_chk = self.societe_id
+                        if emp_soc_chk is None:
+                            styled_warning(
+                                self,
+                                "Société employeur requise",
+                                "Un tiers salarié actif doit être rattaché à une société employeur unique "
+                                "(onglet 💼 Paie & IRPP).",
+                            )
+                            if hasattr(self, "_tab_paie_scroll"):
+                                self._tabs.setCurrentWidget(self._tab_paie_scroll)
+                            return False
+                        from models import Societe, tiers_role_filter
+                        from sqlalchemy import or_
+                        cnss_chk = self._ed_mat_cnss.text().strip() if hasattr(self, "_ed_mat_cnss") else ""
+                        conds_sal = [Tiers.cin == cin]
+                        if cnss_chk:
+                            conds_sal.append(Tiers.matricule_cnss == cnss_chk)
+                        other_sals = session.query(Tiers).filter(
+                            tiers_role_filter(TypeTiers.SALARIE),
+                            or_(*conds_sal),
+                        ).all()
+                        for o in other_sals:
+                            if self.tiers_id is not None and o.id == self.tiers_id:
+                                continue
+                            if getattr(o, "salarie_actif", True) is False:
+                                continue
+                            o_emp_id = getattr(o, "salarie_societe_id", None) or o.societe_id
+                            if o_emp_id is not None and o_emp_id != emp_soc_chk:
+                                o_soc = session.get(Societe, o_emp_id)
+                                o_soc_name = o_soc.raison_sociale if o_soc else f"ID {o_emp_id}"
+                                styled_warning(
+                                    self,
+                                    "Salarié déjà actif dans une autre société",
+                                    f"Le tiers « {o.nom} » (CIN : {o.cin or '—'}) est déjà salarié actif "
+                                    f"dans la société « {o_soc_name} ».\n\n"
+                                    "Un tiers ne peut être actif comme salarié que dans une seule société.\n"
+                                    "Dans une autre société, il ne peut intervenir que comme Client, Fournisseur ou Bailleur "
+                                    "(ou désactivez son statut salarié dans l'autre société).",
+                                )
+                                return False
 
                 if is_salarie_only:
                     num_mf = ""
@@ -2982,10 +3185,12 @@ class TiersCreateDialogQt(QDialog):
                     t.is_fournisseur = self._chk_role_fourn.isChecked() or type_val == TypeTiers.FOURNISSEUR
                     t.is_client = self._chk_role_client.isChecked() or type_val == TypeTiers.CLIENT
                     t.is_salarie = self._chk_role_sal.isChecked() or type_val == TypeTiers.SALARIE
+                    t.is_bailleur = self._chk_role_bailleur.isChecked() or type_val == TypeTiers.BAILLEUR
                 else:
                     t.is_fournisseur = (type_val == TypeTiers.FOURNISSEUR)
                     t.is_client = (type_val == TypeTiers.CLIENT)
                     t.is_salarie = (type_val == TypeTiers.SALARIE)
+                    t.is_bailleur = (type_val == TypeTiers.BAILLEUR)
                 t.nom = nom
                 t.type_personne = "PP" if is_pp else "PM"
                 t.compte_tiers = self._fields["compte_tiers"].text().strip() or None
@@ -3029,7 +3234,7 @@ class TiersCreateDialogQt(QDialog):
                 t.tva_defaut_taux = tva_taux
                 t.tva_defaut_regime = (
                     self._tva_regime_combo.currentData()
-                    if self._tva_regime_combo.isVisible()
+                    if tva_taux is not None
                     else None
                 )
 
@@ -3048,15 +3253,31 @@ class TiersCreateDialogQt(QDialog):
 
                 # Champs spécifiques Paie & IRPP (Salarié)
                 if is_salarie and hasattr(self, "_ed_mat_cnss"):
+                    emp_soc_id = self._cb_sal_societe.currentData() if hasattr(self, "_cb_sal_societe") else None
+                    if emp_soc_id is None:
+                        emp_soc_id = t.societe_id or self.societe_id
+                    is_sal_actif = self._chk_sal_actif.isChecked()
+                    t.salarie_societe_id = emp_soc_id
+                    # Si disponibilité limitée à des dossiers, s'assurer que la société employeur y figure
+                    if emp_soc_id is not None and not self._rb_dispo_global.isChecked():
+                        from models import Societe
+                        emp_soc_obj = session.get(Societe, emp_soc_id)
+                        if emp_soc_obj is not None and emp_soc_obj not in t.societes_associees:
+                            t.societes_associees.append(emp_soc_obj)
                     t.matricule_cnss = self._ed_mat_cnss.text().strip() or None
                     t.poste_salarie = self._ed_poste_sal.text().strip() or None
                     t.salaire_base = round(float(self._sp_sal_base.value()), 3)
+                    t.prime_transport = round(float(self._sp_prime_transport.value()), 3)
+                    t.prime_presence = round(float(self._sp_prime_presence.value()), 3)
+                    t.prime_rendement = round(float(self._sp_prime_rendement.value()), 3)
+                    t.prime_anciennete = round(float(self._sp_prime_anciennete.value()), 3)
+                    t.autres_primes = round(float(self._sp_autres_primes.value()), 3)
                     if self._chk_has_entree.isChecked():
                         qd_e = self._date_entree_edit.date()
                         t.date_entree = date(qd_e.year(), qd_e.month(), qd_e.day())
                     else:
                         t.date_entree = None
-                    t.salarie_actif = self._chk_sal_actif.isChecked()
+                    t.salarie_actif = is_sal_actif
                     if t.salarie_actif:
                         t.date_sortie = None
                     else:
@@ -3068,6 +3289,8 @@ class TiersCreateDialogQt(QDialog):
                     t.nb_enfants_handicapes = self._sp_enf_hand.value()
                     t.parents_charge = self._sp_parents_charge.value()
                     t.autres_deductions_irpp = round(self._sp_autres_ded_irpp.value(), 3)
+                elif not is_salarie:
+                    t.salarie_societe_id = None
 
                 session.commit()
                 session.refresh(t)

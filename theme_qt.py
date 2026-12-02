@@ -115,8 +115,36 @@ LIGHT_COLORS = {
 # Variable globale pour l'accès aux couleurs actuelles (partagée via mutation)
 COLORS = DARK_COLORS.copy()
 
+def _spin_arrow_svg_paths(color_hex: str) -> tuple[str, str]:
+    """Génère (en cache temp) 2 icônes SVG nettes ▲/▼ pour QSpinBox/QDoubleSpinBox."""
+    import tempfile
+    from pathlib import Path
+    safe = color_hex.lstrip("#").replace(" ", "")
+    tmp = Path(tempfile.gettempdir()) / "gd_qt_icons"
+    tmp.mkdir(parents=True, exist_ok=True)
+    up_p = tmp / f"spin_up_{safe}.svg"
+    dn_p = tmp / f"spin_dn_{safe}.svg"
+    if not up_p.exists():
+        up_p.write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="6" viewBox="0 0 10 6">'
+            f'<path d="M1 5 L5 1 L9 5" fill="none" stroke="{color_hex}" stroke-width="1.6" '
+            f'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+            encoding="utf-8",
+        )
+    if not dn_p.exists():
+        dn_p.write_text(
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="10" height="6" viewBox="0 0 10 6">'
+            f'<path d="M1 1 L5 5 L9 1" fill="none" stroke="{color_hex}" stroke-width="1.6" '
+            f'stroke-linecap="round" stroke-linejoin="round"/></svg>',
+            encoding="utf-8",
+        )
+    return up_p.as_posix(), dn_p.as_posix()
+
+
 def get_qss(colors: dict) -> str:
     """Génère la feuille de style QSS globale selon les couleurs choisies."""
+    up_svg, dn_svg = _spin_arrow_svg_paths(colors["text_secondary"])
+    up_svg_h, dn_svg_h = _spin_arrow_svg_paths(colors["primary"])
     return f"""
 /* ── Base ───────────────────────────────────────────────────────────────── */
 QMainWindow, QDialog, #materialCard, QTableWidget, QTableView {{
@@ -240,6 +268,46 @@ QLineEdit:read-only {{
     background: transparent;
     border: 1px dashed {colors['border']};
     color: {colors['text_secondary']};
+}}
+QSpinBox, QDoubleSpinBox {{
+    padding-right: 26px;
+}}
+QSpinBox::up-button, QDoubleSpinBox::up-button {{
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    width: 22px;
+    border-left: 1px solid {colors['border']};
+    border-top-right-radius: 7px;
+    background: transparent;
+}}
+QSpinBox::down-button, QDoubleSpinBox::down-button {{
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    width: 22px;
+    border-left: 1px solid {colors['border']};
+    border-top: 1px solid {colors['border']};
+    border-bottom-right-radius: 7px;
+    background: transparent;
+}}
+QSpinBox::up-button:hover, QDoubleSpinBox::up-button:hover,
+QSpinBox::down-button:hover, QDoubleSpinBox::down-button:hover {{
+    background: {colors['surface_hover']};
+}}
+QSpinBox::up-arrow, QDoubleSpinBox::up-arrow {{
+    image: url({up_svg});
+    width: 10px;
+    height: 6px;
+}}
+QSpinBox::down-arrow, QDoubleSpinBox::down-arrow {{
+    image: url({dn_svg});
+    width: 10px;
+    height: 6px;
+}}
+QSpinBox::up-arrow:hover, QDoubleSpinBox::up-arrow:hover {{
+    image: url({up_svg_h});
+}}
+QSpinBox::down-arrow:hover, QDoubleSpinBox::down-arrow:hover {{
+    image: url({dn_svg_h});
 }}
 
 /* ── Tables ──────────────────────────────────────────────────────────────── */
@@ -374,6 +442,9 @@ def apply_theme(app: QApplication, mode: str = "dark"):
     # Vide tout affichage en cours pour éviter qu'une infobulle visible au
     # moment du changement de thème reste peinte avec l'ancien style.
     QToolTip.hideText()
+
+    # Installe l'optimiseur global de largeur des champs sur toutes les fenêtres
+    install_global_form_optimizer(app)
 
 
 def refresh_all_themes(widget: QWidget, force_repaint: bool = True):
@@ -588,27 +659,308 @@ def apply_table_theme(table) -> None:
     """)
 
 
-def clamp_dialog_to_screen(dialog: QWidget, ratio: float = 0.90) -> None:
-    """Borne la taille d'un dialogue à `ratio` (par défaut 90%) de l'écran disponible
-    afin d'éviter tout débordement en 1366×768 ou masquage des boutons du bas."""
+_QWIDGETSIZE_MAX = 16777215
+_SKIP_OPTIMIZE_DIALOGS = (
+    "QMessageBox", "QFileDialog", "QColorDialog", "QFontDialog",
+    "QInputDialog", "QProgressDialog", "UiStudioDialogQt",
+)
+
+
+def _has_ancestor_of_type(widget: QWidget, types: tuple) -> bool:
+    parent = widget.parentWidget()
+    while parent is not None:
+        if isinstance(parent, types):
+            return True
+        parent = parent.parentWidget()
+    return False
+
+
+def _is_in_form_layout(widget: QWidget) -> bool:
+    from PySide6.QtWidgets import QFormLayout
+    parent = widget.parentWidget()
+    if parent is None:
+        return False
+    lay = parent.layout()
+    return isinstance(lay, QFormLayout)
+
+
+def optimize_form_fields(root: QWidget, force: bool = False) -> None:
+    """Optimise automatiquement la largeur des champs de formulaire d'une fenêtre ou d'un onglet
+    afin que chaque champ ne prenne que l'espace nécessaire à son contenu.
+
+    Règles appliquées (uniquement sur les champs non déjà bornés manuellement) :
+    - QFormLayout       : FieldsStayAtSizeHint (empêche l'étirement sur 100 % de la largeur)
+    - QDateEdit         : largeur compacte ~135 px (QDateTimeEdit ~175 px)
+    - QSpinBox          : largeur calculée selon min/max + suffixe (78–165 px)
+    - QDoubleSpinBox    : largeur calculée selon plage + décimales + suffixe (92–175 px)
+    - QComboBox         : AdjustToContents + largeur ajustée à l'élément le plus long (105–360 px)
+    - QLineEdit borné   : maxLength() <= 25 → largeur exacte via QFontMetrics (56–230 px)
+    - QLineEdit libre   : plafonné à 440 px dans les QFormLayout (évite les champs géants)
+    - QCheckBox / Radio : QSizePolicy.Maximum (pas de zone vide cliquable étirée)
+    """
+    if root is None:
+        return
+    if not force and root.property("_form_fields_optimized"):
+        return
+    if root.property("_skip_form_optimize"):
+        return
+    if type(root).__name__ in _SKIP_OPTIMIZE_DIALOGS:
+        return
+
     try:
-        from PySide6.QtWidgets import QApplication
+        from PySide6.QtCore import Qt
+        from PySide6.QtGui import QFontMetrics
+        from PySide6.QtWidgets import (
+            QAbstractItemView, QAbstractSpinBox, QCheckBox, QComboBox,
+            QDateEdit, QDateTimeEdit, QDoubleSpinBox, QFormLayout,
+            QGraphicsView, QGridLayout, QLabel, QLineEdit, QRadioButton,
+            QSizePolicy, QSpinBox, QToolBar,
+        )
+
+        # 1. ExpandingFieldsGrow + AlignLeft|AlignTop : seuls les champs Expanding
+        #    (texte libre) s'étirent jusqu'à leur maximumWidth, tandis que les champs
+        #    compacts (Date, SpinBox, ComboBox, codes courts) restent calés à gauche
+        #    à leur taille exacte sans flotter à droite.
+        for fl in root.findChildren(QFormLayout):
+            try:
+                fl.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
+                fl.setFormAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
+                if fl.verticalSpacing() > 10:
+                    fl.setVerticalSpacing(8)
+            except Exception:
+                pass
+
+        # 1b. QGridLayout 2 colonnes (Label | Champ) : ajouter une colonne stretch à droite
+        #     pour éviter que les labels AlignRight ne poussent tout le formulaire à droite.
+        for gl in root.findChildren(QGridLayout):
+            try:
+                if gl.columnCount() == 2 and gl.columnStretch(0) == 0 and gl.columnStretch(1) == 0:
+                    col0_widgets = []
+                    for r in range(gl.rowCount()):
+                        item = gl.itemAtPosition(r, 0)
+                        if item is not None:
+                            cw = item.widget()
+                            if cw is not None:
+                                col0_widgets.append(cw)
+                    if col0_widgets and all(isinstance(cw, QLabel) for cw in col0_widgets):
+                        gl.setColumnStretch(2, 1)
+            except Exception:
+                pass
+
+        skip_ancestors = (QAbstractItemView, QGraphicsView, QToolBar)
+
+        # 2. Dimensionner chaque widget de saisie au plus juste (+ StrongFocus anti-molette)
+        for w in root.findChildren(QWidget):
+            try:
+                if isinstance(w, (QAbstractSpinBox, QComboBox)):
+                    w.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+                if w.property("_skip_form_optimize"):
+                    continue
+                # Respecter toute contrainte de largeur déjà posée manuellement
+                if w.maximumWidth() < _QWIDGETSIZE_MAX:
+                    continue
+                if w.minimumWidth() > 0 and w.minimumWidth() == w.maximumWidth():
+                    continue
+                if _has_ancestor_of_type(w, skip_ancestors):
+                    continue
+
+                sp = w.sizePolicy()
+
+                if isinstance(w, QDateEdit):
+                    target = 135
+                    w.setMaximumWidth(max(target, w.minimumWidth()))
+                    w.setSizePolicy(QSizePolicy.Policy.Maximum, sp.verticalPolicy())
+
+                elif isinstance(w, QDateTimeEdit):
+                    target = 178
+                    w.setMaximumWidth(max(target, w.minimumWidth()))
+                    w.setSizePolicy(QSizePolicy.Policy.Maximum, sp.verticalPolicy())
+
+                elif isinstance(w, QSpinBox):
+                    fm = QFontMetrics(w.font())
+                    digits = max(len(str(w.minimum())), len(str(w.maximum())))
+                    digits = min(max(digits, 2), 10)
+                    sample = f"{w.prefix()}{'0' * digits}{w.suffix()}"
+                    target = max(78, min(165, fm.horizontalAdvance(sample) + 42))
+                    w.setMaximumWidth(max(target, w.minimumWidth()))
+                    w.setSizePolicy(QSizePolicy.Policy.Maximum, sp.verticalPolicy())
+
+                elif isinstance(w, QDoubleSpinBox):
+                    fm = QFontMetrics(w.font())
+                    max_abs = max(abs(w.minimum()), abs(w.maximum()))
+                    int_digits = len(str(int(max_abs))) if max_abs >= 1 else 1
+                    # Plafonner les plages génériques 999_999_999 à un affichage lisible (10 chiffres)
+                    int_digits = min(max(int_digits, 2), 10)
+                    dec = min(w.decimals(), 4)
+                    sample = f"{w.prefix()}{'0' * int_digits}{('.' + '0' * dec) if dec else ''}{w.suffix()}"
+                    raw_w = fm.horizontalAdvance(sample) + 44
+                    if max_abs <= 1000:
+                        target = max(92, min(135, raw_w))
+                    else:
+                        target = max(130, min(175, raw_w))
+                    w.setMaximumWidth(max(target, w.minimumWidth()))
+                    w.setSizePolicy(QSizePolicy.Policy.Maximum, sp.verticalPolicy())
+
+                elif isinstance(w, QComboBox):
+                    fm = QFontMetrics(w.font())
+                    w.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+                    if w.count() > 0:
+                        longest = max(
+                            (fm.horizontalAdvance(w.itemText(i)[:48]) for i in range(w.count())),
+                            default=80,
+                        )
+                        target = max(105, min(360, longest + 46))
+                    else:
+                        target = 260
+                    w.setMaximumWidth(max(target, w.minimumWidth()))
+                    w.setSizePolicy(QSizePolicy.Policy.Maximum, sp.verticalPolicy())
+
+                elif isinstance(w, QLineEdit):
+                    # Ne jamais toucher le QLineEdit interne d'un SpinBox / DateEdit / ComboBox
+                    if isinstance(w.parentWidget(), (QAbstractSpinBox, QComboBox)):
+                        continue
+                    ml = w.maxLength()
+                    if 0 < ml <= 25:
+                        fm = QFontMetrics(w.font())
+                        ph = (w.placeholderText() or "")[:24]
+                        w_chars = fm.horizontalAdvance("0" * ml) + 34
+                        w_ph = (fm.horizontalAdvance(ph) + 26) if ph else 0
+                        target = max(64, min(240, max(w_chars, w_ph)))
+                        w.setMaximumWidth(max(target, w.minimumWidth()))
+                        w.setSizePolicy(QSizePolicy.Policy.Maximum, sp.verticalPolicy())
+                    elif _is_in_form_layout(w):
+                        # Champ texte libre dans un QFormLayout : borné pour éviter les lignes géantes
+                        w.setMaximumWidth(max(420, w.minimumWidth()))
+
+                elif isinstance(w, (QCheckBox, QRadioButton)):
+                    w.setSizePolicy(QSizePolicy.Policy.Maximum, sp.verticalPolicy())
+            except Exception:
+                continue
+
+        root.setProperty("_form_fields_optimized", True)
+    except Exception as e:
+        logger.debug(f"optimize_form_fields: {e}")
+
+
+class _GlobalFormOptimizer:
+    """Filtre d'événements Qt installé sur QApplication : optimise automatiquement
+    les champs de chaque QDialog et fenêtre principale lors de son premier affichage."""
+    _instance = None
+
+    @classmethod
+    def install(cls, app: QApplication) -> None:
+        if app is None or cls._instance is not None:
+            return
+        from PySide6.QtCore import QEvent, QObject
+        from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QDialog, QMainWindow
+
+        class _Filter(QObject):
+            def eventFilter(self, watched, event):
+                et = event.type()
+                if et == QEvent.Type.Wheel:
+                    if isinstance(watched, (QAbstractSpinBox, QComboBox)):
+                        if not watched.hasFocus():
+                            event.ignore()
+                            return True
+                elif et == QEvent.Type.Show:
+                    if isinstance(watched, (QDialog, QMainWindow)):
+                        if not watched.property("_form_fields_optimized"):
+                            optimize_form_fields(watched)
+                            if isinstance(watched, QDialog):
+                                auto_fit_dialog(watched)
+                return False
+
+        flt = _Filter(app)
+        app.installEventFilter(flt)
+        cls._instance = flt
+
+
+def install_global_form_optimizer(app: QApplication) -> None:
+    """Installe (une seule fois) l'optimisation automatique des champs sur l'application."""
+    try:
+        _GlobalFormOptimizer.install(app)
+    except Exception as e:
+        logger.debug(f"install_global_form_optimizer: {e}")
+
+
+def auto_fit_dialog(dialog: QWidget, max_ratio: float = 0.92) -> None:
+    """Adapte automatiquement la taille d'une fenêtre/dialogue à son contenu réel
+    (y compris tous les onglets d'un QTabWidget) afin de supprimer tout troncage
+    ET tout espace vide inutile sur les dialogues de formulaire, tout en restant
+    borné à `max_ratio` de l'écran disponible."""
+    try:
+        from PySide6.QtWidgets import (
+            QApplication, QAbstractItemView, QGraphicsView, QScrollArea,
+            QSplitter, QTabWidget,
+        )
+        if type(dialog).__name__ in _SKIP_OPTIMIZE_DIALOGS:
+            return
+        optimize_form_fields(dialog)
+        dialog.ensurePolished()
+        lay = dialog.layout()
+        if lay is not None:
+            lay.activate()
+        min_hint = dialog.minimumSizeHint()
+        pref_hint = dialog.sizeHint()
+
+        # Détecter si le dialogue est un pur formulaire (sans tableau/arbre/splitter)
+        has_rich_view = bool(
+            dialog.findChildren(QAbstractItemView)
+            or dialog.findChildren(QGraphicsView)
+            or dialog.findChildren(QSplitter)
+        )
+
+        if has_rich_view:
+            need_w = max(dialog.width(), min_hint.width())
+            need_h = max(dialog.height(), min_hint.height())
+        else:
+            # Dialogue formulaire : réduire l'espace vide excessif tout en gardant un confort visuel
+            need_w = max(min_hint.width() + 24, min(dialog.width(), pref_hint.width() + 28))
+            need_h = max(min_hint.height() + 16, min(dialog.height(), pref_hint.height() + 20))
+
+        # Inspecter les onglets (minimumSizeHint évite le gonflement dû aux QLabel wordWrap)
+        for tw in dialog.findChildren(QTabWidget):
+            tab_max_w = 0
+            tab_max_h = 0
+            for i in range(tw.count()):
+                page = tw.widget(i)
+                if page is None:
+                    continue
+                inner = page.widget() if isinstance(page, QScrollArea) else page
+                if inner is None:
+                    continue
+                inner.ensurePolished()
+                il = inner.layout()
+                if il is not None:
+                    il.activate()
+                ih = inner.minimumSizeHint()
+                tab_max_w = max(tab_max_w, ih.width() + 28)
+                tab_max_h = max(tab_max_h, ih.height() + 76)
+            if tab_max_w > 0:
+                need_w = max(need_w, tab_max_w + 28)
+            if tab_max_h > 0:
+                need_h = max(need_h, tab_max_h + 64)
+
         screen = dialog.screen() or QApplication.primaryScreen()
-        if screen is None:
-            return
-        avail = screen.availableGeometry()
-        # Ignorer les écrans virtuels offscreen trop petits (ex. 800×600 par défaut)
-        if avail.width() < 1024 or avail.height() < 680:
-            return
-        max_w = max(640, int(avail.width() * ratio))
-        max_h = max(480, int(avail.height() * ratio))
-        if dialog.minimumWidth() > max_w:
-            dialog.setMinimumWidth(max_w)
-        if dialog.minimumHeight() > max_h:
-            dialog.setMinimumHeight(max_h)
-        new_w = min(dialog.width(), max_w)
-        new_h = min(dialog.height(), max_h)
-        if new_w != dialog.width() or new_h != dialog.height():
-            dialog.resize(new_w, new_h)
+        if screen is not None:
+            avail = screen.availableGeometry()
+            if avail.width() >= 1024 and avail.height() >= 680:
+                max_w = max(640, int(avail.width() * max_ratio))
+                max_h = max(480, int(avail.height() * max_ratio))
+                if dialog.minimumWidth() > max_w:
+                    dialog.setMinimumWidth(max_w)
+                if dialog.minimumHeight() > max_h:
+                    dialog.setMinimumHeight(max_h)
+                need_w = min(need_w, max_w)
+                need_h = min(need_h, max_h)
+
+        if need_w != dialog.width() or need_h != dialog.height():
+            dialog.resize(need_w, need_h)
     except Exception:
         pass
+
+
+def clamp_dialog_to_screen(dialog: QWidget, ratio: float = 0.90) -> None:
+    """Adapte la taille d'un dialogue à son contenu sans troncage, puis la borne à `ratio`
+    (par défaut 90%) de l'écran disponible afin d'éviter tout débordement en 1366×768."""
+    auto_fit_dialog(dialog, max_ratio=ratio)

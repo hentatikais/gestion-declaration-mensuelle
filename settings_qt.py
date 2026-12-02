@@ -74,7 +74,7 @@ class SettingsDialog(QDialog):
         tabs = QTabWidget()
         tabs.addTab(self._build_tva_tab(),      "💰  Taux TVA")
         tabs.addTab(self._build_tfp_tab(),      "📊  Taux TFP")
-        tabs.addTab(self._build_paie_tab(),     "💼  Paie & CNSS")
+        tabs.addTab(self._build_paie_tab(),     "💼  Paie && CNSS")
         tabs.addTab(self._build_retenues_tab(), "👤  Retenues")
         tabs.addTab(self._build_backup_tab(),   "💾  Backup")
         vl.addWidget(tabs, stretch=1)

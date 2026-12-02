@@ -349,6 +349,8 @@ class IrppIsAcomptesDialogQt(QDialog):
         self.setMinimumSize(940, 660)
         self.resize(1060, 740)
         self._build_ui()
+        from ui_studio_manager import apply_window_customization
+        apply_window_customization(self, "IrppIsAcomptesDialogQt")
         self._load_data()
 
     @staticmethod
@@ -628,7 +630,7 @@ class IrppIsAcomptesDialogQt(QDialog):
         self._lbl_ech_info.setStyleSheet("color:#475569; font-size:8.5pt; font-style:italic;")
         al.addWidget(self._lbl_ech_info)
 
-        grp_ac = QGroupBox("📅 Échéancier des 3 Acomptes Provisionnels (Imputation en cascade Crédit N-1 & RS)")
+        grp_ac = QGroupBox("📅 Échéancier des 3 Acomptes Provisionnels (Imputation en cascade Crédit N-1 && RS)")
         ga = QGridLayout(grp_ac)
         ga.setSpacing(7)
         headers_ac = [
@@ -684,7 +686,7 @@ class IrppIsAcomptesDialogQt(QDialog):
         al.addWidget(grp_ac)
 
         # Imputations complémentaires
-        grp_imp = QGroupBox("📉 Imputations annuelles & Liquidation finale")
+        grp_imp = QGroupBox("📉 Imputations annuelles && Liquidation finale")
         gi = QFormLayout(grp_imp)
         h_rs_tot = QHBoxLayout()
         h_rs_tot.setSpacing(6)
@@ -714,7 +716,7 @@ class IrppIsAcomptesDialogQt(QDialog):
         scroll_ac.setWidgetResizable(True)
         scroll_ac.setFrameShape(QFrame.Shape.NoFrame)
         scroll_ac.setWidget(tab_ac)
-        self._tabs.addTab(scroll_ac, "💳 Acomptes & Liquidation")
+        self._tabs.addTab(scroll_ac, "💳 Acomptes && Liquidation")
 
         vl.addWidget(self._tabs, stretch=1)
 

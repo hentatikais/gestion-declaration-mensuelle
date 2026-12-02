@@ -2063,10 +2063,10 @@ class FacturesTabQt(QWidget):
         if hasattr(self, '_note_timbre'): self._note_timbre.setStyleSheet(note_qss)
         
         if hasattr(self, '_timbre_total_lbl'):
-             self._timbre_total_lbl.setStyleSheet(f"color: {COLORS['error']}; font-weight: bold; font-size: 16pt; background: transparent;")
+             self._timbre_total_lbl.setStyleSheet(f"color: {COLORS['primary']}; font-weight: bold; font-size: 16pt; background: transparent;")
         if hasattr(self, '_fodec_total_lbl'):
              self._fodec_total_lbl.setText(self._fodec_total_lbl.text()) # trigger refresh
-             self._fodec_total_lbl.setStyleSheet(f"color: {COLORS['error']}; font-weight: bold; font-size: 14pt; background: transparent;")
+             self._fodec_total_lbl.setStyleSheet(f"color: {COLORS['primary']}; font-weight: bold; font-size: 14pt; background: transparent;")
 
     def _apply_btn_style(self, btn, style):
         from theme_qt import COLORS

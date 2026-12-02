@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtGui import QFont
 from compat_bridge import require_write, is_guest_user
+from theme_qt import COLORS
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +94,7 @@ class TVATabQt(QWidget):
         from i18n import tr
         self._tabs.addTab(self._build_collectee_tab(),  tr("📈 TVA Collectée"))
         self._tabs.addTab(self._build_deductible_tab(), tr("📉 TVA Déductible"))
-        self._tabs.addTab(self._build_calcul_tab(),     tr("🧮 Calcul & Report"))
+        self._tabs.addTab(self._build_calcul_tab(),     tr("🧮 Calcul & Report").replace("&", "&&"))
 
     # ── Onglet Collectée ─────────────────────────────────────────────────────
     def _build_collectee_tab(self) -> QWidget:
@@ -144,7 +145,7 @@ class TVATabQt(QWidget):
         tl.addWidget(QLabel("Total :"))
         self._total_collectee_lbl = QLabel("0.000 D")
         self._total_collectee_lbl.setStyleSheet(
-            "color:#dc3545; font-weight:bold; font-size:13pt;")
+            f"color:{COLORS['primary']}; font-weight:bold; font-size:13pt;")
         tl.addWidget(self._total_collectee_lbl)
         tl.addStretch()
         vl.addWidget(tot_box)

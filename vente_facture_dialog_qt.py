@@ -130,7 +130,10 @@ class VenteFactureDialogQt(BaseDialogQt):
         self._tot_fodec_lbl = self._result_lbl()
         self._tot_timbre_lbl= self._result_lbl()
         self._tot_tva_lbl   = self._result_lbl(big=True)
-        self._tot_ttc_lbl   = self._result_lbl(big=True, danger=True)
+        self._tot_ttc_lbl   = self._result_lbl(big=True, danger=False)
+        self._tot_ttc_lbl.setStyleSheet(
+            f"font-size: 13pt; font-weight: bold; color: {COLORS['primary']}; background: transparent;"
+        )
 
         fields = [
             ("Total HT :", self._tot_ht_lbl, 0, 0),
@@ -181,7 +184,7 @@ class VenteFactureDialogQt(BaseDialogQt):
             self._root_layout.addWidget(nav_widget)
             self._update_nav_buttons()
 
-        btn_label = "✏️ Modifier" if self.facture else "➕ Créer"
+        btn_label = "💾 Enregistrer" if self.facture else "➕ Créer"
         self._root_layout.addWidget(
             self.make_button_bar(btn_label, "Annuler",
                                  self._on_save, self.reject)
@@ -252,7 +255,7 @@ class VenteFactureDialogQt(BaseDialogQt):
         self._btn_choose_client.setToolTip("Rechercher dans les tiers")
         self._btn_choose_client.clicked.connect(self._choose_client)
         
-        self._btn_edit_client = QPushButton("✏️ Modifier")
+        self._btn_edit_client = QPushButton("✏️ Fiche tiers")
         self._btn_edit_client.setStyleSheet(
             f"QPushButton {{ background-color: {COLORS['warning']}; color: #ffffff; padding: 5px 12px; border-radius: 4px; font-weight: 600; }}"
             f"QPushButton:hover {{ background-color: {COLORS.get('warning_hover', COLORS['warning'])}; }}"
@@ -278,37 +281,47 @@ class VenteFactureDialogQt(BaseDialogQt):
 
         self._setup_client_completer()
 
-        # N° Facture
+        # N° Facture + Date sur la même ligne
+        row_num_date = QHBoxLayout()
+        row_num_date.setContentsMargins(0, 0, 0, 0)
+        row_num_date.setSpacing(10)
         self._facture_no = QLineEdit()
         self._facture_no.setPlaceholderText("Ex : FAC-2024-001")
-        layout.addRow("N° Facture * :", self._facture_no)
+        self._facture_no.setFixedWidth(210)
+        row_num_date.addWidget(self._facture_no)
 
-        # Date
-        # Date — la date minimale (sentinelle) sert d'état "vide"
+        row_num_date.addWidget(QLabel("Date * :"))
         _DATE_SENTINEL = QDate(2000, 1, 1)
         self._date_edit = QDateEdit(QDate.currentDate())
         self._date_edit.setDisplayFormat("dd/MM/yyyy")
         self._date_edit.setCalendarPopup(True)
         self._date_edit.setMinimumDate(_DATE_SENTINEL)
         self._date_edit.setSpecialValueText("(date vide — obligatoire)")
-        self._date_edit.setFixedWidth(200)
+        self._date_edit.setFixedWidth(145)
         apply_calendar_style(self._date_edit)
-        layout.addRow("Date * :", self._date_edit)
+        row_num_date.addWidget(self._date_edit)
+        row_num_date.addStretch()
+        layout.addRow("N° Facture * :", row_num_date)
 
-        # Type facture (Normal / Avoir)
+        # Type facture + Type de vente sur la même ligne
+        row_types = QHBoxLayout()
+        row_types.setContentsMargins(0, 0, 0, 0)
+        row_types.setSpacing(10)
         self._type_facture_combo = QComboBox()
         self._type_facture_combo.wheelEvent = lambda e: e.ignore()
         for val, label in [("Normal","Facture normale"),("Avoir","Facture d'avoir")]:
             self._type_facture_combo.addItem(label, userData=val)
-        layout.addRow("Type facture :", self._type_facture_combo)
+        row_types.addWidget(self._type_facture_combo)
 
-        # Type de vente (normale / export / quai / suspension)
+        row_types.addWidget(QLabel("Type de vente :"))
         self._type_vente_combo = QComboBox()
         self._type_vente_combo.wheelEvent = lambda e: e.ignore()
         for val, label in TYPE_VENTE_CHOICES:
             self._type_vente_combo.addItem(label, userData=val)
         self._type_vente_combo.currentIndexChanged.connect(self._on_type_vente_changed)
-        layout.addRow("Type de vente :", self._type_vente_combo)
+        row_types.addWidget(self._type_vente_combo)
+        row_types.addStretch()
+        layout.addRow("Type facture :", row_types)
 
         # Base HT vente spéciale (export / quai / suspension)
         self._base_vente_sp_spin = self._make_spin()
@@ -332,11 +345,23 @@ class VenteFactureDialogQt(BaseDialogQt):
         self._timbre_spin.valueChanged.connect(self._recalc)
         layout.addRow("Timbre (D) :", self._timbre_spin)
 
-        # Vente Exonéré (ancien champ export legacy)
+        # Vente Exonéré / 0% HT + case à cocher Vente Export (TCL 0,1 % auto)
+        row_exo = QHBoxLayout()
+        row_exo.setSpacing(10)
         self._export_spin = self._make_spin()
         self._export_spin.setMinimumWidth(145)
         self._export_spin.valueChanged.connect(self._recalc)
-        layout.addRow("Vente Exonéré (D) :", self._export_spin)
+        self._chk_vente_export = QCheckBox("🌍 Vente Export (0% HT · TCL 0,1%)")
+        self._chk_vente_export.setToolTip(
+            "Cocher pour qualifier cette vente 0% hors taxe en Vente Export :\n"
+            "• Exonérée de TVA (0%) et de timbre fiscal (0.000 D)\n"
+            "• Totalisée automatiquement dans le CA Export (TCL 0,1% — Art. 37 CFL)"
+        )
+        self._chk_vente_export.toggled.connect(self._on_vente_export_toggled)
+        row_exo.addWidget(self._export_spin)
+        row_exo.addWidget(self._chk_vente_export)
+        row_exo.addStretch()
+        layout.addRow("Vente 0% / Exonéré (D) :", row_exo)
 
         self._tabs.addTab(w, "Général")
 
@@ -523,10 +548,39 @@ class VenteFactureDialogQt(BaseDialogQt):
             self._spin_pct_n1.setVisible(is_n1)
         self._update_n1_warning_text()
 
-    # ── Visibilité vente spéciale ────────────────────────────────────────────
-    def _on_type_vente_changed(self):
+    # ── Visibilité vente spéciale & synchronisation case Vente Export ────────
+    def _on_vente_export_toggled(self, checked: bool):
+        """Synchronise la case 🌍 Vente Export (0% HT) avec Type de vente et Timbre (0.000 D)."""
+        if hasattr(self, '_type_vente_combo'):
+            self._type_vente_combo.blockSignals(True)
+            try:
+                target_tv = "export" if checked else "normale"
+                if checked or self._type_vente_combo.currentData() == "export":
+                    idx = self._type_vente_combo.findData(target_tv)
+                    if idx >= 0:
+                        self._type_vente_combo.setCurrentIndex(idx)
+            finally:
+                self._type_vente_combo.blockSignals(False)
+        if hasattr(self, '_timbre_spin') and not getattr(self, '_loading_facture', False):
+            if checked:
+                # En Tunisie, les factures d'exportation sont exonérées de droit de timbre
+                self._timbre_spin.setValue(0.0)
+            elif self._timbre_spin.value() == 0.0:
+                tf = self._type_facture_combo.currentData() if hasattr(self, '_type_facture_combo') else "Normal"
+                if tf != "Avoir":
+                    self._timbre_spin.setValue(1.0)
+        self._on_type_vente_changed(from_chk=True)
+
+    def _on_type_vente_changed(self, _idx=None, from_chk: bool = False):
         """Affiche/masque les champs base + TVA spéciale selon le type de vente."""
-        is_sp = self._type_vente_combo.currentData() != "normale"
+        tv = self._type_vente_combo.currentData()
+        is_sp = tv != "normale"
+        if not from_chk and hasattr(self, '_chk_vente_export'):
+            self._chk_vente_export.blockSignals(True)
+            self._chk_vente_export.setChecked(tv == "export")
+            self._chk_vente_export.blockSignals(False)
+            if tv == "export" and hasattr(self, '_timbre_spin') and not getattr(self, '_loading_facture', False):
+                self._timbre_spin.setValue(0.0)
         if hasattr(self, '_base_vente_sp_lbl'):
             self._base_vente_sp_lbl.setVisible(is_sp)
             self._base_vente_sp_spin.setVisible(is_sp)

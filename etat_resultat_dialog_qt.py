@@ -335,7 +335,7 @@ class EtatResultatDialogQt(QDialog):
         h.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         h.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         tl.addWidget(self._table)
-        tabs.addTab(tab_tbl, "📋 État de Résultat & Passage Fiscal")
+        tabs.addTab(tab_tbl, "📋 État de Résultat && Passage Fiscal")
 
         # Onglet 2 : Saisie des ajustements comptables & fiscaux
         tab_adj = QWidget()
@@ -361,7 +361,7 @@ class EtatResultatDialogQt(QDialog):
         gs.addWidget(self._sp_stk_fin, 0, 3)
         al.addWidget(grp_stk)
 
-        grp_ch = QGroupBox("🧾 Charges & Produits hors factures TVA (Classes 61/62/65/68/75)")
+        grp_ch = QGroupBox("🧾 Charges && Produits hors factures TVA (Classes 61/62/65/68/75)")
         gc = QGridLayout(grp_ch)
         self._sp_autres_ch = self._dspin()
         self._sp_ch_fin = self._dspin()
@@ -395,7 +395,7 @@ class EtatResultatDialogQt(QDialog):
         self._txt_notes.setPlaceholderText("Notes comptables et fiscales de clôture…")
         al.addWidget(self._txt_notes)
         al.addStretch()
-        tabs.addTab(tab_adj, "✏️ Ajustements Stocks, Amortissements & Fiscal")
+        tabs.addTab(tab_adj, "✏️ Ajustements Stocks, Amortissements && Fiscal")
 
         vl.addWidget(tabs, stretch=1)
 
