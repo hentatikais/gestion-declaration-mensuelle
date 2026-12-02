@@ -13,11 +13,15 @@ Lot 2 — Montants & Formatage FR/TN :
 from __future__ import annotations
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
-from typing import Optional, Union
+from typing import Callable, Optional, Union
 
-from PySide6.QtCore import QLocale, Qt
-from PySide6.QtGui import QKeyEvent, QWheelEvent
-from PySide6.QtWidgets import QDoubleSpinBox, QWidget
+from PySide6.QtCore import QLocale, Qt, Signal
+from PySide6.QtGui import QKeyEvent, QKeySequence, QShortcut, QWheelEvent
+from PySide6.QtWidgets import (
+    QAbstractButton, QAbstractSpinBox, QCheckBox, QComboBox, QDialog,
+    QDoubleSpinBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+    QPushButton, QRadioButton, QTextEdit, QWidget,
+)
 
 NumericLike = Union[Decimal, float, int, str, None]
 
@@ -109,3 +113,143 @@ class MoneySpinBox(QDoubleSpinBox):
             event.ignore()
             return
         super().wheelEvent(event)
+
+
+class DirtyTracker:
+    """Suivi générique des modifications non enregistrées pour tout QDialog.
+
+    Évite toute perte de saisie lors d'un clic sur « Annuler », de la touche Échap
+    ou de la croix de fermeture, et ajoute le raccourci Ctrl+S si `save_callback`
+    est fourni.
+    """
+
+    def __init__(
+        self,
+        dialog: QDialog,
+        save_callback: Optional[Callable[[], None]] = None,
+    ):
+        self._dialog = dialog
+        self._save_callback = save_callback
+        self._dirty = False
+        self._armed = False
+        self._connect_widgets()
+        if save_callback is not None:
+            sc = QShortcut(QKeySequence("Ctrl+S"), dialog)
+            sc.activated.connect(save_callback)
+            self._shortcut_save = sc
+
+    @property
+    def is_dirty(self) -> bool:
+        return self._dirty
+
+    def mark_dirty(self, *_args) -> None:
+        if self._armed:
+            self._dirty = True
+
+    def mark_clean(self) -> None:
+        self._dirty = False
+        self._armed = True
+
+    def _connect_widgets(self) -> None:
+        for w in self._dialog.findChildren(QWidget):
+            if isinstance(w, QLineEdit):
+                if isinstance(w.parentWidget(), (QAbstractSpinBox, QComboBox)):
+                    continue
+                w.textEdited.connect(self.mark_dirty)
+            elif isinstance(w, QTextEdit):
+                w.textChanged.connect(self.mark_dirty)
+            elif isinstance(w, QAbstractSpinBox):
+                if hasattr(w, "valueChanged"):
+                    w.valueChanged.connect(self.mark_dirty)  # type: ignore[attr-defined]
+                elif hasattr(w, "dateChanged"):
+                    w.dateChanged.connect(self.mark_dirty)  # type: ignore[attr-defined]
+            elif isinstance(w, QComboBox):
+                w.currentIndexChanged.connect(self.mark_dirty)
+            elif isinstance(w, (QCheckBox, QRadioButton)):
+                w.toggled.connect(self.mark_dirty)
+
+    def confirm_close(self) -> bool:
+        """Retourne True si la fermeture peut continuer, False pour rester dans le dialogue."""
+        if not self._dirty:
+            return True
+        if self._save_callback is not None:
+            res = QMessageBox.question(
+                self._dialog,
+                "Modifications non enregistrées",
+                "Des modifications n'ont pas été enregistrées.\n\n"
+                "Voulez-vous les enregistrer avant de fermer ?",
+                QMessageBox.StandardButton.Save
+                | QMessageBox.StandardButton.Discard
+                | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Save,
+            )
+            if res == QMessageBox.StandardButton.Save:
+                self._save_callback()
+                return not self._dirty
+            return res == QMessageBox.StandardButton.Discard
+
+        res = QMessageBox.question(
+            self._dialog,
+            "Modifications non enregistrées",
+            "Des modifications n'ont pas été enregistrées.\n\n"
+            "Voulez-vous fermer sans enregistrer ?",
+            QMessageBox.StandardButton.Discard | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        )
+        return res == QMessageBox.StandardButton.Discard
+
+
+class RecordNavigationBar(QWidget):
+    """Barre réutilisable ◀ Précédent | X / N | Suivant ▶ avec raccourcis Alt+← / Alt+→."""
+
+    previousRequested = Signal()
+    nextRequested = Signal()
+
+    def __init__(self, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 4, 0, 4)
+        lay.setSpacing(12)
+
+        self._btn_prev = QPushButton("◀ Précédent")
+        self._btn_prev.setToolTip("Enregistrement précédent (Alt+Gauche)")
+        self._btn_prev.clicked.connect(self.previousRequested.emit)
+
+        self._lbl_pos = QLabel("—")
+        self._lbl_pos.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self._lbl_pos.setStyleSheet("font-weight: 700; font-size: 9.5pt;")
+
+        self._btn_next = QPushButton("Suivant ▶")
+        self._btn_next.setToolTip("Enregistrement suivant (Alt+Droite)")
+        self._btn_next.clicked.connect(self.nextRequested.emit)
+
+        lay.addWidget(self._btn_prev)
+        lay.addStretch()
+        lay.addWidget(self._lbl_pos)
+        lay.addStretch()
+        lay.addWidget(self._btn_next)
+
+        target = parent if parent is not None else self
+        self._sc_prev = QShortcut(QKeySequence("Alt+Left"), target)
+        self._sc_prev.activated.connect(self._on_prev_shortcut)
+        self._sc_next = QShortcut(QKeySequence("Alt+Right"), target)
+        self._sc_next.activated.connect(self._on_next_shortcut)
+
+    def _on_prev_shortcut(self) -> None:
+        if self._btn_prev.isEnabled():
+            self.previousRequested.emit()
+
+    def _on_next_shortcut(self) -> None:
+        if self._btn_next.isEnabled():
+            self.nextRequested.emit()
+
+    def set_position(self, index: int, total: int) -> None:
+        """Met à jour l'indicateur 1-based (index=0..total-1) et l'état des boutons."""
+        if total <= 0:
+            self._lbl_pos.setText("0 / 0")
+            self._btn_prev.setEnabled(False)
+            self._btn_next.setEnabled(False)
+            return
+        self._lbl_pos.setText(f"{index + 1} / {total}")
+        self._btn_prev.setEnabled(index > 0)
+        self._btn_next.setEnabled(index < total - 1)

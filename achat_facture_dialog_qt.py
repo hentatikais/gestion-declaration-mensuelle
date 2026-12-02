@@ -110,6 +110,18 @@ class AchatFactureDialogQt(BaseDialogQt):
             self._set_next_ordre()
         self._is_dirty = False
 
+        # Raccourcis clavier (Ctrl+S, Alt+←/→) et focus initial
+        from PySide6.QtGui import QKeySequence, QShortcut
+        self._sc_save = QShortcut(QKeySequence("Ctrl+S"), self)
+        self._sc_save.activated.connect(self._on_save)
+        if hasattr(self, "_btn_prev") and hasattr(self, "_btn_next"):
+            self._sc_prev = QShortcut(QKeySequence("Alt+Left"), self)
+            self._sc_prev.activated.connect(lambda: self._btn_prev.isEnabled() and self._btn_prev.click())
+            self._sc_next = QShortcut(QKeySequence("Alt+Right"), self)
+            self._sc_next.activated.connect(lambda: self._btn_next.isEnabled() and self._btn_next.click())
+        if hasattr(self, "_fourn_display"):
+            self._fourn_display.setFocus()
+
     # ── Sessions DB ──────────────────────────────────────────────────────────
     @contextmanager
     def _db_session(self):

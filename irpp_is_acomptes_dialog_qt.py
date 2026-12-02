@@ -352,6 +352,14 @@ class IrppIsAcomptesDialogQt(QDialog):
         from ui_studio_manager import apply_window_customization
         apply_window_customization(self, "IrppIsAcomptesDialogQt")
         self._load_data()
+        from ui_components_qt import DirtyTracker
+        self._dirty_tracker = DirtyTracker(self, save_callback=self._save_data)
+        self._dirty_tracker.mark_clean()
+
+    def reject(self):
+        if hasattr(self, "_dirty_tracker") and not self._dirty_tracker.confirm_close():
+            return
+        super().reject()
 
     @staticmethod
     def _dspin(max_val: float = 999_999_999.0, dec: int = 3, suffix: str = " D", min_w: int = 140) -> QDoubleSpinBox:

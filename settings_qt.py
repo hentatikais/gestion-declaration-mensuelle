@@ -90,12 +90,20 @@ class SettingsDialog(QDialog):
         btn_close.setStyleSheet(
             f"background:{COLORS['error']};color:white;border-radius:6px;"
             "padding:7px 16px;")
-        btn_close.clicked.connect(self.accept)
+        btn_close.clicked.connect(self.reject)
 
         bar.addStretch()
         bar.addWidget(btn_save)
         bar.addWidget(btn_close)
         vl.addLayout(bar)
+        from ui_components_qt import DirtyTracker
+        self._dirty_tracker = DirtyTracker(self, save_callback=self._save_all)
+        self._dirty_tracker.mark_clean()
+
+    def reject(self):
+        if hasattr(self, "_dirty_tracker") and not self._dirty_tracker.confirm_close():
+            return
+        super().reject()
 
     # ── Onglet TVA ────────────────────────────────────────────────────────────
     def _build_tva_tab(self) -> QWidget:

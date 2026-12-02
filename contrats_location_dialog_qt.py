@@ -377,6 +377,14 @@ class ContratEditDialogQt(QDialog):
         self._build_ui()
         if self.contrat_id:
             self._load_contrat()
+        from ui_components_qt import DirtyTracker
+        self._dirty_tracker = DirtyTracker(self, save_callback=self._save_contrat)
+        self._dirty_tracker.mark_clean()
+
+    def reject(self):
+        if hasattr(self, "_dirty_tracker") and not self._dirty_tracker.confirm_close():
+            return
+        super().reject()
 
     @contextmanager
     def _get_session(self):

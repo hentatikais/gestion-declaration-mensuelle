@@ -717,6 +717,35 @@ class SocietesTabQt(QWidget):
 # ─────────────────────────────────────────────────────────────────────────────
 # Dialog : Ajouter / Modifier une société
 # ─────────────────────────────────────────────────────────────────────────────
+class _ShortCodeComboBox(QComboBox):
+    """ComboBox compact : affiche uniquement le code court fermé (userData),
+    et les libellés complets dans la liste déroulante au clic."""
+
+    def __init__(self, popup_min_width: int = 240, parent=None):
+        super().__init__(parent)
+        self._popup_min_width = popup_min_width
+        v = self.view()
+        if v is not None:
+            v.setMinimumWidth(popup_min_width)
+
+    def showPopup(self):
+        v = self.view()
+        if v is not None:
+            v.setMinimumWidth(self._popup_min_width)
+        super().showPopup()
+
+    def paintEvent(self, event):
+        from PySide6.QtWidgets import QStylePainter, QStyleOptionComboBox, QStyle
+        painter = QStylePainter(self)
+        opt = QStyleOptionComboBox()
+        self.initStyleOption(opt)
+        short = self.currentData()
+        if short:
+            setattr(opt, "currentText", str(short))
+        painter.drawComplexControl(QStyle.ComplexControl.CC_ComboBox, opt)
+        painter.drawControl(QStyle.ControlElement.CE_ComboBoxLabel, opt)
+
+
 class SocieteDialog(QDialog):
     def __init__(self, parent, db_manager, societe=None):
         super().__init__(parent)
@@ -728,6 +757,16 @@ class SocieteDialog(QDialog):
         self._build()
         if societe:
             self._load()
+        from ui_components_qt import DirtyTracker
+        self._dirty_tracker = DirtyTracker(self, save_callback=self._save)
+        self._dirty_tracker.mark_clean()
+        if "raison_sociale" in self._fields:
+            self._fields["raison_sociale"].setFocus()
+
+    def reject(self):
+        if hasattr(self, "_dirty_tracker") and not self._dirty_tracker.confirm_close():
+            return
+        super().reject()
 
     @contextmanager
     def _db_session(self):
@@ -746,45 +785,208 @@ class SocieteDialog(QDialog):
 
 
     def _build(self):
-        from PySide6.QtWidgets import QDoubleSpinBox
+        from PySide6.QtWidgets import QDoubleSpinBox, QRadioButton, QButtonGroup
         from config_manager import get_paie_config
-        self.setMinimumWidth(500)
+        from PySide6.QtCore import QRegularExpression
+        from PySide6.QtGui import QRegularExpressionValidator
+        self._updating_mf = False
+        self.setMinimumWidth(680)
         vl = QVBoxLayout(self)
-        fl = QFormLayout(); fl.setSpacing(9)
+        fl = QFormLayout(); fl.setSpacing(8)
 
-        self._nature_combo = QComboBox()
-        self._nature_combo.addItem("🏢 Personne Morale (PM)", userData="PM")
-        self._nature_combo.addItem("👤 Personne Physique (PP)", userData="PP")
-        fl.addRow("Nature du dossier * :", self._nature_combo)
+        row_nature = QHBoxLayout()
+        row_nature.setSpacing(14)
+        self._rb_pm = QRadioButton("🏢 Personne Morale (PM)")
+        self._rb_pp = QRadioButton("👤 Personne Physique (PP)")
+        self._rb_pm.setChecked(True)
+        self._nature_group = QButtonGroup(self)
+        self._nature_group.setExclusive(True)
+        self._nature_group.addButton(self._rb_pm)
+        self._nature_group.addButton(self._rb_pp)
+        self._rb_pm.toggled.connect(self._on_nature_changed)
+        self._rb_pp.toggled.connect(self._on_nature_changed)
 
-        self._teledecl_check = QCheckBox("Télédéclaration (échéance PM : 20 du mois suivant au lieu du 28)")
+        self._teledecl_check = QCheckBox("📡 Télédéclaration")
         self._teledecl_check.setChecked(True)
-        fl.addRow("", self._teledecl_check)
+        self._teledecl_check.setToolTip("Télédéclaration (échéance PM : 20 du mois suivant au lieu du 28)")
+
+        row_nature.addWidget(self._rb_pm)
+        row_nature.addWidget(self._rb_pp)
+        row_nature.addSpacing(8)
+        row_nature.addWidget(self._teledecl_check)
+        row_nature.addStretch()
+        fl.addRow("Nature du dossier * :", row_nature)
 
         self._fields: dict[str, QLineEdit] = {}
-        for key, label, required in [
-            ("raison_sociale",     "Raison sociale *",       True),
-            ("identifiant_fiscal", "Identifiant fiscal *",   True),
-            ("identifiant_tva",    "Identifiant TVA",        False),
-            ("code_categorie",     "Code catégorie",         False),
-            ("registre_commerce",  "Registre de commerce",   False),
-            ("telephone",          "Téléphone",              False),
-            ("email",              "Email",                  False),
-            ("adresse",            "Adresse",                False),
-            ("code_postal",        "Code postal",            False),
-            ("ville",              "Ville",                  False),
-            ("activite",           "Activité",               False),
+        self._fields["raison_sociale"] = QLineEdit()
+        self._fields["raison_sociale"].setMaxLength(200)
+        self._fields["raison_sociale"].setPlaceholderText("(obligatoire)")
+        fl.addRow("Raison sociale * :", self._fields["raison_sociale"])
+
+        # ── Bloc Matricule Fiscal structuré sur une seule ligne (N° + Clé / TVA / Cat / Étab) ──
+        row_mf = QHBoxLayout()
+        row_mf.setSpacing(5)
+        self._mf_num = QLineEdit()
+        self._mf_num.setPlaceholderText("7 chiffres")
+        self._mf_num.setToolTip("Numéro Matricule Fiscal (7 chiffres)")
+        self._mf_num.setMaxLength(7)
+        self._mf_num.setFixedWidth(105)
+        self._mf_num.setValidator(QRegularExpressionValidator(QRegularExpression(r"^\d{0,7}$")))
+
+        self._mf_cle = QLineEdit()
+        self._mf_cle.setPlaceholderText("Clé")
+        self._mf_cle.setToolTip("Clé de contrôle (Modulo 23)")
+        self._mf_cle.setMaxLength(1)
+        self._mf_cle.setFixedWidth(50)
+        self._mf_cle.setValidator(QRegularExpressionValidator(QRegularExpression(r"^[A-Za-z]?$")))
+
+        btn_calc_cle = QPushButton("⚡")
+        btn_calc_cle.setFixedWidth(34)
+        btn_calc_cle.setToolTip("Calculer automatiquement la clé Modulo 23")
+        btn_calc_cle.setStyleSheet("background:#2563EB;color:white;padding:3px 6px;border-radius:4px;")
+        btn_calc_cle.clicked.connect(self._auto_calc_mf_cle)
+
+        self._combo_code_tva = _ShortCodeComboBox(popup_min_width=230)
+        for c_tva, lbl_tva in [
+            ("A", "A — Assujetti total"),
+            ("B", "B — Assujetti partiel"),
+            ("D", "D — Assujetti total (Débit)"),
+            ("N", "N — Non assujetti"),
+            ("P", "P — Assujetti partiel / Forfaitaire"),
         ]:
-            field = QLineEdit()
-            if required:
-                field.setPlaceholderText("(obligatoire)")
-            self._fields[key] = field
-            fl.addRow(label + " :", field)
+            self._combo_code_tva.addItem(lbl_tva, userData=c_tva)
+        self._combo_code_tva.setFixedWidth(58)
+        self._combo_code_tva.setToolTip("Code TVA (cliquer pour afficher le libellé complet)")
+
+        self._combo_code_cat = _ShortCodeComboBox(popup_min_width=240)
+        self._combo_code_cat.setFixedWidth(58)
+        self._combo_code_cat.setToolTip("Code Catégorie (cliquer pour afficher le libellé complet)")
+
+        self._mf_etab = QLineEdit("000")
+        self._mf_etab.setMaxLength(3)
+        self._mf_etab.setFixedWidth(56)
+        self._mf_etab.setToolTip("Code Établissement (3 chiffres, 000 par défaut)")
+        self._mf_etab.setValidator(QRegularExpressionValidator(QRegularExpression(r"^\d{0,3}$")))
+
+        self._lbl_cle_status = QLabel("—")
+        self._lbl_cle_status.setStyleSheet("color:#64748B; font-size:9pt;")
+
+        row_mf.addWidget(self._mf_num)
+        row_mf.addWidget(self._mf_cle)
+        row_mf.addWidget(btn_calc_cle)
+        row_mf.addWidget(QLabel("/"))
+        row_mf.addWidget(self._combo_code_tva)
+        row_mf.addWidget(QLabel("/"))
+        row_mf.addWidget(self._combo_code_cat)
+        row_mf.addWidget(QLabel("/"))
+        row_mf.addWidget(self._mf_etab)
+        row_mf.addSpacing(6)
+        row_mf.addWidget(self._lbl_cle_status, stretch=1)
+        fl.addRow("Identifiant fiscal * :", row_mf)
+
+        # Champs cachés/synchro pour 100 % rétrocompatibilité avec le modèle & les tests
+        self._fields["identifiant_fiscal"] = QLineEdit()
+        self._fields["identifiant_tva"] = QLineEdit()
+        self._fields["code_categorie"] = QLineEdit()
+        self._fields["identifiant_fiscal"].setVisible(False)
+        self._fields["identifiant_tva"].setVisible(False)
+        self._fields["code_categorie"].setVisible(False)
+
+        for sig in (
+            self._mf_num.textChanged,
+            self._mf_cle.textChanged,
+            self._mf_etab.textChanged,
+            self._combo_code_tva.currentIndexChanged,
+            self._combo_code_cat.currentIndexChanged,
+        ):
+            sig.connect(self._on_mf_parts_changed)
+        self._fields["identifiant_fiscal"].textChanged.connect(self._on_full_mf_text_changed)
+        self._on_nature_changed()
+
+        # ── Registre de commerce & Affiliation CNSS sur la même ligne ──
+        row_rc_cnss = QHBoxLayout()
+        row_rc_cnss.setSpacing(8)
+        rc_field = QLineEdit()
+        rc_field.setMaxLength(20)
+        rc_field.setPlaceholderText("Ex : B01234562020 (5–20 car.)")
+        rc_field.setFixedWidth(185)
+        self._fields["registre_commerce"] = rc_field
+
+        cnss_field = QLineEdit()
+        cnss_field.setMaxLength(15)
+        cnss_field.setPlaceholderText("Ex : 123456-78 (8–10 ch.)")
+        cnss_field.setFixedWidth(165)
+        self._fields["affiliation_cnss"] = cnss_field
+
+        row_rc_cnss.addWidget(rc_field)
+        row_rc_cnss.addSpacing(8)
+        row_rc_cnss.addWidget(QLabel("Affiliation CNSS :"))
+        row_rc_cnss.addWidget(cnss_field)
+        row_rc_cnss.addStretch()
+        fl.addRow("Registre de commerce :", row_rc_cnss)
+
+        # ── Téléphone & Email sur la même ligne ──
+        row_tel_email = QHBoxLayout()
+        row_tel_email.setSpacing(8)
+        tel_field = QLineEdit()
+        tel_field.setMaxLength(20)
+        tel_field.setFixedWidth(185)
+        tel_field.setPlaceholderText("Ex : 71 123 456 (min. 8 ch.)")
+        self._fields["telephone"] = tel_field
+
+        email_field = QLineEdit()
+        email_field.setMaxLength(100)
+        email_field.setPlaceholderText("Ex : contact@societe.tn")
+        self._fields["email"] = email_field
+
+        row_tel_email.addWidget(tel_field)
+        row_tel_email.addSpacing(8)
+        row_tel_email.addWidget(QLabel("Email :"))
+        row_tel_email.addWidget(email_field, stretch=1)
+        fl.addRow("Téléphone :", row_tel_email)
+
+        adr_field = QLineEdit()
+        adr_field.setMaxLength(500)
+        self._fields["adresse"] = adr_field
+        fl.addRow("Adresse :", adr_field)
+
+        # ── Code postal & Ville sur la même ligne ──
+        row_cp_ville = QHBoxLayout()
+        row_cp_ville.setSpacing(8)
+        cp_field = QLineEdit()
+        cp_field.setMaxLength(4)
+        cp_field.setFixedWidth(130)
+        cp_field.setPlaceholderText("4 chiffres (ex : 1000)")
+        cp_field.setValidator(QRegularExpressionValidator(QRegularExpression(r"^\d{0,4}$")))
+        self._fields["code_postal"] = cp_field
+
+        ville_field = QLineEdit()
+        ville_field.setMaxLength(100)
+        ville_field.setPlaceholderText("Ex : Tunis, Sfax, Sousse...")
+        self._fields["ville"] = ville_field
+
+        row_cp_ville.addWidget(cp_field)
+        row_cp_ville.addWidget(QLabel("Ville :"))
+        row_cp_ville.addWidget(ville_field, stretch=1)
+        fl.addRow("Code postal :", row_cp_ville)
+
+        # ── Activité & Type d'activité sur la même ligne ──
+        row_act = QHBoxLayout()
+        row_act.setSpacing(8)
+        act_field = QLineEdit()
+        act_field.setMaxLength(200)
+        act_field.setPlaceholderText("Ex : Commerce de gros, Conseil...")
+        self._fields["activite"] = act_field
 
         self._type_combo = QComboBox()
         for t in ["", "Industrie", "Commerce", "Services", "Agriculture", "Tourisme", "Totalement exportatrice", "Éducation / Enseignement"]:
             self._type_combo.addItem(t)
-        fl.addRow("Type d'activité :", self._type_combo)
+
+        row_act.addWidget(act_field, stretch=1)
+        row_act.addSpacing(8)
+        row_act.addWidget(QLabel("Type :"))
+        row_act.addWidget(self._type_combo)
+        fl.addRow("Activité :", row_act)
 
         # Taux Accident du Travail (AT) spécifique au secteur de ce dossier
         pcfg = get_paie_config()
@@ -827,6 +1029,110 @@ class SocieteDialog(QDialog):
         ca = QPushButton("Annuler"); ca.clicked.connect(self.reject)
         bar.addStretch(); bar.addWidget(ok); bar.addWidget(ca)
         vl.addLayout(bar)
+        from ui_studio_manager import apply_window_customization
+        apply_window_customization(self, "SocieteDialog")
+
+    def _on_nature_changed(self):
+        """Adapte les codes catégorie MF et la visibilité de Télédéclaration selon PM vs PP."""
+        is_pp = self._rb_pp.isChecked()
+        self._teledecl_check.setVisible(not is_pp)
+        if not hasattr(self, "_combo_code_cat"):
+            return
+        self._combo_code_cat.blockSignals(True)
+        cur_cat = self._combo_code_cat.currentData() or ""
+        self._combo_code_cat.clear()
+        if is_pp:
+            self._combo_code_cat.addItem("P — Profession Libérale", "P")
+            self._combo_code_cat.addItem("C — Commerçant / Artisan", "C")
+            self._combo_code_cat.addItem("N — Personne Physique", "N")
+        else:
+            self._combo_code_cat.addItem("M — Personne Morale (Société)", "M")
+            self._combo_code_cat.addItem("P — Professionnel", "P")
+        idx = self._combo_code_cat.findData(cur_cat)
+        if idx >= 0:
+            self._combo_code_cat.setCurrentIndex(idx)
+        self._combo_code_cat.blockSignals(False)
+        self._on_mf_parts_changed()
+
+    def _auto_calc_mf_cle(self):
+        from utils_fiscal import calculer_cle_matricule_fiscal
+        num = self._mf_num.text().strip()
+        cle = calculer_cle_matricule_fiscal(num)
+        if cle:
+            self._mf_cle.setText(cle)
+        else:
+            styled_warning(self, "Matricule Fiscal", "Veuillez saisir un numéro à 7 chiffres pour calculer la clé.")
+
+    def _on_mf_parts_changed(self):
+        if getattr(self, "_updating_mf", False):
+            return
+        from utils_fiscal import calculer_cle_matricule_fiscal, formater_matricule_fiscal
+        self._updating_mf = True
+        try:
+            num = self._mf_num.text().strip()
+            cle = self._mf_cle.text().strip().upper()
+            tva = str(self._combo_code_tva.currentData() or self._combo_code_tva.currentText().strip()[:1] or "A")
+            cat = str(self._combo_code_cat.currentData() or "M")
+            etab = self._mf_etab.text().strip() or "000"
+
+            self._fields["identifiant_tva"].setText(tva)
+            self._fields["code_categorie"].setText(cat)
+
+            if len(num) == 7:
+                cle_calc = calculer_cle_matricule_fiscal(num)
+                if cle:
+                    if cle == cle_calc:
+                        self._lbl_cle_status.setText("✅ Clé valide")
+                        self._lbl_cle_status.setStyleSheet("color:#16A34A; font-weight:bold; font-size:9pt;")
+                    else:
+                        self._lbl_cle_status.setText(f"❌ Attendue: {cle_calc}")
+                        self._lbl_cle_status.setStyleSheet("color:#EF4444; font-weight:bold; font-size:9pt;")
+                else:
+                    self._lbl_cle_status.setText(f"💡 Suggérée: {cle_calc}")
+                    self._lbl_cle_status.setStyleSheet("color:#2563EB; font-weight:bold; font-size:9pt;")
+            else:
+                self._lbl_cle_status.setText("—")
+                self._lbl_cle_status.setStyleSheet("color:#64748B; font-size:9pt;")
+
+            if num and cle:
+                self._fields["identifiant_fiscal"].setText(
+                    formater_matricule_fiscal(num, cle, tva, cat, etab)
+                )
+        finally:
+            self._updating_mf = False
+
+    def _on_full_mf_text_changed(self, text: str):
+        if getattr(self, "_updating_mf", False) or not text.strip():
+            return
+        from utils_fiscal import parser_matricule_fiscal_complet, calculer_cle_matricule_fiscal
+        parsed = parser_matricule_fiscal_complet(text)
+        if parsed.get("num"):
+            self._updating_mf = True
+            try:
+                self._mf_num.setText(parsed["num"])
+                self._mf_cle.setText(parsed["cle"])
+                if parsed.get("tva"):
+                    idx_t = self._combo_code_tva.findData(parsed["tva"])
+                    if idx_t >= 0:
+                        self._combo_code_tva.setCurrentIndex(idx_t)
+                    self._fields["identifiant_tva"].setText(parsed["tva"])
+                if parsed.get("cat"):
+                    idx_c = self._combo_code_cat.findData(parsed["cat"])
+                    if idx_c >= 0:
+                        self._combo_code_cat.setCurrentIndex(idx_c)
+                    self._fields["code_categorie"].setText(parsed["cat"])
+                if parsed.get("etab"):
+                    self._mf_etab.setText(parsed["etab"])
+                if len(parsed["num"]) == 7 and parsed.get("cle"):
+                    cle_calc = calculer_cle_matricule_fiscal(parsed["num"])
+                    if parsed["cle"] == cle_calc:
+                        self._lbl_cle_status.setText("✅ Clé valide")
+                        self._lbl_cle_status.setStyleSheet("color:#16A34A; font-weight:bold; font-size:9pt;")
+                    else:
+                        self._lbl_cle_status.setText(f"❌ Attendue: {cle_calc}")
+                        self._lbl_cle_status.setStyleSheet("color:#EF4444; font-weight:bold; font-size:9pt;")
+            finally:
+                self._updating_mf = False
 
     def _load(self):
         s = self.societe
@@ -835,13 +1141,26 @@ class SocieteDialog(QDialog):
         nat = (getattr(s, 'nature_dossier', None) or "").strip().upper()
         if nat not in ("PM", "PP"):
             nat = "PP" if (getattr(s, 'code_categorie', '') or "").strip().upper() == "P" else "PM"
-        nat_idx = self._nature_combo.findData(nat)
-        if nat_idx >= 0:
-            self._nature_combo.setCurrentIndex(nat_idx)
+        if nat == "PP":
+            self._rb_pp.setChecked(True)
+        else:
+            self._rb_pm.setChecked(True)
+        self._on_nature_changed()
         td = getattr(s, 'teledeclaration', True)
         self._teledecl_check.setChecked(True if td is None else bool(td))
         for key, field in self._fields.items():
             field.setText(getattr(s, key, "") or "")
+        # Synchroniser les combos TVA / Catégorie si renseignés hors MF complet
+        tva_db = (getattr(s, 'identifiant_tva', '') or "").strip().upper()
+        if tva_db:
+            idx_t = self._combo_code_tva.findData(tva_db)
+            if idx_t >= 0:
+                self._combo_code_tva.setCurrentIndex(idx_t)
+        cat_db = (getattr(s, 'code_categorie', '') or "").strip().upper()
+        if cat_db:
+            idx_c = self._combo_code_cat.findData(cat_db)
+            if idx_c >= 0:
+                self._combo_code_cat.setCurrentIndex(idx_c)
         idx = self._type_combo.findText(getattr(s, 'type_activite', '') or "")
         if idx >= 0:
             self._type_combo.setCurrentIndex(idx)
@@ -856,18 +1175,122 @@ class SocieteDialog(QDialog):
         if not rs or not if_:
             styled_warning(self, "Attention", "Raison sociale et identifiant fiscal obligatoires.")
             return
+
+        # 1. Contrôle Matricule Fiscal & Clé Modulo 23 (aligné sur Fiche Tiers)
+        from utils_fiscal import calculer_cle_matricule_fiscal, formater_matricule_fiscal
+        num_mf = self._mf_num.text().strip()
+        cle_mf = self._mf_cle.text().strip().upper()
+        if num_mf:
+            if len(num_mf) != 7:
+                styled_warning(self, "Matricule Fiscal", "Le numéro de matricule fiscal doit comporter 7 chiffres.")
+                return
+            cle_calc = calculer_cle_matricule_fiscal(num_mf)
+            if cle_mf and cle_mf != cle_calc:
+                res_cle = QMessageBox.question(
+                    self, "Clé de contrôle erronée",
+                    f"La clé saisie '{cle_mf}' est différente de la clé calculée '{cle_calc}' (Modulo 23).\n\n"
+                    "Voulez-vous la corriger automatiquement ?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                )
+                if res_cle == QMessageBox.StandardButton.Yes:
+                    cle_mf = cle_calc
+                    self._mf_cle.setText(cle_calc)
+                    self._on_mf_parts_changed()
+                    if_ = self._fields["identifiant_fiscal"].text().strip()
+            elif not cle_mf and cle_calc:
+                cle_mf = cle_calc
+                self._mf_cle.setText(cle_calc)
+                self._on_mf_parts_changed()
+                if_ = self._fields["identifiant_fiscal"].text().strip()
+
+        # 2. Contrôles de longueur et format des champs (si renseignés)
+        etab_v = self._mf_etab.text().strip()
+        if etab_v and len(etab_v) != 3:
+            styled_warning(self, "Code établissement", "Le code établissement doit comporter exactement 3 chiffres (ex : 000).")
+            self._mf_etab.setFocus()
+            return
+
+        rc_v = self._fields["registre_commerce"].text().strip()
+        if rc_v and not (5 <= len(rc_v) <= 20):
+            styled_warning(self, "Registre de commerce", "Le numéro de registre de commerce (RNE) doit comporter entre 5 et 20 caractères.")
+            self._fields["registre_commerce"].setFocus()
+            return
+
+        cnss_v = self._fields["affiliation_cnss"].text().strip()
+        if cnss_v:
+            cnss_digits = "".join(ch for ch in cnss_v if ch.isdigit())
+            if not (8 <= len(cnss_digits) <= 10):
+                styled_warning(self, "Affiliation CNSS", "Le numéro d'affiliation CNSS doit comporter entre 8 et 10 chiffres (ex : 123456-78 ou 12345678-90).")
+                self._fields["affiliation_cnss"].setFocus()
+                return
+
+        tel_v = self._fields["telephone"].text().strip()
+        if tel_v:
+            tel_digits = "".join(ch for ch in tel_v if ch.isdigit())
+            if len(tel_digits) < 8:
+                styled_warning(self, "Téléphone", "Le numéro de téléphone doit comporter au moins 8 chiffres.")
+                self._fields["telephone"].setFocus()
+                return
+
+        cp_v = self._fields["code_postal"].text().strip()
+        if cp_v and len(cp_v) != 4:
+            styled_warning(self, "Code postal", "Le code postal tunisien doit comporter exactement 4 chiffres (ex : 1000).")
+            self._fields["code_postal"].setFocus()
+            return
+
+        email_v = self._fields["email"].text().strip()
+        if email_v and ("@" not in email_v or "." not in email_v.split("@")[-1]):
+            styled_warning(self, "Email invalide", f"L'adresse email '{email_v}' semble invalide.")
+            self._fields["email"].setFocus()
+            return
+
         try:
+            import re as _re
+            import unicodedata as _ud
             from models import Societe
+
+            def _norm_mf_root(v: str) -> str:
+                return _re.sub(r"[^A-Z0-9]", "", (v or "").upper())[:8]
+
+            def _norm_rs(v: str) -> str:
+                s_n = _ud.normalize("NFKD", v or "").encode("ascii", "ignore").decode("utf-8")
+                return _re.sub(r"[^a-z0-9]", "", s_n.lower())
+
             with self._db_session() as session:
+                # 3. Contrôle de doublon (Matricule Fiscal racine ou Raison sociale)
+                cur_id = self.societe.id if self.societe else None
+                mf_root_new = _norm_mf_root(if_)
+                rs_norm_new = _norm_rs(rs)
+                for other in session.query(Societe).all():
+                    if cur_id is not None and other.id == cur_id:
+                        continue
+                    same_mf = bool(mf_root_new and len(mf_root_new) >= 7 and _norm_mf_root(other.identifiant_fiscal or "") == mf_root_new)
+                    same_rs = bool(rs_norm_new and _norm_rs(other.raison_sociale or "") == rs_norm_new)
+                    if same_mf or same_rs:
+                        raison = "le même Matricule Fiscal" if same_mf else "la même Raison sociale"
+                        ans = QMessageBox.question(
+                            self, "Doublon potentiel",
+                            f"Une société existe déjà avec {raison} :\n\n"
+                            f"• {other.raison_sociale} ({other.identifiant_fiscal})\n\n"
+                            "Souhaitez-vous quand même enregistrer ?",
+                            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                        )
+                        if ans != QMessageBox.StandardButton.Yes:
+                            return
+                        break
+
                 if self.societe:
                     s = session.query(Societe).filter_by(id=self.societe.id).first()
                 else:
                     s = Societe()
                     session.add(s)
-                setattr(s, 'nature_dossier', self._nature_combo.currentData() or "PM")
-                setattr(s, 'teledeclaration', self._teledecl_check.isChecked())
+                nat_val = "PP" if self._rb_pp.isChecked() else "PM"
+                setattr(s, 'nature_dossier', nat_val)
+                setattr(s, 'teledeclaration', self._teledecl_check.isChecked() if nat_val == "PM" else False)
                 for key, field in self._fields.items():
                     setattr(s, key, field.text().strip() or None)
+                setattr(s, 'identifiant_tva', str(self._combo_code_tva.currentData() or self._fields["identifiant_tva"].text().strip() or "") or None)
+                setattr(s, 'code_categorie', str(self._combo_code_cat.currentData() or self._fields["code_categorie"].text().strip() or "") or None)
                 setattr(s, 'type_activite', self._type_combo.currentText() or "")
                 setattr(s, 'taux_accident_travail', round(self._spin_taux_at.value(), 2))
                 setattr(s, 'is_active', self._active_check.isChecked())
