@@ -28,6 +28,7 @@ class KPICard(QWidget):
                  color: str = "#1976D2", icon: str = "💰",
                  parent=None):
         super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setFixedHeight(108)
         self.setMinimumWidth(160)
         self.setCursor(Qt.CursorShape.PointingHandCursor)

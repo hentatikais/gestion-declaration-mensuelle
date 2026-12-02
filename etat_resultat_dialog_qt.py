@@ -559,10 +559,14 @@ class EtatResultatDialogQt(QDialog):
             if is_bold:
                 f = QFont()
                 f.setBold(True)
+                is_dark = COLORS.get("bg", "").lower() in ("#020617", "#0f172a")
+                sub_bg = QColor("#1E293B") if is_dark else QColor("#EFF6FF")
+                sub_fg = QColor("#F8FAFC") if is_dark else QColor("#0F172A")
                 for it in (it0, it1, it2):
                     it.setFont(f)
-                    it.setBackground(QColor("#EFF6FF"))
-                it2.setForeground(QColor("#059669" if val >= 0 else "#DC2626"))
+                    it.setBackground(sub_bg)
+                    it.setForeground(sub_fg)
+                it2.setForeground(QColor("#10B981" if is_dark else "#059669") if val >= 0 else QColor("#EF4444" if is_dark else "#DC2626"))
             self._table.setItem(r, 0, it0)
             self._table.setItem(r, 1, it1)
             self._table.setItem(r, 2, it2)

@@ -137,6 +137,9 @@ class TVATabQt(QWidget):
             self._collectee_tva_lbls[tva_attr] = tva_lbl
             gl.addWidget(tva_lbl, r, 2)
 
+        gl.setColumnMinimumWidth(0, 75)
+        gl.setColumnMinimumWidth(2, 150)
+        gl.setColumnStretch(3, 1)
         vl.addWidget(box)
 
         # Total collectée

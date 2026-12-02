@@ -310,6 +310,58 @@ QSpinBox::down-arrow:hover, QDoubleSpinBox::down-arrow:hover {{
     image: url({dn_svg_h});
 }}
 
+/* ── Variantes déclaratives (évitent les setStyleSheet inline) ───────────── */
+QPushButton[variant="primary"] {{
+    background-color: {colors['primary']};
+    color: {colors['text_on_primary']};
+    border: none;
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-weight: 600;
+}}
+QPushButton[variant="primary"]:hover {{ background-color: {colors['primary_dark']}; }}
+QPushButton[variant="success"] {{
+    background-color: {colors['success']};
+    color: #ffffff;
+    border: none;
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-weight: 600;
+}}
+QPushButton[variant="warning"] {{
+    background-color: {colors['warning']};
+    color: #ffffff;
+    border: none;
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-weight: 600;
+}}
+QPushButton[variant="danger"] {{
+    background-color: {colors['danger']};
+    color: #ffffff;
+    border: none;
+    border-radius: 6px;
+    padding: 6px 14px;
+    font-weight: 600;
+}}
+QLabel[variant="total-primary"] {{
+    color: {colors['primary']};
+    font-weight: 700;
+    font-size: 13pt;
+    background: transparent;
+}}
+QLabel[variant="total-muted"] {{
+    color: {colors['text_secondary']};
+    font-weight: 600;
+    background: transparent;
+}}
+QLabel[variant="total-danger"] {{
+    color: {colors['danger']};
+    font-weight: 700;
+    font-size: 13pt;
+    background: transparent;
+}}
+
 /* ── Tables ──────────────────────────────────────────────────────────────── */
 QTableWidget, QTableView {{
     background: {colors['surface']};
