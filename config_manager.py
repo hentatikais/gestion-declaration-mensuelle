@@ -9,12 +9,28 @@ from typing import Any, Dict
 
 def _get_app_dir() -> Path:
     """Retourne le dossier de données persistant de l'application."""
+    override = os.environ.get("GESTION_DECLARATIONS_APP_DIR")
+    if override:
+        d = Path(override)
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+    if "PYTEST_CURRENT_TEST" in os.environ:
+        import tempfile
+        d = Path(tempfile.gettempdir()) / "GestionDeclarations_pytest"
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+        return d
     if platform.system() == "Windows":
         base = Path(os.environ.get("APPDATA", Path.home()))
     else:
         base = Path.home() / ".local" / "share"
     d = base / "GestionDeclarations"
-    d.mkdir(parents=True, exist_ok=True)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
     return d
 
 APP_DIR = _get_app_dir()
@@ -34,8 +50,15 @@ def get_app_config() -> dict[str, Any]:
         return {"theme": "dark"}
 
 def save_app_config(config: dict[str, Any]) -> None:
-    """Sauvegarde les données courantes."""
+    """Sauvegarde les données courantes (gère l'attribut lecture seule éventuel sous Windows)."""
+    import stat
     try:
+        CONFIG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        if CONFIG_FILE.exists():
+            try:
+                os.chmod(CONFIG_FILE, stat.S_IWRITE | stat.S_IREAD)
+            except OSError:
+                pass
         with open(CONFIG_FILE, "w", encoding="utf-8") as f:
             json.dump(config, f, indent=4)
     except OSError as e:

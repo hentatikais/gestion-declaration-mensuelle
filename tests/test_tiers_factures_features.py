@@ -328,7 +328,7 @@ def test_fiche_bailleur_rubrique_rs_loyer(qapp, tiers_test_db, monkeypatch):
     data_pm = dlg._rs_taux_combo.currentData()
     assert isinstance(data_pm, dict)
     assert data_pm["code"] == 5
-    assert abs(data_pm["taux"] - 0.15) < 0.001
+    assert abs(data_pm["taux"] - 0.10) < 0.001
 
     # Basculer vers Personne Physique (PP) -> doit basculer automatiquement sur Code 4 (PP)
     dlg._rb_pp.setChecked(True)
@@ -336,7 +336,7 @@ def test_fiche_bailleur_rubrique_rs_loyer(qapp, tiers_test_db, monkeypatch):
     data_pp = dlg._rs_taux_combo.currentData()
     assert isinstance(data_pp, dict)
     assert data_pp["code"] == 4
-    assert abs(data_pp["taux"] - 0.15) < 0.001
+    assert abs(data_pp["taux"] - 0.10) < 0.001
     assert "Code 4" in dlg._lbl_bailleur_rs_badge.text()
 
     # Sauvegarder ce bailleur PP
@@ -357,7 +357,7 @@ def test_fiche_bailleur_rubrique_rs_loyer(qapp, tiers_test_db, monkeypatch):
     assert not dlg_edit._lbl_bailleur_rs_badge.isHidden()
     cur_data = dlg_edit._rs_taux_combo.currentData()
     assert cur_data["code"] == 4
-    assert abs(cur_data["taux"] - 0.15) < 0.001
+    assert abs(cur_data["taux"] - 0.10) < 0.001
     dlg_edit.close()
 
 

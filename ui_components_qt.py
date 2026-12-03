@@ -287,9 +287,10 @@ class ControlBadgeBar(QWidget):
 
     def __init__(self, parent: Optional[QWidget] = None):
         super().__init__(parent)
+        self.setStyleSheet("ControlBadgeBar { background: transparent; border: none; }")
         self._lay = QHBoxLayout(self)
         self._lay.setContentsMargins(0, 2, 0, 2)
-        self._lay.setSpacing(6)
+        self._lay.setSpacing(8)
         self._lay.addStretch()
         self.setVisible(False)
         self._current_badges: list[tuple[str, str, str]] = []
@@ -305,15 +306,21 @@ class ControlBadgeBar(QWidget):
         self._current_badges = list(items)
         while self._lay.count() > 0:
             it = self._lay.takeAt(0)
-            if it is not None and it.widget() is not None:
-                it.widget().deleteLater()
+            if it is not None:
+                w = it.widget()
+                if w is not None:
+                    w.hide()
+                    w.setParent(None)
+                    w.deleteLater()
+        from PySide6.QtWidgets import QSizePolicy
         for level, text, tip in items:
-            lbl = QLabel(text)
+            lbl = QLabel(text, self)
             style = self._STYLES.get(level, self._STYLES["info"])
             lbl.setStyleSheet(
-                f"{style} border-radius: 10px; padding: 2px 9px; "
-                f"font-size: 8.5pt; font-weight: 600;"
+                f"QLabel {{ {style} border-radius: 10px; padding: 3px 10px; "
+                f"font-size: 8.5pt; font-weight: 600; }}"
             )
+            lbl.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
             if tip:
                 lbl.setToolTip(tip)
             self._lay.addWidget(lbl)

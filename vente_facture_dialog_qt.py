@@ -461,6 +461,11 @@ class VenteFactureDialogQt(BaseDialogQt):
             self._mode_paiement_combo.addItem(mp, userData=mp)
         regl_l.addRow("Mode paiement :", self._mode_paiement_combo)
 
+        self._ref_paiement_edit = QLineEdit()
+        self._ref_paiement_edit.setPlaceholderText("Ex : CHQ-123456, VIR-2026-04...")
+        self._ref_paiement_edit.setMaxLength(100)
+        regl_l.addRow("Réf. / N° chèque ou virement :", self._ref_paiement_edit)
+
         ech_row = QHBoxLayout()
         self._chk_has_echeance = QCheckBox("Définir")
         self._date_echeance_edit = QDateEdit()
@@ -1075,6 +1080,8 @@ class VenteFactureDialogQt(BaseDialogQt):
             mode_p = getattr(f, 'mode_paiement', None)
             idx_mp = self._mode_paiement_combo.findData(mode_p)
             self._mode_paiement_combo.setCurrentIndex(idx_mp if idx_mp >= 0 else 0)
+            if hasattr(self, '_ref_paiement_edit'):
+                self._ref_paiement_edit.setText(getattr(f, 'reference_paiement', None) or "")
             d_ech = getattr(f, 'date_echeance', None)
             self._chk_has_echeance.setChecked(d_ech is not None)
             if d_ech is not None:
@@ -1194,8 +1201,9 @@ class VenteFactureDialogQt(BaseDialogQt):
             'pourcentage_n1': (round(self._spin_pct_n1.value(), 2)
                                if (hasattr(self, '_chk_n1') and self._chk_n1.isChecked() and hasattr(self, '_spin_pct_n1'))
                                else 100.0),
-            'montant_paye':   round(self._montant_paye_spin.value(), 3) if hasattr(self, '_montant_paye_spin') else 0.0,
-            'mode_paiement':  self._mode_paiement_combo.currentData() if hasattr(self, '_mode_paiement_combo') else None,
+            'montant_paye':       round(self._montant_paye_spin.value(), 3) if hasattr(self, '_montant_paye_spin') else 0.0,
+            'mode_paiement':      self._mode_paiement_combo.currentData() if hasattr(self, '_mode_paiement_combo') else None,
+            'reference_paiement': (self._ref_paiement_edit.text().strip() or None) if hasattr(self, '_ref_paiement_edit') else None,
             'date_echeance':  (self._date_echeance_edit.date().toPython()
                                if hasattr(self, '_chk_has_echeance') and self._chk_has_echeance.isChecked() else None),
             'date_paiement':  (self._date_paiement_edit.date().toPython()

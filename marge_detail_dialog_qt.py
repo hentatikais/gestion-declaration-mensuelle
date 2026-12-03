@@ -398,7 +398,7 @@ class DetailMargeDialogQt(BaseDialogQt):
                 monthly_data[m]["loyer"] = float(l_val)
 
             # Factures Ventes
-            from utils_math import ratio_exercice_n
+            from utils_math import ratio_exercice_n, is_achat_immobilisation
             for f in v_list:
                 m_decl = decls_dict.get(f.declaration_id, decl.mois)
                 f_date = f.date_facture
@@ -441,8 +441,9 @@ class DetailMargeDialogQt(BaseDialogQt):
                 ht = multiplier * abs(float(f.total_ht or 0.0))
                 ttc = multiplier * abs(float(f.total_ttc or 0.0))
 
+                is_immo = is_achat_immobilisation(getattr(f, 'type_achat', None))
                 ratio_n = ratio_exercice_n(f, force_n1=date_n1) if (is_n1 and self._mode_n_minus_1 == "date") else 1.0
-                if ratio_n > 0.0 and m_decl in monthly_data:
+                if not is_immo and ratio_n > 0.0 and m_decl in monthly_data:
                     monthly_data[m_decl]["achats"] += round(ht * ratio_n, 3)
 
                 self._all_factures_cache.append({
@@ -455,6 +456,7 @@ class DetailMargeDialogQt(BaseDialogQt):
                     "ht": ht,
                     "ttc": ttc,
                     "is_n1": is_n1,
+                    "is_immo": is_immo,
                     "pct_n1": round((1.0 - ratio_n) * 100.0, 1) if is_n1 else 0.0,
                 })
 
@@ -650,7 +652,10 @@ class DetailMargeDialogQt(BaseDialogQt):
                 if m in data_n1:
                     mult = -1.0 if getattr(fv, 'type_facture', 'Normal') == 'Avoir' else 1.0
                     data_n1[m]["ventes"] += mult * abs(float(fv.total_ht or 0.0))
+            from utils_math import is_achat_immobilisation
             for fa in session.query(FactureAchat).filter(FactureAchat.declaration_id.in_(n1_ids)).all():
+                if is_achat_immobilisation(getattr(fa, 'type_achat', None)):
+                    continue
                 m = decls_n1_map.get(fa.declaration_id)
                 if m in data_n1:
                     mult = -1.0 if getattr(fa, 'type_facture', 'Normal') == 'Avoir' else 1.0
@@ -754,6 +759,8 @@ class DetailMargeDialogQt(BaseDialogQt):
             type_str = f['type']
             if f.get('is_n1'):
                 type_str += " (N-1)"
+            if f.get('is_immo'):
+                type_str += " (Immo/Équip. — hors marge)"
 
             it_m = QTableWidgetItem(m_str)
             it_sens = QTableWidgetItem(sens_str)
@@ -767,8 +774,12 @@ class DetailMargeDialogQt(BaseDialogQt):
             it_ht.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             it_ttc.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-            # Couleur selon vente / achat / avoir
-            if f['type'] == 'Avoir':
+            # Couleur selon vente / achat / avoir / immo hors marge
+            if f.get('is_immo'):
+                muted = QColor(COLORS.get('text_secondary', '#64748B'))
+                for _it in (it_m, it_sens, it_type, it_num, it_dt, it_trs, it_ht, it_ttc):
+                    _it.setForeground(muted)
+            elif f['type'] == 'Avoir':
                 it_type.setForeground(QColor(COLORS.get('danger', '#EF4444')))
             elif f['sens'] == 'Vente':
                 it_sens.setForeground(QColor(COLORS['success']))

@@ -713,10 +713,11 @@ class _RapprochementTejDialog(QDialog):
             diff_final = 0.0
 
             # 0. Priorité absolue : Facture déjà liée en base à un certificat précis
+            # (Autorise le partage d'un même certificat groupé entre plusieurs factures sans doublon)
             f_rd_id = getattr(f, 'retenue_detail_id', None)
             if f_rd_id:
                 for d in self.retenue_details:
-                    if d.id == f_rd_id and d.id not in used_detail_ids:
+                    if d.id == f_rd_id:
                         best_det = d
                         diff_final = round(float(best_det.base_retenue or 0) - f_ttc, 3)
                         used_detail_ids.add(best_det.id)
@@ -1585,6 +1586,7 @@ class FacturesTabQt(QWidget):
         self._btn_add_achat     = self._btn("➕ Ajouter",       "success",   self._add_achat)
         self._btn_edit_achat    = self._btn("✏️ Modifier",      "primary",   self._edit_achat)
         self._btn_del_achat     = self._btn("🗑 Supprimer",     "danger",    self._del_achat)
+        self._btn_regl_achat    = self._btn("💳 Règlement groupé", "success", self._reglement_groupe_achat)
         # Désactivés par défaut — activés quand une ligne est sélectionnée
         self._btn_edit_achat.setEnabled(False)
         self._btn_del_achat.setEnabled(False)
@@ -1595,7 +1597,7 @@ class FacturesTabQt(QWidget):
         self._btn_print_achat   = self._btn("🖨 Aperçu (Vue)",   "info",      self._print_table_achat)
         self._btn_sans_tiers_achat = self._btn("⚠️ Tiers manquants", "warning", self._open_factures_sans_tiers)
         for b in [self._btn_add_achat, self._btn_edit_achat, self._btn_del_achat,
-                  self._btn_sage100_achat, self._btn_rapproche_tej, self._btn_exp_achat,
+                  self._btn_regl_achat, self._btn_sage100_achat, self._btn_rapproche_tej, self._btn_exp_achat,
                   self._btn_pdf_achat, self._btn_print_achat, self._btn_sans_tiers_achat]:
             bar.addWidget(b)
         bar.addStretch()
@@ -1751,6 +1753,7 @@ class FacturesTabQt(QWidget):
         self._btn_add_vente     = self._btn("➕ Ajouter",       "success",   self._add_vente)
         self._btn_edit_vente    = self._btn("✏️ Modifier",      "primary",   self._edit_vente)
         self._btn_del_vente     = self._btn("🗑 Supprimer",     "danger",    self._del_vente)
+        self._btn_regl_vente    = self._btn("💳 Règlement groupé", "success", self._reglement_groupe_vente)
         self._btn_edit_vente.setEnabled(False)
         self._btn_del_vente.setEnabled(False)
         self._btn_detail_vente  = self._btn("🔍 Détails",       "info",      self._view_vente_details)
@@ -1761,7 +1764,7 @@ class FacturesTabQt(QWidget):
         self._btn_print_vente   = self._btn("🖨 Aperçu (Vue)",   "info",      self._print_table_vente)
         self._btn_sans_tiers_vente = self._btn("⚠️ Tiers manquants", "warning", self._open_factures_sans_tiers)
         for b in [self._btn_add_vente, self._btn_edit_vente,
-                  self._btn_del_vente, self._btn_detail_vente, self._btn_import_vente,
+                  self._btn_del_vente, self._btn_regl_vente, self._btn_detail_vente, self._btn_import_vente,
                   self._btn_sage100_vente, self._btn_exp_vente, self._btn_pdf_vente, self._btn_print_vente,
                   self._btn_sans_tiers_vente]:
             bar.addWidget(b)
@@ -3630,6 +3633,44 @@ class FacturesTabQt(QWidget):
         self._btn_del_vente.setText(f"🗑 Supprimer ({count})" if count > 1 else "🗑 Supprimer")
 
     @Slot()
+    def _reglement_groupe_achat(self):
+        self._open_reglement_groupe("Achat", self._achat_table)
+
+    @Slot()
+    def _reglement_groupe_vente(self):
+        self._open_reglement_groupe("Vente", self._vente_table)
+
+    def _open_reglement_groupe(self, sens: str, table):
+        if not require_write(self):
+            return
+        decl = self.get_current_declaration()
+        if not decl:
+            styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+            return
+        fids = self._selected_ids(table)
+        if not fids:
+            # Aucune ligne sélectionnée : proposer toutes les factures de la déclaration courante
+            from models import FactureAchat, FactureVente
+            model = FactureAchat if sens == "Achat" else FactureVente
+            with self._db_session() as session:
+                fids = [
+                    row[0]
+                    for row in session.query(model.id).filter_by(declaration_id=decl.id).all()
+                ]
+        if not fids:
+            styled_warning(self, "Attention", f"Aucune facture de {sens.lower()} à régler sur cette déclaration.")
+            return
+        try:
+            from reglement_groupe_dialog_qt import ReglementGroupeDialogQt
+            dlg = ReglementGroupeDialogQt(self, self.db_manager, sens=sens, facture_ids=fids)
+            if dlg.exec():
+                self.load_data()
+                self._trigger_refresh()
+        except Exception as e:
+            logger.error(f"_open_reglement_groupe({sens}): {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Impossible d'ouvrir le règlement groupé : {e}")
+
+    @Slot()
     def _del_achat(self):
         if not require_write(self):
             return
@@ -4722,7 +4763,14 @@ class FacturesTabQt(QWidget):
                         .order_by(FactureAchat.date_facture.asc(), FactureAchat.id.asc())
                         .all()
                     )
-                factures = factures_mois + factures_precedentes
+                # Dédupliquer factures et certificats par ID (évite tout doublon visuel)
+                seen_f_ids: set[int] = set()
+                factures = []
+                for _fa in (factures_mois + factures_precedentes):
+                    if _fa.id not in seen_f_ids:
+                        seen_f_ids.add(_fa.id)
+                        factures.append(_fa)
+
                 details_mois = (session.query(RetenueDetail)
                                 .filter_by(declaration_id=decl.id).all())
                 # Proposition 3 : Inclure aussi les retenues TEJ des mois précédents non encore rapprochées
@@ -4740,7 +4788,12 @@ class FacturesTabQt(QWidget):
                         )
                         .all()
                     )
-                details = details_mois + details_precedents
+                seen_d_ids: set[int] = set()
+                details = []
+                for _det in (details_mois + details_precedents):
+                    if _det.id not in seen_d_ids:
+                        seen_d_ids.add(_det.id)
+                        details.append(_det)
                 from models import Societe
                 soc = session.query(Societe).filter_by(id=decl.societe_id).first() \
                     if getattr(decl, 'societe_id', None) else None

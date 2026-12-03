@@ -34,12 +34,22 @@ def _get_colors():
 
 
 def _btn_style(bg: str, text: str = "#FFFFFF") -> str:
-    """Génère le style inline d'un bouton de dialogue."""
+    """Génère le style inline d'un bouton de dialogue avec changement réel
+    d'intensité au survol, au focus clavier (sans carré de sélection) et au clic."""
+    from PySide6.QtGui import QColor
+    base = QColor(bg)
+    if base.isValid():
+        bg_hover   = base.darker(120).name()
+        bg_focus   = base.darker(132).name()
+        bg_pressed = base.darker(148).name()
+    else:
+        bg_hover = bg_focus = bg_pressed = bg
     return (
         f"QPushButton {{"
         f"  background-color: {bg};"
         f"  color: {text};"
         f"  border: none;"
+        f"  outline: none;"
         f"  border-radius: 6px;"
         f"  padding: 6px 20px;"
         f"  font-weight: 600;"
@@ -47,9 +57,18 @@ def _btn_style(bg: str, text: str = "#FFFFFF") -> str:
         f"  min-width: 70px;"
         f"  min-height: 28px;"
         f"}}"
+        f"QPushButton:focus {{"
+        f"  background-color: {bg_focus};"
+        f"  outline: none;"
+        f"}}"
         f"QPushButton:hover {{"
-        f"  background-color: {bg};"
-        f"  opacity: 0.85;"
+        f"  background-color: {bg_hover};"
+        f"}}"
+        f"QPushButton:focus:hover {{"
+        f"  background-color: {bg_pressed};"
+        f"}}"
+        f"QPushButton:pressed {{"
+        f"  background-color: {bg_pressed};"
         f"}}"
     )
 

@@ -103,6 +103,7 @@ class TypeTiers(enum.Enum):
     SALARIE = "Salarié"
     FOURNISSEUR = "Fournisseur"
     CLIENT = "Client"
+    BAILLEUR = "Bailleur"
     AUTRE = "Autre"
 
 
@@ -253,6 +254,7 @@ class Societe(Base):
     identifiant_tva = Column(String(50))
     code_categorie = Column(String(50))
     registre_commerce = Column(String(50))
+    affiliation_cnss = Column(String(50), nullable=True)  # N° Affiliation employeur CNSS
     telephone = Column(String(20))
     email = Column(String(100))
     adresse = Column(String(500))
@@ -1088,6 +1090,7 @@ class TaxesMunicipales(Base):
     
     # TCL
     tcl_base = Column(Float, default=0)
+    tcl_ca_export = Column(Float, default=0, nullable=True)  # CA Export / totalement exportatrice (0.1% — Art. 37 CFL)
     tcl_taux = Column(Float, default=0.002)
     tcl_taxe_due = Column(Float, default=0)
     tcl_minimum = Column(Float, default=0)
@@ -1174,10 +1177,11 @@ class FactureAchat(Base):
     pourcentage_n1 = Column(Float, default=100.0, nullable=True)
 
     # Suivi des règlements (Sprint 2 — #4)
-    date_echeance = Column(Date, nullable=True)
-    montant_paye  = Column(Float, default=0.0, nullable=True)
-    date_paiement = Column(Date, nullable=True)
-    mode_paiement = Column(String(30), nullable=True)  # 'Virement'|'Chèque'|'Espèces'|'Traite'|'Carte'
+    date_echeance      = Column(Date, nullable=True)
+    montant_paye       = Column(Float, default=0.0, nullable=True)
+    date_paiement      = Column(Date, nullable=True)
+    mode_paiement      = Column(String(30), nullable=True)  # 'Virement'|'Chèque'|'Espèces'|'Traite'|'Carte'
+    reference_paiement = Column(String(100), nullable=True)  # N° chèque, référence virement, traite...
 
     declaration = relationship("DeclarationMensuelle", foreign_keys=[declaration_id], back_populates="factures_achat")
     societe = relationship("Societe", back_populates="factures_achat")
@@ -1232,10 +1236,11 @@ class FactureVente(Base):
     pourcentage_n1 = Column(Float, default=100.0, nullable=True)
 
     # Suivi des règlements (Sprint 2 — #4)
-    date_echeance = Column(Date, nullable=True)
-    montant_paye  = Column(Float, default=0.0, nullable=True)
-    date_paiement = Column(Date, nullable=True)
-    mode_paiement = Column(String(30), nullable=True)  # 'Virement'|'Chèque'|'Espèces'|'Traite'|'Carte'
+    date_echeance      = Column(Date, nullable=True)
+    montant_paye       = Column(Float, default=0.0, nullable=True)
+    date_paiement      = Column(Date, nullable=True)
+    mode_paiement      = Column(String(30), nullable=True)  # 'Virement'|'Chèque'|'Espèces'|'Traite'|'Carte'
+    reference_paiement = Column(String(100), nullable=True)  # N° chèque, référence virement, traite...
 
     declaration = relationship("DeclarationMensuelle", back_populates="factures_vente")
     societe = relationship("Societe", back_populates="factures_vente")
@@ -1251,10 +1256,11 @@ class Tiers(Base):
     societe_id = Column(Integer, ForeignKey('societes.id'), nullable=True, index=True)
     # ─────────────────────────────────────────────────────────────────────
     type_tiers = Column(TypeTiersType(), nullable=False)
-    # Rôles cumulables (multi-rôles : ex. Client + Fournisseur, Salarié + Client)
+    # Rôles cumulables (multi-rôles : ex. Client + Fournisseur, Salarié + Client, Bailleur)
     is_fournisseur = Column(Boolean, default=False, nullable=True)
     is_client      = Column(Boolean, default=False, nullable=True)
     is_salarie     = Column(Boolean, default=False, nullable=True)
+    is_bailleur    = Column(Boolean, default=False, nullable=True)
     nom = Column(String(200), nullable=False)
     cin = Column(String(20), nullable=True)
     identifiant_fiscal = Column(String(50), nullable=True)
@@ -1279,12 +1285,18 @@ class Tiers(Base):
     mf_categorie      = Column(String(5), nullable=True) # Code Catégorie (M, P, C, etc.)
     mf_etablissement  = Column(String(5), default="000") # Code Établissement (000 par défaut)
     # Champs spécifiques Paie & IRPP (uniquement pour TypeTiers.SALARIE)
+    salarie_societe_id     = Column(Integer, ForeignKey('societes.id'), nullable=True)  # Société employeur unique (salarié actif)
     matricule_cnss         = Column(String(30), nullable=True)
     poste_salarie          = Column(String(100), nullable=True)
     date_entree            = Column(Date, nullable=True)
     salarie_actif          = Column(Boolean, default=True, nullable=True)
     date_sortie            = Column(Date, nullable=True)
     salaire_base           = Column(Float, default=0.0, nullable=True)
+    prime_transport        = Column(Float, default=0.0, nullable=True)
+    prime_presence         = Column(Float, default=0.0, nullable=True)
+    prime_rendement        = Column(Float, default=0.0, nullable=True)
+    prime_anciennete       = Column(Float, default=0.0, nullable=True)
+    autres_primes          = Column(Float, default=0.0, nullable=True)
     chef_famille           = Column(Boolean, default=False, nullable=True)
     nb_enfants_charge      = Column(Integer, default=0, nullable=True)
     nb_enfants_etudiants   = Column(Integer, default=0, nullable=True)
@@ -1295,8 +1307,27 @@ class Tiers(Base):
     
     # Relation vers la société propriétaire (dossier principal)
     societe = relationship("Societe", foreign_keys=[societe_id], back_populates="tiers")
+    # Société employeur unique pour le rôle Salarié
+    salarie_societe = relationship("Societe", foreign_keys=[salarie_societe_id])
     # Relations multi-dossiers (disponibilité par dossier)
     societes_associees = relationship("Societe", secondary=tiers_societes, backref="tiers_associes")
+
+    @property
+    def total_primes(self) -> float:
+        """Somme des primes mensuelles permettant de passer du salaire de base au brut."""
+        return round(
+            float(getattr(self, "prime_transport", 0.0) or 0.0)
+            + float(getattr(self, "prime_presence", 0.0) or 0.0)
+            + float(getattr(self, "prime_rendement", 0.0) or 0.0)
+            + float(getattr(self, "prime_anciennete", 0.0) or 0.0)
+            + float(getattr(self, "autres_primes", 0.0) or 0.0),
+            3,
+        )
+
+    @property
+    def salaire_brut_mensuel(self) -> float:
+        """Salaire brut mensuel de référence = salaire de base + total des primes."""
+        return round(float(getattr(self, "salaire_base", 0.0) or 0.0) + self.total_primes, 3)
     
     details_retenues = relationship("RetenueDetail", back_populates="tiers")
     factures_achat = relationship(
@@ -1320,25 +1351,46 @@ def tiers_role_filter(role: TypeTiers):
         return or_(Tiers.type_tiers == TypeTiers.CLIENT, Tiers.is_client == True)
     if role == TypeTiers.SALARIE:
         return or_(Tiers.type_tiers == TypeTiers.SALARIE, Tiers.is_salarie == True)
+    if role == TypeTiers.BAILLEUR:
+        return or_(
+            Tiers.type_tiers == TypeTiers.BAILLEUR,
+            Tiers.is_bailleur == True,
+            Tiers.rs_defaut_code.in_([4, 5, 11]),
+        )
     return Tiers.type_tiers == role
 
 
-def tiers_roles_label(tiers) -> str:
-    """Retourne un libellé lisible des rôles d'un tiers (ex. 'Client / Fournisseur', 'Salarié / Client')."""
-    roles: list[str] = []
+def tiers_roles_label(tiers, societe_id: int | None = None) -> str:
+    """Retourne un libellé lisible des rôles d'un tiers en plaçant le type principal en premier
+    (ex. 'Fournisseur / Client', 'Bailleur / Fournisseur', 'Salarié / Client').
+    Si societe_id est fourni et que le tiers est salarié d'une autre société, le rôle Salarié est
+    masqué pour cette société (il n'y intervient que comme Client / Fournisseur / Bailleur)."""
     tt = getattr(tiers, "type_tiers", None)
-    is_f = bool(getattr(tiers, "is_fournisseur", False)) or tt == TypeTiers.FOURNISSEUR
-    is_c = bool(getattr(tiers, "is_client", False)) or tt == TypeTiers.CLIENT
-    is_s = bool(getattr(tiers, "is_salarie", False)) or tt == TypeTiers.SALARIE
-    if is_f:
-        roles.append("Fournisseur")
-    if is_c:
-        roles.append("Client")
-    if is_s:
-        roles.append("Salarié")
-    if not roles:
+    rs_code = getattr(tiers, "rs_defaut_code", None)
+    is_sal = bool(getattr(tiers, "is_salarie", False)) or tt == TypeTiers.SALARIE
+    if is_sal and societe_id is not None:
+        emp_soc_id = getattr(tiers, "salarie_societe_id", None) or getattr(tiers, "societe_id", None)
+        if emp_soc_id is not None and emp_soc_id != societe_id:
+            is_sal = False
+    role_map = [
+        (TypeTiers.FOURNISSEUR, "Fournisseur", bool(getattr(tiers, "is_fournisseur", False)) or tt == TypeTiers.FOURNISSEUR),
+        (TypeTiers.CLIENT,      "Client",      bool(getattr(tiers, "is_client", False)) or tt == TypeTiers.CLIENT),
+        (TypeTiers.SALARIE,     "Salarié",     is_sal),
+        (TypeTiers.BAILLEUR,    "Bailleur",    bool(getattr(tiers, "is_bailleur", False)) or tt == TypeTiers.BAILLEUR or rs_code in (4, 5, 11)),
+    ]
+    principal_lbl: str | None = None
+    others: list[str] = []
+    for enum_val, lbl, active in role_map:
+        if not active:
+            continue
+        if tt == enum_val:
+            principal_lbl = lbl
+        else:
+            others.append(lbl)
+    ordered = ([principal_lbl] if principal_lbl else []) + others
+    if not ordered:
         return getattr(tt, "value", str(tt)) if tt else "—"
-    return " / ".join(roles)
+    return " / ".join(ordered)
 
 # ==================== MODÈLE DROIT DE CONSOMMATION ====================
 
@@ -1529,10 +1581,16 @@ class PaieMensuelle(Base):
     cin = Column(String(20), nullable=True)
     matricule_cnss = Column(String(50), nullable=True)
 
+    salaire_base = Column(Float, default=0.0, nullable=True)
+    prime_transport = Column(Float, default=0.0, nullable=True)
+    prime_presence = Column(Float, default=0.0, nullable=True)
+    prime_rendement = Column(Float, default=0.0, nullable=True)
+    prime_anciennete = Column(Float, default=0.0, nullable=True)
+    autres_primes = Column(Float, default=0.0, nullable=True)
     salaire_brut = Column(Float, default=0.0)
-    taux_cnss = Column(Float, default=9.18)        # Part salariale CNSS (9.18% Tunisie)
+    taux_cnss = Column(Float, default=9.68)        # Part salariale CNSS (9.68% Tunisie)
     retenue_cnss = Column(Float, default=0.0)
-    taux_cnss_patronale = Column(Float, default=16.57)  # Part patronale CNSS (+ AT)
+    taux_cnss_patronale = Column(Float, default=17.07)  # Part patronale CNSS (+ AT)
     cnss_patronale = Column(Float, default=0.0)
     salaire_imposable = Column(Float, default=0.0)
     rs_irpp = Column(Float, default=0.0)           # Retenue à la source IRPP salaires
@@ -1543,6 +1601,10 @@ class PaieMensuelle(Base):
     soumis_foprolos = Column(Boolean, default=True)
     chef_famille = Column(Boolean, default=False)
     nb_enfants = Column(Integer, default=0)
+    nb_enfants_etudiants = Column(Integer, default=0, nullable=True)
+    nb_enfants_handicapes = Column(Integer, default=0, nullable=True)
+    parents_charge = Column(Integer, default=0, nullable=True)
+    autres_deductions_irpp = Column(Float, default=0.0, nullable=True)
     notes = Column(String(300), nullable=True)
 
     created_at = Column(DateTime, default=datetime.now)

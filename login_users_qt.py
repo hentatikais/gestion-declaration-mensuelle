@@ -110,6 +110,38 @@ class LoginDialog(QDialog):
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
         self.setup_ui()
         self.apply_styles()
+        if self.db_manager is not None and getattr(self.db_manager, "last_generated_admin_password", None):
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, self._show_first_admin_password_dialog)
+
+    def _show_first_admin_password_dialog(self):
+        """Affiche une seule fois le mot de passe temporaire du compte admin nouvellement créé."""
+        db = self.db_manager
+        if db is None:
+            return
+        pwd = getattr(db, "last_generated_admin_password", None)
+        if not pwd:
+            return
+        notice_path = getattr(db, "last_admin_notice_path", None)
+        # Effacer immédiatement de la mémoire après récupération
+        db.last_generated_admin_password = None
+        extra = (
+            f"\n\nCopie également enregistrée dans :\n{notice_path}"
+            if notice_path else ""
+        )
+        msg = QMessageBox(self)
+        msg.setIcon(QMessageBox.Icon.Information)
+        msg.setWindowTitle("Première connexion — Compte Administrateur")
+        msg.setText(
+            "Le compte administrateur par défaut vient d'être créé.\n\n"
+            "Identifiant : admin\n"
+            f"Mot de passe temporaire : {pwd}\n\n"
+            "Notez ou copiez ce mot de passe (changement obligatoire à la première connexion)."
+            f"{extra}"
+        )
+        msg.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        msg.setStandardButtons(QMessageBox.StandardButton.Ok)
+        msg.exec()
 
     def setup_ui(self):
         """Configure l'interface utilisateur avec un design Split-Screen moderne."""

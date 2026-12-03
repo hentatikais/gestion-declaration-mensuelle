@@ -131,11 +131,12 @@ hiddenimports = [
     'users_management_qt',
     'utils_fiscal',
     'utils_math',
+    'ui_studio_manager',
+    'ui_studio_dialog_qt',
     'i18n',
 
     # tabs_qt
     'tabs_qt.societes_tab_qt',
-    'tabs_qt.contrats_location_tab_qt',
     'tabs_qt.retenue_source_tab_qt',
     'tabs_qt.tfp_foprolos_tab_qt',
     'tabs_qt.droit_conso_tab_qt',

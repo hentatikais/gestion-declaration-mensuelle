@@ -112,18 +112,19 @@ def test_ui_crud_societe_et_erreurs_saisie(qapp_session, tmp_path, isolated_popu
         assert s.query(Societe).count() == 0
     dlg_err.close()
 
-    # B) CREATE réel par saisie clavier + clic bouton
+    # B) CREATE réel par saisie clavier + clic bouton (clé Modulo 23 corrigée automatiquement A -> R)
     dlg_new = SocieteDialog(None, db)
     QTest.keyClicks(dlg_new._fields["raison_sociale"], "ALPHA TECH SARL")
     QTest.keyClicks(dlg_new._fields["identifiant_fiscal"], "1234567A/A/M/000")
     QTest.keyClicks(dlg_new._fields["ville"], "Sfax")
-    dlg_new._nature_combo.setCurrentIndex(0)  # PM
+    dlg_new._rb_pm.setChecked(True)  # PM
+    assert not dlg_new._teledecl_check.isHidden()
     dlg_new._teledecl_check.setChecked(True)
     QTest.mouseClick(_find_btn(dlg_new, "Enregistrer"), Qt.MouseButton.LeftButton)
 
     with _open_sess(db) as s:
         assert s is not None
-        soc = s.query(Societe).filter_by(identifiant_fiscal="1234567A/A/M/000").first()
+        soc = s.query(Societe).filter_by(identifiant_fiscal="1234567R/A/M/000").first()
         assert soc is not None
         assert soc.raison_sociale == "ALPHA TECH SARL"
         assert soc.nature_dossier == "PM"
@@ -135,7 +136,8 @@ def test_ui_crud_societe_et_erreurs_saisie(qapp_session, tmp_path, isolated_popu
     dlg_edit = SocieteDialog(None, db, societe=soc)
     dlg_edit._fields["raison_sociale"].clear()
     QTest.keyClicks(dlg_edit._fields["raison_sociale"], "CABINET ALPHA PP")
-    dlg_edit._nature_combo.setCurrentIndex(1)  # PP
+    dlg_edit._rb_pp.setChecked(True)  # PP
+    assert dlg_edit._teledecl_check.isHidden()
     dlg_edit._teledecl_check.setChecked(False)
     QTest.mouseClick(_find_btn(dlg_edit, "Enregistrer"), Qt.MouseButton.LeftButton)
 
@@ -181,7 +183,7 @@ def test_ui_crud_paie_erreurs_et_synchro(qapp_session, tmp_path, isolated_popups
     dlg_add._chk_chef.setChecked(True)
     QTest.mouseClick(_find_btn(dlg_add, "Valider"), Qt.MouseButton.LeftButton)
     assert dlg_add.result_data is not None
-    assert dlg_add.result_data["cnss_patronale"] == pytest.approx(414.25)
+    assert dlg_add.result_data["cnss_patronale"] == pytest.approx(426.75)
 
     # Insertion via PaieDialogQt + vérification auto-création Tiers Salarié
     paie_ui = PaieDialogQt(None, db, declaration_id=decl_id)

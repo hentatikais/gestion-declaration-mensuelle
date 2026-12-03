@@ -103,16 +103,19 @@ PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 if PROJECT_DIR not in sys.path:
     sys.path.insert(0, PROJECT_DIR)
 
-logging.basicConfig(level=logging.INFO,
-                    format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
-                    datefmt="%Y-%m-%d %H:%M:%S")
-try:
-    from logs_about_qt import setup_file_logging
-    _log_file = setup_file_logging(logging.INFO)
-except Exception:
-    _log_file = None
 logger = logging.getLogger(__name__)
-logger.info("=== Démarrage GestionDeclarations v0.9 (log: %s) ===", _log_file)
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+                        datefmt="%Y-%m-%d %H:%M:%S")
+    try:
+        from logs_about_qt import setup_file_logging
+        _log_file = setup_file_logging(logging.INFO)
+    except Exception:
+        _log_file = None
+    logger.info("=== Démarrage GestionDeclarations v0.9 (log: %s) ===", _log_file)
+else:
+    _log_file = None
 
 # Variables GPU (lecture seule, pas de calcul)
 os.environ.setdefault("QT_OPENGL",                       "angle")
@@ -258,12 +261,7 @@ class LazyTabLoader(QObject):
         ref = lambda: None if self._loading else mw.bridge.data_refreshed.emit()
         try:
             w = None
-            if name == "contrats":
-                from tabs_qt.contrats_location_tab_qt import ContratsLocationTabQt
-                w = ContratsLocationTabQt(db_manager=db, current_declaration_callback=get,
-                                          refresh_callback=ref, parent=mw)
-                mw.set_tab_widget("Contrats de location", w)
-            elif name == "factures":
+            if name == "factures":
                 from tabs_qt.factures_tab_qt import FacturesTabQt
                 w = FacturesTabQt(db_manager=db, current_declaration_callback=get,
                                   refresh_callback=ref, parent=mw)
@@ -343,7 +341,6 @@ class LazyTabLoader(QObject):
 
         self._loading = True
         self._queue = [
-            ("contrats",     "load_data",            declaration),
             ("factures",     "load_data",            declaration),
             ("tva",          "load_data",            declaration),
             ("tva",          "_recalc_from_factures", True),
@@ -755,7 +752,6 @@ def main():
         tab_name = ID_TO_TAB.get(nav_id)
         # Mappage interne du nom d'onglet vers le nom de code loader
         tab_code_map = {
-            "Contrats de location": "contrats",
             "Factures": "factures",
             "TVA": "tva",
             "Retenues à la source": "retenues",
@@ -766,9 +762,7 @@ def main():
             "Récapitulatif": "recap",
         }
         if tab_name and tab_name in tab_code_map:
-            w = loader.ensure_tab_loaded(tab_code_map[tab_name])
-            if tab_name == "Contrats de location" and w and hasattr(w, "_load_contrats"):
-                w._load_contrats()
+            loader.ensure_tab_loaded(tab_code_map[tab_name])
         orig_nav_to(nav_id)
 
     main_win._nav_to = safe_nav_to

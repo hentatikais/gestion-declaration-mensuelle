@@ -148,3 +148,14 @@ def ratio_exercice_n(facture, force_n1: bool = False) -> float:
             pct_n1 = 100.0
     pct_n1 = min(100.0, max(0.0, pct_n1))
     return round(1.0 - pct_n1 / 100.0, 6)
+
+
+def is_achat_immobilisation(type_achat) -> bool:
+    """Retourne True si `type_achat` correspond à une immobilisation ou un équipement.
+
+    Ces achats relèvent de l'investissement (classe 2) et ne doivent pas être
+    soustraits du chiffre d'affaires dans le calcul des marges brute et nette
+    ni dans le cumul « Achats HT » d'exploitation.
+    """
+    t = (type_achat or "").strip().lower()
+    return ("immob" in t) or ("equip" in t) or ("équip" in t)

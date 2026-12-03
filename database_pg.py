@@ -116,7 +116,7 @@ try:
     from logger import app_logger as logger  # type: ignore[import-not-found]
 except ImportError:
     logger = _logging.getLogger("database_pg")
-    if not logger.handlers:
+    if not logger.handlers and not _logging.getLogger().handlers:
         logger.addHandler(_logging.StreamHandler())
 
 
@@ -378,71 +378,203 @@ def _pg_stop(pg_ctl_path: Path, pgdata: Path, si, timeout: int = 35) -> None:
     logger.info("PostgreSQL arrêté")
 
 
+DEFAULT_PG_NETWORK_ROLE = "gd_client"
+# Sous-réseaux autorisés par défaut en mode serveur (IPv4 uniquement ; pas de ::/0) :
+# - 100.64.0.0/10 : Tailscale (CGNAT)
+# - 26.0.0.0/8    : Radmin VPN
+# - 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12 : LAN / Wi-Fi privé (RFC 1918)
+# Surchargeable dans settings.json via "pg_allowed_cidrs": ["100.64.0.0/10", ...]
+DEFAULT_PG_ALLOWED_CIDRS: tuple[str, ...] = (
+    "100.64.0.0/10",
+    "26.0.0.0/8",
+    "192.168.0.0/16",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+)
+
+
+def _load_settings_dict() -> dict:
+    """Lit settings.json de manière tolérante (retourne {} si absent ou invalide)."""
+    import json
+    settings_path = APP_DIR / "settings.json"
+    try:
+        if settings_path.exists():
+            data = json.loads(settings_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception as e:
+        logger.debug(f"_load_settings_dict: lecture impossible ({e})")
+    return {}
+
+
+def _get_network_pg_role() -> str:
+    """Retourne le nom du rôle PostgreSQL non super-utilisateur dédié aux postes distants."""
+    import re
+    raw = str(_load_settings_dict().get("db_network_user", DEFAULT_PG_NETWORK_ROLE) or "").strip()
+    if re.fullmatch(r"[a-z_][a-z0-9_]{0,62}", raw) and raw != "postgres":
+        return raw
+    if raw and raw != DEFAULT_PG_NETWORK_ROLE:
+        logger.warning(
+            f"db_network_user invalide ou interdit ('{raw}') — utilisation du rôle '{DEFAULT_PG_NETWORK_ROLE}'."
+        )
+    return DEFAULT_PG_NETWORK_ROLE
+
+
+def _get_allowed_pg_cidrs() -> list[str]:
+    """Retourne la liste validée des plages CIDR autorisées dans pg_hba.conf."""
+    import ipaddress
+    cfg = _load_settings_dict()
+    raw_list = cfg.get("pg_allowed_cidrs")
+    candidates = raw_list if isinstance(raw_list, list) and raw_list else list(DEFAULT_PG_ALLOWED_CIDRS)
+    valid: list[str] = []
+    for item in candidates:
+        s = str(item).strip()
+        if not s:
+            continue
+        try:
+            net = ipaddress.ip_network(s, strict=False)
+            norm = str(net)
+            if norm not in valid:
+                valid.append(norm)
+        except ValueError:
+            logger.warning(f"pg_allowed_cidrs : plage CIDR ignorée (invalide) : {s!r}")
+    return valid or list(DEFAULT_PG_ALLOWED_CIDRS)
+
+
+def _write_pg_hba_network_rules(
+    pgdata: Path,
+    dbname: str = DB_NAME,
+    role: Optional[str] = None,
+    cidrs: Optional[list[str]] = None,
+) -> list[str]:
+    """Écrit (ou met à jour) les règles réseau dans pg_hba.conf de manière idempotente.
+
+    Remplace tout ancien bloc `# GD_NETWORK_AUTH` (y compris les anciennes règles
+    ouvertes `0.0.0.0/0` et `::/0`) par des règles restreintes à `dbname`, `role`
+    (non super-utilisateur) et aux sous-réseaux `cidrs` en `scram-sha-256`.
+    """
+    hba = pgdata / "pg_hba.conf"
+    if not hba.exists():
+        return []
+
+    target_role = role or _get_network_pg_role()
+    target_cidrs = cidrs if cidrs is not None else _get_allowed_pg_cidrs()
+    lines = hba.read_text(encoding="utf-8").splitlines()
+
+    # Supprimer un éventuel ancien bloc (# GD_NETWORK_AUTH_START..END ou format historique)
+    cleaned: list[str] = []
+    i = 0
+    in_delimited = False
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        if stripped == "# GD_NETWORK_AUTH_START":
+            in_delimited = True
+            i += 1
+            continue
+        if in_delimited:
+            if stripped == "# GD_NETWORK_AUTH_END":
+                in_delimited = False
+            i += 1
+            continue
+        if stripped.startswith("# GD_NETWORK_AUTH"):
+            # Ancien format : commentaire + lignes 0.0.0.0/0 et ::/0 juste après
+            i += 1
+            while i < len(lines):
+                nxt = lines[i].strip()
+                if nxt.startswith("host") and ("0.0.0.0/0" in nxt or "::/0" in nxt):
+                    i += 1
+                else:
+                    break
+            continue
+        cleaned.append(line)
+        i += 1
+
+    # Retirer les lignes vides en fin de fichier avant d'ajouter le bloc propre
+    while cleaned and not cleaned[-1].strip():
+        cleaned.pop()
+
+    block = [
+        "",
+        "# GD_NETWORK_AUTH_START",
+        f"# GD_NETWORK_AUTH — connexions distantes (mode serveur) : rôle '{target_role}' sur '{dbname}'",
+    ]
+    for cidr in target_cidrs:
+        block.append(f"host    {dbname:<15} {target_role:<15} {cidr:<23} scram-sha-256")
+    block.append("# GD_NETWORK_AUTH_END")
+
+    hba.write_text("\n".join(cleaned + block) + "\n", encoding="utf-8")
+    logger.info(
+        f"pg_hba.conf : accès distant limité au rôle '{target_role}' sur '{dbname}' "
+        f"({len(target_cidrs)} sous-réseaux : {', '.join(target_cidrs)})."
+    )
+    return target_cidrs
+
+
+def _ensure_network_role(conn, role: str, password: str, dbname: str = DB_NAME) -> None:
+    """Crée ou met à jour le rôle dédié non super-utilisateur pour les postes distants."""
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,))
+        exists = cur.fetchone() is not None
+        if exists:
+            cur.execute(
+                f'ALTER ROLE "{role}" WITH NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT LOGIN PASSWORD %s',
+                (password,),
+            )
+        else:
+            cur.execute(
+                f'CREATE ROLE "{role}" WITH NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT LOGIN PASSWORD %s',
+                (password,),
+            )
+        # Accorder CONNECT si la base existe déjà (sinon fait dans _grant_network_role_table_privileges)
+        cur.execute("SELECT 1 FROM pg_database WHERE datname = %s", (dbname,))
+        if cur.fetchone() is not None:
+            cur.execute(f'GRANT CONNECT ON DATABASE "{dbname}" TO "{role}"')
+        logger.info(f"Rôle réseau non super-utilisateur '{role}' configuré (base '{dbname}').")
+    finally:
+        cur.close()
+
+
+def _grant_network_role_table_privileges(engine, dbname: str = DB_NAME) -> None:
+    """Accorde au rôle réseau dédié les droits CRUD sur le schéma public de la base cible."""
+    role = _get_network_pg_role()
+    stmts = [
+        f'GRANT CONNECT ON DATABASE "{dbname}" TO "{role}"',
+        f'GRANT USAGE ON SCHEMA public TO "{role}"',
+        f'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO "{role}"',
+        f'GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO "{role}"',
+        f'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO "{role}"',
+        f'ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO "{role}"',
+    ]
+    try:
+        with engine.begin() as conn:
+            for stmt in stmts:
+                conn.execute(text(stmt))
+        logger.info(f"Privilèges CRUD accordés au rôle '{role}' sur '{dbname}.public'.")
+    except Exception as e:
+        logger.warning(f"Attribution des privilèges au rôle '{role}' incomplète : {e}")
+
+
 def _secure_network_access(pgdata: Path, candidate_ports: tuple = (5432,)) -> str:
     """
     🔒 Sécurise l'accès réseau à PostgreSQL avant d'autoriser les connexions
-    distantes (mode serveur) : définit un mot de passe fort pour le rôle
-    'postgres' et exige ce mot de passe (scram-sha-256) pour toute connexion
-    NON locale, via pg_hba.conf. Les connexions depuis 127.0.0.1/::1 (donc
-    l'application elle-même, sur la même machine) restent en 'trust' pour
-    ne rien casser en usage mono-poste.
-
-    ⚠️ Sans cette fonction, 'listen_addresses=*' seul n'autorise PAS encore
-    de connexions distantes (pg_hba.conf ne contient par défaut aucune
-    règle 0.0.0.0/0), mais le jour où une telle règle est nécessaire (pour
-    permettre à d'autres postes de se connecter en mode « client »), elle
-    doit impérativement exiger un mot de passe plutôt que 'trust'.
-
-    `candidate_ports` : ports à essayer pour la connexion initiale (encore en
-    'trust' à ce stade). Le serveur qui vient de démarrer (avant
-    _configure_pg_for_mode) peut être soit sur le port par défaut 5432
-    (première installation), soit déjà sur le port cible persisté par une
-    session précédente (postgresql.conf) — on essaie les deux.
+    distantes (mode serveur) :
+    - applique le mot de passe fort sur 'postgres' (réservé au local 127.0.0.1),
+    - crée/met à jour le rôle dédié non super-utilisateur (par défaut 'gd_client')
+      limité à la base 'declarations',
+    - écrit dans pg_hba.conf uniquement les sous-réseaux CIDR autorisés en
+      scram-sha-256 pour ce rôle dédié (aucune règle 0.0.0.0/0 ni ::/0).
 
     Échoue silencieusement (log warning) sans bloquer le démarrage.
     Retourne le mot de passe réseau (généré/mémorisé via config_manager).
     """
     import config_manager
     pw = config_manager.get_or_create_pg_network_password()
-
-    import psycopg2  # type: ignore[import-untyped]
-    connected = False
-    for port in dict.fromkeys(candidate_ports):  # dédoublonne en gardant l'ordre
-        try:
-            conn = psycopg2.connect(host="127.0.0.1", port=port, dbname="postgres",
-                                     user="postgres", password="", connect_timeout=5)
-            conn.autocommit = True
-            cur = conn.cursor()
-            cur.execute("ALTER USER postgres WITH PASSWORD %s", (pw,))
-            cur.close()
-            conn.close()
-            logger.info(f"Mot de passe reseau 'postgres' applique (ALTER USER, port {port}).")
-            connected = True
-            break
-        except Exception as e:
-            logger.debug(f"_secure_network_access: port {port} indisponible : {e}")
-
-    if not connected:
-        logger.warning(
-            "_secure_network_access: impossible de se connecter pour definir le "
-            "mot de passe reseau (ports essayes : " + str(candidate_ports) + "). "
-            "L'ecoute reseau restera potentiellement non protegee par mot de passe."
-        )
-        return pw
+    net_role = _get_network_pg_role()
 
     try:
-        hba = pgdata / "pg_hba.conf"
-        if hba.exists():
-            content = hba.read_text(encoding="utf-8")
-            marker = "# GD_NETWORK_AUTH"
-            if marker not in content:
-                content += (
-                    f"\n{marker} — connexions distantes (mode serveur) : mot de passe requis\n"
-                    "host    all             all             0.0.0.0/0               scram-sha-256\n"
-                    "host    all             all             ::/0                    scram-sha-256\n"
-                )
-                hba.write_text(content, encoding="utf-8")
-                logger.info("pg_hba.conf : regle mot de passe ajoutee pour les connexions reseau.")
+        _write_pg_hba_network_rules(pgdata, dbname=DB_NAME, role=net_role)
     except Exception as e:
         logger.warning(f"_secure_network_access: pg_hba.conf non modifie : {e}")
 
@@ -455,6 +587,37 @@ def _secure_network_access(pgdata: Path, candidate_ports: tuple = (5432,)) -> st
                 conf.write_text(content, encoding="utf-8")
     except Exception as e:
         logger.warning(f"_secure_network_access: password_encryption non configure : {e}")
+
+    import psycopg2  # type: ignore[import-untyped]
+    connected = False
+    for port in dict.fromkeys(candidate_ports):  # dédoublonne en gardant l'ordre
+        try:
+            conn = psycopg2.connect(host="127.0.0.1", port=port, dbname="postgres",
+                                     user="postgres", password="", connect_timeout=5)
+            conn.autocommit = True
+            cur = conn.cursor()
+            cur.execute("ALTER USER postgres WITH PASSWORD %s", (pw,))
+            cur.close()
+            _ensure_network_role(conn, net_role, pw, dbname=DB_NAME)
+            cur = conn.cursor()
+            cur.execute("SELECT pg_reload_conf()")
+            cur.close()
+            conn.close()
+            logger.info(
+                f"Mot de passe reseau applique (postgres local + role distant '{net_role}', port {port})."
+            )
+            connected = True
+            break
+        except Exception as e:
+            logger.debug(f"_secure_network_access: port {port} indisponible : {e}")
+
+    if not connected:
+        logger.warning(
+            "_secure_network_access: impossible de se connecter pour definir le "
+            "mot de passe reseau (ports essayes : " + str(candidate_ports) + "). "
+            "L'ecoute reseau restera potentiellement non protegee par mot de passe."
+        )
+        return pw
 
     return pw
 
@@ -529,18 +692,9 @@ def _start_pgserver(listen_all: bool = False):  # -> MockServer
             _configure_pg_for_mode(PG_DATA, listen_all=listen_all, port=target_port)
 
             if listen_all:
-                # Pré-configurer pg_hba.conf et password_encryption avant le start unique
+                # Pré-configurer pg_hba.conf (sous-réseaux autorisés + rôle dédié) et password_encryption avant le start unique
                 try:
-                    _hba = PG_DATA / "pg_hba.conf"
-                    if _hba.exists():
-                        _hc = _hba.read_text(encoding="utf-8")
-                        if "# GD_NETWORK_AUTH" not in _hc:
-                            _hc += (
-                                "\n# GD_NETWORK_AUTH — connexions distantes (mode serveur) : mot de passe requis\n"
-                                "host    all             all             0.0.0.0/0               scram-sha-256\n"
-                                "host    all             all             ::/0                    scram-sha-256\n"
-                            )
-                            _hba.write_text(_hc, encoding="utf-8")
+                    _write_pg_hba_network_rules(PG_DATA, dbname=DB_NAME)
                     _conf = PG_DATA / "postgresql.conf"
                     if _conf.exists():
                         _cc = _conf.read_text(encoding="utf-8")
@@ -720,6 +874,12 @@ def _build_dsn(srv, dbname: str) -> str:
     return raw_uri.replace("postgresql://", "postgresql+psycopg2://", 1)
 
 
+def _mask_dsn(dsn: str) -> str:
+    """Masque systématiquement le mot de passe dans une URI/DSN avant tout log."""
+    import re
+    return re.sub(r"(://[^:/@\s]+:)([^@\s]*)(@)", r"\1****\3", dsn or "")
+
+
 def _configure_pg_for_mode(pgdata: Path, listen_all: bool,
                            port: int = 5432) -> None:
     """
@@ -739,7 +899,7 @@ def _configure_pg_for_mode(pgdata: Path, listen_all: bool,
         for line in lines:
             s = line.strip()
             if s.startswith("listen_addresses"):
-                val = "'*'" if listen_all else "'localhost'"
+                val = "'*'" if listen_all else "'127.0.0.1'"
                 new_lines.append(f"listen_addresses = {val}    # GestionDeclarations")
                 found_listen = True
             elif s.startswith("port") and not s.startswith("port_"):
@@ -752,16 +912,21 @@ def _configure_pg_for_mode(pgdata: Path, listen_all: bool,
                 new_lines.append(line)
 
         if not found_listen:
-            val = "'*'" if listen_all else "'localhost'"
+            val = "'*'" if listen_all else "'127.0.0.1'"
             new_lines.append(f"listen_addresses = {val}    # GestionDeclarations")
         if listen_all and not found_port:
             new_lines.append(f"port = {port}    # GestionDeclarations")
 
         conf_file.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
         logger.info(
-            f"postgresql.conf : listen_addresses={'*' if listen_all else 'localhost'}"
+            f"postgresql.conf : listen_addresses={'*' if listen_all else '127.0.0.1'}"
             + (f", port={port}" if listen_all else "")
         )
+        if listen_all:
+            logger.info(
+                f"Mode serveur réseau actif (listen_addresses='*', port={port}, "
+                f"rôle distant='{_get_network_pg_role()}', sous-réseaux={_get_allowed_pg_cidrs()})."
+            )
     except Exception as e:
         logger.error(f"Erreur configuration postgresql.conf : {e}")
 
@@ -803,6 +968,8 @@ class DatabaseManager:  # noqa: SIM115
 
         self._tables_created = False
         self._srv = None
+        self.last_generated_admin_password: Optional[str] = None
+        self.last_admin_notice_path: Optional[Path] = None
 
         if self.db_type == "sqlite":
             self._init_engine_sqlite()
@@ -858,12 +1025,14 @@ class DatabaseManager:  # noqa: SIM115
         settings_path = APP_DIR / "settings.json"
         host = "127.0.0.1"
         port = 5432
+        user = _get_network_pg_role()
         password = ""
         try:
             if settings_path.exists():
                 cfg = json.loads(settings_path.read_text(encoding="utf-8"))
                 host = cfg.get("db_server_host", host)
                 port = int(cfg.get("db_server_port", port))
+                user = str(cfg.get("db_user", user) or user).strip()
                 # 🔒 Mot de passe réseau (obligatoire dès que le serveur distant
                 # exige une authentification scram-sha-256 — cf. _secure_network_access).
                 # Supporte aussi bien une valeur chiffrée ('enc:...') qu'une
@@ -875,8 +1044,8 @@ class DatabaseManager:  # noqa: SIM115
 
         from urllib.parse import quote_plus
         pw_part = f":{quote_plus(password)}" if password else ":"
-        dsn = f"postgresql+psycopg2://postgres{pw_part}@{host}:{port}/{self.dbname}?connect_timeout=10"
-        logger.info(f"Mode client Postgres — connexion : {host}:{port}/{self.dbname}")
+        dsn = f"postgresql+psycopg2://{quote_plus(user)}{pw_part}@{host}:{port}/{self.dbname}?connect_timeout=10"
+        logger.info(f"Mode client Postgres — connexion : {user}@{host}:{port}/{self.dbname}")
         self.engine = create_engine(
             dsn, echo=False, pool_size=40, max_overflow=80,
             pool_pre_ping=True, pool_recycle=1800, pool_timeout=45,
@@ -897,7 +1066,7 @@ class DatabaseManager:  # noqa: SIM115
             return
 
         dsn = _build_dsn(self._srv, self.dbname)
-        logger.info(f"DSN SQLAlchemy : {dsn}")
+        logger.info(f"DSN SQLAlchemy : {_mask_dsn(dsn)}")
         
         # Large pool to handle all concurrent tab loads at startup
         self.engine = create_engine(
@@ -935,6 +1104,8 @@ class DatabaseManager:  # noqa: SIM115
             self._tables_created = True
             self._migrate_new_columns()
             self._create_default_admin()
+            if self.db_type == "postgres" and self.db_mode == "serveur":
+                _grant_network_role_table_privileges(self.engine, self.dbname)
             return True
         except Exception as e:
             logger.error(f"Erreur creation tables : {e}")
@@ -1035,28 +1206,48 @@ class DatabaseManager:  # noqa: SIM115
             ("factures_achat", "montant_paye",               "FLOAT DEFAULT 0"),
             ("factures_achat", "date_paiement",              "DATE"),
             ("factures_achat", "mode_paiement",              "VARCHAR(30)"),
+            ("factures_achat", "reference_paiement",         "VARCHAR(100)"),
             ("factures_vente", "date_echeance",              "DATE"),
             ("factures_vente", "montant_paye",               "FLOAT DEFAULT 0"),
             ("factures_vente", "date_paiement",              "DATE"),
             ("factures_vente", "mode_paiement",              "VARCHAR(30)"),
+            ("factures_vente", "reference_paiement",         "VARCHAR(100)"),
             # Nature du dossier société : 'PM' (Personne Morale) ou 'PP' (Personne Physique)
             ("societes",       "nature_dossier",             "VARCHAR(10) DEFAULT 'PM'"),
             ("societes",       "teledeclaration",            "BOOLEAN DEFAULT TRUE"),
+            ("societes",       "affiliation_cnss",           "VARCHAR(50)"),
+            ("taxes_municipales", "tcl_ca_export",           "FLOAT DEFAULT 0"),
             # Paramètres Paie & Imposition par dossier (CNSS, AT & Barème IRPP)
             ("societes",       "taux_cnss_salarie",          "FLOAT DEFAULT 9.18"),
             ("societes",       "taux_cnss_patronale",        "FLOAT DEFAULT 16.57"),
             ("societes",       "taux_accident_travail",      "FLOAT DEFAULT 0"),
             ("societes",       "bareme_irpp_json",           "TEXT"),
-            # Paie mensuelle : CNSS patronale
-            ("paies_mensuelles", "taux_cnss_patronale",      "FLOAT DEFAULT 16.57"),
+            # Paie mensuelle : CNSS patronale, salaire de base, primes & abattements IRPP
+            ("paies_mensuelles", "taux_cnss_patronale",      "FLOAT DEFAULT 17.07"),
             ("paies_mensuelles", "cnss_patronale",           "FLOAT DEFAULT 0"),
+            ("paies_mensuelles", "salaire_base",             "FLOAT DEFAULT 0"),
+            ("paies_mensuelles", "prime_transport",          "FLOAT DEFAULT 0"),
+            ("paies_mensuelles", "prime_presence",           "FLOAT DEFAULT 0"),
+            ("paies_mensuelles", "prime_rendement",          "FLOAT DEFAULT 0"),
+            ("paies_mensuelles", "prime_anciennete",         "FLOAT DEFAULT 0"),
+            ("paies_mensuelles", "autres_primes",            "FLOAT DEFAULT 0"),
+            ("paies_mensuelles", "nb_enfants_etudiants",     "INTEGER DEFAULT 0"),
+            ("paies_mensuelles", "nb_enfants_handicapes",    "INTEGER DEFAULT 0"),
+            ("paies_mensuelles", "parents_charge",           "INTEGER DEFAULT 0"),
+            ("paies_mensuelles", "autres_deductions_irpp",   "FLOAT DEFAULT 0"),
             # Fiche Tiers Salarié : champs spécifiques Paie & abattements IRPP
+            ("tiers",          "salarie_societe_id",         "INTEGER"),
             ("tiers",          "matricule_cnss",             "VARCHAR(30)"),
             ("tiers",          "poste_salarie",              "VARCHAR(100)"),
             ("tiers",          "date_entree",                "DATE"),
             ("tiers",          "salarie_actif",              "BOOLEAN DEFAULT TRUE"),
             ("tiers",          "date_sortie",                "DATE"),
             ("tiers",          "salaire_base",               "FLOAT DEFAULT 0"),
+            ("tiers",          "prime_transport",            "FLOAT DEFAULT 0"),
+            ("tiers",          "prime_presence",             "FLOAT DEFAULT 0"),
+            ("tiers",          "prime_rendement",            "FLOAT DEFAULT 0"),
+            ("tiers",          "prime_anciennete",           "FLOAT DEFAULT 0"),
+            ("tiers",          "autres_primes",              "FLOAT DEFAULT 0"),
             ("tiers",          "chef_famille",               "BOOLEAN DEFAULT FALSE"),
             ("tiers",          "nb_enfants_charge",          "INTEGER DEFAULT 0"),
             ("tiers",          "nb_enfants_etudiants",       "INTEGER DEFAULT 0"),
@@ -1067,6 +1258,7 @@ class DatabaseManager:  # noqa: SIM115
             ("tiers",          "is_fournisseur",             "BOOLEAN DEFAULT FALSE"),
             ("tiers",          "is_client",                  "BOOLEAN DEFAULT FALSE"),
             ("tiers",          "is_salarie",                 "BOOLEAN DEFAULT FALSE"),
+            ("tiers",          "is_bailleur",                "BOOLEAN DEFAULT FALSE"),
             # IRPP / IS & Acomptes Provisionnels enrichis
             ("declarations_irpp_is", "nb_enfants_etudiants",  "INTEGER DEFAULT 0"),
             ("declarations_irpp_is", "nb_enfants_handicapes", "INTEGER DEFAULT 0"),
@@ -1084,33 +1276,45 @@ class DatabaseManager:  # noqa: SIM115
             ("declarations_irpp_is", "rev_capitaux_mob",      "FLOAT DEFAULT 0"),
             ("declarations_irpp_is", "rev_autres_hors_act",   "FLOAT DEFAULT 0"),
         ]
+        # Cache des colonnes existantes par table pour ne migrer et ne logger en INFO
+        # que les colonnes réellement ajoutées (supprime le bruit DDL à chaque démarrage)
+        assert self.engine is not None
+        insp = _inspect(self.engine)
+        cols_cache: dict[str, set[str]] = {}
+        applied_count = 0
         for table, col, col_def in migrations:
             try:
+                if table not in cols_cache:
+                    try:
+                        cols_cache[table] = {c["name"].lower() for c in insp.get_columns(table)}
+                    except Exception:
+                        cols_cache[table] = set()
+                if col.lower() in cols_cache[table]:
+                    logger.debug(f"Migration DDL déjà présente : {table}.{col}")
+                    continue
+
                 if self.db_type == "postgres":
-                    # PostgreSQL : ADD COLUMN IF NOT EXISTS dans une connexion dédiée
-                    assert self.engine is not None
                     with self.engine.connect() as conn:
                         conn.execute(_text(
                             f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {col} {col_def}"
                         ))
                         conn.commit()
                 else:
-                    # SQLite : vérifier via inspect, ALTER TABLE en autocommit
-                    assert self.engine is not None
-                    insp = _inspect(self.engine)
-                    existing_cols = [c["name"] for c in insp.get_columns(table)]
-                    if col not in existing_cols:
-                        raw = self.engine.raw_connection()
-                        try:
-                            raw.isolation_level = None  # autocommit
-                            raw.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
-                        finally:
-                            raw.close()
-                logger.info(f"Migration DDL OK : {table}.{col}")
+                    raw = self.engine.raw_connection()
+                    try:
+                        raw.isolation_level = None  # autocommit
+                        raw.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
+                    finally:
+                        raw.close()
+                cols_cache[table].add(col.lower())
+                applied_count += 1
+                logger.info(f"Migration DDL appliquée : {table}.{col}")
             except Exception as e:
                 err = str(e).lower()
                 if "already exists" not in err and "duplicate column" not in err:
                     logger.warning(f"Migration DDL {table}.{col} : {e}")
+        if applied_count == 0:
+            logger.debug("Vérification DDL terminée : schéma déjà à jour.")
 
         # Normalisation des valeurs d'énumération legacy dans tiers (ex: 'Fournisseur' -> 'FOURNISSEUR')
         try:
@@ -1124,6 +1328,12 @@ class DatabaseManager:  # noqa: SIM115
                 ))
                 conn.execute(_text(
                     "UPDATE tiers SET is_salarie = TRUE WHERE UPPER(CAST(type_tiers AS TEXT)) IN ('SALARIE', 'SALARIÉ') AND (is_salarie IS NULL OR is_salarie = FALSE)"
+                ))
+                conn.execute(_text(
+                    "UPDATE tiers SET is_bailleur = TRUE WHERE (UPPER(CAST(type_tiers AS TEXT)) IN ('BAILLEUR') OR rs_defaut_code IN (1, 4, 5, 11)) AND (is_bailleur IS NULL OR is_bailleur = FALSE)"
+                ))
+                conn.execute(_text(
+                    "UPDATE tiers SET salarie_societe_id = societe_id WHERE (UPPER(CAST(type_tiers AS TEXT)) IN ('SALARIE', 'SALARIÉ') OR is_salarie = TRUE) AND salarie_societe_id IS NULL AND societe_id IS NOT NULL"
                 ))
                 conn.commit()
         except Exception as e:
@@ -1160,22 +1370,38 @@ class DatabaseManager:  # noqa: SIM115
                     "Compte admin par defaut cree avec un mot de passe ALEATOIRE "
                     "(changement obligatoire a la 1re connexion)."
                 )
-                # ⚠️ Affiche / mémorise le mot de passe UNE SEULE FOIS, en clair,
-                # car c'est la seule façon pour l'opérateur de se connecter la
-                # toute première fois. Le fichier doit être supprimé par
-                # l'utilisateur après première connexion.
-                try:
-                    notice = APP_DIR / "PREMIERE_CONNEXION_ADMIN.txt"
-                    notice.write_text(
-                        "=== GestionDeclarations - Premiere connexion ===\n\n"
-                        "Identifiant : admin\n"
-                        f"Mot de passe temporaire : {temp_password}\n\n"
-                        "Ce mot de passe doit etre change a la premiere connexion.\n"
-                        "Supprimez ce fichier une fois connecte.\n",
-                        encoding="utf-8"
+                # Mémorise en mémoire (jamais dans les logs) pour affichage unique dans LoginDialog
+                self.last_generated_admin_password = temp_password
+                self.last_admin_notice_path = None
+
+                # Écriture dans APP_DIR avec dossier de repli automatique en cas de PermissionError
+                notice_content = (
+                    "=== GestionDeclarations - Premiere connexion ===\n\n"
+                    "Identifiant : admin\n"
+                    f"Mot de passe temporaire : {temp_password}\n\n"
+                    "Ce mot de passe doit etre change a la premiere connexion.\n"
+                    "Supprimez ce fichier une fois connecte.\n"
+                )
+                import tempfile
+                candidates = [
+                    APP_DIR / "PREMIERE_CONNEXION_ADMIN.txt",
+                    Path(tempfile.gettempdir()) / "GestionDeclarations" / "PREMIERE_CONNEXION_ADMIN.txt",
+                ]
+                last_err = None
+                for notice in candidates:
+                    try:
+                        notice.parent.mkdir(parents=True, exist_ok=True)
+                        notice.write_text(notice_content, encoding="utf-8")
+                        self.last_admin_notice_path = notice
+                        logger.info(f"Fichier de premiere connexion cree : {notice}")
+                        break
+                    except OSError as e:
+                        last_err = e
+                if self.last_admin_notice_path is None:
+                    logger.warning(
+                        f"Impossible d'ecrire le fichier de premiere connexion ({last_err}) — "
+                        "le mot de passe sera affiche dans la boite de dialogue de connexion."
                     )
-                except Exception as e:
-                    logger.warning(f"Impossible d'ecrire le fichier de premiere connexion : {e}")
             session.close()
         except Exception as e:
             logger.error(f"Erreur admin : {e}")

@@ -106,7 +106,7 @@ class TVATabQt(QWidget):
         info = QLabel("ℹ️ Calculée automatiquement depuis les factures de vente. "
                       "Modifiable manuellement si aucune facture n'est saisie.")
         info.setWordWrap(True)
-        info.setStyleSheet("color:#0d6efd; font-style:italic;")
+        info.setStyleSheet(f"color:{COLORS['primary']}; font-style:italic;")
         vl.addWidget(info)
 
         # Tableau bases/TVA par taux
@@ -114,11 +114,14 @@ class TVATabQt(QWidget):
         gl = QGridLayout(box)
         gl.setSpacing(10)
 
-        headers = ["Taux", "Base HT (D)", "TVA Collectée (D)"]
-        for c, h in enumerate(headers):
+        for c, (h, align) in enumerate([
+            ("Taux", Qt.AlignmentFlag.AlignRight),
+            ("Base HT (D)", Qt.AlignmentFlag.AlignRight),
+            ("TVA Collectée (D)", Qt.AlignmentFlag.AlignRight),
+        ]):
             lbl = QLabel(h)
             lbl.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-            lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lbl.setAlignment(align)
             gl.addWidget(lbl, 0, c)
 
         self._collectee_spins = {}   # base_attr -> QDoubleSpinBox
@@ -137,8 +140,9 @@ class TVATabQt(QWidget):
             self._collectee_tva_lbls[tva_attr] = tva_lbl
             gl.addWidget(tva_lbl, r, 2)
 
-        gl.setColumnMinimumWidth(0, 75)
-        gl.setColumnMinimumWidth(2, 150)
+        gl.setColumnMinimumWidth(0, 90)
+        gl.setColumnMinimumWidth(1, 160)
+        gl.setColumnMinimumWidth(2, 160)
         gl.setColumnStretch(3, 1)
         vl.addWidget(box)
 
@@ -146,18 +150,20 @@ class TVATabQt(QWidget):
         tot_box = QGroupBox("Total TVA Collectée")
         tl = QHBoxLayout(tot_box)
         tl.addWidget(QLabel("Total :"))
-        self._total_collectee_lbl = QLabel("0.000 D")
+        self._total_collectee_lbl = QLabel("0,000 D")
         self._total_collectee_lbl.setStyleSheet(
             f"color:{COLORS['primary']}; font-weight:bold; font-size:13pt;")
         tl.addWidget(self._total_collectee_lbl)
         tl.addStretch()
         vl.addWidget(tot_box)
 
-        # Bouton recalcul
+        # Barre d'actions
+        act_c = QHBoxLayout()
         btn = self._btn("🔄 Recalculer depuis les factures de vente",
                         "primary", self._recalc_from_factures)
-        btn.setFixedWidth(310)
-        vl.addWidget(btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        act_c.addWidget(btn)
+        act_c.addStretch()
+        vl.addLayout(act_c)
         vl.addStretch()
 
         return w
@@ -172,16 +178,20 @@ class TVATabQt(QWidget):
         info = QLabel("ℹ️ Calculée automatiquement depuis les factures d'achat "
                       "selon leur type.")
         info.setWordWrap(True)
-        info.setStyleSheet("color:#0d6efd; font-style:italic;")
+        info.setStyleSheet(f"color:{COLORS['primary']}; font-style:italic;")
         vl.addWidget(info)
 
         box = QGroupBox("TVA Déductible par catégorie d'achat")
         gl = QGridLayout(box)
         gl.setSpacing(10)
 
-        for c, h in enumerate(["Catégorie", "TVA Déductible (D)"]):
+        for c, (h, align) in enumerate([
+            ("Catégorie", Qt.AlignmentFlag.AlignRight),
+            ("TVA Déductible (D)", Qt.AlignmentFlag.AlignRight),
+        ]):
             lbl = QLabel(h)
             lbl.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+            lbl.setAlignment(align)
             gl.addWidget(lbl, 0, c)
 
         self._deductible_lbls = {}   # tva_attr -> QLabel
@@ -193,23 +203,28 @@ class TVATabQt(QWidget):
             self._deductible_lbls[tva_attr] = lbl
             gl.addWidget(lbl, r, 1)
 
+        gl.setColumnMinimumWidth(0, 220)
+        gl.setColumnMinimumWidth(1, 160)
+        gl.setColumnStretch(2, 1)
         vl.addWidget(box)
 
         # Total déductible
         tot_box = QGroupBox("Total TVA Déductible")
         tl = QHBoxLayout(tot_box)
         tl.addWidget(QLabel("Total :"))
-        self._total_deductible_lbl = QLabel("0.000 D")
+        self._total_deductible_lbl = QLabel("0,000 D")
         self._total_deductible_lbl.setStyleSheet(
-            "color:#198754; font-weight:bold; font-size:13pt;")
+            f"color:{COLORS['success']}; font-weight:bold; font-size:13pt;")
         tl.addWidget(self._total_deductible_lbl)
         tl.addStretch()
         vl.addWidget(tot_box)
 
+        act_d = QHBoxLayout()
         btn = self._btn("🔄 Recalculer depuis les factures d'achat",
-                        "success", self._recalc_from_factures)
-        btn.setFixedWidth(300)
-        vl.addWidget(btn, alignment=Qt.AlignmentFlag.AlignLeft)
+                        "primary", self._recalc_from_factures)
+        act_d.addWidget(btn)
+        act_d.addStretch()
+        vl.addLayout(act_d)
         vl.addStretch()
 
         return w
@@ -218,8 +233,13 @@ class TVATabQt(QWidget):
     def _build_calcul_tab(self) -> QWidget:
         w = QWidget()
         vl = QVBoxLayout(w)
-        vl.setContentsMargins(20, 16, 20, 16)
-        vl.setSpacing(16)
+        vl.setContentsMargins(16, 12, 16, 12)
+        vl.setSpacing(12)
+
+        info = QLabel("ℹ️ Synthèse mensuelle : TVA à payer = TVA Collectée − TVA Déductible − Report du mois précédent.")
+        info.setWordWrap(True)
+        info.setStyleSheet(f"color:{COLORS['primary']}; font-style:italic;")
+        vl.addWidget(info)
 
         # Formule
         formula_box = QGroupBox("Formule de calcul")
@@ -227,14 +247,14 @@ class TVATabQt(QWidget):
         fl.setSpacing(10)
 
         def _make_val_lbl(bold: bool = False) -> QLabel:
-            lbl = QLabel("0.000 D")
+            lbl = QLabel("0,000 D")
             lbl.setFrameShape(QFrame.Shape.StyledPanel)
             lbl.setAlignment(Qt.AlignmentFlag.AlignRight |
                               Qt.AlignmentFlag.AlignVCenter)
-            lbl.setMinimumWidth(140)
+            lbl.setMinimumWidth(160)
             if bold:
                 lbl.setStyleSheet(
-                    "color:#dc3545; font-weight:bold; font-size:12pt;")
+                    f"color:{COLORS['primary']}; font-weight:bold; font-size:12pt;")
             return lbl
 
         self._formula_collectee_lbl = _make_val_lbl(False)
@@ -255,15 +275,18 @@ class TVATabQt(QWidget):
             fl.addWidget(lbl, r, 0, alignment=Qt.AlignmentFlag.AlignRight)
             fl.addWidget(val_lbl, r, 1)
 
+        fl.setColumnMinimumWidth(0, 220)
+        fl.setColumnMinimumWidth(1, 160)
+        fl.setColumnStretch(2, 1)
         vl.addWidget(formula_box)
 
         # Résultats clés
         res_box = QGroupBox("Résultats")
         rl = QGridLayout(res_box)
-        rl.setSpacing(12)
+        rl.setSpacing(10)
 
-        self._tva_a_payer_lbl    = self._big_result_lbl("danger")
-        self._nouveau_report_lbl = self._big_result_lbl("primary")
+        self._tva_a_payer_lbl    = self._big_result_lbl("primary")
+        self._nouveau_report_lbl = self._big_result_lbl("success")
 
         rl.addWidget(QLabel("TVA À PAYER :"), 0, 0,
                      alignment=Qt.AlignmentFlag.AlignRight)
@@ -272,11 +295,15 @@ class TVATabQt(QWidget):
                      alignment=Qt.AlignmentFlag.AlignRight)
         rl.addWidget(self._nouveau_report_lbl, 1, 1)
 
+        rl.setColumnMinimumWidth(0, 220)
+        rl.setColumnMinimumWidth(1, 160)
+        rl.setColumnStretch(2, 1)
         vl.addWidget(res_box)
 
         # Report manuel (saisie)
         report_box = QGroupBox("Report mois précédent (saisie manuelle)")
         rml = QHBoxLayout(report_box)
+        rml.setSpacing(10)
         rml.addWidget(QLabel("Montant report :"))
         self._report_spin = self._make_spin(readonly=False)
         self._report_spin.setFixedWidth(160)
@@ -287,15 +314,16 @@ class TVATabQt(QWidget):
         rml.addStretch()
         vl.addWidget(report_box)
 
-        # Bouton recalcul global
+        # Barre d'actions unifiée
+        act_calc = QHBoxLayout()
+        act_calc.setSpacing(10)
         btn_all = self._btn("🔄 Recalculer toute la TVA depuis les factures",
-                            "warning", self._recalc_from_factures)
-        btn_all.setFixedWidth(360)
-        vl.addWidget(btn_all, alignment=Qt.AlignmentFlag.AlignLeft)
-
-        btn_save = self._btn("💾 Sauvegarder la TVA", "success", self._save_tva)
-        btn_save.setFixedWidth(200)
-        vl.addWidget(btn_save, alignment=Qt.AlignmentFlag.AlignLeft)
+                            "primary", self._recalc_from_factures)
+        btn_save = self._btn("💾 Enregistrer la TVA", "success", self._save_tva)
+        act_calc.addWidget(btn_all)
+        act_calc.addWidget(btn_save)
+        act_calc.addStretch()
+        vl.addLayout(act_calc)
 
         vl.addStretch()
         return w
@@ -314,19 +342,24 @@ class TVATabQt(QWidget):
 
     @staticmethod
     def _result_lbl() -> QLabel:
-        lbl = QLabel("0.000 D")
-        lbl.setFrameShape(QFrame.Shape.StyledPanel)
-        lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        lbl.setMinimumWidth(140)
-        return lbl
-
-    @staticmethod
-    def _big_result_lbl(color: str = "danger") -> QLabel:
-        lbl = QLabel("0.000 D")
+        lbl = QLabel("0,000 D")
         lbl.setFrameShape(QFrame.Shape.StyledPanel)
         lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         lbl.setMinimumWidth(160)
-        c = "#dc3545" if color == "danger" else "#0d6efd"
+        return lbl
+
+    @staticmethod
+    def _big_result_lbl(color: str = "primary") -> QLabel:
+        lbl = QLabel("0,000 D")
+        lbl.setFrameShape(QFrame.Shape.StyledPanel)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        lbl.setMinimumWidth(160)
+        color_map = {
+            "danger":  COLORS.get("danger", "#DC2626"),
+            "success": COLORS.get("success", "#059669"),
+            "primary": COLORS.get("primary", "#2563EB"),
+        }
+        c = color_map.get(color, COLORS.get("primary", "#2563EB"))
         lbl.setStyleSheet(f"color:{c}; font-weight:bold; font-size:14pt;")
         return lbl
 
@@ -375,6 +408,7 @@ class TVATabQt(QWidget):
 
         # ── Collectée ──────────────────────────────────────────────────────
         total_collectee = 0.0
+        from ui_components_qt import format_tnd
         for _, base_attr, tva_attr, rate in TVA_COLLECTEE_RATES:
             b = getattr(tva, base_attr, 0) or 0 if tva else 0
             t = getattr(tva, tva_attr, 0) or 0 if tva else 0
@@ -382,17 +416,17 @@ class TVATabQt(QWidget):
             spin.blockSignals(True)
             spin.setValue(b)
             spin.blockSignals(False)
-            self._collectee_tva_lbls[tva_attr].setText(f"{t:.3f} D")
+            self._collectee_tva_lbls[tva_attr].setText(format_tnd(t))
             total_collectee += t
-        self._total_collectee_lbl.setText(f"{total_collectee:.3f} D")
+        self._total_collectee_lbl.setText(format_tnd(total_collectee))
 
         # ── Déductible ─────────────────────────────────────────────────────
         total_deductible = 0.0
         for _, tva_attr, _ in TVA_DEDUCTIBLE_CATS:
             v = getattr(tva, tva_attr, 0) or 0 if tva else 0
-            self._deductible_lbls[tva_attr].setText(f"{v:.3f} D")
+            self._deductible_lbls[tva_attr].setText(format_tnd(v))
             total_deductible += v
-        self._total_deductible_lbl.setText(f"{total_deductible:.3f} D")
+        self._total_deductible_lbl.setText(format_tnd(total_deductible))
 
         # ── Calcul ─────────────────────────────────────────────────────────
         report   = getattr(tva, 'report_mois_precedent', 0) or 0 if tva else 0
@@ -403,25 +437,27 @@ class TVATabQt(QWidget):
         self._report_spin.setValue(report)
         self._report_spin.blockSignals(False)
 
-        self._formula_collectee_lbl.setText(f"{total_collectee:.3f} D")
-        self._formula_deductible_lbl.setText(f"{total_deductible:.3f} D")
-        self._formula_report_lbl.setText(f"{report:.3f} D")
-        self._formula_a_payer_lbl.setText(f"{a_payer:.3f} D")
-        self._tva_a_payer_lbl.setText(f"{a_payer:.3f} D")
-        self._nouveau_report_lbl.setText(f"{n_report:.3f} D")
+        self._formula_collectee_lbl.setText(format_tnd(total_collectee))
+        self._formula_deductible_lbl.setText(format_tnd(total_deductible))
+        self._formula_report_lbl.setText(format_tnd(report))
+        self._formula_a_payer_lbl.setText(format_tnd(a_payer))
+        self._tva_a_payer_lbl.setText(format_tnd(a_payer))
+        self._nouveau_report_lbl.setText(format_tnd(n_report))
         self._update_credit_alert(n_report, a_payer)
 
     # ── Calcul en temps réel ─────────────────────────────────────────────────
     def _on_base_changed(self, base_attr: str, tva_attr: str, rate):
         """Recalcule la TVA d'une ligne quand la base change manuellement."""
+        from ui_components_qt import format_tnd
         b = self._collectee_spins[base_attr].value()
         if rate is not None:
             t = round(b * rate, 3)
-            self._collectee_tva_lbls[tva_attr].setText(f"{t:.3f} D")
+            self._collectee_tva_lbls[tva_attr].setText(format_tnd(t))
         self._update_calcul()
 
     def _update_calcul(self):
         """Recalcule TVA à payer / report depuis les valeurs affichées."""
+        from ui_components_qt import format_tnd, to_decimal
         # Collectée
         total_c = 0.0
         for _, base_attr, tva_attr, rate in TVA_COLLECTEE_RATES:
@@ -429,23 +465,15 @@ class TVATabQt(QWidget):
             if rate is not None:
                 t = round(b * rate, 3)
             else:
-                try:
-                    t = float(self._collectee_tva_lbls[tva_attr].text()
-                              .replace(" D", ""))
-                except ValueError:
-                    t = 0.0
+                t = float(to_decimal(self._collectee_tva_lbls[tva_attr].text().replace(" D", "")))
             total_c += t
-        self._total_collectee_lbl.setText(f"{total_c:.3f} D")
+        self._total_collectee_lbl.setText(format_tnd(total_c))
 
         # Déductible
         total_d = 0.0
         for _, tva_attr, _ in TVA_DEDUCTIBLE_CATS:
-            try:
-                total_d += float(self._deductible_lbls[tva_attr].text()
-                                 .replace(" D", ""))
-            except ValueError:
-                pass
-        self._total_deductible_lbl.setText(f"{total_d:.3f} D")
+            total_d += float(to_decimal(self._deductible_lbls[tva_attr].text().replace(" D", "")))
+        self._total_deductible_lbl.setText(format_tnd(total_d))
 
         report = self._report_spin.value()
         base   = total_d + report
@@ -457,29 +485,30 @@ class TVATabQt(QWidget):
             a_payer  = 0.0
             n_report = round(base - total_c, 3)
 
-        self._formula_collectee_lbl.setText(f"{total_c:.3f} D")
-        self._formula_deductible_lbl.setText(f"{total_d:.3f} D")
-        self._formula_report_lbl.setText(f"{report:.3f} D")
-        self._formula_a_payer_lbl.setText(f"{a_payer:.3f} D")
-        self._tva_a_payer_lbl.setText(f"{a_payer:.3f} D")
-        self._nouveau_report_lbl.setText(f"{n_report:.3f} D")
+        self._formula_collectee_lbl.setText(format_tnd(total_c))
+        self._formula_deductible_lbl.setText(format_tnd(total_d))
+        self._formula_report_lbl.setText(format_tnd(report))
+        self._formula_a_payer_lbl.setText(format_tnd(a_payer))
+        self._tva_a_payer_lbl.setText(format_tnd(a_payer))
+        self._nouveau_report_lbl.setText(format_tnd(n_report))
         self._update_credit_alert(n_report, a_payer)
 
     def _update_credit_alert(self, n_report: float, a_payer: float):
         """Affiche/masque la bannière d'alerte TVA créditrice (Sprint 1 — #8)."""
+        from ui_components_qt import format_tnd
         if not hasattr(self, '_credit_banner'):
             return
         if n_report > 0.0005 and a_payer <= 0.0005:
             self._credit_banner.setText(
-                f"⚠️ Crédit de TVA détecté : {n_report:,.3f} D à reporter sur le mois suivant.".replace(",", " ")
+                f"⚠️ Crédit de TVA détecté : {format_tnd(n_report)} à reporter sur le mois suivant."
             )
             self._credit_banner.setVisible(True)
             if hasattr(self, '_tabs') and self._tabs.count() >= 3:
-                self._tabs.setTabText(2, f"🧮 Calcul & Report (Crédit : {n_report:.3f} D)")
+                self._tabs.setTabText(2, f"🧮 Calcul && Report (Crédit : {format_tnd(n_report)})")
         else:
             self._credit_banner.setVisible(False)
             if hasattr(self, '_tabs') and self._tabs.count() >= 3:
-                self._tabs.setTabText(2, "🧮 Calcul & Report")
+                self._tabs.setTabText(2, "🧮 Calcul && Report")
 
     # ── Recalcul depuis les factures ─────────────────────────────────────────
     @Slot()

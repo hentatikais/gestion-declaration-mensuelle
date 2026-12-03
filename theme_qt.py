@@ -209,11 +209,16 @@ QMessageBox QPushButton {{
     min-height: 32px;
     background-color: {colors['primary']};
     color: {colors['text_on_primary']};
-    border: 1px solid {colors['primary_dark']};
+    border: none;
+    outline: none;
     border-radius: 6px;
     padding: 8px 24px;
     font-weight: 600;
     font-size: 10pt;
+}}
+QMessageBox QPushButton:focus {{
+    outline: none;
+    background-color: {colors['primary_dark']};
 }}
 QMessageBox QPushButton:hover {{
     background-color: {colors['primary_dark']};
@@ -221,10 +226,6 @@ QMessageBox QPushButton:hover {{
 QMessageBox QPushButton:pressed {{
     background-color: {colors['primary_dark']};
     padding-top: 10px;
-}}
-QMessageBox QPushButton:focus {{
-    outline: 2px solid {colors['primary_light']};
-    outline-offset: 2px;
 }}
 QDialog {{
     background-color: {colors['surface']};
@@ -936,7 +937,14 @@ class _GlobalFormOptimizer:
                             QApplication.sendEvent(watched, mapped)
                             return True
                 elif et == QEvent.Type.Show:
-                    if isinstance(watched, (QDialog, QMainWindow)):
+                    from PySide6.QtWidgets import QMessageBox
+                    if isinstance(watched, QMessageBox):
+                        try:
+                            from msgbox_qt import _style_msgbox
+                            _style_msgbox(watched)
+                        except Exception:
+                            pass
+                    elif isinstance(watched, (QDialog, QMainWindow)):
                         if not watched.property("_form_fields_optimized"):
                             optimize_form_fields(watched)
                             if isinstance(watched, QDialog):

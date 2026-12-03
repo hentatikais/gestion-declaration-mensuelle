@@ -104,7 +104,7 @@ class TiersFacturesWidget(QWidget):
         self._table.setAlternatingRowColors(True)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self._table.verticalHeader().setVisible(False)
         self._table.doubleClicked.connect(self._open_selected_facture)
         self._table.itemSelectionChanged.connect(self._update_btn_state)
@@ -131,6 +131,14 @@ class TiersFacturesWidget(QWidget):
         stat_bar.addWidget(self._lbl_totals)
         stat_bar.addStretch()
 
+        self._btn_regl_groupe = QPushButton("💳 Règlement groupé")
+        self._btn_regl_groupe.setToolTip(
+            "Régler plusieurs factures en une seule opération avec une référence commune (chèque, virement…)"
+        )
+        self._btn_regl_groupe.setEnabled(False)
+        self._btn_regl_groupe.clicked.connect(self._open_reglement_groupe)
+        stat_bar.addWidget(self._btn_regl_groupe)
+
         self._btn_open = QPushButton("✏️ Ouvrir la facture")
         self._btn_open.setEnabled(False)
         self._btn_open.clicked.connect(self._open_selected_facture)
@@ -144,16 +152,20 @@ class TiersFacturesWidget(QWidget):
         self.load_data()
 
     def load_data(self):
-        """Récupère toutes les factures liées à ce tiers (achats & ventes)."""
+        """Récupère toutes les factures liées à ce tiers (achats & ventes) ainsi que
+        les certificats RS confirmés sur TEJ (même non encore rapprochés à une facture)."""
         if not self.tiers_id:
             self._all_invoices = []
+            self._unlinked_confirmed_rs = []
             self._apply_filters()
             return
 
         self._all_invoices.clear()
+        self._unlinked_confirmed_rs = []
         try:
             with self._get_session() as session:
                 soc_dict = {s.id: s.raison_sociale for s in session.query(Societe).all()}
+                tiers_obj = session.query(Tiers).filter_by(id=self.tiers_id).first()
 
                 # Factures d'achat
                 achats = session.query(
@@ -164,13 +176,35 @@ class TiersFacturesWidget(QWidget):
                     FactureAchat.fournisseur_tiers_id == self.tiers_id
                 ).all()
 
+                from models import TejSubmissionLog
+                confirmed_tej_decls: dict[int, str] = {}
+                try:
+                    for log in session.query(TejSubmissionLog).all():
+                        st = (getattr(log, "statut", "") or "").strip()
+                        cn = (getattr(log, "confirmation_num", "") or "").strip()
+                        if st in ("Déposé sur TEJ", "Confirmé") and cn and log.declaration_id:
+                            confirmed_tej_decls[log.declaration_id] = cn
+                except Exception:
+                    pass
+
+                # Compter le nombre de factures liées à chaque certificat RetenueDetail
+                rd_ids = {fa.retenue_detail_id for fa, _, _ in achats if fa.retenue_detail_id}
+                rd_map: dict[int, Any] = {}
+                rd_counts: dict[int, int] = {}
+                if rd_ids:
+                    for rd_obj in session.query(RetenueDetail).filter(RetenueDetail.id.in_(rd_ids)).all():
+                        rd_map[rd_obj.id] = rd_obj
+                    for rd_id_val in rd_ids:
+                        rd_counts[rd_id_val] = session.query(FactureAchat).filter_by(retenue_detail_id=rd_id_val).count()
+
                 for fa, mois, annee in achats:
                     # Récupérer le détail de retenue associé à la facture
-                    rd = None
-                    if fa.retenue_detail_id:
-                        rd = session.query(RetenueDetail).filter_by(id=fa.retenue_detail_id).first()
+                    rd = rd_map.get(fa.retenue_detail_id) if fa.retenue_detail_id else None
                     rs_taux = float(rd.taux_retenue or 0.0) if rd else None
                     rs_montant = float(rd.montant_retenue or 0.0) if rd else None
+                    rs_decl_id = (rd.declaration_id or fa.declaration_id) if rd else None
+                    tej_conf = confirmed_tej_decls.get(rs_decl_id, "") if rs_decl_id else ""
+                    rs_confirmed = bool(rd is not None and tej_conf)
                     self._all_invoices.append({
                         "id": fa.id,
                         "sens": "Achat",
@@ -184,8 +218,12 @@ class TiersFacturesWidget(QWidget):
                         "ttc": float(fa.total_ttc or 0.0),
                         "periode": f"{mois:02d}/{annee}" if mois and annee else "—",
                         "declaration_id": fa.declaration_id,
+                        "retenue_detail_id": rd.id if rd else None,
                         "rs_taux": rs_taux,
                         "rs_montant": rs_montant,
+                        "rs_confirmed": rs_confirmed,
+                        "tej_conf": tej_conf,
+                        "rs_grouped_count": rd_counts.get(rd.id, 1) if rd else 0,
                         "montant_paye": float(getattr(fa, 'montant_paye', 0.0) or 0.0),
                     })
 
@@ -217,6 +255,42 @@ class TiersFacturesWidget(QWidget):
                         "montant_paye": float(getattr(fv, 'montant_paye', 0.0) or 0.0),
                     })
 
+                # Certificats RS déposés sur TEJ (avec N° confirmation) appartenant à ce fournisseur
+                # mais NON encore rapprochés à une facture d'achat -> déduits du solde fournisseur
+                if confirmed_tej_decls and tiers_obj is not None:
+                    t_nom = (getattr(tiers_obj, "nom", "") or "").strip().lower()
+                    t_if = (getattr(tiers_obj, "identifiant_fiscal", "") or "").strip().upper().replace(" ", "")
+                    t_cin = (getattr(tiers_obj, "cin", "") or "").strip().replace(" ", "")
+                    decl_soc_map = {
+                        d_id: s_id
+                        for d_id, s_id in session.query(
+                            DeclarationMensuelle.id, DeclarationMensuelle.societe_id
+                        ).filter(DeclarationMensuelle.id.in_(list(confirmed_tej_decls.keys()))).all()
+                    }
+                    cand_rds = session.query(RetenueDetail).filter(
+                        RetenueDetail.declaration_id.in_(list(confirmed_tej_decls.keys()))
+                    ).all()
+                    for rd_u in cand_rds:
+                        if rd_u.id in rd_ids:
+                            continue  # déjà lié à au moins une facture de ce tiers
+                        u_tid = getattr(rd_u, "tiers_id", None)
+                        u_if = (getattr(rd_u, "identifiant_fiscal_beneficiaire", "") or "").strip().upper().replace(" ", "")
+                        u_cin = (getattr(rd_u, "cin_beneficiaire", "") or "").strip().replace(" ", "")
+                        u_nom = (getattr(rd_u, "nom_beneficiaire", "") or "").strip().lower()
+                        matched = (
+                            (u_tid is not None and u_tid == self.tiers_id)
+                            or (bool(t_if) and bool(u_if) and u_if == t_if)
+                            or (bool(t_cin) and bool(u_cin) and u_cin == t_cin)
+                            or (bool(t_nom) and bool(u_nom) and u_nom == t_nom)
+                        )
+                        if matched and float(rd_u.montant_retenue or 0.0) > 0.0:
+                            self._unlinked_confirmed_rs.append({
+                                "retenue_detail_id": rd_u.id,
+                                "societe_id": decl_soc_map.get(rd_u.declaration_id),
+                                "montant": float(rd_u.montant_retenue or 0.0),
+                                "tej_conf": confirmed_tej_decls.get(rd_u.declaration_id, ""),
+                            })
+
             self._apply_filters()
         except Exception as e:
             logger.error(f"Erreur chargement factures tiers {self.tiers_id}: {e}", exc_info=True)
@@ -246,6 +320,7 @@ class TiersFacturesWidget(QWidget):
         tot_ttc = 0.0
         tot_rs = 0.0
         tot_paye = 0.0
+        seen_confirmed_rd_ids: set[int] = set()
 
         for it in filtered:
             row = self._table.rowCount()
@@ -258,7 +333,13 @@ class TiersFacturesWidget(QWidget):
             tot_ht += ht
             tot_tva += tva
             tot_ttc += ttc
-            tot_rs += float(it.get("rs_montant") or 0.0)
+            # La RS n'est soustraite du solde fournisseur QU'après dépôt TEJ confirmé
+            # (avec N° de confirmation), et un certificat groupé (N factures) n'est
+            # compté QU'UNE SEULE FOIS pour son montant déclaré.
+            rd_id = it.get("retenue_detail_id")
+            if it.get("rs_confirmed") and rd_id is not None and rd_id not in seen_confirmed_rd_ids:
+                seen_confirmed_rd_ids.add(rd_id)
+                tot_rs += float(it.get("rs_montant") or 0.0)
             tot_paye += float(it.get("montant_paye", 0.0) or 0.0)
 
             cells = [
@@ -276,10 +357,28 @@ class TiersFacturesWidget(QWidget):
             # ── Colonne Retenue RS ───────────────────────────────────────
             rs_taux = it.get("rs_taux")
             rs_montant = it.get("rs_montant")
-            if rs_taux is not None:
-                rs_str = f"✅ {rs_taux * 100:.1f}% → {rs_montant:,.3f} D".replace(",", " ")
-                rs_item = QTableWidgetItem(rs_str)
-                rs_item.setForeground(QColor(COLORS.get("success", "#16a34a")))
+            rs_confirmed = bool(it.get("rs_confirmed"))
+            grp_cnt = int(it.get("rs_grouped_count") or 1)
+            tej_conf = it.get("tej_conf") or ""
+            if rs_taux is not None and rs_montant is not None:
+                taux_pct = rs_taux if rs_taux > 0.5 else rs_taux * 100.0
+                grp_tag = f" · groupé ×{grp_cnt}" if grp_cnt > 1 else ""
+                if rs_confirmed:
+                    rs_str = f"✅ {taux_pct:.2f}% → {rs_montant:,.3f} D ({tej_conf}{grp_tag})".replace(",", " ")
+                    rs_item = QTableWidgetItem(rs_str)
+                    rs_item.setForeground(QColor(COLORS.get("success", "#16a34a")))
+                    rs_item.setToolTip(
+                        f"Retenue déclarée et déposée sur TEJ (N° {tej_conf}) — déduite du solde fournisseur"
+                        + (f"\nCertificat unique couvrant {grp_cnt} factures (montant déclaré compté une seule fois)." if grp_cnt > 1 else "")
+                    )
+                else:
+                    rs_str = f"⏳ {taux_pct:.2f}% → {rs_montant:,.3f} D (en attente TEJ{grp_tag})".replace(",", " ")
+                    rs_item = QTableWidgetItem(rs_str)
+                    rs_item.setForeground(QColor(COLORS.get("warning", "#D97706")))
+                    rs_item.setToolTip(
+                        "Certificat RS lié mais TEJ non encore déposé avec N° de confirmation — "
+                        "non soustrait du solde fournisseur."
+                    )
             elif it["sens"] == "Achat":
                 rs_str = "⬜ Non appliquée"
                 rs_item = QTableWidgetItem(rs_str)
@@ -311,8 +410,27 @@ class TiersFacturesWidget(QWidget):
             for c, cell in enumerate(cells):
                 self._table.setItem(row, c, cell)
 
+        # Ajouter les certificats RS confirmés TEJ non encore rapprochés à une facture
+        tot_rs_unlinked = 0.0
+        if sens_idx != 2 and not q:
+            for u_rs in getattr(self, "_unlinked_confirmed_rs", []):
+                if soc_id is not None and u_rs.get("societe_id") != soc_id:
+                    continue
+                u_rd_id = u_rs.get("retenue_detail_id")
+                if u_rd_id is not None and u_rd_id not in seen_confirmed_rd_ids:
+                    seen_confirmed_rd_ids.add(u_rd_id)
+                    m_u = float(u_rs.get("montant") or 0.0)
+                    tot_rs += m_u
+                    tot_rs_unlinked += m_u
+
         solde_impaye = max(0.0, round(tot_ttc - tot_rs - tot_paye, 3))
-        rs_part = f"RS : {tot_rs:,.3f} D   |   " if tot_rs > 0.0005 else ""
+        if tot_rs > 0.0005:
+            if tot_rs_unlinked > 0.0005:
+                rs_part = f"RS : {tot_rs:,.3f} D (dont {tot_rs_unlinked:,.3f} D non rapprochée)   |   "
+            else:
+                rs_part = f"RS : {tot_rs:,.3f} D   |   "
+        else:
+            rs_part = ""
         self._lbl_totals.setText(
             f"{len(filtered)} facture(s)   |   "
             f"Total HT : {tot_ht:,.3f} D   |   "
@@ -327,6 +445,36 @@ class TiersFacturesWidget(QWidget):
     def _update_btn_state(self):
         has_sel = self._table.currentRow() >= 0
         self._btn_open.setEnabled(has_sel)
+        if hasattr(self, "_btn_regl_groupe"):
+            self._btn_regl_groupe.setEnabled(bool(self._displayed_items))
+
+    def _open_reglement_groupe(self):
+        """Ouvre le dialogue de règlement groupé sur les factures sélectionnées
+        (ou toutes les factures affichées du même sens si aucune n'est sélectionnée)."""
+        if not self._displayed_items:
+            return
+        sel_rows = sorted({idx.row() for idx in self._table.selectionModel().selectedRows()})
+        items = (
+            [self._displayed_items[r] for r in sel_rows if 0 <= r < len(self._displayed_items)]
+            if sel_rows else list(self._displayed_items)
+        )
+        if not items:
+            return
+        sens = items[0]["sens"]
+        same_sens = [it for it in items if it["sens"] == sens]
+        fids = [it["id"] for it in same_sens]
+        if not fids:
+            return
+        try:
+            from reglement_groupe_dialog_qt import ReglementGroupeDialogQt
+            dlg = ReglementGroupeDialogQt(
+                self, self.db_manager, sens=sens, facture_ids=fids, tiers_nom=self.tiers_nom
+            )
+            if dlg.exec():
+                self.load_data()
+        except Exception as e:
+            logger.error(f"TiersFacturesWidget._open_reglement_groupe: {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Impossible d'ouvrir le règlement groupé : {e}")
 
     def _open_selected_facture(self):
         row = self._table.currentRow()

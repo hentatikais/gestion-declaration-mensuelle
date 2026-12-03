@@ -202,9 +202,12 @@ class MainWindowQt(QMainWindow):
         self.current_societe = None
         self._sidebar_expanded = True
         self._nav_btns: dict = {}
+        self._custom_nav_btns: dict = {}
+        self._custom_tab_widgets: dict = {}
         self._active_nav_id = "societes"
         self._decl_widgets: dict = {}
         self._build_window()
+        self.apply_ui_layout()
         self._connect_signals()
         self._setup_shortcuts()
 
@@ -411,6 +414,7 @@ class MainWindowQt(QMainWindow):
         m_tiers.addAction(act("Fournisseurs", lambda: self._open_tiers_file("fournisseur")))
         m_tiers.addAction(act("Clients", lambda: self._open_tiers_file("client")))
         m_tiers.addAction(act("Salariés", lambda: self._open_tiers_file("salarie")))
+        m_tiers.addAction(act("Bailleurs", lambda: self._open_tiers_file("bailleur")))
         m_tiers.addSeparator()
         m_tiers.addAction(act("🔍 Recherche bénéficiaires RS", self._open_beneficiaires))
         m_tiers.addAction(act("Fiche bénéficiaire PDF", lambda: self._generate_etats_retenues("fiche")))
@@ -462,7 +466,7 @@ class MainWindowQt(QMainWindow):
         m_tools.addAction(act("Logs récents", lambda: self._open_logs("recent")))
         m_tools.addAction(act("Ouvrir dossier logs", lambda: self._open_logs("folder")))
         m_tools.addSeparator()
-        m_tools.addAction(act("🎯  Éditeur coordonnées PDF", self._open_coords_editor))
+        m_tools.addAction(act("🎨  Studio Interface & Coordonnées PDF", self._open_coords_editor))
 
         # ── Aide ──────────────────────────────────────────────────────────
         m_help = mb.addMenu(tr("Aide"))
@@ -1421,6 +1425,7 @@ class MainWindowQt(QMainWindow):
                 "fournisseur": TypeTiers.FOURNISSEUR,
                 "client":      TypeTiers.CLIENT,
                 "salarie":     TypeTiers.SALARIE,
+                "bailleur":    TypeTiers.BAILLEUR,
                 "autre":       TypeTiers.AUTRE,
             }
             type_tiers = type_mapping.get(type_filter.lower()) if type_filter else None
@@ -1720,24 +1725,108 @@ class MainWindowQt(QMainWindow):
             styled_critical(self, "Erreur", str(e))
 
     def _open_coords_editor(self):
-        """Ouvre l'éditeur visuel de coordonnées PDF (non-modal, instance unique)."""
+        """Ouvre le Studio Interface & Coordonnées PDF (non-modal, instance unique)."""
         try:
-            from pdf_coords_editor_qt import PDFCoordsEditorDialog
-            # Réutiliser la fenêtre si déjà ouverte
+            from ui_studio_dialog_qt import UiStudioDialogQt
             if not hasattr(self, "_coords_editor_dlg") or not self._coords_editor_dlg.isVisible():
-                self._coords_editor_dlg = PDFCoordsEditorDialog(self)
-                # Recharger le générateur PDF après sauvegarde des coords
+                self._coords_editor_dlg = UiStudioDialogQt(self)
                 def _on_coords_saved(coords):
                     logger.info("Coordonnées PDF mises à jour — le générateur sera rechargé au prochain PDF.")
                     self.show_status("✅  Coordonnées PDF sauvegardées", 3000)
                 self._coords_editor_dlg.coords_saved.connect(_on_coords_saved)
+                self._coords_editor_dlg.layout_applied.connect(self.apply_ui_layout)
             self._coords_editor_dlg.show()
             self._coords_editor_dlg.raise_()
             self._coords_editor_dlg.activateWindow()
         except Exception as e:
             import traceback
             traceback.print_exc()
-            styled_critical(self, "Erreur", f"Impossible d'ouvrir l'éditeur :\n{e}")
+            styled_critical(self, "Erreur", f"Impossible d'ouvrir le Studio Interface :\n{e}")
+
+    def _get_custom_tab_context(self):
+        soc_id = self.current_societe.id if self.current_societe else None
+        if soc_id is None and hasattr(self, "societes_tab"):
+            soc_id = getattr(self.societes_tab, "_current_societe_id", None)
+        decl_id = self.current_declaration.id if self.current_declaration else None
+        return (soc_id, decl_id)
+
+    def apply_ui_layout(self):
+        """Applique à chaud la configuration ui_layout.json (sidebar, onglets personnalisés, fenêtre)."""
+        try:
+            from ui_studio_manager import (
+                CustomTabWidgetQt,
+                apply_window_customization,
+                get_ui_layout,
+            )
+            layout_cfg = get_ui_layout()
+            vl = getattr(self, "_sidebar_layout", None)
+            if vl is None:
+                return
+
+            # 1. Mettre à jour l'ordre, icônes, libellés et visibilité des boutons natifs (hors societes)
+            sb_items = layout_cfg.get("sidebar", [])
+            self._ui_hidden_nav_ids = {
+                it["id"] for it in sb_items if it["id"] != "societes" and not it.get("visible", True)
+            }
+            # Retirer temporairement les boutons natifs (hors societes) + anciens boutons custom
+            for nid, btn in list(self._nav_btns.items()):
+                if nid == "societes":
+                    continue
+                vl.removeWidget(btn)
+            for c_id, c_btn in list(self._custom_nav_btns.items()):
+                vl.removeWidget(c_btn)
+                c_btn.deleteLater()
+                self._nav_btns.pop(c_id, None)
+            self._custom_nav_btns.clear()
+
+            # Supprimer les anciens widgets d'onglets personnalisés du stack
+            for c_id, c_w in list(self._custom_tab_widgets.items()):
+                self._stack.removeWidget(c_w)
+                c_w.deleteLater()
+            self._custom_tab_widgets.clear()
+
+            # Insérer juste après self._section_lbl
+            insert_pos = vl.indexOf(self._section_lbl) + 1
+            for it in sb_items:
+                nid = it["id"]
+                btn = self._nav_btns.get(nid)
+                if btn is None:
+                    continue
+                icon = it.get("icon", "")
+                lbl = tr(it.get("label", nid))
+                btn._icon = icon
+                btn._label = lbl
+                btn.set_full(self._sidebar_expanded)
+                if nid != "societes":
+                    vl.insertWidget(insert_pos, btn)
+                    insert_pos += 1
+                    btn.setVisible(bool(it.get("visible", True)))
+
+            # 2. Ajouter les onglets personnalisés visibles
+            for ct in layout_cfg.get("custom_tabs", []):
+                if not ct.get("visible", True):
+                    continue
+                cid = ct["id"]
+                c_btn = SidebarButton(cid, ct.get("icon", "📌 "), ct.get("label", cid))
+                c_btn.set_full(self._sidebar_expanded)
+                c_btn.clicked.connect(lambda _c=False, nid=cid: self._nav_to(nid))
+                vl.insertWidget(insert_pos, c_btn)
+                insert_pos += 1
+                self._custom_nav_btns[cid] = c_btn
+                self._nav_btns[cid] = c_btn
+
+                c_widget = CustomTabWidgetQt(ct, get_context_cb=self._get_custom_tab_context, parent=self)
+                self._stack.addWidget(c_widget)
+                self._custom_tab_widgets[cid] = c_widget
+
+            # Si l'onglet actif a été supprimé ou masqué, revenir à Sociétés
+            if self._active_nav_id not in self._nav_btns or self._active_nav_id in self._ui_hidden_nav_ids:
+                self._nav_to("societes")
+
+            # 3. Personnalisation de la fenêtre principale
+            apply_window_customization(self, "MainWindow", layout_cfg)
+        except Exception as e:
+            logger.debug(f"apply_ui_layout: {e}")
 
     def _open_logs(self, mode: str = "recent"):
         try:
@@ -1765,6 +1854,7 @@ class MainWindowQt(QMainWindow):
         vl = QVBoxLayout(sb)
         vl.setContentsMargins(0, 0, 0, 0)
         vl.setSpacing(0)
+        self._sidebar_layout = vl
 
         # Logo
         logo = QWidget()
@@ -2092,10 +2182,16 @@ class MainWindowQt(QMainWindow):
         self._active_nav_id = nav_id
         if nav_id in self._nav_btns:
             self._nav_btns[nav_id].set_active(True)
-        label = next((l for nid, _, l in NAV_ITEMS if nid == nav_id), nav_id)
-        self._page_title.setText(label)  # ✅ Espace supprimé
+        btn_cur = self._nav_btns.get(nav_id)
+        label = getattr(btn_cur, "_label", None) or next((l for nid, _, l in NAV_ITEMS if nid == nav_id), nav_id)
+        self._page_title.setText(label)
         if nav_id == "societes":
             self._stack.setCurrentIndex(0)
+        elif nav_id in self._custom_tab_widgets:
+            cw = self._custom_tab_widgets[nav_id]
+            if hasattr(cw, "load_data"):
+                cw.load_data()
+            self._stack.setCurrentWidget(cw)
         else:
             tab_name = ID_TO_TAB.get(nav_id)
             if tab_name and tab_name in self._decl_widgets:

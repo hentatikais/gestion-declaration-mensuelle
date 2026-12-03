@@ -40,9 +40,7 @@ logger = logging.getLogger(__name__)
 # Moteur de calcul comptable & fiscal (fonction pure testable)
 # ─────────────────────────────────────────────────────────────────────────────
 
-def _is_immobilisation(type_achat: Optional[str]) -> bool:
-    t = (type_achat or "").strip().lower()
-    return ("immob" in t) or ("equip" in t) or ("équip" in t)
+from utils_math import is_achat_immobilisation as _is_immobilisation
 
 
 def calculer_etat_resultat_annuel(

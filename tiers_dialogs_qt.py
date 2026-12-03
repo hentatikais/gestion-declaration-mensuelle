@@ -481,12 +481,14 @@ class TiersSearchDialogQt(QDialog):
         except Exception as e:
             logger.debug(f"TiersSearchDialogQt dossier combo: {e}")
         self._dossier_combo.currentIndexChanged.connect(self._search)
-        bar_dossier.addWidget(self._dossier_combo, stretch=1)
+        bar_dossier.addWidget(self._dossier_combo)
 
         self._chk_inclure_globaux = QCheckBox("Inclure tiers globaux")
         self._chk_inclure_globaux.setChecked(True)
         self._chk_inclure_globaux.toggled.connect(self._search)
+        bar_dossier.addSpacing(8)
         bar_dossier.addWidget(self._chk_inclure_globaux)
+        bar_dossier.addStretch()
         vl.addLayout(bar_dossier)
 
         from i18n import tr
@@ -719,6 +721,36 @@ class TiersSearchDialogQt(QDialog):
                 background-color: {COLORS.get('error_hover', COLORS['error'])};
             }}
         """)
+
+        # Style contrasté (mode clair + sombre) pour la barre d'outils secondaire
+        tool_btn_qss = f"""
+            QPushButton {{
+                background-color: {COLORS['surface_hover']};
+                color: {COLORS['text_primary']};
+                border: 1px solid {COLORS['border']};
+                border-radius: 6px;
+                padding: 5px 12px;
+                font-weight: 600;
+                font-size: 9pt;
+            }}
+            QPushButton:hover {{
+                background-color: {COLORS['primary_50']};
+                border-color: {COLORS['primary']};
+                color: {COLORS['primary']};
+            }}
+            QPushButton:disabled {{
+                background-color: {COLORS['bg']};
+                color: {COLORS['text_hint']};
+                border-color: {COLORS['border']};
+            }}
+        """
+        for tb in (
+            "_btn_factures", "_btn_merge", "_btn_auto_merge",
+            "_btn_sans_tiers", "_btn_export", "_btn_import_tej", "_btn_reindex",
+        ):
+            btn_w = getattr(self, tb, None)
+            if btn_w is not None:
+                btn_w.setStyleSheet(tool_btn_qss)
 
     def refresh_theme(self):
         self._apply_theme()
@@ -1663,7 +1695,13 @@ class TiersCreateDialogQt(QDialog):
 
         self._btn_calc_cle = QPushButton("🔑 Clé auto")
         self._btn_calc_cle.setToolTip("Calculer la clé selon l'algorithme officiel tunisien Modulo 23 (Remarque 13)")
-        self._btn_calc_cle.setFixedWidth(85)
+        self._btn_calc_cle.setProperty("variant", "primary")
+        self._btn_calc_cle.setStyleSheet(
+            f"QPushButton {{ background-color: {COLORS['primary']}; color: #ffffff; "
+            f"border: none; border-radius: 6px; padding: 5px 10px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background-color: {COLORS['primary_dark']}; }}"
+        )
+        self._btn_calc_cle.setMinimumWidth(105)
         self._btn_calc_cle.clicked.connect(self._auto_calc_mf_cle)
         h_mf1.addWidget(self._btn_calc_cle)
 
@@ -1701,9 +1739,11 @@ class TiersCreateDialogQt(QDialog):
         h_mf3 = QHBoxLayout()
         self._fields["identifiant_fiscal"] = QLineEdit()
         self._fields["identifiant_fiscal"].setPlaceholderText("Format officiel complet : 1234567A/A/M/000")
+        self._fields["identifiant_fiscal"].setFixedWidth(240)
         self._fields["identifiant_fiscal"].textChanged.connect(self._on_full_mf_text_changed)
         h_mf3.addWidget(QLabel("Matricule complet :"))
-        h_mf3.addWidget(self._fields["identifiant_fiscal"], stretch=1)
+        h_mf3.addWidget(self._fields["identifiant_fiscal"])
+        h_mf3.addStretch()
         vl_mf.addLayout(h_mf3)
 
         fl_id.addRow("Matricule Fiscal :", self._w_mf_container)

@@ -470,6 +470,11 @@ class AchatFactureDialogQt(BaseDialogQt):
         rs_row.addWidget(self._btn_declarer_rs)
         regl_layout.addRow("Retenue à la source :", rs_row)
 
+        self._lbl_regl_rapprochement = QLabel("❌ Non rapprochée")
+        self._lbl_regl_rapprochement.setWordWrap(True)
+        self._lbl_regl_rapprochement.setStyleSheet("color: #64748B; font-weight: 600;")
+        regl_layout.addRow("Rapprochement RS / TEJ :", self._lbl_regl_rapprochement)
+
         self._lbl_regl_net = QLabel("0.000 D")
         self._lbl_regl_net.setStyleSheet("color: #059669; font-weight: 700; font-size: 11pt;")
         regl_layout.addRow("Net à payer (TTC − RS) :", self._lbl_regl_net)
@@ -489,6 +494,12 @@ class AchatFactureDialogQt(BaseDialogQt):
             self._mode_paiement_combo.addItem(mp, userData=mp)
         self._mode_paiement_combo.currentIndexChanged.connect(self._mark_dirty)
         regl_layout.addRow("Mode paiement :", self._mode_paiement_combo)
+
+        self._ref_paiement_edit = QLineEdit()
+        self._ref_paiement_edit.setPlaceholderText("Ex : CHQ-123456, VIR-2026-04...")
+        self._ref_paiement_edit.setMaxLength(100)
+        self._ref_paiement_edit.textChanged.connect(self._mark_dirty)
+        regl_layout.addRow("Réf. / N° chèque ou virement :", self._ref_paiement_edit)
 
         ech_row = QHBoxLayout()
         self._chk_has_echeance = QCheckBox("Définir")
@@ -1102,10 +1113,14 @@ class AchatFactureDialogQt(BaseDialogQt):
                 pass
 
         # 2. Fallback : estimation depuis la fiche fournisseur (ou taux standard si forcé < 1000 DT)
+        # Note fiscale tunisienne : le droit de timbre fiscal n'entre PAS dans la base RS
+        # (Assiette RS = Total TTC - Timbre = HT + TVA ; Net à payer = Total TTC - RS).
+        timbre_val = float(self._timbre_spin.value()) if hasattr(self, "_timbre_spin") else 0.0
+        base_rs = round(max(0.0, ttc_val - timbre_val), 3)
         force_under_1000 = (
             hasattr(self, "_chk_force_rs_under_1000") and self._chk_force_rs_under_1000.isChecked()
         )
-        if rs_montant <= 0.0 and ttc_val > 0.0:
+        if rs_montant <= 0.0 and base_rs > 0.0:
             try:
                 tiers = self._get_fournisseur_frais()
                 taux_dec = 0.0
@@ -1116,14 +1131,14 @@ class AchatFactureDialogQt(BaseDialogQt):
                 if taux_dec > 0.0:
                     # Seuil légal 1000 DT pour taux < 5%, sauf si forcé par l'utilisateur
                     if force_under_1000 or ttc_val >= 1000.0 or taux_dec >= 0.05:
-                        rs_montant = round(ttc_val * taux_dec, 3)
+                        rs_montant = round(base_rs * taux_dec, 3)
                         suffix = " — forcée < 1000 DT" if (force_under_1000 and ttc_val < 1000.0) else ""
-                        rs_info = f"Estimée fournisseur ({taux_dec * 100:.2f}%{suffix})"
+                        rs_info = f"Estimée fournisseur ({taux_dec * 100:.2f}% hors timbre{suffix})"
                 elif force_under_1000:
                     # Aucun taux configuré sur le fournisseur : taux standard 1.0% par défaut
                     taux_dec = 0.01
-                    rs_montant = round(ttc_val * taux_dec, 3)
-                    rs_info = "Forcée < 1000 DT (1.00% par défaut)"
+                    rs_montant = round(base_rs * taux_dec, 3)
+                    rs_info = "Forcée < 1000 DT (1.00% hors timbre)"
             except Exception:
                 pass
 
@@ -1152,13 +1167,64 @@ class AchatFactureDialogQt(BaseDialogQt):
         if hasattr(self, "_btn_declarer_rs"):
             f_obj = getattr(self, "facture", None)
             has_id = bool(f_obj is not None and getattr(f_obj, "id", None))
-            already_linked = bool(f_obj is not None and getattr(f_obj, "retenue_detail_id", None))
+            rd_id = getattr(f_obj, "retenue_detail_id", None) if f_obj is not None else None
+            already_linked = bool(rd_id)
             if already_linked:
                 self._btn_declarer_rs.setText("✅ RS déclarée")
                 self._btn_declarer_rs.setEnabled(False)
             else:
                 self._btn_declarer_rs.setText("📤 Reporter dans la déclaration")
                 self._btn_declarer_rs.setEnabled(has_id and rs_montant > 0.0)
+
+        # Mise à jour de l'état de rapprochement RS / TEJ
+        if hasattr(self, "_lbl_regl_rapprochement"):
+            self._update_reglement_rapprochement_label()
+
+    def _update_reglement_rapprochement_label(self) -> None:
+        """Affiche clairement si la facture est rapprochée RS/TEJ et si la RS est déposée (N° confirmation)."""
+        f_obj = getattr(self, "facture", None)
+        rd_id = getattr(f_obj, "retenue_detail_id", None) if f_obj is not None else None
+        is_rapp = bool(getattr(f_obj, "is_rapproche_tej", False)) if f_obj is not None else False
+        if not rd_id and not is_rapp:
+            self._lbl_regl_rapprochement.setText("❌ Non rapprochée (RS non encore déduite du solde fournisseur)")
+            self._lbl_regl_rapprochement.setStyleSheet("color: #64748B; font-weight: 600;")
+            return
+
+        tej_conf = ""
+        grp_cnt = 1
+        rd_montant = 0.0
+        try:
+            from models import FactureAchat, RetenueDetail, TejSubmissionLog
+            with self._db_readonly_session() as s:
+                decl_id_check = getattr(f_obj, "rapprochement_decl_id", None) or getattr(f_obj, "declaration_id", None)
+                if rd_id:
+                    rd = s.query(RetenueDetail).filter_by(id=rd_id).first()
+                    if rd is not None:
+                        rd_montant = float(rd.montant_retenue or 0.0)
+                        decl_id_check = rd.declaration_id or decl_id_check
+                    grp_cnt = s.query(FactureAchat).filter_by(retenue_detail_id=rd_id).count()
+                if decl_id_check:
+                    logs = s.query(TejSubmissionLog).filter_by(declaration_id=decl_id_check).all()
+                    for lg in logs:
+                        st = (getattr(lg, "statut", "") or "").strip()
+                        cn = (getattr(lg, "confirmation_num", "") or "").strip()
+                        if st in ("Déposé sur TEJ", "Confirmé") and cn:
+                            tej_conf = cn
+                            break
+        except Exception:
+            pass
+
+        grp_txt = f" · certificat groupé ({grp_cnt} factures, déclaré : {rd_montant:,.3f} D)".replace(",", " ") if grp_cnt > 1 else ""
+        if tej_conf:
+            self._lbl_regl_rapprochement.setText(
+                f"✅ Rapprochée · Déposée TEJ (N° {tej_conf}{grp_txt}) — déduite du solde fournisseur"
+            )
+            self._lbl_regl_rapprochement.setStyleSheet("color: #059669; font-weight: 700;")
+        else:
+            self._lbl_regl_rapprochement.setText(
+                f"🔗 Rapprochée (certificat lié{grp_txt}) · En attente dépôt TEJ + N° confirmation"
+            )
+            self._lbl_regl_rapprochement.setStyleSheet("color: #D97706; font-weight: 600;")
 
     def _declarer_rs_dans_declaration(self):
         """Crée et lie directement un certificat RetenueDetail dans la déclaration courante
@@ -1175,12 +1241,18 @@ class AchatFactureDialogQt(BaseDialogQt):
             ttc_val = float(self._total_ttc_lbl.text().replace(" D", "").replace(" ", "").replace(",", "."))
         except ValueError:
             ttc_val = float(getattr(f_obj, "total_ttc", 0.0) or 0.0)
+        timbre_val = (
+            float(self._timbre_spin.value())
+            if hasattr(self, "_timbre_spin")
+            else float(getattr(f_obj, "timbre", 0.0) or 0.0)
+        )
+        base_rs = round(max(0.0, ttc_val - timbre_val), 3)
         rs_montant, _net, _info = self._compute_rs_and_net(ttc_val)
-        if rs_montant <= 0.0 or ttc_val <= 0.0:
+        if rs_montant <= 0.0 or base_rs <= 0.0:
             styled_warning(self, "Attention", "Aucun montant de retenue à la source à reporter.")
             return
 
-        taux_dec = round(rs_montant / ttc_val, 4)
+        taux_dec = round(rs_montant / base_rs, 4)
         tiers = self._get_fournisseur_frais()
         code_rs = int(getattr(tiers, "rs_defaut_code", None) or 9) if tiers is not None else 9
         nom_ben = (
@@ -1224,7 +1296,7 @@ class AchatFactureDialogQt(BaseDialogQt):
                     identifiant_fiscal_beneficiaire=if_ben,
                     cin_beneficiaire=cin_ben,
                     num_cert=getattr(f_obj, "facture_numero", None),
-                    base_calcul=round(ttc_val, 3),
+                    base_calcul=base_rs,
                     taux_retenue=taux_dec,
                     montant_retenue=round(rs_montant, 3),
                     statut_tej="Actif",
@@ -1251,7 +1323,7 @@ class AchatFactureDialogQt(BaseDialogQt):
                 "RS déclarée ✅",
                 f"Certificat RS reporté dans la déclaration (Code {code_rs}) :\n"
                 f"• Fournisseur : {nom_ben}\n"
-                f"• Base : {ttc_val:,.3f} D | RS ({taux_dec * 100:.2f}%) : {rs_montant:,.3f} D",
+                f"• Base (hors timbre) : {base_rs:,.3f} D | RS ({taux_dec * 100:.2f}%) : {rs_montant:,.3f} D",
             )
         except Exception as e:
             logger.error(f"_declarer_rs_dans_declaration: {e}", exc_info=True)
@@ -1476,6 +1548,8 @@ class AchatFactureDialogQt(BaseDialogQt):
                 mode_p = getattr(f, 'mode_paiement', None)
                 idx_mp = self._mode_paiement_combo.findData(mode_p)
                 self._mode_paiement_combo.setCurrentIndex(idx_mp if idx_mp >= 0 else 0)
+                if hasattr(self, '_ref_paiement_edit'):
+                    self._ref_paiement_edit.setText(getattr(f, 'reference_paiement', None) or "")
                 d_ech = getattr(f, 'date_echeance', None)
                 self._chk_has_echeance.setChecked(d_ech is not None)
                 if d_ech is not None:
@@ -1630,6 +1704,7 @@ class AchatFactureDialogQt(BaseDialogQt):
                                    else 100.0),
             'montant_paye':       round(self._montant_paye_spin.value(), 3) if hasattr(self, '_montant_paye_spin') else 0.0,
             'mode_paiement':      self._mode_paiement_combo.currentData() if hasattr(self, '_mode_paiement_combo') else None,
+            'reference_paiement': (self._ref_paiement_edit.text().strip() or None) if hasattr(self, '_ref_paiement_edit') else None,
             'date_echeance':      (self._date_echeance_edit.date().toPython()
                                    if hasattr(self, '_chk_has_echeance') and self._chk_has_echeance.isChecked() else None),
             'date_paiement':      (self._date_paiement_edit.date().toPython()
@@ -1698,7 +1773,7 @@ class AchatFactureDialogQt(BaseDialogQt):
                     f.is_facture_n1 = data.get('is_facture_n1', False)
                 if hasattr(f, 'pourcentage_n1'):
                     f.pourcentage_n1 = data.get('pourcentage_n1', 100.0)
-                for regl_attr in ('montant_paye', 'mode_paiement', 'date_echeance', 'date_paiement'):
+                for regl_attr in ('montant_paye', 'mode_paiement', 'reference_paiement', 'date_echeance', 'date_paiement'):
                     if hasattr(f, regl_attr):
                         setattr(f, regl_attr, data.get(regl_attr))
 

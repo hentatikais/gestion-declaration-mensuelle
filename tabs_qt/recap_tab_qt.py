@@ -577,6 +577,7 @@ class RecapTabQt(QWidget):
                             DeclarationMensuelle.annee == decl.annee,
                             DeclarationMensuelle.mois <= decl.mois)
                     .scalar() or 0.0)
+                _ta_lower = func.lower(func.coalesce(FactureAchat.type_achat, ''))
                 achats_annee = (session.query(
                     func.coalesce(func.sum(
                         case(
@@ -588,7 +589,10 @@ class RecapTabQt(QWidget):
                     .join(DeclarationMensuelle, FactureAchat.declaration_id == DeclarationMensuelle.id)
                     .filter(DeclarationMensuelle.societe_id == decl.societe_id,
                             DeclarationMensuelle.annee == decl.annee,
-                            DeclarationMensuelle.mois <= decl.mois)
+                            DeclarationMensuelle.mois <= decl.mois,
+                            ~_ta_lower.like('%immob%'),
+                            ~_ta_lower.like('%equip%'),
+                            ~_ta_lower.like('%équip%'))
                     .scalar() or 0.0)
                 marge_annee = float(ventes_annee) - float(achats_annee)
 
@@ -828,7 +832,8 @@ class RecapTabQt(QWidget):
             pct = (val / total_gen * 100.0) if total_gen > 0 else 0.0
             kpi(key, val, subtext=f"{pct:.1f}% du total")
 
-        # ── Marges Brute et Nette (Ventes HT - Achats HT - Loyers) ──
+        # ── Marges Brute et Nette (Ventes HT - Achats HT hors immo/équip. - Loyers) ──
+        from utils_math import is_achat_immobilisation
         ventes_ht_mois = sum(
             (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1) * abs(float(f.total_ht or 0))
             for f in (d.factures_vente or [])
@@ -836,6 +841,7 @@ class RecapTabQt(QWidget):
         achats_ht_mois = sum(
             (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1) * abs(float(f.total_ht or 0))
             for f in (d.factures_achat or [])
+            if not is_achat_immobilisation(getattr(f, 'type_achat', None))
         )
         marge_mois = ventes_ht_mois - achats_ht_mois
         marge_nette_mois = marge_mois - loyer_mois
@@ -852,7 +858,7 @@ class RecapTabQt(QWidget):
         kpi("marge_mois", marge_mois, sub_mb_mois, col_mb_mois)
         if "marge_mois" in self._kpis:
             self._kpis["marge_mois"].setToolTip(
-                f"Ventes HT : {fmt(ventes_ht_mois)}\nAchats HT : {fmt(achats_ht_mois)}\nTaux marge brute : {sub_mb_mois}\n(Cliquer pour le détail complet)"
+                f"Ventes HT : {fmt(ventes_ht_mois)}\nAchats HT (hors immo/équip.) : {fmt(achats_ht_mois)}\nTaux marge brute : {sub_mb_mois}\n(Cliquer pour le détail complet)"
             )
 
         # 2. Marge Brute Année

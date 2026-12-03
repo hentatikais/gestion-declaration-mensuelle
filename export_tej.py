@@ -352,6 +352,8 @@ class TejXmlExporter:
 
                 # ── Point 1 : Prise en charge de l'assujettissement du fournisseur à la retenue à la source ──
                 is_supplier_rs = bool(getattr(tiers, 'rs_applicable', False)) if tiers else False
+                # Base RS légale en Tunisie : Total TTC hors droit de timbre (= HT + TVA)
+                base_rs_hors_timbre = round(max(0.0, ttc - timbre), 3)
                 if is_supplier_rs:
                     t_any: Any = tiers
                     taux = 0.015  # Taux par défaut légal : 1.5% (Achats >= 1000 DT TTC)
@@ -362,14 +364,14 @@ class TejXmlExporter:
                     if getattr(t_any, 'rs_defaut_code', None) is not None:
                         code_dgi = int(t_any.rs_defaut_code)
                     is_assujettie_rs = is_ge_1000
-                    base_rs = float(ttc)
+                    base_rs = base_rs_hors_timbre
                     montant_rs = round(base_rs * taux, 3)
                 else:
                     # Fournisseur non assujetti à la retenue à la source
                     taux = 0.0
                     code_dgi = 32
                     is_assujettie_rs = False
-                    base_rs = ttc
+                    base_rs = base_rs_hors_timbre
                     montant_rs = 0.0
 
                 # ── Point 2 : Seules les factures assujetties sont affichées sauf si extension demandée ──
@@ -485,7 +487,18 @@ class TejXmlExporter:
                     session.flush()
 
                 existing = None
-                if fac_id:
+                existing = None
+                fa_row = session.query(FactureAchat).filter_by(id=fac_id).first() if fac_id else None
+                # 1. Priorité : si la facture est déjà rapprochée à un RetenueDetail, ne JAMAIS créer de doublon
+                if fa_row is not None and getattr(fa_row, "retenue_detail_id", None):
+                    existing = session.query(RetenueDetail).filter_by(id=fa_row.retenue_detail_id).first()
+                    if existing is not None:
+                        linked_cnt = session.query(FactureAchat).filter_by(retenue_detail_id=existing.id).count()
+                        if linked_cnt > 1:
+                            # Certificat groupé couvrant plusieurs factures : conserver le montant déclaré intact
+                            synced_count += 1
+                            continue
+                if not existing and fac_id:
                     existing = (
                         session.query(RetenueDetail)
                         .filter_by(declaration_id=declaration_id, facture_achat_id=fac_id)

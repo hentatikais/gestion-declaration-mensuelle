@@ -53,6 +53,9 @@ def setup_file_logging(level: int = logging.INFO) -> Path:
     from logging.handlers import RotatingFileHandler
 
     log_path = get_log_file()
+    # Ne pas polluer logs/app.log pendant les exécutions pytest / outils isolés
+    if "PYTEST_CURRENT_TEST" in os.environ or os.environ.get("GD_DISABLE_FILE_LOG") == "1":
+        return log_path
     root = logging.getLogger()
     root.setLevel(level)
 
@@ -62,17 +65,22 @@ def setup_file_logging(level: int = logging.INFO) -> Path:
     )
 
     # Éviter d'attacher deux fois le même RotatingFileHandler
-    target_abs = str(log_path.resolve())
+    # (normcase indispensable sous Windows : 'c:\...' vs 'C:\...')
+    target_norm = os.path.normcase(os.path.abspath(str(log_path.resolve())))
     has_file_handler = any(
         isinstance(h, logging.FileHandler)
-        and getattr(h, "baseFilename", None) == target_abs
+        and (
+            getattr(h, "_gd_app_log", False)
+            or os.path.normcase(os.path.abspath(getattr(h, "baseFilename", "") or "")) == target_norm
+        )
         for h in root.handlers
     )
     if not has_file_handler:
         try:
             fh = RotatingFileHandler(
-                log_path, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8"
+                log_path.resolve(), maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8"
             )
+            fh._gd_app_log = True  # type: ignore[attr-defined]
             fh.setLevel(level)
             fh.setFormatter(fmt)
             root.addHandler(fh)
