@@ -51,10 +51,10 @@ jobs:
         with:
           dotnet-version: "8.0.x"
 
-      - name: Install Python dependencies & PyInstaller
+      - name: Install Python dependencies & Nuitka
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements_qt.txt pyinstaller bcrypt
+          pip install -r requirements_qt.txt nuitka zstandard ordered-set bcrypt
 
       - name: Install Velopack CLI (vpk)
         run: |
@@ -73,11 +73,11 @@ jobs:
         run: |
           python -m py_compile startup_fix_qt.py app_qt.py updater_qt.py models.py database_pg.py
 
-      - name: Build application bundle (--onedir) with PyInstaller
+      - name: Build application bundle with Nuitka (Standalone)
         run: |
-          python -m PyInstaller gestion_declarations.spec --clean --noconfirm
-          if (-not (Test-Path "dist\GestionDeclarations\GestionDeclarations.exe")) {
-            throw "Executable dist\GestionDeclarations\GestionDeclarations.exe manquant"
+          python -m nuitka --standalone --enable-plugin=pyside6 --assume-yes-for-downloads --output-dir=dist app_qt.py
+          if (-not (Test-Path "dist\app_qt.dist\app_qt.exe")) {
+            throw "Executable dist\app_qt.dist\app_qt.exe manquant"
           }
 
       - name: Download previous release from GitHub (for delta packages)
@@ -92,8 +92,8 @@ jobs:
           vpk pack `
             --packId GestionDeclarations `
             --packVersion "$v" `
-            --packDir dist\GestionDeclarations `
-            --mainExe GestionDeclarations.exe `
+            --packDir dist\app_qt.dist `
+            --mainExe app_qt.exe `
             --packTitle "GestionDeclarations" `
             --packAuthors "CinqEtoiles" `
             --icon assets\icon.ico `
@@ -108,5 +108,5 @@ jobs:
           files: |
             Releases/*-Setup.exe
             Releases/*.nupkg
-            Releases/releases.*.json
-            Releases/RELEASES*
+            Releases/RELEASES
+            Releases/releases.win.json
