@@ -14,6 +14,7 @@ env/
 # ── Environnement & IDE ───────────────────────────────────────
 .env
 .env.*
+github_token.txt
 .vscode/
 .idea/
 .qwen/
@@ -41,6 +42,7 @@ dist_nuitka/
 build/
 Output/
 Releases/
+Releases_Trial/
 *.exe
 *.msi
 *.nupkg

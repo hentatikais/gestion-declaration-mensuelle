@@ -99,6 +99,8 @@ hiddenimports = [
 
     # Projet
     'bcrypt',
+    'cryptography',
+    'cryptography.fernet',
     'models',
     'database_pg',
     'compat_bridge',

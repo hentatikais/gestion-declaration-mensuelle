@@ -21,7 +21,9 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from PySide6.QtCore import Qt, QThread, Signal
@@ -31,6 +33,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QProgressBar,
     QPushButton,
     QTextBrowser,
@@ -75,15 +78,21 @@ def get_update_settings() -> dict[str, Any]:
         "update_source_url": GITHUB_REPO_URL,
         "update_prereleases": False,
         "update_channel": "",
+        "update_github_token": "",
+        "update_github_token_encrypted": False,
     }
     try:
-        from config_manager import get_app_config
+        from config_manager import decrypt_secret, get_app_config
         cfg = get_app_config()
+        raw_tok = str(cfg.get("update_github_token") or "").strip()
+        dec_tok = decrypt_secret(raw_tok) if raw_tok else ""
         return {
             "auto_check_updates": bool(cfg.get("auto_check_updates", True)),
             "update_source_url": str(cfg.get("update_source_url") or GITHUB_REPO_URL).strip(),
             "update_prereleases": bool(cfg.get("update_prereleases", False)),
             "update_channel": str(cfg.get("update_channel") or "").strip(),
+            "update_github_token": dec_tok.strip(),
+            "update_github_token_encrypted": raw_tok.startswith("enc:") and bool(dec_tok),
         }
     except Exception as e:
         logger.debug(f"get_update_settings: {e}")
@@ -95,10 +104,11 @@ def save_update_settings(
     source_url: Optional[str] = None,
     prereleases: Optional[bool] = None,
     channel: Optional[str] = None,
+    github_token: Optional[str] = None,
 ) -> None:
-    """Persiste les préférences de mise à jour dans `app_state.json`."""
+    """Persiste les préférences de mise à jour dans `app_state.json` (jeton chiffré)."""
     try:
-        from config_manager import get_app_config, save_app_config
+        from config_manager import encrypt_secret, get_app_config, save_app_config
         cfg = get_app_config()
         if auto_check is not None:
             cfg["auto_check_updates"] = auto_check
@@ -108,9 +118,45 @@ def save_update_settings(
             cfg["update_prereleases"] = prereleases
         if channel is not None:
             cfg["update_channel"] = channel.strip()
+        if github_token is not None:
+            tok_clean = github_token.strip()
+            cfg["update_github_token"] = encrypt_secret(tok_clean) if tok_clean else ""
         save_app_config(cfg)
     except Exception as e:
         logger.warning(f"save_update_settings: {e}")
+
+
+def _resolve_github_token() -> Optional[str]:
+    """Résout le jeton GitHub depuis l'environnement, `app_state.json` ou `github_token.txt`."""
+    env_tok = (os.environ.get("GD_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN") or "").strip()
+    if env_tok:
+        return env_tok
+
+    cfg_tok = (get_update_settings().get("update_github_token") or "").strip()
+    if cfg_tok:
+        return cfg_tok
+
+    candidates: list[Path] = []
+    try:
+        from config_manager import APP_DIR
+        candidates.append(APP_DIR / "github_token.txt")
+    except Exception:
+        pass
+    try:
+        candidates.append(Path(sys.executable).resolve().parent / "github_token.txt")
+        candidates.append(Path(__file__).resolve().parent / "github_token.txt")
+    except Exception:
+        pass
+
+    for path in candidates:
+        try:
+            if path.is_file():
+                tok = path.read_text(encoding="utf-8").strip()
+                if tok:
+                    return tok
+        except Exception:
+            pass
+    return None
 
 
 def init_velopack_app() -> bool:
@@ -149,7 +195,7 @@ def _build_source(source_url: Optional[str] = None, prereleases: Optional[bool] 
     settings = get_update_settings()
     url = (source_url or settings["update_source_url"] or GITHUB_REPO_URL).strip()
     pre = settings["update_prereleases"] if prereleases is None else prereleases
-    token = os.environ.get("GD_GITHUB_TOKEN") or os.environ.get("GITHUB_TOKEN") or None
+    token = _resolve_github_token()
 
     if "github.com/" in url.lower() and hasattr(velopack, "GithubSource"):
         try:
@@ -460,6 +506,35 @@ class UpdateDialogQt(QDialog):
         self._chk_auto.toggled.connect(lambda c: save_update_settings(auto_check=c))
         vl.addWidget(self._chk_auto)
 
+        tok_row = QHBoxLayout()
+        tok_row.setSpacing(6)
+        tok_lbl = QLabel("🔑 Jeton GitHub :")
+        tok_lbl.setStyleSheet(f"color: {COLORS.get('text_secondary', '#475569')}; font-size: 9pt;")
+        tok_row.addWidget(tok_lbl)
+        self._txt_token = QLineEdit()
+        self._txt_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self._txt_token.setContextMenuPolicy(Qt.ContextMenuPolicy.NoContextMenu)
+        tok_row.addWidget(self._txt_token, stretch=1)
+
+        btn_save_tok = QPushButton("Enregistrer")
+        btn_save_tok.setStyleSheet(_upd_btn_style("#475569"))
+        btn_save_tok.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_save_tok.clicked.connect(self._save_token)
+        tok_row.addWidget(btn_save_tok)
+
+        btn_clear_tok = QPushButton("🗑️")
+        btn_clear_tok.setToolTip("Supprimer le jeton enregistré")
+        btn_clear_tok.setStyleSheet(_upd_btn_style("#DC2626"))
+        btn_clear_tok.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_clear_tok.clicked.connect(self._clear_token)
+        tok_row.addWidget(btn_clear_tok)
+        vl.addLayout(tok_row)
+
+        self._lbl_tok_state = QLabel()
+        self._lbl_tok_state.setStyleSheet(f"font-size: 8.5pt; color: {COLORS.get('text_secondary', '#64748B')};")
+        self._refresh_token_badge()
+        vl.addWidget(self._lbl_tok_state)
+
         foot = QHBoxLayout()
         foot.setSpacing(8)
         self._btn_check = QPushButton("🔍 Vérifier maintenant")
@@ -482,6 +557,32 @@ class UpdateDialogQt(QDialog):
         btn_close.clicked.connect(self.accept)
         foot.addWidget(btn_close)
         vl.addLayout(foot)
+
+    def _refresh_token_badge(self) -> None:
+        st = get_update_settings()
+        if st.get("update_github_token_encrypted"):
+            self._txt_token.setPlaceholderText("•••••••••••• (jeton chiffré enregistré — saisir pour remplacer)")
+            self._lbl_tok_state.setText("🔒 Jeton enregistré et chiffré (non consultable dans l'interface).")
+        elif st.get("update_github_token"):
+            self._txt_token.setPlaceholderText("•••••••••••• (jeton présent — saisir pour remplacer)")
+            self._lbl_tok_state.setText("🔑 Jeton détecté (sera chiffré au prochain enregistrement).")
+        else:
+            self._txt_token.setPlaceholderText("Collez un jeton github_pat_… (stocké chiffré en local)")
+            self._lbl_tok_state.setText("🔓 Aucun jeton enregistré (requis uniquement si le dépôt GitHub est privé).")
+
+    def _save_token(self) -> None:
+        tok = self._txt_token.text().strip()
+        if not tok:
+            return
+        save_update_settings(github_token=tok)
+        self._txt_token.clear()
+        self._refresh_token_badge()
+        self._start_check()
+
+    def _clear_token(self) -> None:
+        self._txt_token.clear()
+        save_update_settings(github_token="")
+        self._refresh_token_badge()
 
     def _start_check(self) -> None:
         if self._check_thread is not None and self._check_thread.isRunning():

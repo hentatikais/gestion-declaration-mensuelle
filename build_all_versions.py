@@ -1,16 +1,23 @@
 # -*- coding: utf-8 -*-
 """
-build_all_versions.py — Compile GestionDeclarations v0.9.2 avec Nuitka (standalone)
-et génère les 2 installeurs Inno Setup dans Output/ :
-  1. Output/GestionDeclarations_Setup_Full.exe        (Version complète)
-  2. Output/GestionDeclarations_Setup_Trial_60J.exe   (Version d'essai 60 jours)
+build_all_versions.py — Compile GestionDeclarations avec Nuitka (standalone)
+et génère les installeurs Inno Setup (Output/) + les paquets Velopack (Releases/) :
+  1. Version Complète :
+     - Inno Setup : Output/GestionDeclarations_Setup_Full.exe
+     - Velopack   : Releases/GestionDeclarations-win-Setup.exe (+ .nupkg, releases.win.json)
+  2. Version Essai 60 jours :
+     - Inno Setup : Output/GestionDeclarations_Setup_Trial_60J.exe
+     - Velopack   : Releases_Trial/GestionDeclarations-Trial-win-Setup.exe (+ .nupkg, releases.win.json)
 
 Options CLI :
-  python build_all_versions.py                -> compile Complet + Essai
-  python build_all_versions.py --full-only    -> compile uniquement la version complète
-  python build_all_versions.py --trial-only   -> compile uniquement la version d'essai
+  python build_all_versions.py                -> compile Complet + Essai (Inno Setup + Velopack)
+  python build_all_versions.py --full-only    -> compile uniquement la version complète (Inno + Velopack)
+  python build_all_versions.py --trial-only   -> compile uniquement la version d'essai (Inno + Velopack)
+  python build_all_versions.py --velopack-only -> empaquette avec Velopack sans recompiler Nuitka
+  python build_all_versions.py --no-inno      -> ignore Inno Setup (Velopack uniquement)
+  python build_all_versions.py --no-velopack  -> ignore Velopack (Inno Setup uniquement)
   python build_all_versions.py --clean-cache  -> purge aussi le cache C Nuitka avant build
-  python build_all_versions.py --check-only   -> vérifie fichiers/modules sans compiler
+  python build_all_versions.py --check-only   -> vérifie fichiers/modules, ISCC et vpk sans compiler
 """
 from __future__ import annotations
 
@@ -53,11 +60,10 @@ def find_vpk() -> str | None:
     return dotnet_tools if os.path.exists(dotnet_tools) else None
 
 
-def preflight_check() -> None:
+def preflight_check(require_inno: bool = True) -> None:
     """Vérifie la présence des ressources critiques et la syntaxe avant compilation."""
     required_paths = [
         STARTUP_FILE,
-        INNO_SCRIPT,
         "qt.conf",
         "GUIDE_UTILISATION.md",
         os.path.join("assets", "icon.ico"),
@@ -67,6 +73,8 @@ def preflight_check() -> None:
         os.path.join("locales", "GUIDE_UTILISATION_en.md"),
         "templates",
     ]
+    if require_inno:
+        required_paths.append(INNO_SCRIPT)
     missing = [p for p in required_paths if not os.path.exists(p)]
     if missing:
         raise FileNotFoundError(f"Fichiers/dossiers requis manquants : {', '.join(missing)}")
@@ -102,8 +110,14 @@ def set_trial_mode(enabled: bool) -> None:
         f.write(new_content)
 
 
-def build_version(is_trial: bool, iscc_path: str, clean_cache: bool = False) -> str:
-    """Construit une version (complète ou essai) avec Nuitka + Inno Setup."""
+def build_version(
+    is_trial: bool = False,
+    iscc_path: str | None = None,
+    clean_cache: bool = False,
+    build_inno: bool = True,
+    build_velopack: bool = True,
+) -> dict[str, str | None]:
+    """Construit une version (complète ou essai) avec Nuitka, Inno Setup et/ou Velopack."""
     label = "VERSION ESSAI (60 Jours)" if is_trial else "VERSION COMPLÈTE"
     print("\n" + "=" * 60)
     print(f" DÉMARRAGE DE LA COMPILATION NUITKA v{APP_VERSION} : {label}")
@@ -138,6 +152,7 @@ def build_version(is_trial: bool, iscc_path: str, clean_cache: bool = False) -> 
         "--include-package=sqlalchemy.dialects.sqlite",
         "--include-package=pgserver",
         "--include-package=psycopg2",
+        "--include-package=cryptography",
         "--include-package=tabs_qt",
         "--nofollow-import-to=pandas.tests",
         "--nofollow-import-to=sqlalchemy.testing",
@@ -244,103 +259,160 @@ def build_version(is_trial: bool, iscc_path: str, clean_cache: bool = False) -> 
     shutil.copytree(pg_src, pg_dest)
     print(f"   pginstall copié -> {pg_dest}")
 
+    out_inno: str | None = None
+    out_vpk: str | None = None
+
     # 3. Inno Setup
-    print("\n>> Étape 2 : Inno Setup (Création de l'installeur)...")
-    os.makedirs("Output", exist_ok=True)
-    base_filename = "GestionDeclarations_Setup_Trial_60J" if is_trial else "GestionDeclarations_Setup_Full"
-    trial_flag = "1" if is_trial else "0"
+    if build_inno:
+        if not iscc_path:
+            raise RuntimeError(f"Inno Setup 6 (ISCC.exe) introuvable : {ISCC_CANDIDATES}")
+        print("\n>> Étape 2 : Inno Setup (Création de l'installeur)...")
+        os.makedirs("Output", exist_ok=True)
+        base_filename = "GestionDeclarations_Setup_Trial_60J" if is_trial else "GestionDeclarations_Setup_Full"
+        trial_flag = "1" if is_trial else "0"
 
-    cmd = [
-        iscc_path,
-        "/OOutput",
-        f"/F{base_filename}",
-        f"/DIsTrial={trial_flag}",
-        f"/DAppVersion={APP_VERSION}",
-        INNO_SCRIPT,
-    ]
-    result = subprocess.run(cmd)
-    if result.returncode != 0:
-        raise RuntimeError(f"La création de l'installeur Inno Setup a échoué ({label}).")
+        cmd = [
+            iscc_path,
+            "/OOutput",
+            f"/F{base_filename}",
+            f"/DIsTrial={trial_flag}",
+            f"/DAppVersion={APP_VERSION}",
+            INNO_SCRIPT,
+        ]
+        result = subprocess.run(cmd)
+        if result.returncode != 0:
+            raise RuntimeError(f"La création de l'installeur Inno Setup a échoué ({label}).")
 
-    out_exe = os.path.join("Output", f"{base_filename}.exe")
-    size_mb = os.path.getsize(out_exe) / (1024 * 1024) if os.path.exists(out_exe) else 0.0
-    print(f"\n[SUCCÈS] {label} -> {out_exe} ({size_mb:.1f} Mo)\n")
-    return out_exe
+        out_inno = os.path.join("Output", f"{base_filename}.exe")
+        size_mb = os.path.getsize(out_inno) / (1024 * 1024) if os.path.exists(out_inno) else 0.0
+        print(f"\n[SUCCÈS] Inno Setup ({label}) -> {out_inno} ({size_mb:.1f} Mo)\n")
+
+    # 4. Empaquetage Velopack
+    if build_velopack:
+        out_dir = "Releases_Trial" if is_trial else VELOPACK_OUT_DIR
+        pack_id = f"{APP_ID}-Trial" if is_trial else APP_ID
+        pack_title = "GestionDeclarations (Essai 60J)" if is_trial else "GestionDeclarations"
+        out_vpk = pack_velopack(
+            pack_dir=DIST_FOLDER,
+            version=APP_VERSION,
+            output_dir=out_dir,
+            pack_id=pack_id,
+            pack_title=pack_title,
+        )
+
+    return {"inno": out_inno, "velopack": out_vpk}
 
 
-def pack_velopack(pack_dir: str = DIST_FOLDER, version: str = APP_VERSION) -> str:
+def pack_velopack(
+    pack_dir: str = DIST_FOLDER,
+    version: str = APP_VERSION,
+    output_dir: str = VELOPACK_OUT_DIR,
+    pack_id: str = APP_ID,
+    pack_title: str = "GestionDeclarations",
+) -> str:
     """Empaquète un dossier compilé (`--standalone`/`--onedir`) avec Velopack (`vpk pack`)."""
     vpk = find_vpk()
     if not vpk:
         raise RuntimeError(
             "Outil CLI Velopack (`vpk`) introuvable. "
-            "Installez le SDK .NET puis exécutez : dotnet tool install -g vpk"
+            "Installez le SDK .NET puis exécutez : "
+            "dotnet tool install -g vpk --add-source https://api.nuget.org/v3/index.json"
         )
     if not os.path.exists(os.path.join(pack_dir, EXE_NAME)):
         raise FileNotFoundError(f"Exécutable introuvable dans {pack_dir} : {EXE_NAME}")
 
-    os.makedirs(VELOPACK_OUT_DIR, exist_ok=True)
+    os.makedirs(output_dir, exist_ok=True)
     cmd = [
         vpk, "pack",
-        "--packId", APP_ID,
+        "--packId", pack_id,
         "--packVersion", version,
         "--packDir", pack_dir,
         "--mainExe", EXE_NAME,
-        "--packTitle", "GestionDeclarations",
+        "--packTitle", pack_title,
         "--packAuthors", APP_ORG,
         "--icon", os.path.join("assets", "icon.ico"),
-        "--outputDir", VELOPACK_OUT_DIR,
+        "--outputDir", output_dir,
     ]
-    print("\n>> Étape Velopack : vpk pack...")
+    print(f"\n>> Étape Velopack ({pack_title}) : vpk pack...")
     print("   " + " ".join(cmd))
     res = subprocess.run(cmd)
     if res.returncode != 0:
         raise RuntimeError("L'empaquetage Velopack (`vpk pack`) a échoué.")
-    print(f"[SUCCÈS] Paquets Velopack générés dans {VELOPACK_OUT_DIR}/\n")
-    return VELOPACK_OUT_DIR
+    print(f"[SUCCÈS] Paquets Velopack générés dans {output_dir}/\n")
+    return output_dir
 
 
 if __name__ == "__main__":
     t0 = time.time()
     args = set(sys.argv[1:])
-    do_full = "--trial-only" not in args and "--velopack-only" not in args
-    do_trial = "--full-only" not in args and "--velopack-only" not in args and "--velopack" not in args
-    do_velopack = "--velopack" in args or "--velopack-only" in args
+    do_velopack_only = "--velopack-only" in args
+    do_full = "--trial-only" not in args and not do_velopack_only
+    do_trial = "--full-only" not in args and not do_velopack_only
+    do_inno = "--no-inno" not in args and not do_velopack_only
+    do_velopack = "--no-velopack" not in args
     clean_cache = "--clean-cache" in args
     check_only = "--check-only" in args
     try:
-        preflight_check()
+        preflight_check(require_inno=do_inno)
         iscc = find_iscc()
         vpk = find_vpk()
         if check_only:
-            print(f">> ISCC détecté : {iscc or 'NON TROUVÉ'}")
-            print(f">> Velopack CLI (vpk) : {vpk or 'NON TROUVÉ'}")
+            print(f">> ISCC détecté (Inno Setup 6) : {iscc or 'NON TROUVÉ'}")
+            print(f">> Velopack CLI (vpk)        : {vpk or 'NON TROUVÉ'}")
             sys.exit(0)
 
-        if "--velopack-only" in args:
+        if do_inno and not iscc:
+            raise RuntimeError(
+                f"Inno Setup 6 (ISCC.exe) introuvable : {ISCC_CANDIDATES}\n"
+                "(Utilisez --no-inno pour compiler uniquement avec Velopack.)"
+            )
+        if do_velopack and not vpk:
+            raise RuntimeError(
+                "Outil CLI Velopack (`vpk`) introuvable. Installez-le avec :\n"
+                "  dotnet tool install -g vpk --add-source https://api.nuget.org/v3/index.json\n"
+                "(Utilisez --no-velopack pour générer uniquement Inno Setup.)"
+            )
+
+        res_full: dict[str, str | None] = {}
+        res_trial: dict[str, str | None] = {}
+        out_vpk_only: str | None = None
+
+        if do_velopack_only:
             pack_dir = DIST_FOLDER
             if not os.path.exists(pack_dir) and os.path.exists(os.path.join("dist", "GestionDeclarations")):
                 pack_dir = os.path.join("dist", "GestionDeclarations")
-            pack_velopack(pack_dir=pack_dir, version=APP_VERSION)
-            sys.exit(0)
-
-        if not iscc and not do_velopack:
-            print(f"ERREUR: Inno Setup 6 introuvable : {ISCC_CANDIDATES}")
-            sys.exit(1)
-
-        out_full = build_version(is_trial=False, iscc_path=iscc, clean_cache=clean_cache) if (do_full and iscc) else None
-        out_trial = build_version(is_trial=True, iscc_path=iscc, clean_cache=False) if (do_trial and iscc) else None
-        out_vpk = pack_velopack(pack_dir=DIST_FOLDER, version=APP_VERSION) if do_velopack else None
+            out_vpk_only = pack_velopack(pack_dir=pack_dir, version=APP_VERSION)
+        else:
+            if do_full:
+                res_full = build_version(
+                    is_trial=False,
+                    iscc_path=iscc,
+                    clean_cache=clean_cache,
+                    build_inno=do_inno,
+                    build_velopack=do_velopack,
+                )
+            if do_trial:
+                res_trial = build_version(
+                    is_trial=True,
+                    iscc_path=iscc,
+                    clean_cache=False,
+                    build_inno=do_inno,
+                    build_velopack=do_velopack,
+                )
 
         elapsed = (time.time() - t0) / 60.0
         print("\n" + "=" * 60)
         print(f" OPÉRATION TERMINÉE en {elapsed:.1f} min !")
-        if out_full:
-            print(f"   1. Complet : {out_full}")
-        if out_trial:
-            print(f"   2. Essai   : {out_trial}")
-        if out_vpk:
-            print(f"   3. Velopack: {out_vpk}/")
+        if res_full.get("inno"):
+            print(f"   1. Complet Inno     : {res_full['inno']}")
+        if res_full.get("velopack"):
+            print(f"   2. Complet Velopack : {res_full['velopack']}/")
+        if res_trial.get("inno"):
+            print(f"   3. Essai Inno       : {res_trial['inno']}")
+        if res_trial.get("velopack"):
+            print(f"   4. Essai Velopack   : {res_trial['velopack']}/")
+        if out_vpk_only:
+            print(f"   Velopack uniquement : {out_vpk_only}/")
         print("=" * 60 + "\n")
     except Exception as e:
         import traceback
