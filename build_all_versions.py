@@ -22,8 +22,9 @@ import subprocess
 import sys
 import time
 
-APP_VERSION = "0.9.2"
-APP_VERSION_4 = "0.9.2.0"
+from constants import APP_ID, APP_ORG, APP_VERSION
+
+APP_VERSION_4 = f"{APP_VERSION}.0" if APP_VERSION.count(".") == 2 else APP_VERSION
 STARTUP_FILE = "startup_fix_qt.py"
 INNO_SCRIPT = "installer.iss"
 ISCC_CANDIDATES = [
@@ -32,6 +33,7 @@ ISCC_CANDIDATES = [
 ]
 EXE_NAME = "GestionDeclarations.exe"
 DIST_FOLDER = os.path.join("dist_nuitka", "GestionDeclarations.dist")
+VELOPACK_OUT_DIR = "Releases"
 
 
 def find_iscc() -> str | None:
@@ -40,6 +42,15 @@ def find_iscc() -> str | None:
         if os.path.exists(cand):
             return cand
     return shutil.which("ISCC.exe") or shutil.which("iscc")
+
+
+def find_vpk() -> str | None:
+    """Localise l'outil CLI Velopack (`vpk`)."""
+    found = shutil.which("vpk") or shutil.which("vpk.exe")
+    if found:
+        return found
+    dotnet_tools = os.path.join(os.path.expanduser("~"), ".dotnet", "tools", "vpk.exe")
+    return dotnet_tools if os.path.exists(dotnet_tools) else None
 
 
 def preflight_check() -> None:
@@ -63,7 +74,8 @@ def preflight_check() -> None:
     critical_py = [
         "startup_fix_qt.py", "app_qt.py", "models.py", "database_pg.py",
         "tiers_dialogs_qt.py", "paie_dialog_qt.py", "irpp_is_acomptes_dialog_qt.py",
-        "settings_qt.py", "config_manager.py",
+        "settings_qt.py", "config_manager.py", "updater_qt.py", "permissions_manager.py",
+        "reglement_groupe_dialog_qt.py", "affectation_rs_tiers_dialog_qt.py",
     ]
     for fpy in critical_py:
         py_compile.compile(fpy, doraise=True)
@@ -180,6 +192,10 @@ def build_version(is_trial: bool, iscc_path: str, clean_cache: bool = False) -> 
         "--include-module=settings_qt",
         "--include-module=logs_about_qt",
         "--include-module=users_management_qt",
+        "--include-module=permissions_manager",
+        "--include-module=updater_qt",
+        "--include-module=affectation_rs_tiers_dialog_qt",
+        "--include-module=reglement_groupe_dialog_qt",
         "--include-module=utils_fiscal",
         "--include-module=utils_math",
         "--noinclude-pytest-mode=nofollow",
@@ -252,25 +268,69 @@ def build_version(is_trial: bool, iscc_path: str, clean_cache: bool = False) -> 
     return out_exe
 
 
+def pack_velopack(pack_dir: str = DIST_FOLDER, version: str = APP_VERSION) -> str:
+    """Empaquète un dossier compilé (`--standalone`/`--onedir`) avec Velopack (`vpk pack`)."""
+    vpk = find_vpk()
+    if not vpk:
+        raise RuntimeError(
+            "Outil CLI Velopack (`vpk`) introuvable. "
+            "Installez le SDK .NET puis exécutez : dotnet tool install -g vpk"
+        )
+    if not os.path.exists(os.path.join(pack_dir, EXE_NAME)):
+        raise FileNotFoundError(f"Exécutable introuvable dans {pack_dir} : {EXE_NAME}")
+
+    os.makedirs(VELOPACK_OUT_DIR, exist_ok=True)
+    cmd = [
+        vpk, "pack",
+        "--packId", APP_ID,
+        "--packVersion", version,
+        "--packDir", pack_dir,
+        "--mainExe", EXE_NAME,
+        "--packTitle", "GestionDeclarations",
+        "--packAuthors", APP_ORG,
+        "--icon", os.path.join("assets", "icon.ico"),
+        "--outputDir", VELOPACK_OUT_DIR,
+    ]
+    print("\n>> Étape Velopack : vpk pack...")
+    print("   " + " ".join(cmd))
+    res = subprocess.run(cmd)
+    if res.returncode != 0:
+        raise RuntimeError("L'empaquetage Velopack (`vpk pack`) a échoué.")
+    print(f"[SUCCÈS] Paquets Velopack générés dans {VELOPACK_OUT_DIR}/\n")
+    return VELOPACK_OUT_DIR
+
+
 if __name__ == "__main__":
     t0 = time.time()
     args = set(sys.argv[1:])
-    do_full = "--trial-only" not in args
-    do_trial = "--full-only" not in args
+    do_full = "--trial-only" not in args and "--velopack-only" not in args
+    do_trial = "--full-only" not in args and "--velopack-only" not in args and "--velopack" not in args
+    do_velopack = "--velopack" in args or "--velopack-only" in args
     clean_cache = "--clean-cache" in args
     check_only = "--check-only" in args
     try:
         preflight_check()
         iscc = find_iscc()
+        vpk = find_vpk()
         if check_only:
             print(f">> ISCC détecté : {iscc or 'NON TROUVÉ'}")
+            print(f">> Velopack CLI (vpk) : {vpk or 'NON TROUVÉ'}")
             sys.exit(0)
-        if not iscc:
+
+        if "--velopack-only" in args:
+            pack_dir = DIST_FOLDER
+            if not os.path.exists(pack_dir) and os.path.exists(os.path.join("dist", "GestionDeclarations")):
+                pack_dir = os.path.join("dist", "GestionDeclarations")
+            pack_velopack(pack_dir=pack_dir, version=APP_VERSION)
+            sys.exit(0)
+
+        if not iscc and not do_velopack:
             print(f"ERREUR: Inno Setup 6 introuvable : {ISCC_CANDIDATES}")
             sys.exit(1)
 
-        out_full = build_version(is_trial=False, iscc_path=iscc, clean_cache=clean_cache) if do_full else None
-        out_trial = build_version(is_trial=True, iscc_path=iscc, clean_cache=False) if do_trial else None
+        out_full = build_version(is_trial=False, iscc_path=iscc, clean_cache=clean_cache) if (do_full and iscc) else None
+        out_trial = build_version(is_trial=True, iscc_path=iscc, clean_cache=False) if (do_trial and iscc) else None
+        out_vpk = pack_velopack(pack_dir=DIST_FOLDER, version=APP_VERSION) if do_velopack else None
 
         elapsed = (time.time() - t0) / 60.0
         print("\n" + "=" * 60)
@@ -279,6 +339,8 @@ if __name__ == "__main__":
             print(f"   1. Complet : {out_full}")
         if out_trial:
             print(f"   2. Essai   : {out_trial}")
+        if out_vpk:
+            print(f"   3. Velopack: {out_vpk}/")
         print("=" * 60 + "\n")
     except Exception as e:
         import traceback

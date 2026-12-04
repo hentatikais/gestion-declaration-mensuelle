@@ -8,12 +8,12 @@ Accessible depuis la fiche tiers (onglet) ou depuis le fichier des tiers.
 from __future__ import annotations
 import logging
 from typing import Optional, Any, List, Dict
-from datetime import datetime
+from datetime import date as _date, datetime, datetime as _datetime
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QTableWidget, QTableWidgetItem, QComboBox, QLineEdit,
-    QHeaderView, QAbstractItemView, QFrame, QSizePolicy, QDialog
+    QHeaderView, QAbstractItemView, QFrame, QSizePolicy, QDialog, QStackedWidget,
 )
 from PySide6.QtCore import Qt, Slot
 from PySide6.QtGui import QColor, QFont
@@ -24,6 +24,213 @@ from msgbox_qt import styled_critical
 from models import FactureAchat, FactureVente, Tiers, Societe, DeclarationMensuelle, RetenueDetail
 
 logger = logging.getLogger(__name__)
+
+
+def _parse_date_sort(val) -> tuple[int, int, int]:
+    """Convertit une date (`date`, `datetime`, `'dd/MM/yyyy'`, `'dd-MM-yyyy'`,
+    `'yyyy-MM-dd'` ou `'yyyy/MM/dd'`) en tuple triable `(Y, M, D)`."""
+    if isinstance(val, _datetime):
+        return (val.year, val.month, val.day)
+    if isinstance(val, _date):
+        return (val.year, val.month, val.day)
+    s = str(val or "").strip()
+    if len(s) >= 10:
+        # Format dd/MM/yyyy ou dd-MM-yyyy
+        if s[2] in ("/", "-") and s[5] in ("/", "-"):
+            try:
+                return (int(s[6:10]), int(s[3:5]), int(s[0:2]))
+            except ValueError:
+                pass
+        # Format ISO yyyy-MM-dd ou yyyy/MM/dd
+        if s[4] in ("-", "/") and s[7] in ("-", "/"):
+            try:
+                return (int(s[0:4]), int(s[5:7]), int(s[8:10]))
+            except ValueError:
+                pass
+    return (9999, 12, 31)
+
+
+def _format_date_fr(val) -> str:
+    """Normalise l'affichage d'une date en `dd/MM/yyyy`."""
+    y, m, d = _parse_date_sort(val)
+    if y == 9999:
+        return str(val or "—").strip() or "—"
+    return f"{d:02d}/{m:02d}/{y:04d}"
+
+
+def build_releve_debit_credit(
+    filtered_invoices: list[dict],
+    unlinked_confirmed_rs: list[dict],
+) -> tuple[list[dict], float, float, float, str]:
+    """Construit les écritures chronologiques Débit / Crédit / Solde progressif d'un tiers
+    (Factures + Règlements + Retenues à la source confirmées sur TEJ).
+
+    Convention comptable (SCE tunisien) :
+    - Fournisseur (401) : Facture achat au Crédit, Avoir / Règlement / RS TEJ au Débit.
+      Solde = Crédit − Débit (positif = Créditeur / dû au fournisseur).
+    - Client (411) : Facture vente au Débit, Avoir / Règlement au Crédit.
+      Solde = Débit − Crédit (positif = Débiteur / dû par le client).
+
+    Retourne `(lignes, total_debit, total_credit, solde_final, sens_solde)`.
+    """
+    entries: list[dict] = []
+    seen_rd_ids: set[int] = set()
+    rd_factures_map: dict[int, list[str]] = {}
+    for it in filtered_invoices:
+        rd_id = it.get("retenue_detail_id")
+        if rd_id is not None:
+            rd_factures_map.setdefault(rd_id, []).append(it.get("numero", "—"))
+
+    grouped_payments: dict[tuple, dict] = {}
+    indiv_payments: list[dict] = []
+
+    has_achat = any(it.get("sens") == "Achat" for it in filtered_invoices) or bool(unlinked_confirmed_rs)
+    has_vente = any(it.get("sens") == "Vente" for it in filtered_invoices)
+    client_only = has_vente and not has_achat
+
+    for it in filtered_invoices:
+        sens = it.get("sens", "Achat")
+        is_avoir = str(it.get("type", "Normal") or "").strip().lower().startswith("avoir")
+        ttc = round(abs(float(it.get("ttc", 0.0) or 0.0)), 3)
+        dt_str = it.get("date", "—")
+        dt_sort = _parse_date_sort(it.get("date_obj") or dt_str)
+        dossier = it.get("dossier", "—")
+        num = it.get("numero", "—")
+
+        if sens == "Achat":
+            debit = ttc if is_avoir else 0.0
+            credit = 0.0 if is_avoir else ttc
+            lib = f"Avoir fournisseur N° {num}" if is_avoir else f"Facture d'achat N° {num}"
+        else:
+            debit = 0.0 if is_avoir else ttc
+            credit = ttc if is_avoir else 0.0
+            lib = f"Avoir client N° {num}" if is_avoir else f"Facture de vente N° {num}"
+
+        entries.append({
+            "kind": "facture",
+            "date": dt_str,
+            "date_sort": dt_sort,
+            "order": 0,
+            "dossier": dossier,
+            "piece": num,
+            "libelle": lib,
+            "debit": debit,
+            "credit": credit,
+        })
+
+        rd_id = it.get("retenue_detail_id")
+        if sens == "Achat" and it.get("rs_confirmed") and rd_id is not None and rd_id not in seen_rd_ids:
+            seen_rd_ids.add(rd_id)
+            rs_m = round(float(it.get("rs_montant") or 0.0), 3)
+            if rs_m > 0.0005:
+                tej_conf = it.get("tej_conf", "")
+                fac_list = rd_factures_map.get(rd_id, [num])
+                fac_txt = ", ".join(fac_list[:4]) + ("…" if len(fac_list) > 4 else "")
+                dt_rs = it.get("rd_date_paiement") or dt_str
+                entries.append({
+                    "kind": "rs",
+                    "retenue_detail_id": rd_id,
+                    "date": _format_date_fr(dt_rs),
+                    "date_sort": _parse_date_sort(dt_rs),
+                    "order": 1,
+                    "dossier": dossier,
+                    "piece": tej_conf or it.get("rd_num_cert") or "RS TEJ",
+                    "libelle": f"Retenue à la source TEJ ({fac_txt})",
+                    "debit": rs_m,
+                    "credit": 0.0,
+                })
+
+        mp = round(float(it.get("montant_paye", 0.0) or 0.0), 3)
+        if mp > 0.0005:
+            dt_pay_obj = it.get("date_paiement_obj")
+            dt_pay_str = _format_date_fr(dt_pay_obj) if dt_pay_obj else _format_date_fr(dt_str)
+            mode_p = (it.get("mode_paiement") or "").strip()
+            ref_p = (it.get("reference_paiement") or "").strip()
+            if ref_p or dt_pay_obj is not None:
+                gkey = (sens, it.get("societe_id"), dt_pay_str, mode_p, ref_p)
+                if gkey not in grouped_payments:
+                    grouped_payments[gkey] = {
+                        "sens": sens,
+                        "date": dt_pay_str,
+                        "date_sort": _parse_date_sort(dt_pay_obj or dt_pay_str),
+                        "dossier": dossier,
+                        "mode": mode_p,
+                        "ref": ref_p,
+                        "montant": 0.0,
+                        "factures": [],
+                    }
+                grouped_payments[gkey]["montant"] = round(grouped_payments[gkey]["montant"] + mp, 3)
+                grouped_payments[gkey]["factures"].append(num)
+            else:
+                indiv_payments.append({
+                    "sens": sens,
+                    "date": dt_pay_str,
+                    "date_sort": _parse_date_sort(dt_pay_obj or dt_pay_str),
+                    "dossier": dossier,
+                    "mode": mode_p,
+                    "ref": "",
+                    "montant": mp,
+                    "factures": [num],
+                })
+
+    for pay in list(grouped_payments.values()) + indiv_payments:
+        mode_lbl = pay["mode"] or "Règlement"
+        facs = pay["factures"]
+        facs_txt = ", ".join(facs[:4]) + ("…" if len(facs) > 4 else "")
+        lib = f"{mode_lbl}" + (f" Réf. {pay['ref']}" if pay["ref"] else "") + f" ({facs_txt})"
+        is_achat_pay = pay["sens"] == "Achat"
+        entries.append({
+            "kind": "reglement",
+            "date": pay["date"],
+            "date_sort": pay["date_sort"],
+            "order": 2,
+            "dossier": pay["dossier"],
+            "piece": pay["ref"] or mode_lbl,
+            "libelle": lib,
+            "debit": pay["montant"] if is_achat_pay else 0.0,
+            "credit": 0.0 if is_achat_pay else pay["montant"],
+        })
+
+    for u in unlinked_confirmed_rs:
+        u_m = round(float(u.get("montant", 0.0) or 0.0), 3)
+        if u_m <= 0.0005:
+            continue
+        dt_u = u.get("date") or "—"
+        entries.append({
+            "kind": "rs",
+            "retenue_detail_id": u.get("retenue_detail_id"),
+            "date": _format_date_fr(dt_u),
+            "date_sort": _parse_date_sort(dt_u),
+            "order": 1,
+            "dossier": u.get("dossier") or "—",
+            "piece": u.get("tej_conf") or u.get("num_cert") or "RS TEJ",
+            "libelle": "Retenue à la source TEJ (non rapprochée)",
+            "debit": u_m,
+            "credit": 0.0,
+        })
+
+    entries.sort(key=lambda e: (e["date_sort"], e["order"], e["piece"]))
+
+    tot_debit = 0.0
+    tot_credit = 0.0
+    solde = 0.0
+    for e in entries:
+        tot_debit = round(tot_debit + e["debit"], 3)
+        tot_credit = round(tot_credit + e["credit"], 3)
+        if client_only:
+            solde = round(solde + e["debit"] - e["credit"], 3)
+        else:
+            solde = round(solde + e["credit"] - e["debit"], 3)
+        e["solde"] = solde
+
+    if abs(solde) < 0.005:
+        sens_solde = "Soldé"
+    elif client_only:
+        sens_solde = "Débiteur (Client doit)" if solde > 0 else "Créditeur (Avance client)"
+    else:
+        sens_solde = "Créditeur (Dû au fournisseur)" if solde > 0 else "Débiteur (Avance fournisseur)"
+
+    return entries, tot_debit, tot_credit, solde, sens_solde
 
 
 class TiersFacturesWidget(QWidget):
@@ -58,9 +265,15 @@ class TiersFacturesWidget(QWidget):
         vl.setContentsMargins(10, 10, 10, 10)
         vl.setSpacing(8)
 
-        # ── Barre de filtres ──────────────────────────────────────────────────
+        # ── Barre de filtres (incluant sélecteur Vue : Factures / Relevé) ─────
         filter_bar = QHBoxLayout()
         filter_bar.setSpacing(8)
+
+        filter_bar.addWidget(QLabel("Affichage :"))
+        self._combo_vue = QComboBox()
+        self._combo_vue.addItems(["📄 Factures", "📒 Relevé Débit / Crédit"])
+        self._combo_vue.currentIndexChanged.connect(self._on_vue_changed)
+        filter_bar.addWidget(self._combo_vue)
 
         filter_bar.addWidget(QLabel("Sens :"))
         self._combo_sens = QComboBox()
@@ -72,8 +285,11 @@ class TiersFacturesWidget(QWidget):
         self._combo_soc = QComboBox()
         self._combo_soc.addItem("Tous les dossiers", None)
         try:
+            from compat_bridge import get_current_user
+            from permissions_manager import filter_accessible_societes
             with self._get_session() as session:
                 socs = session.query(Societe).order_by(Societe.raison_sociale).all()
+                socs = filter_accessible_societes(get_current_user(), socs)
                 for s in socs:
                     self._combo_soc.addItem(f"📁 {s.raison_sociale}", s.id)
         except Exception as e:
@@ -93,7 +309,10 @@ class TiersFacturesWidget(QWidget):
 
         vl.addLayout(filter_bar)
 
-        # ── Tableau des factures ──────────────────────────────────────────────
+        # ── Pile de vues : 0 = Factures | 1 = Relevé Débit / Crédit ──────────
+        self._view_stack = QStackedWidget()
+
+        # 1. Tableau des factures
         cols = [
             "Dossier", "Sens", "N° Facture", "Date",
             "Type", "Total HT (D)", "Total TVA (D)", "Total TTC (D)", "Période", "Retenue RS"
@@ -122,14 +341,62 @@ class TiersFacturesWidget(QWidget):
         h.setSectionResizeMode(8, QHeaderView.ResizeMode.Stretch)
         h.setSectionResizeMode(9, QHeaderView.ResizeMode.ResizeToContents)
 
-        vl.addWidget(self._table, stretch=1)
+        self._view_stack.addWidget(self._table)
 
-        # ── Barre de résumé / totaux ──────────────────────────────────────────
-        stat_bar = QHBoxLayout()
-        self._lbl_totals = QLabel("0 facture(s) | Total HT : 0.000 D | Total TTC : 0.000 D")
+        # 2. Tableau Relevé Débit / Crédit (Factures, Règlements & Retenues à la source)
+        rel_cols = ["Date", "Dossier", "Pièce / Réf.", "Libellé", "Débit (D)", "Crédit (D)", "Solde (D)"]
+        self._releve_table = QTableWidget()
+        self._releve_table.setColumnCount(len(rel_cols))
+        self._releve_table.setHorizontalHeaderLabels(rel_cols)
+        self._releve_table.setAlternatingRowColors(True)
+        self._releve_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._releve_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._releve_table.verticalHeader().setVisible(False)
+        self._releve_table.doubleClicked.connect(self._on_releve_double_clicked)
+        apply_table_theme(self._releve_table)
+
+        hr = self._releve_table.horizontalHeader()
+        hr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        hr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        hr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        hr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        hr.setSectionResizeMode(4, QHeaderView.ResizeMode.ResizeToContents)
+        hr.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        hr.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)
+
+        self._view_stack.addWidget(self._releve_table)
+        vl.addWidget(self._view_stack, stretch=1)
+
+        # ── Barre de résumé / totaux (sur 2 lignes, pleine largeur) ─────────
+        tot_box = QVBoxLayout()
+        tot_box.setContentsMargins(0, 2, 0, 2)
+        tot_box.setSpacing(2)
+        self._lbl_totals = QLabel("0 facture(s)   |   Total HT : 0.000 D   |   Total TVA : 0.000 D   |   Total TTC : 0.000 D")
         self._lbl_totals.setStyleSheet(f"font-weight:600; color:{COLORS['text_primary']};")
-        stat_bar.addWidget(self._lbl_totals)
+        self._lbl_totals_l2 = QLabel("Payé : 0.000 D   |   Solde : 0.000 D")
+        self._lbl_totals_l2.setStyleSheet(f"font-weight:700; color:{COLORS.get('primary', '#2563EB')};")
+        tot_box.addWidget(self._lbl_totals)
+        tot_box.addWidget(self._lbl_totals_l2)
+        vl.addLayout(tot_box)
+
+        # ── Barre d'actions (alignée à droite sous les totaux) ───────────────
+        stat_bar = QHBoxLayout()
+        stat_bar.setSpacing(8)
         stat_bar.addStretch()
+
+        self._btn_print = QPushButton("🖨️ Imprimer")
+        self._btn_print.setToolTip("Aperçu avant impression de l'onglet affiché (Factures ou Relevé Débit / Crédit)")
+        self._btn_print.setEnabled(False)
+        self._btn_print.clicked.connect(self._print_current_view)
+        stat_bar.addWidget(self._btn_print)
+
+        self._btn_affecter_rs = QPushButton("🔗 Affecter RS")
+        self._btn_affecter_rs.setToolTip(
+            "Affecter une retenue à la source à 1 ou plusieurs factures d'achat avec vérification du montant"
+        )
+        self._btn_affecter_rs.setEnabled(False)
+        self._btn_affecter_rs.clicked.connect(lambda: self._open_affectation_rs())
+        stat_bar.addWidget(self._btn_affecter_rs)
 
         self._btn_regl_groupe = QPushButton("💳 Règlement groupé")
         self._btn_regl_groupe.setToolTip(
@@ -163,6 +430,9 @@ class TiersFacturesWidget(QWidget):
         self._all_invoices.clear()
         self._unlinked_confirmed_rs = []
         try:
+            from compat_bridge import get_current_user
+            from permissions_manager import can_access_societe
+            _cur_user = get_current_user()
             with self._get_session() as session:
                 soc_dict = {s.id: s.raison_sociale for s in session.query(Societe).all()}
                 tiers_obj = session.query(Tiers).filter_by(id=self.tiers_id).first()
@@ -198,12 +468,15 @@ class TiersFacturesWidget(QWidget):
                         rd_counts[rd_id_val] = session.query(FactureAchat).filter_by(retenue_detail_id=rd_id_val).count()
 
                 for fa, mois, annee in achats:
+                    if not can_access_societe(_cur_user, fa.societe_id):
+                        continue
                     # Récupérer le détail de retenue associé à la facture
                     rd = rd_map.get(fa.retenue_detail_id) if fa.retenue_detail_id else None
                     rs_taux = float(rd.taux_retenue or 0.0) if rd else None
                     rs_montant = float(rd.montant_retenue or 0.0) if rd else None
                     rs_decl_id = (rd.declaration_id or fa.declaration_id) if rd else None
-                    tej_conf = confirmed_tej_decls.get(rs_decl_id, "") if rs_decl_id else ""
+                    rd_ref_tej = (getattr(rd, "ref_tej", None) or "").strip() if rd else ""
+                    tej_conf = (confirmed_tej_decls.get(rs_decl_id, "") if rs_decl_id else "") or rd_ref_tej
                     rs_confirmed = bool(rd is not None and tej_conf)
                     self._all_invoices.append({
                         "id": fa.id,
@@ -212,6 +485,7 @@ class TiersFacturesWidget(QWidget):
                         "dossier": soc_dict.get(fa.societe_id, f"Société #{fa.societe_id}"),
                         "numero": fa.facture_numero or "—",
                         "date": fa.date_facture.strftime("%d/%m/%Y") if fa.date_facture else "—",
+                        "date_obj": fa.date_facture,
                         "type": getattr(fa, 'type_facture', 'Normal'),
                         "ht": float(fa.total_ht or 0.0),
                         "tva": float(fa.total_tva or 0.0),
@@ -223,8 +497,13 @@ class TiersFacturesWidget(QWidget):
                         "rs_montant": rs_montant,
                         "rs_confirmed": rs_confirmed,
                         "tej_conf": tej_conf,
+                        "rd_date_paiement": getattr(rd, 'date_paiement', None) if rd else None,
+                        "rd_num_cert": getattr(rd, 'num_cert', None) if rd else None,
                         "rs_grouped_count": rd_counts.get(rd.id, 1) if rd else 0,
                         "montant_paye": float(getattr(fa, 'montant_paye', 0.0) or 0.0),
+                        "date_paiement_obj": getattr(fa, 'date_paiement', None),
+                        "mode_paiement": getattr(fa, 'mode_paiement', None) or "",
+                        "reference_paiement": getattr(fa, 'reference_paiement', None) or "",
                     })
 
                 # Factures de vente
@@ -237,6 +516,8 @@ class TiersFacturesWidget(QWidget):
                 ).all()
 
                 for fv, mois, annee in ventes:
+                    if not can_access_societe(_cur_user, fv.societe_id):
+                        continue
                     self._all_invoices.append({
                         "id": fv.id,
                         "sens": "Vente",
@@ -244,6 +525,7 @@ class TiersFacturesWidget(QWidget):
                         "dossier": soc_dict.get(fv.societe_id, f"Société #{fv.societe_id}"),
                         "numero": fv.facture_numero or "—",
                         "date": fv.date_facture.strftime("%d/%m/%Y") if fv.date_facture else "—",
+                        "date_obj": fv.date_facture,
                         "type": getattr(fv, 'type_facture', 'Normal'),
                         "ht": float(fv.total_ht or 0.0),
                         "tva": float(fv.total_tva or 0.0),
@@ -253,26 +535,40 @@ class TiersFacturesWidget(QWidget):
                         "rs_taux": None,
                         "rs_montant": None,
                         "montant_paye": float(getattr(fv, 'montant_paye', 0.0) or 0.0),
+                        "date_paiement_obj": getattr(fv, 'date_paiement', None),
+                        "mode_paiement": getattr(fv, 'mode_paiement', None) or "",
+                        "reference_paiement": getattr(fv, 'reference_paiement', None) or "",
                     })
 
-                # Certificats RS déposés sur TEJ (avec N° confirmation) appartenant à ce fournisseur
-                # mais NON encore rapprochés à une facture d'achat -> déduits du solde fournisseur
-                if confirmed_tej_decls and tiers_obj is not None:
+                # Certificats RS déposés sur TEJ (avec N° confirmation ou importés depuis TEJ avec ref_tej)
+                # appartenant à ce fournisseur mais NON encore rapprochés à une facture d'achat
+                if tiers_obj is not None:
                     t_nom = (getattr(tiers_obj, "nom", "") or "").strip().lower()
                     t_if = (getattr(tiers_obj, "identifiant_fiscal", "") or "").strip().upper().replace(" ", "")
                     t_cin = (getattr(tiers_obj, "cin", "") or "").strip().replace(" ", "")
+                    from sqlalchemy import or_
+                    cand_filters = [
+                        RetenueDetail.ref_tej.isnot(None),
+                    ]
+                    if confirmed_tej_decls:
+                        cand_filters.append(RetenueDetail.declaration_id.in_(list(confirmed_tej_decls.keys())))
+                    cand_rds = session.query(RetenueDetail).filter(or_(*cand_filters)).all()
+                    cand_decl_ids = list({r.declaration_id for r in cand_rds if r.declaration_id})
                     decl_soc_map = {
                         d_id: s_id
                         for d_id, s_id in session.query(
                             DeclarationMensuelle.id, DeclarationMensuelle.societe_id
-                        ).filter(DeclarationMensuelle.id.in_(list(confirmed_tej_decls.keys()))).all()
-                    }
-                    cand_rds = session.query(RetenueDetail).filter(
-                        RetenueDetail.declaration_id.in_(list(confirmed_tej_decls.keys()))
-                    ).all()
+                        ).filter(DeclarationMensuelle.id.in_(cand_decl_ids)).all()
+                    } if cand_decl_ids else {}
                     for rd_u in cand_rds:
                         if rd_u.id in rd_ids:
                             continue  # déjà lié à au moins une facture de ce tiers
+                        if getattr(rd_u, "statut_tej", "Actif") == "Annulé":
+                            continue
+                        u_ref_tej = (getattr(rd_u, "ref_tej", None) or "").strip()
+                        u_conf = confirmed_tej_decls.get(rd_u.declaration_id, "") or u_ref_tej
+                        if not u_conf:
+                            continue
                         u_tid = getattr(rd_u, "tiers_id", None)
                         u_if = (getattr(rd_u, "identifiant_fiscal_beneficiaire", "") or "").strip().upper().replace(" ", "")
                         u_cin = (getattr(rd_u, "cin_beneficiaire", "") or "").strip().replace(" ", "")
@@ -284,11 +580,17 @@ class TiersFacturesWidget(QWidget):
                             or (bool(t_nom) and bool(u_nom) and u_nom == t_nom)
                         )
                         if matched and float(rd_u.montant_retenue or 0.0) > 0.0:
+                            u_sid = decl_soc_map.get(rd_u.declaration_id)
+                            if not can_access_societe(_cur_user, u_sid):
+                                continue
                             self._unlinked_confirmed_rs.append({
                                 "retenue_detail_id": rd_u.id,
-                                "societe_id": decl_soc_map.get(rd_u.declaration_id),
+                                "societe_id": u_sid,
+                                "dossier": soc_dict.get(u_sid, f"Société #{u_sid}") if u_sid else "—",
+                                "date": getattr(rd_u, "date_paiement", None) or getattr(rd_u, "date_creation", None) or "—",
+                                "num_cert": getattr(rd_u, "num_cert", None) or "",
                                 "montant": float(rd_u.montant_retenue or 0.0),
-                                "tej_conf": confirmed_tej_decls.get(rd_u.declaration_id, ""),
+                                "tej_conf": u_conf,
                             })
 
             self._apply_filters()
@@ -435,22 +737,223 @@ class TiersFacturesWidget(QWidget):
             f"{len(filtered)} facture(s)   |   "
             f"Total HT : {tot_ht:,.3f} D   |   "
             f"Total TVA : {tot_tva:,.3f} D   |   "
-            f"Total TTC : {tot_ttc:,.3f} D   |   "
+            f"Total TTC : {tot_ttc:,.3f} D".replace(",", " ")
+        )
+        self._lbl_totals_l2.setText(
             f"{rs_part}"
             f"Payé : {tot_paye:,.3f} D   |   "
             f"Solde : {solde_impaye:,.3f} D".replace(",", " ")
         )
+        sol_color = "#059669" if solde_impaye < 0.005 else COLORS.get("primary", "#2563EB")
+        self._lbl_totals_l2.setStyleSheet(f"font-weight:700; color:{sol_color};")
+
+        unlinked_filtered = [
+            u for u in self._unlinked_confirmed_rs
+            if sens_idx != 2 and (soc_id is None or u.get("societe_id") == soc_id)
+        ]
+        self._last_unlinked_filtered = unlinked_filtered
+        self._populate_releve_table(filtered, unlinked_filtered)
+        self._update_btn_state()
+
+    def _populate_releve_table(self, filtered_invoices: list[dict], unlinked_rs: list[dict]) -> None:
+        if not hasattr(self, "_releve_table"):
+            return
+        entries, tot_debit, tot_credit, solde_final, sens_solde = build_releve_debit_credit(
+            filtered_invoices, unlinked_rs
+        )
+        self._releve_entries = entries
+        self._releve_table.setRowCount(0)
+        f_bold = QFont()
+        f_bold.setBold(True)
+
+        for e in entries:
+            row = self._releve_table.rowCount()
+            self._releve_table.insertRow(row)
+            deb_str = f"{e['debit']:,.3f}".replace(",", " ") if e["debit"] > 0.0005 else ""
+            crd_str = f"{e['credit']:,.3f}".replace(",", " ") if e["credit"] > 0.0005 else ""
+            sol_str = f"{e['solde']:,.3f}".replace(",", " ")
+
+            cells = [
+                QTableWidgetItem(e["date"]),
+                QTableWidgetItem(e["dossier"]),
+                QTableWidgetItem(e["piece"]),
+                QTableWidgetItem(e["libelle"]),
+                QTableWidgetItem(deb_str),
+                QTableWidgetItem(crd_str),
+                QTableWidgetItem(sol_str),
+            ]
+            for c_idx in (4, 5, 6):
+                cells[c_idx].setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            cells[6].setFont(f_bold)
+
+            if e["kind"] == "reglement":
+                col_fg = QColor("#059669")
+                for c_idx in (2, 3, 4, 5):
+                    cells[c_idx].setForeground(col_fg)
+            elif e["kind"] == "rs":
+                col_fg = QColor("#B45309")
+                for c_idx in (2, 3, 4, 5):
+                    cells[c_idx].setForeground(col_fg)
+
+            for c_idx, cell in enumerate(cells):
+                self._releve_table.setItem(row, c_idx, cell)
+
+        if entries:
+            tot_row = self._releve_table.rowCount()
+            self._releve_table.insertRow(tot_row)
+            tot_cells = [
+                QTableWidgetItem(""),
+                QTableWidgetItem(""),
+                QTableWidgetItem("TOTAL"),
+                QTableWidgetItem(f"Solde final : {sens_solde}"),
+                QTableWidgetItem(f"{tot_debit:,.3f}".replace(",", " ")),
+                QTableWidgetItem(f"{tot_credit:,.3f}".replace(",", " ")),
+                QTableWidgetItem(f"{solde_final:,.3f}".replace(",", " ")),
+            ]
+            bg_tot = QColor(COLORS.get("selected_bg", "#E2E8F0"))
+            for c_idx, cell in enumerate(tot_cells):
+                cell.setFont(f_bold)
+                cell.setBackground(bg_tot)
+                if c_idx in (4, 5, 6):
+                    cell.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self._releve_table.setItem(tot_row, c_idx, cell)
+
+    def _on_vue_changed(self, index: int):
+        if hasattr(self, "_view_stack"):
+            self._view_stack.setCurrentIndex(index)
         self._update_btn_state()
 
     def _update_btn_state(self):
-        has_sel = self._table.currentRow() >= 0
+        is_factures = getattr(self, "_view_stack", None) is None or self._view_stack.currentIndex() == 0
+        has_sel = is_factures and self._table.currentRow() >= 0
         self._btn_open.setEnabled(has_sel)
+        self._btn_open.setVisible(is_factures)
+        has_rows = bool(self._displayed_items) or bool(getattr(self, "_last_unlinked_filtered", []))
         if hasattr(self, "_btn_regl_groupe"):
             self._btn_regl_groupe.setEnabled(bool(self._displayed_items))
+        if hasattr(self, "_btn_print"):
+            self._btn_print.setEnabled(has_rows)
+        if hasattr(self, "_btn_affecter_rs"):
+            self._btn_affecter_rs.setEnabled(bool(self.tiers_id))
+
+    def _on_releve_double_clicked(self):
+        row = self._releve_table.currentRow()
+        entries = getattr(self, "_releve_entries", [])
+        if 0 <= row < len(entries):
+            e = entries[row]
+            if e.get("kind") == "rs":
+                self._open_affectation_rs(preselect_rd_id=e.get("retenue_detail_id"))
+
+    def _open_affectation_rs(self, preselect_rd_id: Optional[int] = None):
+        if not self.tiers_id:
+            return
+        try:
+            from affectation_rs_tiers_dialog_qt import AffectationRsTiersDialogQt
+            dlg = AffectationRsTiersDialogQt(
+                self,
+                self.db_manager,
+                tiers_id=self.tiers_id,
+                tiers_nom=self.tiers_nom,
+                preselect_rd_id=preselect_rd_id,
+                societe_id=self._combo_soc.currentData(),
+            )
+            dlg.affectation_saved.connect(lambda _a, _d: self.load_data())
+            if dlg.exec():
+                self.load_data()
+        except Exception as e:
+            logger.error(f"TiersFacturesWidget._open_affectation_rs: {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Impossible d'ouvrir l'affectation RS :\n{e}")
+
+    def _build_print_html(self) -> str:
+        """Construit le document HTML prêt à imprimer pour l'onglet actif (Factures ou Relevé Débit/Crédit)."""
+        import html as _html
+        is_releve = self._view_stack.currentIndex() == 1
+        tiers_esc = _html.escape(self.tiers_nom or "Tiers")
+        dossier_txt = _html.escape(self._combo_soc.currentText())
+        date_ed = datetime.now().strftime("%d/%m/%Y à %H:%M")
+        titre = f"Relevé de compte Débit / Crédit — {tiers_esc}" if is_releve else f"État des factures — {tiers_esc}"
+
+        table = self._releve_table if is_releve else self._table
+        headers: list[str] = []
+        for c in range(table.columnCount()):
+            hdr_it = table.horizontalHeaderItem(c)
+            headers.append(_html.escape(hdr_it.text() if hdr_it is not None else ""))
+        right_cols = {4, 5, 6} if is_releve else {5, 6, 7}
+
+        rows_html: list[str] = []
+        for r in range(table.rowCount()):
+            tot_it = table.item(r, 2)
+            is_tot = is_releve and (r == table.rowCount() - 1) and (
+                (tot_it.text() if tot_it is not None else "") == "TOTAL"
+            )
+            tr_cls = ' class="total-row"' if is_tot else ""
+            tds: list[str] = []
+            for c in range(table.columnCount()):
+                it = table.item(r, c)
+                txt = _html.escape(it.text() if it else "")
+                align = ' class="num"' if c in right_cols else ""
+                tds.append(f"<td{align}>{txt}</td>")
+            rows_html.append(f"<tr{tr_cls}>{''.join(tds)}</tr>")
+
+        l1_esc = _html.escape(self._lbl_totals.text())
+        l2_esc = _html.escape(self._lbl_totals_l2.text())
+        return f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><style>
+body {{ font-family: 'Segoe UI', Arial, sans-serif; font-size: 9pt; color: #0F172A; }}
+h2 {{ margin: 0 0 4px 0; font-size: 13pt; color: #1E293B; }}
+.meta {{ font-size: 8.5pt; color: #475569; margin-bottom: 10px; }}
+table {{ width: 100%; border-collapse: collapse; margin-top: 6px; }}
+th {{ background: #F1F5F9; color: #0F172A; font-weight: 700; text-align: left; padding: 5px 6px; border: 1px solid #CBD5E1; }}
+td {{ padding: 4px 6px; border: 1px solid #E2E8F0; }}
+td.num, th.num {{ text-align: right; white-space: nowrap; }}
+tr.total-row td {{ background: #E2E8F0; font-weight: 700; border-top: 2px solid #64748B; }}
+.summary {{ margin-top: 10px; padding: 8px 10px; background: #F8FAFC; border: 1px solid #CBD5E1; font-size: 9pt; }}
+.summary div {{ margin: 2px 0; }}
+</style></head><body>
+<h2>{titre}</h2>
+<div class="meta">Dossier : {dossier_txt} &nbsp;|&nbsp; Édité le {date_ed}</div>
+<table>
+<thead><tr>{''.join(f'<th{" class=num" if i in right_cols else ""}>{h}</th>' for i, h in enumerate(headers))}</tr></thead>
+<tbody>{''.join(rows_html)}</tbody>
+</table>
+<div class="summary">
+<div><b>{l1_esc}</b></div>
+<div><b>{l2_esc}</b></div>
+</div>
+</body></html>"""
+
+    def _print_current_view(self):
+        """Ouvre l'aperçu avant impression pour la vue Factures ou le Relevé Débit / Crédit."""
+        try:
+            from PySide6.QtPrintSupport import QPrinter, QPrintPreviewDialog
+            from PySide6.QtGui import QTextDocument, QPageLayout
+
+            html_doc = self._build_print_html()
+            printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+            printer.setPageOrientation(QPageLayout.Orientation.Landscape)
+
+            def _render(pr):
+                doc = QTextDocument()
+                doc.setHtml(html_doc)
+                doc.print_(pr)
+
+            preview = QPrintPreviewDialog(printer, self)
+            preview.setWindowTitle(
+                f"Aperçu avant impression — {self.tiers_nom or 'Tiers'}"
+            )
+            preview.resize(1000, 700)
+            preview.paintRequested.connect(_render)
+            preview.exec()
+        except Exception as e:
+            logger.error(f"TiersFacturesWidget._print_current_view: {e}", exc_info=True)
+            styled_critical(self, "Erreur impression", f"Impossible de préparer l'impression :\n{e}")
 
     def _open_reglement_groupe(self):
         """Ouvre le dialogue de règlement groupé sur les factures sélectionnées
         (ou toutes les factures affichées du même sens si aucune n'est sélectionnée)."""
+        from compat_bridge import require_write, require_feature
+        if not require_write(self) or not require_feature("reglements", self):
+            return
         if not self._displayed_items:
             return
         sel_rows = sorted({idx.row() for idx in self._table.selectionModel().selectedRows()})

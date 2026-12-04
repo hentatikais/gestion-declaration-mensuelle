@@ -69,6 +69,15 @@ if sys.version_info >= (3, 14):
 if __name__ == "__main__":
     import multiprocessing
     multiprocessing.freeze_support()
+    # Velopack DOIT s'exécuter en premier (gestion des hooks install/update/uninstall
+    # et application automatique des mises à jour en attente au démarrage).
+    try:
+        from updater_qt import init_velopack_app
+        init_velopack_app()
+    except SystemExit:
+        raise
+    except Exception:
+        pass
 
 # --- BUILD MARKER ---
 IS_TRIAL_VERSION = False
@@ -774,6 +783,32 @@ def main():
     main_win.raise_()
     main_win.activateWindow()
     main_win.show_status(f"Bienvenue {getattr(current_user, 'username', 'visiteur')}", 3000)
+
+    # Vérification silencieuse des mises à jour Velopack en arrière-plan (si activée et installée)
+    try:
+        from updater_qt import (
+            UpdateCheckThread,
+            UpdateDialogQt,
+            get_update_settings,
+            is_velopack_installed,
+        )
+        if get_update_settings().get("auto_check_updates", True) and is_velopack_installed():
+            _bg_upd = UpdateCheckThread(main_win)
+
+            def _on_bg_update_checked(res):
+                if getattr(res, "available", False) and getattr(res, "target_version", None):
+                    main_win.show_status(
+                        f"✨ Nouvelle version v{res.target_version} disponible (menu Aide → Mises à jour)",
+                        8000,
+                    )
+                    UpdateDialogQt(main_win, initial_result=res).exec()
+
+            _bg_upd.finished_check.connect(_on_bg_update_checked)
+            main_win._bg_update_thread = _bg_upd  # conserver une référence
+            _bg_upd.start()
+    except Exception as _upd_e:
+        logger.debug(f"Vérification mise à jour au démarrage ignorée : {_upd_e}")
+
     sys.exit(app.exec())
 
 

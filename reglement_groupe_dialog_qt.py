@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date
-from typing import Optional
+from typing import Any, Optional
 
 from PySide6.QtCore import Qt, QDate, Signal
 from PySide6.QtGui import QColor, QFont
@@ -39,7 +39,7 @@ from utils_math import flt
 
 logger = logging.getLogger(__name__)
 
-MODES_PAIEMENT = ("Virement", "Chèque", "Traite", "Espèces", "Carte")
+MODES_PAIEMENT = ("Espèces", "Chèque", "Virement", "Traite", "Carte")
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -53,12 +53,14 @@ def calculer_reste_a_payer_factures(
 ) -> list[dict]:
     """Charge les factures sélectionnées et calcule leur reste à payer.
 
-    Pour les achats, tient compte de la retenue à la source uniquement si le
-    certificat TEJ lié est confirmé (`confirmation_num` renseigné). Si un même
-    certificat groupé couvre plusieurs factures, son montant est réparti au
-    prorata de leur assiette HT/TTC sans jamais être déduit deux fois.
+    Pour les achats, la retenue à la source déduite du net à payer suit la
+    même règle que le règlement unitaire (`AchatFactureDialogQt._compute_rs_and_net`) :
+    1. Certificat `RetenueDetail` lié (`retenue_detail_id`), réparti au prorata
+       de `(TTC - timbre)` si le certificat couvre plusieurs factures.
+    2. À défaut, estimation depuis la fiche fournisseur (`rs_applicable` et
+       `rs_defaut_taux` sur `TTC - timbre` si `TTC >= 1000 D` ou taux >= 5 %).
     """
-    from models import FactureAchat, FactureVente, RetenueDetail
+    from models import FactureAchat, FactureVente, RetenueDetail, Tiers
 
     if not facture_ids:
         return []
@@ -72,32 +74,21 @@ def calculer_reste_a_payer_factures(
         .all()
     )
 
-    # Pré-calcul RS confirmée TEJ pour les achats (sans double comptage sur certificats groupés)
+    # Pré-calcul RS pour les achats (Priorité 1 : certificat lié, Priorité 2 : fiche fournisseur)
     rs_par_facture: dict[int, float] = {}
+    rs_source_par_facture: dict[int, str] = {}
+    tiers_map: dict[int, Any] = {}
     if is_achat:
-        from models import TejSubmissionLog
-        confirmed_tej_decls: set[int] = set()
-        try:
-            for log in session.query(TejSubmissionLog).all():
-                st = (getattr(log, "statut", "") or "").strip()
-                cn = (getattr(log, "confirmation_num", "") or "").strip()
-                if st in ("Déposé sur TEJ", "Confirmé") and cn and log.declaration_id:
-                    confirmed_tej_decls.add(log.declaration_id)
-        except Exception:
-            pass
-
         rd_ids = {
             getattr(f, "retenue_detail_id", None)
             for f in rows
             if getattr(f, "retenue_detail_id", None)
         }
-        rd_map: dict[int, float] = {}
-        if rd_ids and confirmed_tej_decls:
+        rd_map: dict[int, Any] = {}
+        if rd_ids:
             for rd in session.query(RetenueDetail).filter(RetenueDetail.id.in_(rd_ids)).all():
-                if rd.declaration_id in confirmed_tej_decls:
-                    rd_map[rd.id] = float(rd.montant_retenue or 0.0)
+                rd_map[rd.id] = rd
 
-        # Grouper les factures par certificat pour répartir proportionnellement si groupé
         by_rd: dict[int, list] = {}
         for f in rows:
             rd_id = getattr(f, "retenue_detail_id", None)
@@ -105,7 +96,10 @@ def calculer_reste_a_payer_factures(
                 by_rd.setdefault(rd_id, []).append(f)
 
         for rd_id, group_facs in by_rd.items():
-            rs_total = rd_map[rd_id]
+            rd_obj = rd_map[rd_id]
+            rs_total = float(rd_obj.montant_retenue or 0.0)
+            taux_raw = float(getattr(rd_obj, "taux_retenue", 0.0) or 0.0)
+            taux_pct = taux_raw if taux_raw > 0.5 else taux_raw * 100.0
             all_linked = (
                 session.query(FactureAchat)
                 .filter(FactureAchat.retenue_detail_id == rd_id)
@@ -113,20 +107,32 @@ def calculer_reste_a_payer_factures(
             )
             if len(all_linked) <= 1:
                 rs_par_facture[group_facs[0].id] = flt(rs_total)
+                rs_source_par_facture[group_facs[0].id] = (
+                    f"Certificat RS lié ({taux_pct:.2f}%)" if taux_pct > 0 else "Certificat RS lié"
+                )
             else:
                 bases = [
                     max(0.0, float(x.total_ttc or 0.0) - float(x.timbre or 0.0))
                     for x in all_linked
                 ]
                 tot_base = sum(bases)
-                if tot_base > 0.001:
-                    for f in group_facs:
+                for f in group_facs:
+                    if tot_base > 0.001:
                         b = max(0.0, float(f.total_ttc or 0.0) - float(f.timbre or 0.0))
                         rs_par_facture[f.id] = flt(rs_total * (b / tot_base))
-                else:
-                    part = flt(rs_total / max(1, len(all_linked)))
-                    for f in group_facs:
-                        rs_par_facture[f.id] = part
+                    else:
+                        rs_par_facture[f.id] = flt(rs_total / max(1, len(all_linked)))
+                    rs_source_par_facture[f.id] = f"Certificat RS groupé ({len(all_linked)} fact.)"
+
+        # Charger les fiches fournisseurs pour fallback RS sur les factures sans certificat lié
+        t_ids = {
+            getattr(f, "fournisseur_tiers_id", None)
+            for f in rows
+            if getattr(f, "fournisseur_tiers_id", None)
+        }
+        if t_ids:
+            for t_obj in session.query(Tiers).filter(Tiers.id.in_(t_ids)).all():
+                tiers_map[t_obj.id] = t_obj
 
     result: list[dict] = []
     for f in rows:
@@ -134,19 +140,39 @@ def calculer_reste_a_payer_factures(
         if is_avoir:
             continue
         ttc = flt(abs(float(f.total_ttc or 0.0)))
-        rs_tej = rs_par_facture.get(f.id, 0.0) if is_achat else 0.0
-        net_du = flt(max(0.0, ttc - rs_tej))
+        timbre = flt(float(getattr(f, "timbre", 0.0) or 0.0))
+        rs_val = rs_par_facture.get(f.id, 0.0) if is_achat else 0.0
+        rs_src = rs_source_par_facture.get(f.id, "") if is_achat else ""
+
+        if is_achat and rs_val <= 0.0:
+            tid = getattr(f, "fournisseur_tiers_id", None)
+            t_obj = tiers_map.get(tid) if tid else None
+            if t_obj is not None and getattr(t_obj, "rs_applicable", False):
+                taux_raw = float(getattr(t_obj, "rs_defaut_taux", 0.0) or 0.0)
+                taux_dec = (taux_raw / 100.0) if taux_raw > 0.5 else taux_raw
+                base_rs = flt(max(0.0, ttc - timbre))
+                if taux_dec > 0.0 and base_rs > 0.0 and (ttc >= 1000.0 or taux_dec >= 0.05):
+                    rs_val = flt(base_rs * taux_dec)
+                    rs_src = f"Estimée fiche fournisseur ({taux_dec * 100:.2f}% hors timbre)"
+
+        net_du = flt(max(0.0, ttc - rs_val))
         deja_paye = flt(float(getattr(f, "montant_paye", 0.0) or 0.0))
         reste = flt(max(0.0, net_du - deja_paye))
         d_fac = getattr(f, "date_facture", None)
-        tiers_nom = getattr(f, "fournisseur", None) if is_achat else getattr(f, "client", None)
+        tiers_nom = (getattr(f, "fournisseur", None) if is_achat else getattr(f, "client", None)) or "—"
+        tiers_id = getattr(f, "fournisseur_tiers_id", None) if is_achat else getattr(f, "client_tiers_id", None)
+        tiers_key = f"id:{tiers_id}" if tiers_id else f"nom:{tiers_nom.strip().upper()}"
         result.append({
             "id": f.id,
+            "societe_id": getattr(f, "societe_id", None),
+            "has_rs_liee": bool(getattr(f, "retenue_detail_id", None)) if is_achat else False,
             "numero": getattr(f, "facture_numero", None) or f"#{f.id}",
             "date": d_fac.strftime("%d/%m/%Y") if d_fac else "—",
-            "tiers": tiers_nom or "—",
+            "tiers": tiers_nom,
+            "tiers_key": tiers_key,
             "ttc": ttc,
-            "rs_tej": rs_tej,
+            "rs_tej": rs_val,
+            "rs_source": rs_src,
             "net_du": net_du,
             "deja_paye": deja_paye,
             "reste": reste,
@@ -223,12 +249,323 @@ def appliquer_reglement_groupe(
     return nb_maj, total_regle
 
 
+def verifier_etat_tej_mois(
+    session,
+    societe_id: Optional[int],
+    annee: int,
+    mois: int,
+) -> tuple[bool, str, Optional[int]]:
+    """Vérifie si l'état du fichier TEJ du mois `(annee, mois)` est encore valable (ouvert).
+
+    Retourne `(est_valable, message_statut, declaration_id)`.
+    - `est_valable = True` si aucune soumission TEJ n'a encore été déposée/confirmée
+      pour cette déclaration (ou si aucune déclaration n'existe encore).
+    - `est_valable = False` si un `TejSubmissionLog` du mois est déjà en statut
+      `Déposé sur TEJ` ou `Confirmé`.
+    """
+    from models import DeclarationMensuelle, TejSubmissionLog
+
+    if not societe_id:
+        return False, "Société introuvable", None
+
+    decl = (
+        session.query(DeclarationMensuelle)
+        .filter_by(societe_id=societe_id, annee=annee, mois=mois)
+        .first()
+    )
+    if decl is None:
+        return True, f"Fichier TEJ {mois:02d}/{annee} valable (déclaration à créer)", None
+
+    logs = (
+        session.query(TejSubmissionLog)
+        .filter_by(declaration_id=decl.id)
+        .order_by(TejSubmissionLog.id.desc())
+        .all()
+    )
+    for log in logs:
+        st = (getattr(log, "statut", "") or "").strip()
+        cn = (getattr(log, "confirmation_num", "") or "").strip()
+        if st in ("Déposé sur TEJ", "Confirmé") or cn:
+            ref_info = f" (N° {cn})" if cn else ""
+            return (
+                False,
+                f"Fichier TEJ {mois:02d}/{annee} déjà déposé/confirmé{ref_info} — création RS globale désactivée",
+                decl.id,
+            )
+
+    last_st = (getattr(logs[0], "statut", "") or "").strip() if logs else ""
+    detail = f"statut : {last_st}" if last_st else "non encore déposé"
+    return True, f"Fichier TEJ {mois:02d}/{annee} valable ({detail})", decl.id
+
+
+def calculer_detail_tva_factures(
+    session,
+    facture_ids: list[int],
+) -> list[dict]:
+    """Agrège les montants HT / TVA / TTC (hors timbre) par taux de TVA (0%, 7%, 13%, 19%)
+    pour une liste de `FactureAchat`."""
+    from models import FactureAchat
+
+    if not facture_ids:
+        return []
+
+    facs = session.query(FactureAchat).filter(FactureAchat.id.in_(facture_ids)).all()
+    buckets: dict[int, dict[str, float]] = {
+        0: {"ht": 0.0, "tva": 0.0},
+        7: {"ht": 0.0, "tva": 0.0},
+        13: {"ht": 0.0, "tva": 0.0},
+        19: {"ht": 0.0, "tva": 0.0},
+    }
+
+    for fa in facs:
+        is_avoir = (getattr(fa, "type_facture", "Normal") or "").strip().lower().startswith("avoir")
+        if is_avoir:
+            continue
+        b0 = float(getattr(fa, "base_0", 0.0) or 0.0)
+        b7 = float(getattr(fa, "base_7", 0.0) or 0.0)
+        t7 = float(getattr(fa, "tva_7", 0.0) or 0.0)
+        b13 = float(getattr(fa, "base_13", 0.0) or 0.0)
+        t13 = float(getattr(fa, "tva_13", 0.0) or 0.0)
+        b19 = float(getattr(fa, "base_19", 0.0) or 0.0)
+        t19 = float(getattr(fa, "tva_19", 0.0) or 0.0)
+
+        if (b0 + b7 + b13 + b19) > 0.001 or (t7 + t13 + t19) > 0.001:
+            if b0 > 0.0005:
+                buckets[0]["ht"] += b0
+            if b7 > 0.0005 or t7 > 0.0005:
+                buckets[7]["ht"] += b7
+                buckets[7]["tva"] += t7
+            if b13 > 0.0005 or t13 > 0.0005:
+                buckets[13]["ht"] += b13
+                buckets[13]["tva"] += t13
+            if b19 > 0.0005 or t19 > 0.0005:
+                buckets[19]["ht"] += b19
+                buckets[19]["tva"] += t19
+        else:
+            # Fallback si les colonnes par taux ne sont pas ventilées
+            ht = float(getattr(fa, "total_ht", 0.0) or 0.0)
+            tva = float(getattr(fa, "total_tva", 0.0) or 0.0)
+            if ht > 0.0005:
+                taux_est = round((tva / ht) * 100) if tva > 0.0005 else 0
+                if taux_est in buckets:
+                    buckets[taux_est]["ht"] += ht
+                    buckets[taux_est]["tva"] += tva
+                else:
+                    buckets[19]["ht"] += ht
+                    buckets[19]["tva"] += tva
+
+    tranches: list[dict] = []
+    for taux in (19, 13, 7, 0):
+        ht = flt(buckets[taux]["ht"])
+        tva = flt(buckets[taux]["tva"])
+        ttc = flt(ht + tva)
+        if ttc > 0.0005:
+            tranches.append({"taux": float(taux), "ht": ht, "tva": tva, "ttc": ttc})
+    return tranches
+
+
+def creer_rs_globale_reglement_groupe(
+    session,
+    facture_ids: list[int],
+    date_paiement: date,
+    reference_paiement: Optional[str] = None,
+) -> Optional[dict]:
+    """Crée une retenue à la source globale (un seul `RetenueDetail`) pour les
+    `FactureAchat` réglées qui n'ont pas encore de RS liée, dans la déclaration
+    du mois de `date_paiement`, uniquement si le fichier TEJ de ce mois est encore
+    valable (non déposé/confirmé).
+
+    Inclut le détail par taux de TVA dans le résumé retourné et dans `intitule_retenue`,
+    et lie toutes les factures éligibles via `retenue_detail_id` pour que l'export TEJ
+    émette une opération par taux de TVA.
+    """
+    from models import (
+        DeclarationMensuelle,
+        FactureAchat,
+        RetenueDetail,
+        RetenueSource,
+        Tiers,
+    )
+    from constants import CODES_RETENUES
+
+    if not facture_ids:
+        return None
+
+    facs = (
+        session.query(FactureAchat)
+        .filter(FactureAchat.id.in_(facture_ids))
+        .order_by(FactureAchat.date_facture.asc(), FactureAchat.id.asc())
+        .all()
+    )
+    # Ne retenir que les factures sans retenue déjà faite (et hors avoirs)
+    eligibles = [
+        f for f in facs
+        if not getattr(f, "retenue_detail_id", None)
+        and not (getattr(f, "type_facture", "Normal") or "").strip().lower().startswith("avoir")
+    ]
+    if not eligibles:
+        return None
+
+    societe_id = eligibles[0].societe_id
+    est_valable, msg_tej, decl_id = verifier_etat_tej_mois(
+        session, societe_id, date_paiement.year, date_paiement.month
+    )
+    if not est_valable:
+        logger.info(f"creer_rs_globale_reglement_groupe ignorée : {msg_tej}")
+        return None
+
+    # Déterminer le fournisseur et son taux RS
+    tiers_obj = None
+    for f in eligibles:
+        if getattr(f, "fournisseur_tiers_id", None):
+            tiers_obj = session.query(Tiers).filter_by(id=f.fournisseur_tiers_id).first()
+            if tiers_obj:
+                break
+
+    taux_dec = 0.0
+    code_rs = 9
+    if tiers_obj is not None and getattr(tiers_obj, "rs_applicable", False):
+        taux_raw = float(getattr(tiers_obj, "rs_defaut_taux", 0.0) or 0.0)
+        taux_dec = (taux_raw / 100.0) if taux_raw > 0.5 else taux_raw
+        code_rs = int(getattr(tiers_obj, "rs_defaut_code", None) or 9)
+
+    if taux_dec <= 0.0:
+        return None
+
+    tranches = calculer_detail_tva_factures(session, [f.id for f in eligibles])
+    if not tranches:
+        return None
+
+    # Base globale hors timbre = somme des tranches (HT + TVA)
+    base_globale = flt(sum(tr["ttc"] for tr in tranches))
+    ttc_total = flt(sum(abs(float(f.total_ttc or 0.0)) for f in eligibles))
+    # Seuil légal 1000 D sur le paiement global (sauf taux >= 5%)
+    if ttc_total < 1000.0 and taux_dec < 0.05:
+        return None
+
+    # Calcul de la RS par tranche TVA puis total global
+    rs_globale = 0.0
+    parts_lbl: list[str] = []
+    for tr in tranches:
+        tr["rs"] = flt(tr["ttc"] * taux_dec)
+        rs_globale = flt(rs_globale + tr["rs"])
+        parts_lbl.append(f"TVA {tr['taux']:.0f}%: {tr['ttc']:.3f}D")
+
+    if rs_globale <= 0.0005:
+        return None
+
+    # Récupérer ou créer la déclaration du mois en cours (mois de paiement)
+    if decl_id is None:
+        decl = DeclarationMensuelle(
+            societe_id=societe_id,
+            annee=date_paiement.year,
+            mois=date_paiement.month,
+        )
+        session.add(decl)
+        session.flush()
+        decl_id = decl.id
+    else:
+        decl = session.query(DeclarationMensuelle).filter_by(id=decl_id).first()
+
+    rs_row = (
+        session.query(RetenueSource)
+        .filter_by(declaration_id=decl_id, code=code_rs)
+        .first()
+    )
+    if rs_row is None:
+        rs_row = RetenueSource(
+            declaration_id=decl_id,
+            code=code_rs,
+            intitule=CODES_RETENUES.get(code_rs, f"Retenue à la source (Code {code_rs})"),
+            assiette=0.0,
+            taux=taux_dec,
+            montant=0.0,
+        )
+        session.add(rs_row)
+        session.flush()
+
+    nom_ben = (
+        getattr(tiers_obj, "nom", None)
+        or getattr(eligibles[0], "fournisseur", None)
+        or "Fournisseur"
+    )
+    if_ben = getattr(tiers_obj, "identifiant_fiscal", None) if tiers_obj else None
+    cin_ben = getattr(tiers_obj, "cin", None) if tiers_obj else None
+    ref_clean = (reference_paiement or "").strip()
+    nums = [getattr(f, "facture_numero", None) or f"#{f.id}" for f in eligibles]
+    num_cert = (ref_clean or ", ".join(nums))[:50]
+    dt_str = date_paiement.strftime("%d/%m/%Y")
+    intitule_det = (
+        f"{CODES_RETENUES.get(code_rs, f'RS Code {code_rs}')} — "
+        f"Groupée ({len(eligibles)} fact. | {' ; '.join(parts_lbl)})"
+    )[:500]
+
+    det = RetenueDetail(
+        retenue_id=rs_row.id,
+        declaration_id=decl_id,
+        tiers_id=getattr(tiers_obj, "id", None) if tiers_obj else getattr(eligibles[0], "fournisseur_tiers_id", None),
+        facture_achat_id=eligibles[0].id,
+        nom_beneficiaire=nom_ben,
+        identifiant_fiscal_beneficiaire=if_ben,
+        cin_beneficiaire=cin_ben,
+        num_cert=num_cert,
+        date_creation=dt_str,
+        date_paiement=dt_str,
+        code_retenue=code_rs,
+        intitule_retenue=intitule_det,
+        mois=date_paiement.month,
+        base_retenue=base_globale,
+        taux_retenue=taux_dec,
+        montant_retenue=rs_globale,
+        statut_tej="Actif",
+    )
+    session.add(det)
+    session.flush()
+
+    for f in eligibles:
+        f.retenue_detail_id = det.id
+        if hasattr(f, "is_rapproche_tej"):
+            f.is_rapproche_tej = True
+        if hasattr(f, "rapprochement_decl_id"):
+            f.rapprochement_decl_id = decl_id
+
+    all_dets = session.query(RetenueDetail).filter_by(retenue_id=rs_row.id).all()
+    rs_row.assiette = flt(sum(float(d.base_retenue or 0.0) for d in all_dets))
+    rs_row.montant = flt(sum(float(d.montant_retenue or 0.0) for d in all_dets))
+    if decl is not None and hasattr(decl, "calculate_total"):
+        decl.calculate_total()
+
+    return {
+        "retenue_detail_id": det.id,
+        "declaration_id": decl_id,
+        "code_rs": code_rs,
+        "taux_rs": taux_dec,
+        "base_globale": base_globale,
+        "rs_globale": rs_globale,
+        "nb_factures": len(eligibles),
+        "tranches_tva": tranches,
+    }
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # Dialogue Qt
 # ─────────────────────────────────────────────────────────────────────────────
 
+def _regl_btn_style(bg: str, fg: str = "#FFFFFF", border: str = "") -> str:
+    bdr = f"border: 1px solid {border};" if border else "border: none;"
+    hover_bg = QColor(bg).darker(115).name()
+    pressed_bg = QColor(bg).darker(128).name()
+    return (
+        f"QPushButton {{ background-color: {bg}; color: {fg}; {bdr} "
+        f"border-radius: 6px; padding: 6px 14px; font-weight: 600; min-height: 28px; outline: none; }} "
+        f"QPushButton:hover {{ background-color: {hover_bg}; }} "
+        f"QPushButton:pressed {{ background-color: {pressed_bg}; }} "
+        f"QPushButton:disabled {{ background-color: #CBD5E1; color: #64748B; border: 1px solid #CBD5E1; }}"
+    )
+
+
 class ReglementGroupeDialogQt(BaseDialogQt):
-    """Dialogue permettant de régler plusieurs factures en une seule opération."""
+    """Dialogue permettant de régler plusieurs factures d'un même tiers en une seule opération."""
 
     reglement_saved = Signal(int, float)  # (nb_factures, total_regle)
 
@@ -243,6 +580,7 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         self._sens = "Achat" if (sens or "").strip().lower().startswith("achat") else "Vente"
         self._facture_ids = list(dict.fromkeys(facture_ids))
         self._tiers_nom = tiers_nom
+        self._all_rows: list[dict] = []
         self._rows: list[dict] = []
         self._row_checks: list[QCheckBox] = []
         self._row_spins: list[QDoubleSpinBox] = []
@@ -254,22 +592,35 @@ class ReglementGroupeDialogQt(BaseDialogQt):
             + ")"
         )
         super().__init__(parent, db_manager, titre, modal=True)
-        self.resize(980, 620)
+        self.resize(1020, 640)
         self._build_ui()
         self._load_factures()
 
     def _build_ui(self) -> None:
-        root = QVBoxLayout(self)
+        root = self._root_layout
         root.setContentsMargins(16, 14, 16, 14)
         root.setSpacing(12)
 
-        # ── En-tête ──────────────────────────────────────────────────────────
-        hdr = QLabel(
+        # ── En-tête + sélecteur de tiers unique ──────────────────────────────
+        hdr_row = QHBoxLayout()
+        hdr_row.setSpacing(12)
+        self._lbl_hdr = QLabel(
             f"<b>💳 Règlement groupé — {self._sens}s</b>"
             + (f" &nbsp;|&nbsp; Tiers : <b>{self._tiers_nom}</b>" if self._tiers_nom else "")
         )
-        hdr.setStyleSheet(f"font-size: 11.5pt; color: {COLORS['text_primary']};")
-        root.addWidget(hdr)
+        self._lbl_hdr.setStyleSheet(f"font-size: 11.5pt; color: {COLORS['text_primary']};")
+        hdr_row.addWidget(self._lbl_hdr)
+        hdr_row.addStretch()
+
+        self._lbl_tiers_sel = QLabel("Fournisseur :" if self._sens == "Achat" else "Client :")
+        self._lbl_tiers_sel.setStyleSheet(f"font-weight: 600; color: {COLORS['text_primary']};")
+        self._tiers_combo = QComboBox()
+        self._tiers_combo.setMinimumWidth(260)
+        self._tiers_combo.wheelEvent = lambda e: e.ignore()
+        self._tiers_combo.currentIndexChanged.connect(self._on_tiers_filter_changed)
+        hdr_row.addWidget(self._lbl_tiers_sel)
+        hdr_row.addWidget(self._tiers_combo)
+        root.addLayout(hdr_row)
 
         # ── Paramètres communs du règlement ──────────────────────────────────
         grp = QGroupBox("Informations communes du paiement")
@@ -292,6 +643,7 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         self._date_edit.setDisplayFormat("dd/MM/yyyy")
         self._date_edit.setDate(QDate.currentDate())
         apply_calendar_style(self._date_edit)
+        self._date_edit.dateChanged.connect(self._refresh_rs_globale_panel)
         row1.addWidget(self._date_edit)
 
         row1.addWidget(QLabel("Réf. / N° chèque ou virement :"))
@@ -312,6 +664,8 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         row2.addWidget(self._spin_global)
 
         self._btn_fifo = QPushButton("🔄 Répartir (FIFO)")
+        self._btn_fifo.setStyleSheet(_regl_btn_style("#2563EB", "#FFFFFF"))
+        self._btn_fifo.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_fifo.setToolTip(
             "Ventile le montant global saisi sur les factures cochées par ordre chronologique"
         )
@@ -319,6 +673,8 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         row2.addWidget(self._btn_fifo)
 
         self._btn_solder = QPushButton("⚡ Tout solder")
+        self._btn_solder.setStyleSheet(_regl_btn_style("#D97706", "#FFFFFF"))
+        self._btn_solder.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_solder.setToolTip("Met « À régler » égal au reste dû pour toutes les factures cochées")
         self._btn_solder.clicked.connect(self._on_tout_solder)
         row2.addWidget(self._btn_solder)
@@ -331,7 +687,7 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         # ── Tableau des factures ─────────────────────────────────────────────
         is_achat = self._sens == "Achat"
         cols = (
-            ["✓", "N° Facture", "Date", "Fournisseur", "TTC (D)", "RS TEJ (D)", "Déjà payé (D)", "Reste dû (D)", "À régler (D)", "Réf. existante"]
+            ["✓", "N° Facture", "Date", "Fournisseur", "TTC (D)", "RS (D)", "Déjà payé (D)", "Reste dû (D)", "À régler (D)", "Réf. existante"]
             if is_achat else
             ["✓", "N° Facture", "Date", "Client", "TTC (D)", "Déjà payé (D)", "Reste dû (D)", "À régler (D)", "Réf. existante"]
         )
@@ -342,6 +698,7 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.verticalHeader().setVisible(False)
+        self._table.verticalHeader().setDefaultSectionSize(38)
         apply_table_theme(self._table)
 
         h = self._table.horizontalHeader()
@@ -353,18 +710,49 @@ class ReglementGroupeDialogQt(BaseDialogQt):
             h.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
         root.addWidget(self._table, stretch=1)
 
+        # ── Encadré Retenue à la source globale (Achats uniquement) ──────────
+        if is_achat:
+            self._rs_box = QGroupBox("📋 Retenue à la source globale (mois de paiement — détail par taux TVA)")
+            rs_vl = QVBoxLayout(self._rs_box)
+            rs_vl.setContentsMargins(12, 8, 12, 8)
+            rs_vl.setSpacing(4)
+
+            rs_top = QHBoxLayout()
+            self._chk_create_rs = QCheckBox(
+                "Créer automatiquement une RS globale pour les factures réglées sans retenue déjà faite"
+            )
+            self._chk_create_rs.setChecked(True)
+            rs_top.addWidget(self._chk_create_rs, stretch=1)
+
+            self._lbl_tej_status = QLabel("")
+            self._lbl_tej_status.setStyleSheet("font-weight: 600;")
+            rs_top.addWidget(self._lbl_tej_status)
+            rs_vl.addLayout(rs_top)
+
+            self._lbl_rs_tva_detail = QLabel("")
+            self._lbl_rs_tva_detail.setWordWrap(True)
+            self._lbl_rs_tva_detail.setStyleSheet(
+                f"color: {COLORS.get('text_secondary', '#475569')}; font-size: 9pt;"
+            )
+            rs_vl.addWidget(self._lbl_rs_tva_detail)
+            root.addWidget(self._rs_box)
+
         # ── Résumé & boutons ─────────────────────────────────────────────────
         foot = QHBoxLayout()
+        foot.setSpacing(10)
         self._lbl_summary = QLabel("0 facture(s) sélectionnée(s) | Total à régler : 0.000 D")
         self._lbl_summary.setStyleSheet(f"font-weight: 700; color: {COLORS['text_primary']};")
         foot.addWidget(self._lbl_summary, stretch=1)
 
         btn_cancel = QPushButton("Annuler")
+        btn_cancel.setStyleSheet(_regl_btn_style("#64748B", "#FFFFFF"))
+        btn_cancel.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_cancel.clicked.connect(self.reject)
         foot.addWidget(btn_cancel)
 
         self._btn_save = QPushButton("💾 Enregistrer le règlement groupé")
-        self._btn_save.setProperty("variant", "primary")
+        self._btn_save.setStyleSheet(_regl_btn_style("#059669", "#FFFFFF"))
+        self._btn_save.setCursor(Qt.CursorShape.PointingHandCursor)
         self._btn_save.clicked.connect(self._on_save)
         foot.addWidget(self._btn_save)
         root.addLayout(foot)
@@ -375,9 +763,45 @@ class ReglementGroupeDialogQt(BaseDialogQt):
 
     def _load_factures(self) -> None:
         with self._get_session() as session:
-            self._rows = calculer_reste_a_payer_factures(
+            self._all_rows = calculer_reste_a_payer_factures(
                 session, self._sens, self._facture_ids
             )
+
+        # Construire la liste des tiers uniques (un règlement groupé = 1 seul tiers à la fois)
+        tiers_seen: dict[str, str] = {}
+        for r in self._all_rows:
+            k = r["tiers_key"]
+            if k not in tiers_seen:
+                tiers_seen[k] = r["tiers"]
+
+        self._tiers_combo.blockSignals(True)
+        self._tiers_combo.clear()
+        for k, nom in sorted(tiers_seen.items(), key=lambda kv: kv[1].lower()):
+            cnt = sum(1 for r in self._all_rows if r["tiers_key"] == k)
+            self._tiers_combo.addItem(f"{nom} ({cnt} fact.)", userData=k)
+        self._tiers_combo.blockSignals(False)
+
+        multi_tiers = len(tiers_seen) > 1
+        self._lbl_tiers_sel.setVisible(multi_tiers)
+        self._tiers_combo.setVisible(multi_tiers)
+        if len(tiers_seen) == 1:
+            sole_nom = next(iter(tiers_seen.values()))
+            self._tiers_nom = sole_nom
+            self._lbl_hdr.setText(
+                f"<b>💳 Règlement groupé — {self._sens}s</b> &nbsp;|&nbsp; Tiers : <b>{sole_nom}</b>"
+            )
+
+        self._populate_rows_for_current_tiers()
+
+    def _on_tiers_filter_changed(self) -> None:
+        self._populate_rows_for_current_tiers()
+
+    def _populate_rows_for_current_tiers(self) -> None:
+        sel_key = self._tiers_combo.currentData()
+        if sel_key:
+            self._rows = [r for r in self._all_rows if r["tiers_key"] == sel_key]
+        else:
+            self._rows = list(self._all_rows)
 
         self._table.setRowCount(0)
         self._row_checks.clear()
@@ -411,6 +835,9 @@ class ReglementGroupeDialogQt(BaseDialogQt):
                 if self._is_achat:
                     it_rs = QTableWidgetItem(self._fmt(r["rs_tej"]) if r["rs_tej"] > 0.001 else "—")
                     it_rs.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                    if r.get("rs_source"):
+                        it_rs.setToolTip(r["rs_source"])
+                        it_rs.setForeground(QColor("#B45309"))
                     self._table.setItem(idx, col, it_rs); col += 1
 
                 it_paye = QTableWidgetItem(self._fmt(r["deja_paye"]))
@@ -431,7 +858,8 @@ class ReglementGroupeDialogQt(BaseDialogQt):
                 spin.setRange(0.0, max(999_999_999.0, r["ttc"]))
                 spin.setValue(r["reste"] if r["reste"] > 0.005 else 0.0)
                 spin.setAlignment(Qt.AlignmentFlag.AlignRight)
-                spin.setMinimumWidth(115)
+                spin.setMinimumWidth(120)
+                spin.setStyleSheet("QDoubleSpinBox { padding: 2px 6px; min-height: 24px; }")
                 spin.wheelEvent = lambda e: e.ignore()
                 spin.valueChanged.connect(lambda _v, i=idx: self._on_spin_changed(i))
                 self._table.setCellWidget(idx, col, spin)
@@ -516,6 +944,66 @@ class ReglementGroupeDialogQt(BaseDialogQt):
             f"|  Reste après règlement : {self._fmt(tot_reste_apres)} D"
         )
         self._btn_save.setEnabled(nb > 0)
+        self._refresh_rs_globale_panel()
+
+    def _refresh_rs_globale_panel(self) -> None:
+        """Met à jour l'état du fichier TEJ du mois en cours et le détail par taux TVA."""
+        if not getattr(self, "_is_achat", False) or not hasattr(self, "_chk_create_rs"):
+            return
+
+        selected_no_rs = [
+            self._rows[i]
+            for i, sp in enumerate(self._row_spins)
+            if sp.value() > 0.0005 and not self._rows[i].get("has_rs_liee")
+        ]
+        if not selected_no_rs:
+            self._chk_create_rs.setEnabled(False)
+            self._chk_create_rs.setChecked(False)
+            self._lbl_tej_status.setText("ℹ️ Aucune facture sans RS sélectionnée")
+            self._lbl_tej_status.setStyleSheet("color: #64748B; font-weight: 600;")
+            self._lbl_rs_tva_detail.setText("Toutes les factures sélectionnées ont déjà une RS liée (ou aucun montant à régler).")
+            return
+
+        qd = self._date_edit.date()
+        soc_id = selected_no_rs[0].get("societe_id")
+        try:
+            with self._get_session() as session:
+                est_valable, msg_tej, _decl_id = verifier_etat_tej_mois(
+                    session, soc_id, qd.year(), qd.month()
+                )
+                tranches = calculer_detail_tva_factures(
+                    session, [r["id"] for r in selected_no_rs]
+                )
+        except Exception as e:
+            logger.debug(f"_refresh_rs_globale_panel: {e}")
+            return
+
+        if not est_valable:
+            self._chk_create_rs.setEnabled(False)
+            self._chk_create_rs.setChecked(False)
+            self._lbl_tej_status.setText(f"🔒 {msg_tej}")
+            self._lbl_tej_status.setStyleSheet("color: #DC2626; font-weight: 600;")
+        else:
+            has_rs_amt = any(r.get("rs_tej", 0.0) > 0.0005 for r in selected_no_rs)
+            self._chk_create_rs.setEnabled(has_rs_amt)
+            if not has_rs_amt:
+                self._chk_create_rs.setChecked(False)
+            self._lbl_tej_status.setText(f"✅ {msg_tej}")
+            self._lbl_tej_status.setStyleSheet("color: #059669; font-weight: 600;")
+
+        if tranches:
+            rs_tot = flt(sum(r.get("rs_tej", 0.0) for r in selected_no_rs))
+            parts = [
+                f"TVA {tr['taux']:.0f}% : HT {self._fmt(tr['ht'])} + TVA {self._fmt(tr['tva'])} = {self._fmt(tr['ttc'])} D"
+                for tr in tranches
+            ]
+            self._lbl_rs_tva_detail.setText(
+                f"Détail par taux TVA ({len(selected_no_rs)} fact. sans RS) : "
+                + "  |  ".join(parts)
+                + (f"  →  RS estimée : {self._fmt(rs_tot)} D" if rs_tot > 0.0005 else "  (RS non applicable sur ce fournisseur)")
+            )
+        else:
+            self._lbl_rs_tva_detail.setText("")
 
     def _on_save(self) -> None:
         allocations = [
@@ -532,6 +1020,7 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         dt_pay = date(qd.year(), qd.month(), qd.day())
         ref = self._ref_edit.text().strip()
 
+        rs_created = None
         try:
             with self._get_session() as session:
                 nb_maj, total_regle = appliquer_reglement_groupe(
@@ -542,12 +1031,38 @@ class ReglementGroupeDialogQt(BaseDialogQt):
                     date_paiement=dt_pay,
                     reference_paiement=ref,
                 )
+                if (
+                    self._is_achat
+                    and hasattr(self, "_chk_create_rs")
+                    and self._chk_create_rs.isEnabled()
+                    and self._chk_create_rs.isChecked()
+                ):
+                    paid_ids = [fid for fid, _m in allocations]
+                    rs_created = creer_rs_globale_reglement_groupe(
+                        session,
+                        paid_ids,
+                        date_paiement=dt_pay,
+                        reference_paiement=ref,
+                    )
             self.reglement_saved.emit(nb_maj, total_regle)
-            self.show_info(
+            msg = (
                 f"Règlement groupé enregistré sur {nb_maj} facture(s) "
                 f"pour un total de {self._fmt(total_regle)} D"
                 + (f" (Réf. : {ref})." if ref else ".")
             )
+            if rs_created:
+                tr_txt = " | ".join(
+                    f"TVA {t['taux']:.0f}%: {self._fmt(t['ttc'])} D (RS {self._fmt(t['rs'])} D)"
+                    for t in rs_created["tranches_tva"]
+                )
+                msg += (
+                    f"\n\n📋 Retenue à la source globale créée ({dt_pay.month:02d}/{dt_pay.year}, "
+                    f"Code {rs_created['code_rs']}) :\n"
+                    f"• {rs_created['nb_factures']} facture(s) | Base : {self._fmt(rs_created['base_globale'])} D "
+                    f"| RS : {self._fmt(rs_created['rs_globale'])} D\n"
+                    f"• Détail TVA : {tr_txt}"
+                )
+            self.show_info(msg)
             self.accept()
         except Exception as e:
             logger.error(f"ReglementGroupeDialogQt._on_save: {e}", exc_info=True)

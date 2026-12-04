@@ -159,3 +159,23 @@ def is_achat_immobilisation(type_achat) -> bool:
     """
     t = (type_achat or "").strip().lower()
     return ("immob" in t) or ("equip" in t) or ("équip" in t)
+
+
+def format_affiliation_cnss(value: str | None) -> str:
+    """Met en forme un N° d'affiliation CNSS tunisien au format `000000-00`
+    (ou `00000000-00` pour 9–10 chiffres : tiret avant les 2 derniers chiffres)."""
+    digits = "".join(ch for ch in (value or "") if ch.isdigit())[:10]
+    if len(digits) <= 6:
+        return digits
+    if len(digits) <= 8:
+        return f"{digits[:6]}-{digits[6:]}"
+    return f"{digits[:-2]}-{digits[-2:]}"
+
+
+def format_matricule_cnss(value: str | None) -> str:
+    """Met en forme un N° CNSS salarié / assuré social tunisien au format `00000000-00`
+    (8 chiffres + tiret + 2 chiffres de clé)."""
+    digits = "".join(ch for ch in (value or "") if ch.isdigit())[:10]
+    if len(digits) <= 8:
+        return digits
+    return f"{digits[:8]}-{digits[8:]}"

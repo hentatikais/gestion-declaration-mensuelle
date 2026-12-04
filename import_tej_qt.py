@@ -1284,4 +1284,54 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
     # Mettre a jour le compteur apres la boucle (incremente pendant la boucle)
     summary_result['rectifies_remplaces'] = n_rectifies_remplaces
 
+    # Tout certificat importé directement depuis la plateforme TEJ est déjà déposé sur TEJ :
+    # créer (si absent) une entrée TejSubmissionLog en statut « Déposé sur TEJ » afin que
+    # le solde fournisseur, le relevé Débit/Crédit, le rapprochement et le tableau de bord TEJ
+    # reconnaissent immédiatement ces retenues comme déposées/confirmées.
+    if active_certs:
+        try:
+            from models import TejSubmissionLog, DeclarationMensuelle
+            decl_obj = session.query(DeclarationMensuelle).filter_by(id=declaration_id).first()
+            existing_depose = (
+                session.query(TejSubmissionLog)
+                .filter(
+                    TejSubmissionLog.declaration_id == declaration_id,
+                    TejSubmissionLog.statut.in_(("Déposé sur TEJ", "Confirmé")),
+                )
+                .first()
+            )
+            first_ref = next(
+                (
+                    str(c.get("ref_cert") or "").strip()
+                    for c in active_certs
+                    if str(c.get("ref_cert") or "").strip()
+                ),
+                "",
+            )
+            tot_rs_imp = round(sum(float(c.get("montant_rs", 0.0) or 0.0) for c in active_certs), 3)
+            if existing_depose is None:
+                m_val = decl_obj.mois if decl_obj else None
+                a_val = decl_obj.annee if decl_obj else None
+                conf_val = first_ref or (
+                    f"IMPORT-TEJ-{m_val:02d}/{a_val}" if m_val and a_val else f"IMPORT-TEJ-{declaration_id}"
+                )
+                session.add(TejSubmissionLog(
+                    declaration_id=declaration_id,
+                    societe_id=decl_obj.societe_id if decl_obj else None,
+                    acte_depot=0,
+                    annee=a_val,
+                    mois=m_val,
+                    statut="Déposé sur TEJ",
+                    confirmation_num=conf_val[:100],
+                    nb_certificats=len(active_certs),
+                    total_rs=tot_rs_imp,
+                    notes="Importé directement depuis la plateforme TEJ",
+                ))
+                session.flush()
+            elif not (existing_depose.confirmation_num or "").strip() and first_ref:
+                existing_depose.confirmation_num = first_ref[:100]
+                session.flush()
+        except Exception as _tej_log_e:
+            logger.debug(f"import_certificates_to_db TejSubmissionLog: {_tej_log_e}")
+
     return summary_result

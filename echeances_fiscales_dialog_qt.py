@@ -195,10 +195,17 @@ class EcheancesFiscalesDialogQt(QDialog):
         if session:
             try:
                 from models import DeclarationMensuelle, Societe
+                from compat_bridge import get_current_user
+                from permissions_manager import can_access_societe, filter_accessible_societes
+                _u = get_current_user()
                 if self.societe_id is None:
-                    first_soc = session.query(Societe).first()
-                    if first_soc:
-                        self.societe_id = first_soc.id
+                    socs = filter_accessible_societes(
+                        _u, session.query(Societe).order_by(Societe.raison_sociale).all()
+                    )
+                    if socs:
+                        self.societe_id = socs[0].id
+                if self.societe_id is not None and not can_access_societe(_u, self.societe_id):
+                    self.societe_id = None
                 if self.societe_id is not None:
                     soc = session.get(Societe, self.societe_id)
                     self._soc_nom = soc.raison_sociale if soc else f"Société #{self.societe_id}"

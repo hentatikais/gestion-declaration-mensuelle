@@ -129,6 +129,10 @@ hiddenimports = [
     'settings_qt',
     'logs_about_qt',
     'users_management_qt',
+    'permissions_manager',
+    'updater_qt',
+    'affectation_rs_tiers_dialog_qt',
+    'reglement_groupe_dialog_qt',
     'utils_fiscal',
     'utils_math',
     'ui_studio_manager',
@@ -166,6 +170,12 @@ hiddenimports += collect_submodules('openpyxl')
 hiddenimports += collect_submodules('reportlab')
 try:
     hiddenimports += collect_submodules('bcrypt')
+except Exception:
+    pass
+try:
+    import velopack  # noqa: F401
+    hiddenimports += collect_submodules('velopack')
+    datas += collect_data_files('velopack', includes=['**/*'])
 except Exception:
     pass
 
@@ -212,8 +222,8 @@ exe = EXE(
     pyz,
     a.scripts,
     [],
-    exclude_binaries=True,    # COLLECT mode = dossier (plus stable que onefile)
-    name='GestionDeclarations_v0.9',
+    exclude_binaries=True,    # COLLECT mode = dossier (plus stable que onefile, requis par Velopack)
+    name='GestionDeclarations',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -236,5 +246,5 @@ coll = COLLECT(
     a.datas,
     strip=False,
     upx=False,                # Désactivé pour stabilité (évite 0xc0000005)
-    name='GestionDeclarations_v0.9',
+    name='GestionDeclarations',
 )

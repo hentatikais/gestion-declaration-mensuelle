@@ -457,8 +457,9 @@ class VenteFactureDialogQt(BaseDialogQt):
         self._mode_paiement_combo = QComboBox()
         self._mode_paiement_combo.wheelEvent = lambda e: e.ignore()
         self._mode_paiement_combo.addItem("— Non défini —", userData=None)
-        for mp in ("Virement", "Chèque", "Espèces", "Traite", "Carte"):
+        for mp in ("Espèces", "Chèque", "Virement", "Traite", "Carte"):
             self._mode_paiement_combo.addItem(mp, userData=mp)
+        self._mode_paiement_combo.setCurrentIndex(1)  # Espèces par défaut
         regl_l.addRow("Mode paiement :", self._mode_paiement_combo)
 
         self._ref_paiement_edit = QLineEdit()
@@ -493,6 +494,20 @@ class VenteFactureDialogQt(BaseDialogQt):
         pay_row.addWidget(self._date_paiement_edit)
         pay_row.addStretch()
         regl_l.addRow("Date paiement :", pay_row)
+
+        from compat_bridge import QtSignalBridge
+        from permissions_manager import can_access_feature
+        self._can_edit_reglements = can_access_feature(QtSignalBridge.current_user, "reglements")
+        if not self._can_edit_reglements:
+            lbl_ro = QLabel("🔒 Droit « Règlements & Paiements » non accordé — consultation seule.")
+            lbl_ro.setStyleSheet("color:#B45309; font-weight:600; background:#FFFBEB; padding:6px 10px; border-radius:4px;")
+            regl_l.addRow(lbl_ro)
+            for _rw in (
+                self._chk_reglee, self._montant_paye_spin, self._mode_paiement_combo,
+                self._ref_paiement_edit, self._chk_has_echeance, self._date_echeance_edit,
+                self._chk_has_paiement, self._date_paiement_edit,
+            ):
+                _rw.setEnabled(False)
 
         self._tabs.addTab(regl_w, "💳 Règlement")
 
@@ -1268,7 +1283,10 @@ class VenteFactureDialogQt(BaseDialogQt):
                     session.add(f)
                     action = "ajoutée"
 
+                _regl_keys = {'montant_paye', 'mode_paiement', 'reference_paiement', 'date_echeance', 'date_paiement'}
                 for key, val in data.items():
+                    if not getattr(self, '_can_edit_reglements', True) and key in _regl_keys:
+                        continue
                     if hasattr(f, key):
                         setattr(f, key, val)
 

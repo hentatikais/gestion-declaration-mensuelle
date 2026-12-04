@@ -158,11 +158,16 @@ def compute_annual_dashboard_data(db_manager, societe_id: Optional[int], annee: 
         return res
 
     try:
+        from compat_bridge import get_current_user
+        from permissions_manager import can_access_societe, filter_accessible_societes
+        _u = get_current_user()
         if societe_id is None:
-            first_soc = session.query(Societe).first()
-            if first_soc:
-                societe_id = first_soc.id
-        if societe_id is None:
+            socs = filter_accessible_societes(
+                _u, session.query(Societe).order_by(Societe.raison_sociale).all()
+            )
+            if socs:
+                societe_id = socs[0].id
+        if societe_id is None or not can_access_societe(_u, societe_id):
             return res
 
         soc = session.get(Societe, societe_id)

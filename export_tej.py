@@ -1022,6 +1022,52 @@ class TejXmlExporter:
                         if not id_type_op:
                             id_type_op = "RS7_000001"
 
+                        # Vérifier si ce RetenueDetail regroupe plusieurs factures (détail par taux TVA)
+                        linked_facs = (
+                            session.query(FactureAchat)
+                            .filter_by(retenue_detail_id=det.id)
+                            .all()
+                        )
+                        if linked_facs:
+                            from reglement_groupe_dialog_qt import calculer_detail_tva_factures
+                            tranches_tva = calculer_detail_tva_factures(session, [fa.id for fa in linked_facs])
+                        else:
+                            tranches_tva = []
+
+                        if tranches_tva:
+                            for tr in tranches_tva:
+                                tr_ht = float(tr["ht"])
+                                tr_tva = float(tr["tva"])
+                                tr_ttc = float(tr["ttc"])
+                                tr_taux_tva = float(tr["taux"])
+                                tr_rs = round(tr_ttc * taux, 3) if taux > 0 else 0.0
+                                tr_net = round(tr_ttc - tr_rs, 3)
+
+                                tot_ht += tr_ht
+                                tot_tva += tr_tva
+                                tot_rs += tr_rs
+                                tot_ttc += tr_ttc
+
+                                el_op = ET.SubElement(el_liste_op, "Operation", {"IdTypeOperation": id_type_op})
+                                ET.SubElement(el_op, "AnneeFacturation").text = str(annee)
+                                ET.SubElement(el_op, "CNPC").text = "0"
+                                ET.SubElement(el_op, "P_Charge").text = "0"
+                                ET.SubElement(el_op, "MontantHT").text = str(to_millimes(tr_ht))
+                                ET.SubElement(el_op, "TauxRS").text = f"{taux * 100:.2f}".rstrip("0").rstrip(".") if taux > 0 else "0"
+                                ET.SubElement(el_op, "TauxTVA").text = f"{tr_taux_tva:.0f}"
+                                ET.SubElement(el_op, "MontantTVA").text = str(to_millimes(tr_tva))
+                                ET.SubElement(el_op, "MontantTTC").text = str(to_millimes(tr_ttc))
+                                ET.SubElement(el_op, "MontantRS").text = str(to_millimes(tr_rs))
+
+                                if code_dgi == 33:
+                                    taxe_tva = to_millimes(tr_rs)
+                                    tot_rs_tva += tr_rs
+                                    el_taxe_add = ET.SubElement(el_op, "TaxeAdditionnelle", {"Code": "RSTVA25", "Taux": "25"})
+                                    el_taxe_add.text = str(taxe_tva)
+
+                                ET.SubElement(el_op, "MontantNetServi").text = str(to_millimes(tr_net))
+                            continue
+
                         taux_tva = 19.0
                         montant_tva = 0.0
                         montant_ht = base

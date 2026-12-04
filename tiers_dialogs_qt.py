@@ -470,8 +470,14 @@ class TiersSearchDialogQt(QDialog):
         self._dossier_combo.addItem("🏢 Tous les dossiers", None)
         try:
             from models import Societe
+            from compat_bridge import get_current_user
+            from permissions_manager import filter_accessible_societes, can_access_societe
+            user = get_current_user()
+            if self.societe_id is not None and not can_access_societe(user, self.societe_id):
+                self.societe_id = None
             with self._db_session() as session:
                 socs = session.query(Societe).order_by(Societe.raison_sociale).all()
+                socs = filter_accessible_societes(user, socs)
                 for s in socs:
                     self._dossier_combo.addItem(f"📁 {s.raison_sociale}", s.id)
             if self.societe_id is not None:
@@ -505,7 +511,6 @@ class TiersSearchDialogQt(QDialog):
         self._table.horizontalHeader().setStretchLastSection(True)
         self._table.horizontalHeader().setSortIndicatorShown(True)
         self._table.setSortingEnabled(True)
-        self._table.doubleClicked.connect(self._accept)
         self._table.cellDoubleClicked.connect(self._on_table_cell_double_clicked)
         self._table.itemSelectionChanged.connect(self._update_btn_state)
         for i, (_, w, _) in enumerate(TIERS_COLS):
@@ -766,6 +771,13 @@ class TiersSearchDialogQt(QDialog):
             from models import Tiers, Societe, TypeTiers
             from sqlalchemy import and_, or_
             from sqlalchemy.orm import selectinload
+            from compat_bridge import get_current_user
+            from permissions_manager import get_allowed_societe_ids, can_access_societe
+            user = get_current_user()
+            allowed_ids = get_allowed_societe_ids(user)
+            if selected_soc_id is not None and not can_access_societe(user, selected_soc_id):
+                self._populate([], selected_soc_id=selected_soc_id)
+                return
             with self._db_session() as session:
                 q = session.query(Tiers).options(
                     selectinload(Tiers.societes_associees),
@@ -791,6 +803,29 @@ class TiersSearchDialogQt(QDialog):
                         q = q.filter(or_(
                             Tiers.societe_id == selected_soc_id,
                             Tiers.societes_associees.any(Societe.id == selected_soc_id)
+                        ))
+                elif allowed_ids is not None:
+                    if not allowed_ids:
+                        if self.type_tiers != TypeTiers.SALARIE and inclure_globaux:
+                            q = q.filter(Tiers.societe_id == None)
+                        else:
+                            self._populate([], selected_soc_id=selected_soc_id)
+                            return
+                    elif self.type_tiers == TypeTiers.SALARIE:
+                        q = q.filter(or_(
+                            Tiers.salarie_societe_id.in_(allowed_ids),
+                            and_(Tiers.salarie_societe_id.is_(None), Tiers.societe_id.in_(allowed_ids)),
+                        ))
+                    elif inclure_globaux:
+                        q = q.filter(or_(
+                            Tiers.societe_id == None,
+                            Tiers.societe_id.in_(allowed_ids),
+                            Tiers.societes_associees.any(Societe.id.in_(allowed_ids))
+                        ))
+                    else:
+                        q = q.filter(or_(
+                            Tiers.societe_id.in_(allowed_ids),
+                            Tiers.societes_associees.any(Societe.id.in_(allowed_ids))
                         ))
                 tiers_list = q.order_by(Tiers.nom).all()
                 if query:
@@ -1398,9 +1433,8 @@ class TiersCreateDialogQt(QDialog):
             self.setWindowTitle(title)
 
         self.setModal(True)
-        self.setMinimumWidth(780)
-        self.setMinimumHeight(580)
-        self.resize(860, 620)
+        self.setMinimumWidth(760)
+        self.setMinimumHeight(460)
         self._build()
         self._apply_theme()
         from ui_studio_manager import apply_window_customization
@@ -1421,6 +1455,10 @@ class TiersCreateDialogQt(QDialog):
                 self._rb_dispo_global.setChecked(True)
             self._on_dispo_mode_changed()
             self._on_type_tiers_changed()
+
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0, self._fit_to_content)
+        QTimer.singleShot(40, self._fit_to_content)
 
     def _init_navigation(self, all_tiers_ids: Optional[List[int]] = None, current_index: Optional[int] = None):
         """Initialise la liste ordonnée des IDs pour la navigation par flèches entre tiers/fournisseurs."""
@@ -1550,8 +1588,8 @@ class TiersCreateDialogQt(QDialog):
         # ── Onglet 1 : Identité ──
         tab_identite = QWidget()
         fl_id = QFormLayout(tab_identite)
-        fl_id.setSpacing(12)
-        fl_id.setContentsMargins(14, 16, 14, 14)
+        fl_id.setSpacing(8)
+        fl_id.setContentsMargins(14, 10, 14, 10)
 
         self._type_combo = QComboBox()
         try:
@@ -1750,21 +1788,15 @@ class TiersCreateDialogQt(QDialog):
         self._lbl_mf_row = fl_id.labelForField(self._w_mf_container)
         self._lbl_cin_row = fl_pp.labelForField(h_cin_dn)
 
-        self._type_combo.currentIndexChanged.connect(self._on_type_tiers_changed)
-        self._on_type_personne_changed(0, True)
-        self._on_type_tiers_changed()
+        # ── Section Coordonnées (fusionnée dans l'onglet Identité & Coordonnées) ──
+        sep_coord = QFrame()
+        sep_coord.setFrameShape(QFrame.Shape.HLine)
+        sep_coord.setStyleSheet(f"color: {COLORS.get('border', '#CBD5E1')}; margin-top: 6px;")
+        fl_id.addRow(sep_coord)
 
-        scroll_identite = QScrollArea()
-        scroll_identite.setWidgetResizable(True)
-        scroll_identite.setFrameShape(QFrame.Shape.NoFrame)
-        scroll_identite.setWidget(tab_identite)
-        self._tabs.addTab(scroll_identite, "👤 Identité")
-
-        # ── Onglet 2 : Coordonnées ──
-        tab_coord = QWidget()
-        fl_coord = QFormLayout(tab_coord)
-        fl_coord.setSpacing(12)
-        fl_coord.setContentsMargins(14, 16, 14, 14)
+        lbl_sec_coord = QLabel("<b>📞 Coordonnées</b>")
+        lbl_sec_coord.setStyleSheet(f"color: {COLORS['text_primary']}; font-size: 9.5pt;")
+        fl_id.addRow(lbl_sec_coord)
 
         row_tel_em = QHBoxLayout()
         row_tel_em.setContentsMargins(0, 0, 0, 0)
@@ -1783,21 +1815,27 @@ class TiersCreateDialogQt(QDialog):
         row_tel_em.addWidget(QLabel("Email :"))
         row_tel_em.addWidget(email_f)
         row_tel_em.addStretch()
-        fl_coord.addRow("Téléphone :", row_tel_em)
+        fl_id.addRow("Téléphone :", row_tel_em)
 
         for key, label in [
             ("adresse",   "Adresse"),
             ("notes",     "Notes"),
         ]:
             field = QLineEdit()
+            field.setMinimumWidth(520)
+            field.setMaximumWidth(640)
             self._fields[key] = field
-            fl_coord.addRow(label + " :", field)
+            fl_id.addRow(label + " :", field)
 
-        scroll_coord = QScrollArea()
-        scroll_coord.setWidgetResizable(True)
-        scroll_coord.setFrameShape(QFrame.Shape.NoFrame)
-        scroll_coord.setWidget(tab_coord)
-        self._tabs.addTab(scroll_coord, "📞 Coordonnées")
+        self._type_combo.currentIndexChanged.connect(self._on_type_tiers_changed)
+        self._on_type_personne_changed(0, True)
+        self._on_type_tiers_changed()
+
+        scroll_identite = QScrollArea()
+        scroll_identite.setWidgetResizable(True)
+        scroll_identite.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_identite.setWidget(tab_identite)
+        self._tabs.addTab(scroll_identite, "👤 Identité && Coordonnées")
 
         # ── Onglet 3 : Fiscalité ──
         tab_fisc = QWidget()
@@ -1890,8 +1928,9 @@ class TiersCreateDialogQt(QDialog):
         fl_contrat.addRow("Employeur * :", self._cb_sal_societe)
 
         self._ed_mat_cnss = QLineEdit()
-        self._ed_mat_cnss.setMaxLength(30)
-        self._ed_mat_cnss.setPlaceholderText("Ex : 1672571500 (N° affilié CNSS)")
+        self._ed_mat_cnss.setMaxLength(11)
+        self._ed_mat_cnss.setPlaceholderText("Ex : 00000000-00")
+        self._ed_mat_cnss.textEdited.connect(self._on_mat_cnss_edited)
         fl_contrat.addRow("N° CNSS :", self._ed_mat_cnss)
 
         self._ed_poste_sal = QLineEdit()
@@ -2120,8 +2159,9 @@ class TiersCreateDialogQt(QDialog):
             self._tab_factures_widget = TiersFacturesWidget(
                 self, self.db_manager, int(tid_fact), self.default_nom
             )
-            self._tabs.addTab(self._tab_factures_widget, "📄 Factures")
+            self._tabs.addTab(self._tab_factures_widget, "📄 Factures && Relevé")
 
+        self._tabs.currentChanged.connect(self._on_tab_changed)
         vl.addWidget(self._tabs)
 
         bar = QHBoxLayout()
@@ -2139,6 +2179,60 @@ class TiersCreateDialogQt(QDialog):
         bar.addWidget(self._btn_ok)
         bar.addWidget(self._btn_cancel)
         vl.addLayout(bar)
+
+    def _on_tab_changed(self, _index: int = 0) -> None:
+        from PySide6.QtCore import QTimer
+        QTimer.singleShot(0, self._fit_to_content)
+
+    def _fit_to_content(self) -> None:
+        """Adapte automatiquement la taille de la fenêtre au contenu de l'onglet actif
+        (compact en mode PP/Salarié, ajusté en mode PM/Matricule Fiscal, sans espace vide excessif)."""
+        try:
+            cur = self._tabs.currentWidget()
+            if cur is None:
+                return
+
+            # Si l'onglet actif est la table des factures, réserver une taille confortable
+            if cur is getattr(self, "_tab_factures_widget", None):
+                content_w, content_h = 1080, 560
+            elif isinstance(cur, QScrollArea):
+                inner = cur.widget()
+                if inner is not None:
+                    lay = inner.layout()
+                    if lay is not None:
+                        lay.invalidate()
+                        lay.activate()
+                        sh = lay.sizeHint()
+                    else:
+                        sh = inner.sizeHint()
+                else:
+                    sh = cur.sizeHint()
+                content_w = sh.width() + 28
+                content_h = sh.height() + 14
+            else:
+                sh = cur.sizeHint()
+                content_w = sh.width() + 24
+                content_h = sh.height() + 14
+
+            # Hauteur hors contenu d'onglet : barre de navigation + barre d'onglets + boutons + marges
+            tab_bar_h = self._tabs.tabBar().sizeHint().height() if self._tabs.tabBar() else 36
+            nav_h = 46 if getattr(self, "_nav_bar_visible", False) or (len(getattr(self, "_nav_ids", [])) > 1) else 0
+            footer_h = 56
+            margins_h = 36
+
+            target_w = max(760, content_w + 28)
+            target_h = max(460, content_h + tab_bar_h + nav_h + footer_h + margins_h)
+
+            from PySide6.QtWidgets import QApplication
+            scr = self.screen() or QApplication.primaryScreen()
+            if scr is not None:
+                ag = scr.availableGeometry()
+                target_w = min(target_w, int(ag.width() * 0.90))
+                target_h = min(target_h, int(ag.height() * 0.90))
+
+            self.resize(target_w, target_h)
+        except Exception as e:
+            logger.debug(f"TiersCreateDialogQt._fit_to_content: {e}")
 
     def _on_type_personne_changed(self, button_id: int = 0, checked: bool = True):
         """Met à jour l'interface selon que le tiers est une PP ou une PM (Remarques 12 & 14)."""
@@ -2172,6 +2266,9 @@ class TiersCreateDialogQt(QDialog):
             self._update_bailleur_badge(True)
 
         self._on_mf_parts_changed()
+        if self.isVisible():
+            from PySide6.QtCore import QTimer
+            QTimer.singleShot(0, self._fit_to_content)
 
     def _sync_role_checkbox_from_combo(self, reset_others: bool = False):
         """Synchronise les cases multi-rôles lorsque le type principal change."""
@@ -2255,6 +2352,26 @@ class TiersCreateDialogQt(QDialog):
         raw = self._type_combo.currentData() if hasattr(self, "_type_combo") else None
         tt = _resolve_type_tiers(raw)
         return tt in (TypeTiers.FOURNISSEUR, TypeTiers.CLIENT, TypeTiers.BAILLEUR, TypeTiers.AUTRE)
+
+    def _on_mat_cnss_edited(self, text: str):
+        from utils_math import format_matricule_cnss
+        field = self._ed_mat_cnss
+        cur_pos = field.cursorPosition()
+        digits_before = sum(1 for ch in text[:cur_pos] if ch.isdigit())
+        formatted = format_matricule_cnss(text)
+        if formatted != text:
+            field.blockSignals(True)
+            field.setText(formatted)
+            new_pos = 0
+            seen = 0
+            for ch in formatted:
+                if seen >= digits_before:
+                    break
+                new_pos += 1
+                if ch.isdigit():
+                    seen += 1
+            field.setCursorPosition(new_pos)
+            field.blockSignals(False)
 
     def _on_type_tiers_changed(self, *_args):
         """Synchronise les rôles et applique les règles UI selon le type de tiers."""
@@ -2632,8 +2749,11 @@ class TiersCreateDialogQt(QDialog):
             self._cb_sal_societe.addItem("— Sélectionner la société employeur —", userData=None)
         try:
             from models import Societe
+            from compat_bridge import get_current_user
+            from permissions_manager import filter_accessible_societes
             with self._db_session() as session:
                 socs = session.query(Societe).order_by(Societe.raison_sociale).all()
+                socs = filter_accessible_societes(get_current_user(), socs)
                 for s in socs:
                     it = QListWidgetItem(f"📁 {s.raison_sociale} (IF: {s.identifiant_fiscal or '—'})")
                     it.setData(Qt.ItemDataRole.UserRole, s.id)
@@ -2761,7 +2881,8 @@ class TiersCreateDialogQt(QDialog):
                             emp_soc_id = getattr(t, "salarie_societe_id", None) or t.societe_id or self.societe_id
                             idx_emp = self._cb_sal_societe.findData(emp_soc_id)
                             self._cb_sal_societe.setCurrentIndex(idx_emp if idx_emp >= 0 else 0)
-                        self._ed_mat_cnss.setText(getattr(t, "matricule_cnss", None) or "")
+                        from utils_math import format_matricule_cnss
+                        self._ed_mat_cnss.setText(format_matricule_cnss(getattr(t, "matricule_cnss", None)))
                         self._ed_poste_sal.setText(getattr(t, "poste_salarie", None) or "")
                         self._sp_sal_base.setValue(float(getattr(t, "salaire_base", 0.0) or 0.0))
                         self._sp_prime_transport.setValue(float(getattr(t, "prime_transport", 0.0) or 0.0))
@@ -3060,7 +3181,8 @@ class TiersCreateDialogQt(QDialog):
                             return False
                         from models import Societe, tiers_role_filter
                         from sqlalchemy import or_
-                        cnss_chk = self._ed_mat_cnss.text().strip() if hasattr(self, "_ed_mat_cnss") else ""
+                        from utils_math import format_matricule_cnss
+                        cnss_chk = format_matricule_cnss(self._ed_mat_cnss.text()) if hasattr(self, "_ed_mat_cnss") else ""
                         conds_sal = [Tiers.cin == cin]
                         if cnss_chk:
                             conds_sal.append(Tiers.matricule_cnss == cnss_chk)
@@ -3306,7 +3428,8 @@ class TiersCreateDialogQt(QDialog):
                         emp_soc_obj = session.get(Societe, emp_soc_id)
                         if emp_soc_obj is not None and emp_soc_obj not in t.societes_associees:
                             t.societes_associees.append(emp_soc_obj)
-                    t.matricule_cnss = self._ed_mat_cnss.text().strip() or None
+                    from utils_math import format_matricule_cnss
+                    t.matricule_cnss = format_matricule_cnss(self._ed_mat_cnss.text()) or None
                     t.poste_salarie = self._ed_poste_sal.text().strip() or None
                     t.salaire_base = round(float(self._sp_sal_base.value()), 3)
                     t.prime_transport = round(float(self._sp_prime_transport.value()), 3)

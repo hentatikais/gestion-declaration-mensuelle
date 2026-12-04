@@ -84,8 +84,14 @@ class FacturesSansTiersDialogQt(BaseDialogQt):
         self._combo_soc = QComboBox()
         self._combo_soc.addItem("🏢 Tous les dossiers", None)
         try:
+            from compat_bridge import get_current_user
+            from permissions_manager import filter_accessible_societes, can_access_societe
+            user = get_current_user()
+            if self.initial_societe_id is not None and not can_access_societe(user, self.initial_societe_id):
+                self.initial_societe_id = None
             with self._get_session() as session:
                 socs = session.query(Societe).order_by(Societe.raison_sociale).all()
+                socs = filter_accessible_societes(user, socs)
                 for s in socs:
                     self._combo_soc.addItem(f"📁 {s.raison_sociale}", s.id)
             if self.initial_societe_id:
@@ -231,6 +237,9 @@ class FacturesSansTiersDialogQt(BaseDialogQt):
         """Charge toutes les factures orphelines depuis la base de données."""
         self._items_cache.clear()
         try:
+            from compat_bridge import get_current_user
+            from permissions_manager import can_access_societe
+            _cur_user = get_current_user()
             with self._get_session() as session:
                 soc_dict = {s.id: s.raison_sociale for s in session.query(Societe).all()}
                 existing_tiers_ids = set(row[0] for row in session.query(Tiers.id).all())
@@ -243,6 +252,8 @@ class FacturesSansTiersDialogQt(BaseDialogQt):
                 ).all()
 
                 for fa, mois, annee in achats:
+                    if not can_access_societe(_cur_user, fa.societe_id):
+                        continue
                     tiers_id = fa.fournisseur_tiers_id
                     if tiers_id is None or tiers_id not in existing_tiers_ids:
                         nom = fa.fournisseur or "—"
@@ -271,6 +282,8 @@ class FacturesSansTiersDialogQt(BaseDialogQt):
                 ).all()
 
                 for fv, mois, annee in ventes:
+                    if not can_access_societe(_cur_user, fv.societe_id):
+                        continue
                     tiers_id = fv.client_tiers_id
                     if tiers_id is None or tiers_id not in existing_tiers_ids:
                         nom = fv.client or "—"

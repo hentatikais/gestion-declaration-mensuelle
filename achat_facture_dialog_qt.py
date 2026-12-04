@@ -490,8 +490,9 @@ class AchatFactureDialogQt(BaseDialogQt):
         self._mode_paiement_combo = QComboBox()
         self._mode_paiement_combo.wheelEvent = lambda e: e.ignore()
         self._mode_paiement_combo.addItem("— Non défini —", userData=None)
-        for mp in ("Virement", "Chèque", "Espèces", "Traite", "Carte"):
+        for mp in ("Espèces", "Chèque", "Virement", "Traite", "Carte"):
             self._mode_paiement_combo.addItem(mp, userData=mp)
+        self._mode_paiement_combo.setCurrentIndex(1)  # Espèces par défaut
         self._mode_paiement_combo.currentIndexChanged.connect(self._mark_dirty)
         regl_layout.addRow("Mode paiement :", self._mode_paiement_combo)
 
@@ -532,6 +533,21 @@ class AchatFactureDialogQt(BaseDialogQt):
         pay_row.addWidget(self._date_paiement_edit)
         pay_row.addStretch()
         regl_layout.addRow("Date paiement :", pay_row)
+
+        from compat_bridge import QtSignalBridge
+        from permissions_manager import can_access_feature
+        self._can_edit_reglements = can_access_feature(QtSignalBridge.current_user, "reglements")
+        if not self._can_edit_reglements:
+            lbl_ro = QLabel("🔒 Droit « Règlements & Paiements » non accordé — consultation seule.")
+            lbl_ro.setStyleSheet("color:#B45309; font-weight:600; background:#FFFBEB; padding:6px 10px; border-radius:4px;")
+            regl_layout.addRow(lbl_ro)
+            for _rw in (
+                self._chk_reglee, self._montant_paye_spin, self._mode_paiement_combo,
+                self._ref_paiement_edit, self._chk_has_echeance, self._date_echeance_edit,
+                self._chk_has_paiement, self._date_paiement_edit, self._btn_declarer_rs,
+                self._chk_force_rs_under_1000,
+            ):
+                _rw.setEnabled(False)
 
         self._tabs.addTab(regl_widget, "💳 Règlement")
 
@@ -1193,6 +1209,7 @@ class AchatFactureDialogQt(BaseDialogQt):
         tej_conf = ""
         grp_cnt = 1
         rd_montant = 0.0
+        rd = None
         try:
             from models import FactureAchat, RetenueDetail, TejSubmissionLog
             with self._db_readonly_session() as s:
@@ -1211,6 +1228,8 @@ class AchatFactureDialogQt(BaseDialogQt):
                         if st in ("Déposé sur TEJ", "Confirmé") and cn:
                             tej_conf = cn
                             break
+                if not tej_conf and rd is not None:
+                    tej_conf = (getattr(rd, "ref_tej", None) or "").strip()
         except Exception:
             pass
 
@@ -1296,7 +1315,7 @@ class AchatFactureDialogQt(BaseDialogQt):
                     identifiant_fiscal_beneficiaire=if_ben,
                     cin_beneficiaire=cin_ben,
                     num_cert=getattr(f_obj, "facture_numero", None),
-                    base_calcul=base_rs,
+                    base_retenue=base_rs,
                     taux_retenue=taux_dec,
                     montant_retenue=round(rs_montant, 3),
                     statut_tej="Actif",
@@ -1312,7 +1331,7 @@ class AchatFactureDialogQt(BaseDialogQt):
 
                 # Recalculer le total de la rubrique RetenueSource
                 all_dets = session.query(RetenueDetail).filter_by(retenue_id=rs_row.id).all()
-                rs_row.assiette = round(sum(float(d.base_calcul or 0.0) for d in all_dets), 3)
+                rs_row.assiette = round(sum(float(d.base_retenue or 0.0) for d in all_dets), 3)
                 rs_row.montant = round(sum(float(d.montant_retenue or 0.0) for d in all_dets), 3)
                 det_id_created = det.id
 
@@ -1773,9 +1792,10 @@ class AchatFactureDialogQt(BaseDialogQt):
                     f.is_facture_n1 = data.get('is_facture_n1', False)
                 if hasattr(f, 'pourcentage_n1'):
                     f.pourcentage_n1 = data.get('pourcentage_n1', 100.0)
-                for regl_attr in ('montant_paye', 'mode_paiement', 'reference_paiement', 'date_echeance', 'date_paiement'):
-                    if hasattr(f, regl_attr):
-                        setattr(f, regl_attr, data.get(regl_attr))
+                if getattr(self, '_can_edit_reglements', True):
+                    for regl_attr in ('montant_paye', 'mode_paiement', 'reference_paiement', 'date_echeance', 'date_paiement'):
+                        if hasattr(f, regl_attr):
+                            setattr(f, regl_attr, data.get(regl_attr))
 
             result = {**data, 'action': action}
             self.saved.emit(result)

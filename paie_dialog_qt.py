@@ -1144,7 +1144,8 @@ class PaieDialogQt(QDialog):
             at_val = float(t_at) if t_at is not None else 0.0
             self._taux_cnss_pat = round(base_pat + at_val, 4)
             soc_nom = soc.raison_sociale if soc else ""
-            aff_cnss = (getattr(soc, "affiliation_cnss", None) or "").strip() if soc else ""
+            from utils_math import format_affiliation_cnss
+            aff_cnss = format_affiliation_cnss(getattr(soc, "affiliation_cnss", None) or "") if soc else ""
             aff_txt = f" · Aff. CNSS : {aff_cnss}" if aff_cnss else ""
             mois_nom = MOIS_NOMS.get(decl.mois, str(decl.mois))
             pat_desc = (

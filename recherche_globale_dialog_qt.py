@@ -35,9 +35,17 @@ def search_all_factures(
 ) -> list[dict]:
     """Recherche dans toutes les factures d'achat et de vente."""
     from models import FactureAchat, FactureVente, DeclarationMensuelle
+    from compat_bridge import get_current_user
+    from permissions_manager import get_allowed_societe_ids
 
     q_norm = (query or "").strip().lower()
     results: list[dict] = []
+    allowed_ids = get_allowed_societe_ids(get_current_user())
+    if societe_id is not None:
+        if allowed_ids is not None and societe_id not in allowed_ids:
+            return results
+    elif allowed_ids is not None and not allowed_ids:
+        return results
 
     session = db_manager.get_session() if db_manager else None
     if not session:
@@ -51,6 +59,8 @@ def search_all_factures(
             )
             if societe_id is not None:
                 qa = qa.filter(FactureAchat.societe_id == societe_id)
+            elif allowed_ids is not None:
+                qa = qa.filter(FactureAchat.societe_id.in_(allowed_ids))
             if annee is not None:
                 qa = qa.filter(DeclarationMensuelle.annee == annee)
             for fa, mois, an in qa.order_by(FactureAchat.date_facture.desc()).all():
@@ -84,6 +94,8 @@ def search_all_factures(
             )
             if societe_id is not None:
                 qv = qv.filter(FactureVente.societe_id == societe_id)
+            elif allowed_ids is not None:
+                qv = qv.filter(FactureVente.societe_id.in_(allowed_ids))
             if annee is not None:
                 qv = qv.filter(DeclarationMensuelle.annee == annee)
             for fv, mois, an in qv.order_by(FactureVente.date_facture.desc()).all():

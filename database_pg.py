@@ -1222,6 +1222,8 @@ class DatabaseManager:  # noqa: SIM115
             ("societes",       "taux_cnss_patronale",        "FLOAT DEFAULT 16.57"),
             ("societes",       "taux_accident_travail",      "FLOAT DEFAULT 0"),
             ("societes",       "bareme_irpp_json",           "TEXT"),
+            # Droits d'accès granulaires par utilisateur (dossiers, onglets, modules, lecture seule)
+            ("users",          "permissions_json",           "TEXT"),
             # Paie mensuelle : CNSS patronale, salaire de base, primes & abattements IRPP
             ("paies_mensuelles", "taux_cnss_patronale",      "FLOAT DEFAULT 17.07"),
             ("paies_mensuelles", "cnss_patronale",           "FLOAT DEFAULT 0"),
@@ -2209,12 +2211,13 @@ class DatabaseManager:  # noqa: SIM115
             session.close()
 
     def create_user(self, username: str, password: str, email: str,
-                    nom: str = "", prenom: str = "", is_admin: bool = False) -> tuple:
+                    nom: str = "", prenom: str = "", is_admin: bool = False,
+                    permissions_json: str | None = None) -> tuple:
         """
         Crée un nouvel utilisateur.
         Retourne (True, user) ou (False, message_erreur).
         """
-        from models import User
+        from models import User, Societe
         session = self.get_session()
         if session is None:
             return False, "Impossible d'ouvrir une session."
@@ -2232,8 +2235,16 @@ class DatabaseManager:  # noqa: SIM115
                 prenom=prenom,
                 is_admin=is_admin,
                 is_active=True,
+                permissions_json=permissions_json,
             )
             user.set_password(password)
+            if permissions_json and not is_admin:
+                from permissions_manager import parse_permissions_json
+                perms = parse_permissions_json(permissions_json)
+                if not perms["all_societes"] and perms["societe_ids"]:
+                    user.societes = session.query(Societe).filter(
+                        Societe.id.in_(perms["societe_ids"])
+                    ).all()
             session.add(user)
             session.commit()
             session.expunge(user)
@@ -2248,12 +2259,13 @@ class DatabaseManager:  # noqa: SIM115
 
     def update_user(self, user_id: int, nom: str | None = None, prenom: str | None = None,
                     email: str | None = None, is_admin: bool | None = None,
-                    new_password: str | None = None) -> tuple:
+                    new_password: str | None = None,
+                    permissions_json: str | None = None) -> tuple:
         """
         Met à jour les informations d'un utilisateur.
         Retourne (True, "") ou (False, message_erreur).
         """
-        from models import User
+        from models import User, Societe
         session = self.get_session()
         if session is None:
             return False, "Impossible d'ouvrir une session."
@@ -2271,6 +2283,16 @@ class DatabaseManager:  # noqa: SIM115
                 user.is_admin = is_admin
             if new_password:
                 user.set_password(new_password)
+            if permissions_json is not None:
+                user.permissions_json = permissions_json
+                from permissions_manager import parse_permissions_json
+                perms = parse_permissions_json(permissions_json)
+                if user.is_admin or perms["all_societes"]:
+                    user.societes = []
+                else:
+                    user.societes = session.query(Societe).filter(
+                        Societe.id.in_(perms["societe_ids"])
+                    ).all() if perms["societe_ids"] else []
             session.commit()
             return True, ""
         except Exception as e:

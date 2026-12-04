@@ -248,11 +248,16 @@ class ChargesDiversesDialogQt(QDialog):
             return
         try:
             from models import Societe, ChargeDiverse
+            from compat_bridge import get_current_user
+            from permissions_manager import can_access_societe, filter_accessible_societes
+            _u = get_current_user()
             if self.societe_id is None:
-                first = session.query(Societe).first()
-                if first:
-                    self.societe_id = first.id
-            if self.societe_id is None:
+                socs = filter_accessible_societes(
+                    _u, session.query(Societe).order_by(Societe.raison_sociale).all()
+                )
+                if socs:
+                    self.societe_id = socs[0].id
+            if self.societe_id is None or not can_access_societe(_u, self.societe_id):
                 return
             soc = session.get(Societe, self.societe_id)
             self._soc_nom = soc.raison_sociale if soc else f"Société #{self.societe_id}"

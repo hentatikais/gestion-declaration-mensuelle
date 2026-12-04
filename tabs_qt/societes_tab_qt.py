@@ -253,10 +253,29 @@ class SocietesTabQt(QWidget):
         """Charge les données dans le widget."""
         try:
             from models import Societe
+            from compat_bridge import get_current_user
+            from permissions_manager import filter_accessible_societes
             with self._db_session() as session:
                 socs = session.query(Societe).order_by(
                     Societe.raison_sociale).all()
+                socs = filter_accessible_societes(get_current_user(), socs)
                 self._populate_soc(socs)
+                allowed_ids = {s.id for s in socs}
+                if self._current_societe_id not in allowed_ids:
+                    self._current_societe_id = None
+                    if hasattr(self, "_decl_table"):
+                        self._decl_table.setRowCount(0)
+                    for lbl in getattr(self, "_detail_fields", {}).values():
+                        lbl.setText("—")
+                    try:
+                        p = self.window()
+                        if p and hasattr(p, "current_societe"):
+                            setattr(p, "current_societe", None)
+                    except Exception:
+                        pass
+                if socs and self._current_societe_id is None:
+                    self._soc_table.selectRow(0)
+                    self._on_soc_select(0)
         except Exception as e:
             logger.error(f"load_societes: {e}")
 
@@ -346,6 +365,11 @@ class SocietesTabQt(QWidget):
         it = self._soc_table.item(row, 0)
         soc_id = it.data(Qt.ItemDataRole.UserRole) if it else None
         if not soc_id:
+            return
+        from compat_bridge import get_current_user
+        from permissions_manager import can_access_societe
+        if not can_access_societe(get_current_user(), soc_id):
+            styled_warning(self, "Accès refusé", "Vous n'avez pas l'autorisation d'accéder à ce dossier.")
             return
         self._current_societe_id = soc_id
         try:
@@ -523,6 +547,11 @@ class SocietesTabQt(QWidget):
         if not self._current_societe_id:
             styled_warning(self, "Attention", "Sélectionnez une société.")
             return
+        from compat_bridge import get_current_user
+        from permissions_manager import can_access_societe
+        if not can_access_societe(get_current_user(), self._current_societe_id):
+            styled_warning(self, "Accès refusé", "Vous n'avez pas l'autorisation d'accéder à ce dossier.")
+            return
         dlg = NewDeclarationDialog(self, self.db_manager,
                                    self._current_societe_id)
         if dlg.exec() == QDialog.DialogCode.Accepted:
@@ -535,6 +564,11 @@ class SocietesTabQt(QWidget):
         soc_id = self._current_societe_id
         if not soc_id:
             styled_warning(self, "Attention", "Sélectionnez d'abord une société.")
+            return
+        from compat_bridge import get_current_user
+        from permissions_manager import can_access_societe
+        if not can_access_societe(get_current_user(), soc_id):
+            styled_warning(self, "Accès refusé", "Vous n'avez pas l'autorisation d'accéder à ce dossier.")
             return
         from contrats_location_dialog_qt import ContratsLocationDialogQt
         dlg = ContratsLocationDialogQt(self, self._db_session, societe_id=soc_id)
@@ -555,6 +589,17 @@ class SocietesTabQt(QWidget):
     def _add(self):
         if not require_write(self):
             return
+        from compat_bridge import get_current_user
+        from permissions_manager import get_user_permissions, is_admin_user
+        u = get_current_user()
+        if u is not None and not is_admin_user(u) and not get_user_permissions(u)["all_societes"]:
+            styled_warning(
+                self,
+                "Accès refusé",
+                "Votre compte est restreint à des dossiers spécifiques.\n"
+                "Vous ne pouvez pas créer de nouveau dossier.",
+            )
+            return
         dlg = SocieteDialog(self, self.db_manager)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.load_societes()
@@ -569,6 +614,11 @@ class SocietesTabQt(QWidget):
             return
         it = self._soc_table.item(row, 0)
         soc_id = it.data(Qt.ItemDataRole.UserRole) if it else None
+        from compat_bridge import get_current_user
+        from permissions_manager import can_access_societe
+        if not can_access_societe(get_current_user(), soc_id):
+            styled_warning(self, "Accès refusé", "Vous n'avez pas l'autorisation de modifier ce dossier.")
+            return
         try:
             from models import Societe
             with self._db_session() as session:
@@ -591,6 +641,11 @@ class SocietesTabQt(QWidget):
             return
         it = self._soc_table.item(row, 0)
         soc_id = it.data(Qt.ItemDataRole.UserRole) if it else None
+        from compat_bridge import get_current_user
+        from permissions_manager import can_access_societe
+        if not can_access_societe(get_current_user(), soc_id):
+            styled_warning(self, "Accès refusé", "Vous n'avez pas l'autorisation de supprimer ce dossier.")
+            return
         if QMessageBox.question(
             self, "Confirmation",
             "Supprimer cette société et toutes ses déclarations ?",
@@ -616,6 +671,11 @@ class SocietesTabQt(QWidget):
         it = self._soc_table.item(row, 0)
         soc_id = it.data(Qt.ItemDataRole.UserRole) if it else None
         if not soc_id:
+            return
+        from compat_bridge import get_current_user
+        from permissions_manager import can_access_societe
+        if not can_access_societe(get_current_user(), soc_id):
+            styled_warning(self, "Accès refusé", "Vous n'avez pas l'autorisation de sauvegarder ce dossier.")
             return
         try:
             from datetime import datetime
@@ -655,6 +715,17 @@ class SocietesTabQt(QWidget):
     @Slot()
     def _restore_soc(self):
         if not require_write(self):
+            return
+        from compat_bridge import get_current_user
+        from permissions_manager import get_user_permissions, is_admin_user
+        u = get_current_user()
+        if u is not None and not is_admin_user(u) and not get_user_permissions(u)["all_societes"]:
+            styled_warning(
+                self,
+                "Accès refusé",
+                "Votre compte est restreint à des dossiers spécifiques.\n"
+                "La restauration de dossier nécessite l'accès à tous les dossiers.",
+            )
             return
         path, _ = QFileDialog.getOpenFileName(
             self, "Restaurer une société complète", "",
@@ -913,9 +984,10 @@ class SocieteDialog(QDialog):
         self._fields["registre_commerce"] = rc_field
 
         cnss_field = QLineEdit()
-        cnss_field.setMaxLength(15)
-        cnss_field.setPlaceholderText("Ex : 123456-78 (8–10 ch.)")
+        cnss_field.setMaxLength(11)
+        cnss_field.setPlaceholderText("Ex : 000000-00")
         cnss_field.setFixedWidth(165)
+        cnss_field.textEdited.connect(self._on_cnss_edited)
         self._fields["affiliation_cnss"] = cnss_field
 
         row_rc_cnss.addWidget(rc_field)
@@ -1134,6 +1206,27 @@ class SocieteDialog(QDialog):
             finally:
                 self._updating_mf = False
 
+    def _on_cnss_edited(self, text: str):
+        from utils_math import format_affiliation_cnss
+        field = self._fields["affiliation_cnss"]
+        cur_pos = field.cursorPosition()
+        digits_before = sum(1 for ch in text[:cur_pos] if ch.isdigit())
+        formatted = format_affiliation_cnss(text)
+        if formatted != text:
+            field.blockSignals(True)
+            field.setText(formatted)
+            # Repositionner le curseur après le même nombre de chiffres
+            new_pos = 0
+            seen = 0
+            for ch in formatted:
+                if seen >= digits_before:
+                    break
+                new_pos += 1
+                if ch.isdigit():
+                    seen += 1
+            field.setCursorPosition(new_pos)
+            field.blockSignals(False)
+
     def _load(self):
         s = self.societe
         if not s:
@@ -1149,7 +1242,11 @@ class SocieteDialog(QDialog):
         td = getattr(s, 'teledeclaration', True)
         self._teledecl_check.setChecked(True if td is None else bool(td))
         for key, field in self._fields.items():
-            field.setText(getattr(s, key, "") or "")
+            val = getattr(s, key, "") or ""
+            if key == "affiliation_cnss" and val:
+                from utils_math import format_affiliation_cnss
+                val = format_affiliation_cnss(val)
+            field.setText(val)
         # Synchroniser les combos TVA / Catégorie si renseignés hors MF complet
         tva_db = (getattr(s, 'identifiant_tva', '') or "").strip().upper()
         if tva_db:
@@ -1218,11 +1315,13 @@ class SocieteDialog(QDialog):
 
         cnss_v = self._fields["affiliation_cnss"].text().strip()
         if cnss_v:
+            from utils_math import format_affiliation_cnss
             cnss_digits = "".join(ch for ch in cnss_v if ch.isdigit())
             if not (8 <= len(cnss_digits) <= 10):
-                styled_warning(self, "Affiliation CNSS", "Le numéro d'affiliation CNSS doit comporter entre 8 et 10 chiffres (ex : 123456-78 ou 12345678-90).")
+                styled_warning(self, "Affiliation CNSS", "Le numéro d'affiliation CNSS doit comporter entre 8 et 10 chiffres (ex : 000000-00).")
                 self._fields["affiliation_cnss"].setFocus()
                 return
+            self._fields["affiliation_cnss"].setText(format_affiliation_cnss(cnss_digits))
 
         tel_v = self._fields["telephone"].text().strip()
         if tel_v:

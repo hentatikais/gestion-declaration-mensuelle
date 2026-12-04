@@ -134,9 +134,25 @@ def fmt_amount(value: Any, decimals: int = 3) -> str:
 # l'ouverture de session), afin que TOUT module puisse bloquer une action
 # d'écriture pour un utilisateur en mode invité, même s'il n'a pas de
 # référence vers la fenêtre principale.
+def get_current_user():
+    """Retourne l'utilisateur connecté, en gérant attribut de classe et d'instance."""
+    user = QtSignalBridge.current_user
+    if user is None and QtSignalBridge._instance is not None:
+        user = QtSignalBridge._instance.__dict__.get("current_user")
+    return user
+
+
+def set_current_user(user) -> None:
+    """Définit l'utilisateur connecté globalement sur QtSignalBridge et son singleton."""
+    QtSignalBridge.current_user = user
+    inst = QtSignalBridge._instance
+    if inst is not None:
+        inst.__dict__["current_user"] = user
+
+
 def is_guest_user() -> bool:
     """Retourne True si l'utilisateur connecté (globalement) est un invité."""
-    user = QtSignalBridge.current_user
+    user = get_current_user()
     if user is None:
         return False  # pas encore défini (ex: avant login) -> ne bloque pas par défaut
     return getattr(user, 'role', None) == 'guest'
@@ -145,7 +161,8 @@ def is_guest_user() -> bool:
 def require_write(parent_widget=None) -> bool:
     """À appeler en tête de toute action d'écriture (Ajouter/Modifier/
     Supprimer/Sauvegarder) dans un onglet. Affiche un avertissement et
-    retourne False si l'utilisateur est en mode invité (lecture seule)."""
+    retourne False si l'utilisateur est en mode invité ou en lecture seule."""
+    user = get_current_user()
     if is_guest_user():
         try:
             from msgbox_qt import styled_warning
@@ -157,5 +174,36 @@ def require_write(parent_widget=None) -> bool:
             )
         except Exception:
             logger.warning("require_write: action bloquée (mode invité)")
+        return False
+
+    from permissions_manager import can_write as _can_write
+    if not _can_write(user):
+        try:
+            from msgbox_qt import styled_warning
+            styled_warning(
+                parent_widget, "Accès refusé — Lecture seule",
+                "Votre compte est configuré en mode lecture seule.\n"
+                "Vous n'êtes pas autorisé à modifier ou supprimer des données.\n\n"
+                "Contactez votre administrateur."
+            )
+        except Exception:
+            logger.warning("require_write: action bloquée (lecture seule)")
+        return False
+    return True
+
+
+def require_feature(feature_id: str, parent_widget=None) -> bool:
+    """Vérifie que l'utilisateur connecté a accès au module `feature_id`."""
+    from permissions_manager import can_access_feature
+    if not can_access_feature(get_current_user(), feature_id):
+        try:
+            from msgbox_qt import styled_warning
+            styled_warning(
+                parent_widget, "Accès refusé",
+                "Vous n'avez pas les droits d'accès à ce module.\n"
+                "Contactez votre administrateur."
+            )
+        except Exception:
+            logger.warning(f"require_feature: accès refusé ({feature_id})")
         return False
     return True

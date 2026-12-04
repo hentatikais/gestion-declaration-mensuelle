@@ -11,6 +11,7 @@ from msgbox_qt import (
 patch_qmessagebox()
 import logging
 from pathlib import Path
+from typing import Any
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QStackedWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QFrame, QStatusBar,
@@ -196,8 +197,9 @@ class MainWindowQt(QMainWindow):
         self.db_manager = QtDBManager(db_manager)
         self.settings_manager = settings_manager
         self.current_user = current_user
+        from compat_bridge import set_current_user
         self.bridge = QtSignalBridge.instance()
-        self.bridge.current_user = current_user  # 🔒 exposé globalement pour require_write() des onglets
+        set_current_user(current_user)  # 🔒 exposé globalement pour permissions & require_write()
         self.current_declaration = None
         self.current_societe = None
         self._sidebar_expanded = True
@@ -206,6 +208,7 @@ class MainWindowQt(QMainWindow):
         self._custom_tab_widgets: dict = {}
         self._active_nav_id = "societes"
         self._decl_widgets: dict = {}
+        self._bg_update_thread: Any = None
         self._build_window()
         self.apply_ui_layout()
         self._connect_signals()
@@ -291,12 +294,15 @@ class MainWindowQt(QMainWindow):
         col.setSpacing(0)
         col.addWidget(self._build_header())
 
-        # ── Bannière mode invité ───────────────────────────────────────────
-        if getattr(self.current_user, 'role', None) == 'guest':
-            guest_banner = QLabel(
-                "👁  MODE LECTURE SEULE — Connecté en tant qu'invité. "
-                "Aucune modification n'est autorisée."
+        # ── Bannière mode lecture seule (invité ou compte restreint) ───────
+        from permissions_manager import can_write as _can_write_user, is_guest as _is_guest_user
+        if _is_guest_user(self.current_user) or not _can_write_user(self.current_user):
+            msg_ro = (
+                "👁  MODE LECTURE SEULE — Connecté en tant qu'invité. Aucune modification n'est autorisée."
+                if _is_guest_user(self.current_user)
+                else "👁  MODE LECTURE SEULE — Votre compte est en consultation uniquement."
             )
+            guest_banner = QLabel(msg_ro)
             guest_banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
             guest_banner.setStyleSheet(
                 "background:#FF6F00; color:white; font-weight:bold;"
@@ -322,6 +328,19 @@ class MainWindowQt(QMainWindow):
 
         self._build_status_bar()
         self._build_menu_bar()
+        self._apply_user_permissions()
+
+    def _apply_user_permissions(self):
+        """Masque les onglets de la sidebar non autorisés pour l'utilisateur connecté."""
+        from permissions_manager import can_access_tab
+        first_allowed = None
+        for nid, btn in self._nav_btns.items():
+            allowed = can_access_tab(self.current_user, nid)
+            btn.setVisible(allowed)
+            if allowed and first_allowed is None:
+                first_allowed = nid
+        if first_allowed and not can_access_tab(self.current_user, self._active_nav_id):
+            self._nav_to(first_allowed)
 
     def _build_menu_bar(self):
         """Barre de menus Qt (Fichier, Déclaration, Paramètres, Aide)."""
@@ -471,6 +490,7 @@ class MainWindowQt(QMainWindow):
         # ── Aide ──────────────────────────────────────────────────────────
         m_help = mb.addMenu(tr("Aide"))
         m_help.addAction(act(tr("📖  Guide d'utilisation"), self._show_help, "F1"))
+        m_help.addAction(act(tr("🔄  Vérifier les mises à jour…"), self._open_updates))
         m_help.addSeparator()
         m_help.addAction(act(tr("À propos"), self._open_about))
 
@@ -535,6 +555,9 @@ class MainWindowQt(QMainWindow):
         self._open_export_widget()
 
     def _export_tej_xml(self):
+        from compat_bridge import require_feature
+        if not require_feature("export_tej", self):
+            return
         """Ouvre le dialogue d'exportation officiel TEJ (XML) pour les retenues à la source."""
         decl = self.current_declaration
         if not decl:
@@ -1410,6 +1433,9 @@ class MainWindowQt(QMainWindow):
             styled_critical(self, "Erreur", str(e))
 
     def _open_tiers_file(self, type_filter: str = ""):
+        from compat_bridge import require_feature
+        if not require_feature("tiers", self):
+            return
         """Ouvre le fichier des tiers en mode gestion autonome (sans sélection).
 
         Args:
@@ -1429,9 +1455,7 @@ class MainWindowQt(QMainWindow):
                 "autre":       TypeTiers.AUTRE,
             }
             type_tiers = type_mapping.get(type_filter.lower()) if type_filter else None
-            societe_id = self.current_societe.id if self.current_societe else None
-            if not societe_id and hasattr(self, 'societes_tab'):
-                societe_id = getattr(self.societes_tab, '_current_societe_id', None)
+            societe_id = self._get_active_societe_id(allow_fallback=False)
             title_map = {
                 "fournisseur": "📁 Fichier Fournisseurs",
                 "client":      "📁 Fichier Clients",
@@ -1451,13 +1475,34 @@ class MainWindowQt(QMainWindow):
             logger.error(f"_open_tiers_file: {e}", exc_info=True)
             styled_critical(self, "Erreur", str(e))
 
+    def _first_accessible_societe_id(self):
+        """Retourne l'ID du premier dossier accessible à l'utilisateur courant (ou None)."""
+        from models import Societe
+        from permissions_manager import filter_accessible_societes
+        with self._db_session() as session:
+            socs = session.query(Societe).order_by(Societe.raison_sociale).all()
+            accessible = filter_accessible_societes(self.current_user, socs)
+            return accessible[0].id if accessible else None
+
+    def _get_active_societe_id(self, allow_fallback: bool = True):
+        """Retourne l'ID de la société courante si elle est autorisée à l'utilisateur."""
+        from permissions_manager import can_access_societe
+        soc_id = self.current_societe.id if self.current_societe else None
+        if not soc_id:
+            soc_tab = getattr(self, 'societes_tab', None) or getattr(self, '_societes_placeholder', None)
+            if soc_tab is not None:
+                soc_id = getattr(soc_tab, '_current_societe_id', None)
+        if soc_id is not None and not can_access_societe(self.current_user, soc_id):
+            soc_id = None
+        if soc_id is None and allow_fallback:
+            soc_id = self._first_accessible_societe_id()
+        return soc_id
+
     def _open_echeances_fiscales(self):
         """Ouvre le calendrier annuel des échéances fiscales pour la société courante (Sprint 2)."""
         try:
             from echeances_fiscales_dialog_qt import EcheancesFiscalesDialogQt
-            soc_id = self.current_societe.id if self.current_societe else None
-            if not soc_id and hasattr(self, 'societes_tab'):
-                soc_id = getattr(self.societes_tab, '_current_societe_id', None)
+            soc_id = self._get_active_societe_id()
             annee = self.current_declaration.annee if self.current_declaration else None
             dlg = EcheancesFiscalesDialogQt(
                 self,
@@ -1473,11 +1518,12 @@ class MainWindowQt(QMainWindow):
 
     def _open_dashboard_annuel(self):
         """Ouvre le tableau de bord annuel pour la société courante (Sprint 3)."""
+        from compat_bridge import require_feature
+        if not require_feature("dashboard", self):
+            return
         try:
             from dashboard_annuel_dialog_qt import DashboardAnnuelDialogQt
-            soc_id = self.current_societe.id if self.current_societe else None
-            if not soc_id and hasattr(self, 'societes_tab'):
-                soc_id = getattr(self.societes_tab, '_current_societe_id', None)
+            soc_id = self._get_active_societe_id()
             annee = self.current_declaration.annee if self.current_declaration else None
             dlg = DashboardAnnuelDialogQt(self, self.db_manager, societe_id=soc_id, annee=annee)
             dlg.exec()
@@ -1487,11 +1533,12 @@ class MainWindowQt(QMainWindow):
 
     def _open_etat_resultat(self):
         """Ouvre l'État de Résultat Comptable (SCE) & Passage au Résultat Fiscal."""
+        from compat_bridge import require_feature
+        if not require_feature("etat_resultat", self):
+            return
         try:
             from etat_resultat_dialog_qt import EtatResultatDialogQt
-            soc_id = self.current_societe.id if self.current_societe else None
-            if not soc_id and hasattr(self, 'societes_tab'):
-                soc_id = getattr(self.societes_tab, '_current_societe_id', None)
+            soc_id = self._get_active_societe_id()
             annee = self.current_declaration.annee if self.current_declaration else None
             dlg = EtatResultatDialogQt(self, self.db_manager, societe_id=soc_id, annee=annee)
             dlg.exec()
@@ -1503,9 +1550,7 @@ class MainWindowQt(QMainWindow):
         """Ouvre le registre des Immobilisations & Amortissements (Phase 2)."""
         try:
             from immobilisations_dialog_qt import ImmobilisationsDialogQt
-            soc_id = self.current_societe.id if self.current_societe else None
-            if not soc_id and hasattr(self, 'societes_tab'):
-                soc_id = getattr(self.societes_tab, '_current_societe_id', None)
+            soc_id = self._get_active_societe_id()
             annee = self.current_declaration.annee if self.current_declaration else None
             ImmobilisationsDialogQt(self, self.db_manager, societe_id=soc_id, annee=annee).exec()
         except Exception as e:
@@ -1516,9 +1561,7 @@ class MainWindowQt(QMainWindow):
         """Ouvre le registre des Frais Généraux, Charges Financières & Autres Produits (Phase 2)."""
         try:
             from charges_diverses_dialog_qt import ChargesDiversesDialogQt
-            soc_id = self.current_societe.id if self.current_societe else None
-            if not soc_id and hasattr(self, 'societes_tab'):
-                soc_id = getattr(self.societes_tab, '_current_societe_id', None)
+            soc_id = self._get_active_societe_id()
             annee = self.current_declaration.annee if self.current_declaration else None
             ChargesDiversesDialogQt(self, self.db_manager, societe_id=soc_id, annee=annee).exec()
         except Exception as e:
@@ -1527,11 +1570,12 @@ class MainWindowQt(QMainWindow):
 
     def _open_irpp_is_acomptes(self):
         """Ouvre la gestion de l'IRPP, de l'IS et des 3 Acomptes Provisionnels."""
+        from compat_bridge import require_feature
+        if not require_feature("irpp_is", self):
+            return
         try:
             from irpp_is_acomptes_dialog_qt import IrppIsAcomptesDialogQt
-            soc_id = self.current_societe.id if self.current_societe else None
-            if not soc_id and hasattr(self, 'societes_tab'):
-                soc_id = getattr(self.societes_tab, '_current_societe_id', None)
+            soc_id = self._get_active_societe_id()
             annee = self.current_declaration.annee if self.current_declaration else None
             dlg = IrppIsAcomptesDialogQt(self, self.db_manager, societe_id=soc_id, annee=annee)
             dlg.exec()
@@ -1541,6 +1585,9 @@ class MainWindowQt(QMainWindow):
 
     def _open_paie_mensuelle(self):
         """Ouvre la saisie de la paie mensuelle liée à la RS (salaires), TFP et FOPROLOS."""
+        from compat_bridge import require_feature
+        if not require_feature("paie", self):
+            return
         if not self.current_declaration:
             styled_warning(self, "Attention", "Veuillez charger une déclaration mensuelle avant d'ouvrir la paie.")
             return
@@ -1561,9 +1608,7 @@ class MainWindowQt(QMainWindow):
         """Ouvre la recherche globale sur toutes les factures (Ctrl+F, Sprint 4)."""
         try:
             from recherche_globale_dialog_qt import RechercheGlobaleFacturesDialogQt
-            soc_id = self.current_societe.id if self.current_societe else None
-            if not soc_id and hasattr(self, 'societes_tab'):
-                soc_id = getattr(self.societes_tab, '_current_societe_id', None)
+            soc_id = self._get_active_societe_id(allow_fallback=False)
             dlg = RechercheGlobaleFacturesDialogQt(
                 self,
                 self.db_manager,
@@ -1643,9 +1688,7 @@ class MainWindowQt(QMainWindow):
         """Ouvre la liste des factures ayant un tiers non enregistré (Remarque 11)."""
         try:
             from factures_sans_tiers_dialog_qt import FacturesSansTiersDialogQt
-            soc_id = self.current_societe.id if self.current_societe else None
-            if not soc_id and hasattr(self, 'societes_tab'):
-                soc_id = getattr(self.societes_tab, '_current_societe_id', None)
+            soc_id = self._get_active_societe_id()
             dlg = FacturesSansTiersDialogQt(self, self.db_manager, societe_id=soc_id)
             dlg.exec()
         except Exception as e:
@@ -1698,6 +1741,9 @@ class MainWindowQt(QMainWindow):
             styled_critical(self, "Erreur fusion doublons", str(e))
 
     def _open_settings(self):
+        from compat_bridge import require_feature
+        if not require_feature("parametres", self):
+            return
         try:
             from settings_qt import SettingsDialog
             dlg = SettingsDialog(self, self.db_manager, self.current_societe)  # ✅ Espace supprimé
@@ -1837,6 +1883,13 @@ class MainWindowQt(QMainWindow):
             else:
                 dlg = LogsViewerDialog(self, mode)
                 dlg.show()
+        except Exception as e:
+            styled_critical(self, "Erreur", str(e))
+
+    def _open_updates(self):
+        try:
+            from updater_qt import UpdateDialogQt
+            UpdateDialogQt(self).exec()
         except Exception as e:
             styled_critical(self, "Erreur", str(e))
 
@@ -2177,6 +2230,15 @@ class MainWindowQt(QMainWindow):
         self._sidebar_expanded = not self._sidebar_expanded  # ✅ Espace supprimé
 
     def _nav_to(self, nav_id):
+        from permissions_manager import can_access_tab
+        if not can_access_tab(self.current_user, nav_id):
+            styled_warning(
+                self,
+                "Accès refusé",
+                "Vous n'avez pas les droits d'accès à cet onglet.\n"
+                "Contactez votre administrateur.",
+            )
+            return
         if self._active_nav_id in self._nav_btns:
             self._nav_btns[self._active_nav_id].set_active(False)
         self._active_nav_id = nav_id
@@ -2263,19 +2325,28 @@ class MainWindowQt(QMainWindow):
             'municipales': ['tcl', 'hotel', 'licence']
         }
 
+        from permissions_manager import can_access_tab
         for nav_id, btn in self._nav_btns.items():
+            user_ok = can_access_tab(self.current_user, nav_id)
             if nav_id in mappings:
-                # Visible si au moins une des taxes du mapping est sélectionnée
-                is_visible = any(tax in selected for tax in mappings[nav_id])
+                # Visible si autorisé par les droits utilisateur ET au moins une des taxes est sélectionnée
+                is_visible = user_ok and any(tax in selected for tax in mappings[nav_id])
                 btn.setVisible(is_visible)
             else:
-                # "societes", "factures", "recap" sont toujours visibles
-                btn.setVisible(True)
-                
-        # Si l'onglet actuellement actif est caché, revenir au récapitulatif
+                # "societes", "factures", "recap" : visibles uniquement si autorisés par les droits
+                btn.setVisible(user_ok)
+
+        # Si l'onglet actuellement actif est caché, basculer sur le premier onglet autorisé visible
         active_btn = self._nav_btns.get(self._active_nav_id)
         if active_btn and not active_btn.isVisible():
-            self._nav_to("recap")
+            fallback_tab = next(
+                (nid for nid, _, _ in NAV_ITEMS
+                 if can_access_tab(self.current_user, nid)
+                 and self._nav_btns.get(nid) and self._nav_btns[nid].isVisible()),
+                None,
+            )
+            if fallback_tab:
+                self._nav_to(fallback_tab)
 
     @Slot(int)
     def _on_declaration_changed(self, decl_id):
@@ -2304,6 +2375,17 @@ class MainWindowQt(QMainWindow):
                     ).filter_by(id=decl_id).first())
                 logger.info(f"_on_declaration_changed: Declaration found = {decl is not None}")
                 if decl:
+                    from permissions_manager import can_access_societe
+                    if not can_access_societe(self.current_user, decl.societe_id):
+                        logger.warning(
+                            f"_on_declaration_changed: accès dossier refusé (decl_id={decl_id}, societe_id={decl.societe_id})"
+                        )
+                        styled_warning(
+                            self,
+                            "Accès refusé",
+                            "Vous n'avez pas l'autorisation d'accéder au dossier de cette déclaration.",
+                        )
+                        return
                     is_new_decl = (not self.current_declaration or self.current_declaration.id != decl_id)
                     self.current_declaration = decl
                     self.current_societe = decl.societe
@@ -2322,13 +2404,20 @@ class MainWindowQt(QMainWindow):
                     logger.info(f"_on_declaration_changed: Emitting declaration_loaded for {decl.id}")
                     self.declaration_loaded.emit(decl)
                     if is_new_decl:
-                        first_visible = "recap"
+                        from permissions_manager import can_access_tab
+                        first_visible = None
                         for nav_id, _, _ in NAV_ITEMS:
-                            if nav_id == "societes": continue
-                            if self._nav_btns.get(nav_id) and self._nav_btns[nav_id].isVisible():
+                            if nav_id == "societes":
+                                continue
+                            if (
+                                can_access_tab(self.current_user, nav_id)
+                                and self._nav_btns.get(nav_id)
+                                and self._nav_btns[nav_id].isVisible()
+                            ):
                                 first_visible = nav_id
                                 break
-                        self._nav_to(first_visible)
+                        if first_visible:
+                            self._nav_to(first_visible)
             logger.info("_on_declaration_changed: Session closed")
         except Exception as e:
             logger.error(f"_on_declaration_changed: {e}", exc_info=True)
@@ -2506,6 +2595,7 @@ class MainWindowQt(QMainWindow):
             self._stack.removeWidget(old)
             self._stack.insertWidget(idx, widget)
             self._societes_placeholder = widget
+            self.societes_tab = widget
             if is_current:
                 self._stack.setCurrentWidget(widget)
             old.deleteLater()

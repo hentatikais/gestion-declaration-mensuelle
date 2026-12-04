@@ -39,8 +39,11 @@ logs/
 dist/
 dist_nuitka/
 build/
+Output/
+Releases/
 *.exe
 *.msi
+*.nupkg
 scratch/
 
 # ── Exports & fichiers clients à la racine (données sensibles) ─

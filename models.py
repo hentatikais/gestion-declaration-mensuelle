@@ -181,6 +181,7 @@ class User(Base):
     
     is_active = Column(Boolean, default=True)
     is_admin = Column(Boolean, default=False)
+    permissions_json = Column(Text, nullable=True)  # 🔐 Droits fins (dossiers, onglets, modules, lecture seule)
     must_change_password = Column(Boolean, default=False)  # 🔒 force le changement au prochain login
     reset_code = Column(String(10))            # 🔒 code de vérification temporaire (mot de passe oublié)
     reset_code_expires = Column(DateTime)       # 🔒 expiration du code (15 min)

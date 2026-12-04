@@ -3643,15 +3643,40 @@ class FacturesTabQt(QWidget):
     def _open_reglement_groupe(self, sens: str, table):
         if not require_write(self):
             return
+        from compat_bridge import require_feature
+        if not require_feature("reglements", self):
+            return
         decl = self.get_current_declaration()
         if not decl:
             styled_warning(self, "Attention", "Veuillez charger une déclaration.")
             return
         fids = self._selected_ids(table)
-        if not fids:
-            # Aucune ligne sélectionnée : proposer toutes les factures de la déclaration courante
-            from models import FactureAchat, FactureVente
-            model = FactureAchat if sens == "Achat" else FactureVente
+        from models import FactureAchat, FactureVente
+        model = FactureAchat if sens == "Achat" else FactureVente
+        if fids:
+            # Vérifier que toutes les factures sélectionnées appartiennent à un seul tiers
+            with self._db_session() as session:
+                facs = session.query(model).filter(model.id.in_(fids)).all()
+                tiers_keys = set()
+                for f in facs:
+                    if sens == "Achat":
+                        tid = getattr(f, "fournisseur_tiers_id", None)
+                        tnom = (getattr(f, "fournisseur", None) or "").strip().upper()
+                    else:
+                        tid = getattr(f, "client_tiers_id", None)
+                        tnom = (getattr(f, "client", None) or "").strip().upper()
+                    tiers_keys.add(f"id:{tid}" if tid else f"nom:{tnom}")
+                if len(tiers_keys) > 1:
+                    role_lbl = "fournisseur" if sens == "Achat" else "client"
+                    styled_warning(
+                        self,
+                        "Règlement groupé impossible",
+                        f"Un règlement groupé ne peut concerner qu'un seul {role_lbl} à la fois.\n"
+                        f"Veuillez sélectionner uniquement les factures d'un même {role_lbl}."
+                    )
+                    return
+        else:
+            # Aucune ligne sélectionnée : charger les factures de la déclaration (le dialogue filtre par 1 tiers)
             with self._db_session() as session:
                 fids = [
                     row[0]

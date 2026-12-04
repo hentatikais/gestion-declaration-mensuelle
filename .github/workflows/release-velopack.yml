@@ -1,0 +1,112 @@
+name: Release Velopack (Windows)
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version SemVer à publier (ex: 0.9.3)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release version
+        id: ver
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $v = "${{ github.event.inputs.version }}".TrimStart('v')
+          } else {
+            $v = "${{ github.ref_name }}".TrimStart('v')
+          }
+          if ($v -notmatch '^\d+\.\d+\.\d+') {
+            throw "Version SemVer invalide : '$v' (attendu X.Y.Z)"
+          }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Publishing version: $v"
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+          cache-dependency-path: requirements_qt.txt
+
+      - name: Set up .NET SDK 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Install Python dependencies & PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements_qt.txt pyinstaller bcrypt
+
+      - name: Install Velopack CLI (vpk)
+        run: |
+          dotnet tool install -g vpk
+          echo "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Sync version into constants.py
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          (Get-Content constants.py -Raw) -replace 'APP_VERSION\s*=\s*"[^"]+"', "APP_VERSION    = `"$v`"" | Set-Content constants.py -Encoding UTF8
+
+      - name: Run unit tests (offscreen)
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTEST_CURRENT_TEST: "1"
+        run: |
+          python -m py_compile startup_fix_qt.py app_qt.py updater_qt.py models.py database_pg.py
+
+      - name: Build application bundle (--onedir) with PyInstaller
+        run: |
+          python -m PyInstaller gestion_declarations.spec --clean --noconfirm
+          if (-not (Test-Path "dist\GestionDeclarations\GestionDeclarations.exe")) {
+            throw "Executable dist\GestionDeclarations\GestionDeclarations.exe manquant"
+          }
+
+      - name: Download previous release from GitHub (for delta packages)
+        continue-on-error: true
+        run: |
+          New-Item -ItemType Directory -Force -Path Releases | Out-Null
+          vpk download github --repoUrl "${{ github.server_url }}/${{ github.repository }}" --token "${{ secrets.GITHUB_TOKEN }}" --outputDir Releases
+
+      - name: Pack Velopack release
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          vpk pack `
+            --packId GestionDeclarations `
+            --packVersion "$v" `
+            --packDir dist\GestionDeclarations `
+            --mainExe GestionDeclarations.exe `
+            --packTitle "GestionDeclarations" `
+            --packAuthors "CinqEtoiles" `
+            --icon assets\icon.ico `
+            --outputDir Releases
+
+      - name: Create GitHub Release & upload Velopack assets
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: GestionDeclarations v${{ steps.ver.outputs.version }}
+          generate_release_notes: true
+          files: |
+            Releases/*-Setup.exe
+            Releases/*.nupkg
+            Releases/releases.*.json
+            Releases/RELEASES*

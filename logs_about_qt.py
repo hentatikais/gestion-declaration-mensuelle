@@ -325,8 +325,20 @@ class AboutDialog(QDialog):
 
         log_path = str(get_log_file())
 
+        try:
+            from updater_qt import get_installed_version, is_velopack_installed
+            upd_ver = get_installed_version()
+            upd_status = (
+                f"Velopack actif (v{upd_ver})"
+                if is_velopack_installed()
+                else f"Hors installation Velopack (v{upd_ver})"
+            )
+        except Exception:
+            upd_status = f"v{APP_VERSION}"
+
         rows = [
-            (tr("Version"), f"GestionDéclarations v{APP_VERSION} (Release Candidate)"),
+            (tr("Version"), f"GestionDéclarations v{APP_VERSION}"),
+            (tr("Mises à jour (Velopack)"), upd_status),
             (tr("Moteur base de données"), db_info),
             (tr("Mode d'exécution"), run_mode),
             ("Python", py_ver),
@@ -528,6 +540,20 @@ class AboutDialog(QDialog):
         btn_logs.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_logs.clicked.connect(lambda: LogsViewerDialog(self, "recent").exec())
         foot.addWidget(btn_logs)
+
+        btn_upd = QPushButton(tr("🔄 Mises à jour"))
+        btn_upd.setStyleSheet(_btn_style("#059669", "#FFFFFF"))
+        btn_upd.setCursor(Qt.CursorShape.PointingHandCursor)
+
+        def _open_updates():
+            try:
+                from updater_qt import UpdateDialogQt
+                UpdateDialogQt(self).exec()
+            except Exception as exc:
+                styled_critical(self, "Erreur", str(exc))
+
+        btn_upd.clicked.connect(_open_updates)
+        foot.addWidget(btn_upd)
 
         btn_tej = QPushButton(tr("🌐 Portail TEJ"))
         btn_tej.setStyleSheet(_btn_style("#1D4ED8", "#FFFFFF"))

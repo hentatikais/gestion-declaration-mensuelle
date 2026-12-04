@@ -239,6 +239,8 @@ HOTEL_TAUX: dict[str, float] = {
 }
 
 # ── Version application ───────────────────────────────────────────────────────
-APP_VERSION = "0.9"
-APP_NAME    = "GestionDeclarations"
-APP_ORG     = "CinqEtoiles"
+APP_VERSION    = "0.9.2"
+APP_NAME       = "GestionDeclarations"
+APP_ID         = "GestionDeclarations"
+APP_ORG        = "CinqEtoiles"
+GITHUB_REPO_URL = "https://github.com/hentatikais/gestion-declaration-mensuelle"

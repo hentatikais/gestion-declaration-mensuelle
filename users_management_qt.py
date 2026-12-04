@@ -9,15 +9,25 @@ from msgbox_qt import styled_critical, styled_warning, styled_info
 from contextlib import contextmanager
 import logging
 from PySide6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QFormLayout,
+    QDialog, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout,
     QLabel, QLineEdit, QPushButton, QTableWidget, QTableWidgetItem,
-    QHeaderView, QAbstractItemView, QCheckBox,
-    QFrame
+    QHeaderView, QAbstractItemView, QCheckBox, QRadioButton, QComboBox,
+    QGroupBox, QListWidget, QListWidgetItem, QTabWidget, QScrollArea,
+    QWidget, QFrame,
 )
 from PySide6.QtCore import Qt, Slot
 from PySide6.QtGui import QColor
 
 from theme_qt import COLORS
+from permissions_manager import (
+    ALL_TABS,
+    ALL_FEATURES,
+    PERMISSION_PROFILES,
+    default_permissions,
+    parse_permissions_json,
+    serialize_permissions,
+    format_permissions_summary,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -32,12 +42,18 @@ class UserFormDialog(QDialog):
         super().__init__(parent)
         self.db_manager = db_manager
         self.user = user          # None = création, objet = modification
-        self.setWindowTitle("Nouvel utilisateur" if not user else "Modifier l'utilisateur")
-        self.setFixedSize(480, 400)
+        self.setWindowTitle("Nouvel utilisateur" if not user else f"Modifier l'utilisateur — {user.username}")
+        self.setMinimumSize(680, 560)
+        self.resize(740, 620)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
+        self._tab_checks: dict[str, QCheckBox] = {}
+        self._feat_checks: dict[str, QCheckBox] = {}
         self._build()
         if user:
             self._populate(user)
+        else:
+            self._apply_permissions_dict(default_permissions())
+        self._on_admin_toggled(self._is_admin.isChecked())
 
     @contextmanager
     def _db_session(self):
@@ -57,20 +73,21 @@ class UserFormDialog(QDialog):
 
     def _build(self):
         layout = QVBoxLayout(self)
-        layout.setSpacing(16)
-        layout.setContentsMargins(24, 24, 24, 20)
+        layout.setSpacing(12)
+        layout.setContentsMargins(18, 16, 18, 14)
 
         # Header
-        title = QLabel("👤  " + ("Nouvel utilisateur" if not self.user else "Modifier l'utilisateur"))
+        title = QLabel("👤  " + ("Nouvel utilisateur" if not self.user else f"Modifier l'utilisateur — {self.user.username}"))
         title.setStyleSheet(f"font-size:13pt;font-weight:bold;color:{COLORS['primary_dark']};")
         layout.addWidget(title)
 
-        sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet(f"color:{COLORS['border']};")
-        layout.addWidget(sep)
+        tabs = QTabWidget()
 
-        # Formulaire
-        form = QFormLayout(); form.setSpacing(10)
+        # ── Onglet 1 : Compte ────────────────────────────────────────────────
+        tab_compte = QWidget()
+        form = QFormLayout(tab_compte)
+        form.setSpacing(10)
+        form.setContentsMargins(16, 16, 16, 16)
 
         self._username = QLineEdit()
         self._username.setPlaceholderText("Identifiant unique (sans espaces)")
@@ -97,12 +114,127 @@ class UserFormDialog(QDialog):
         self._pwd.setPlaceholderText("Laisser vide pour ne pas changer" if self.user else "Mot de passe *")
         form.addRow("Mot de passe :", self._pwd)
 
-        self._is_admin = QCheckBox("Administrateur (accès complet)")
-        self._is_admin.setStyleSheet(f"color:{COLORS['text_primary']};")
+        self._is_admin = QCheckBox("Administrateur (accès complet à tous les dossiers, onglets et modules)")
+        self._is_admin.setStyleSheet(f"color:{COLORS['text_primary']}; font-weight:600;")
+        self._is_admin.toggled.connect(self._on_admin_toggled)
         form.addRow("Rôle :", self._is_admin)
 
-        layout.addLayout(form)
-        layout.addStretch()
+        tabs.addTab(tab_compte, "👤 Compte")
+
+        # ── Onglet 2 : Droits d'accès (Dossiers, Onglets, Modules) ───────────
+        scroll_perm = QScrollArea()
+        scroll_perm.setWidgetResizable(True)
+        scroll_perm.setFrameShape(QFrame.Shape.NoFrame)
+        perm_w = QWidget()
+        perm_l = QVBoxLayout(perm_w)
+        perm_l.setContentsMargins(12, 12, 12, 12)
+        perm_l.setSpacing(10)
+
+        self._lbl_admin_notice = QLabel(
+            "🔑 Ce compte est Administrateur : il dispose automatiquement d'un accès complet "
+            "sur tous les dossiers, onglets et modules."
+        )
+        self._lbl_admin_notice.setWordWrap(True)
+        self._lbl_admin_notice.setStyleSheet(
+            "background:#EFF6FF; color:#1E40AF; border:1px solid #93C5FD; "
+            "border-radius:6px; padding:8px 10px; font-weight:600;"
+        )
+        self._lbl_admin_notice.setVisible(False)
+        perm_l.addWidget(self._lbl_admin_notice)
+
+        self._perm_container = QWidget()
+        pc_l = QVBoxLayout(self._perm_container)
+        pc_l.setContentsMargins(0, 0, 0, 0)
+        pc_l.setSpacing(10)
+
+        # Préréglage rapide + Lecture seule
+        top_row = QHBoxLayout()
+        top_row.setSpacing(10)
+        top_row.addWidget(QLabel("Profil rapide :"))
+        self._combo_profile = QComboBox()
+        self._combo_profile.addItem("— Personnalisé —", None)
+        for pname in PERMISSION_PROFILES:
+            self._combo_profile.addItem(pname, pname)
+        self._combo_profile.currentIndexChanged.connect(self._on_profile_selected)
+        top_row.addWidget(self._combo_profile)
+        top_row.addSpacing(12)
+        self._chk_read_only = QCheckBox("🔒 Lecture seule (interdit toute modification/suppression)")
+        self._chk_read_only.setStyleSheet("font-weight:600; color:#B45309;")
+        top_row.addWidget(self._chk_read_only)
+        top_row.addStretch()
+        pc_l.addLayout(top_row)
+
+        # 1. Dossiers (Sociétés) autorisés
+        grp_soc = QGroupBox("🏢 Dossiers (Sociétés) autorisés")
+        sl = QVBoxLayout(grp_soc)
+        sl.setContentsMargins(10, 8, 10, 8)
+        sl.setSpacing(6)
+
+        soc_mode_row = QHBoxLayout()
+        self._rb_all_soc = QRadioButton("Tous les dossiers")
+        self._rb_sel_soc = QRadioButton("Uniquement les dossiers cochés :")
+        self._rb_all_soc.setChecked(True)
+        self._rb_all_soc.toggled.connect(self._on_soc_mode_toggled)
+        soc_mode_row.addWidget(self._rb_all_soc)
+        soc_mode_row.addWidget(self._rb_sel_soc)
+        soc_mode_row.addStretch()
+
+        self._btn_soc_all = QPushButton("Tout cocher")
+        self._btn_soc_all.setFixedHeight(24)
+        self._btn_soc_all.clicked.connect(lambda: self._set_all_societes_checked(True))
+        self._btn_soc_none = QPushButton("Tout décocher")
+        self._btn_soc_none.setFixedHeight(24)
+        self._btn_soc_none.clicked.connect(lambda: self._set_all_societes_checked(False))
+        soc_mode_row.addWidget(self._btn_soc_all)
+        soc_mode_row.addWidget(self._btn_soc_none)
+        sl.addLayout(soc_mode_row)
+
+        self._soc_list = QListWidget()
+        self._soc_list.setMaximumHeight(120)
+        try:
+            from models import Societe
+            with self._db_session() as session:
+                for s in session.query(Societe).order_by(Societe.raison_sociale).all():
+                    it = QListWidgetItem(f"{s.raison_sociale} ({s.identifiant_fiscal or '—'})")
+                    it.setData(Qt.ItemDataRole.UserRole, s.id)
+                    it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    it.setCheckState(Qt.CheckState.Unchecked)
+                    self._soc_list.addItem(it)
+        except Exception as e:
+            logger.debug(f"UserFormDialog load societes: {e}")
+        sl.addWidget(self._soc_list)
+        pc_l.addWidget(grp_soc)
+
+        # 2. Onglets autorisés
+        grp_tabs = QGroupBox("📑 Onglets accessibles (barre latérale)")
+        gl_t = QGridLayout(grp_tabs)
+        gl_t.setContentsMargins(10, 8, 10, 8)
+        gl_t.setSpacing(6)
+        for idx, (tid, tlbl) in enumerate(ALL_TABS):
+            cb = QCheckBox(tlbl)
+            cb.setChecked(True)
+            self._tab_checks[tid] = cb
+            gl_t.addWidget(cb, idx // 3, idx % 3)
+        pc_l.addWidget(grp_tabs)
+
+        # 3. Modules & fonctions autorisés
+        grp_feat = QGroupBox("⚙️ Modules & fonctions accessibles")
+        gl_f = QGridLayout(grp_feat)
+        gl_f.setContentsMargins(10, 8, 10, 8)
+        gl_f.setSpacing(6)
+        for idx, (fid, flbl) in enumerate(ALL_FEATURES):
+            cb = QCheckBox(flbl)
+            cb.setChecked(True)
+            self._feat_checks[fid] = cb
+            gl_f.addWidget(cb, idx // 2, idx % 2)
+        pc_l.addWidget(grp_feat)
+
+        perm_l.addWidget(self._perm_container)
+        perm_l.addStretch()
+        scroll_perm.setWidget(perm_w)
+        tabs.addTab(scroll_perm, "🔐 Droits d'accès")
+
+        layout.addWidget(tabs, stretch=1)
 
         # Boutons
         btn_bar = QHBoxLayout()
@@ -122,11 +254,83 @@ class UserFormDialog(QDialog):
         btn_bar.addWidget(self.btn_save)
         layout.addLayout(btn_bar)
 
+    def _on_admin_toggled(self, checked: bool):
+        self._lbl_admin_notice.setVisible(checked)
+        self._perm_container.setEnabled(not checked)
+
+    def _on_soc_mode_toggled(self):
+        restricted = self._rb_sel_soc.isChecked()
+        self._soc_list.setEnabled(restricted)
+        self._btn_soc_all.setEnabled(restricted)
+        self._btn_soc_none.setEnabled(restricted)
+
+    def _set_all_societes_checked(self, checked: bool):
+        st = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        for i in range(self._soc_list.count()):
+            it = self._soc_list.item(i)
+            if it is not None:
+                it.setCheckState(st)
+
+    def _on_profile_selected(self):
+        pname = self._combo_profile.currentData()
+        if not pname or pname not in PERMISSION_PROFILES:
+            return
+        prof = PERMISSION_PROFILES[pname]
+        cur_sids = self._collect_permissions_dict()["societe_ids"]
+        merged = {
+            **prof,
+            "all_societes": self._rb_all_soc.isChecked(),
+            "societe_ids": cur_sids,
+        }
+        self._apply_permissions_dict(merged)
+
+    def _apply_permissions_dict(self, perms: dict):
+        self._chk_read_only.setChecked(bool(perms.get("read_only", False)))
+        all_soc = bool(perms.get("all_societes", True))
+        self._rb_all_soc.setChecked(all_soc)
+        self._rb_sel_soc.setChecked(not all_soc)
+        self._on_soc_mode_toggled()
+
+        allowed_sids = set(perms.get("societe_ids") or [])
+        for i in range(self._soc_list.count()):
+            it = self._soc_list.item(i)
+            if it is not None:
+                sid = it.data(Qt.ItemDataRole.UserRole)
+                it.setCheckState(
+                    Qt.CheckState.Checked if sid in allowed_sids else Qt.CheckState.Unchecked
+                )
+
+        allowed_tabs = set(perms.get("allowed_tabs") or [])
+        for tid, cb in self._tab_checks.items():
+            cb.setChecked(tid in allowed_tabs)
+
+        allowed_feats = set(perms.get("allowed_features") or [])
+        for fid, cb in self._feat_checks.items():
+            cb.setChecked(fid in allowed_feats)
+
+    def _collect_permissions_dict(self) -> dict:
+        sids: list[int] = []
+        for i in range(self._soc_list.count()):
+            it = self._soc_list.item(i)
+            if it is not None and it.checkState() == Qt.CheckState.Checked:
+                sid = it.data(Qt.ItemDataRole.UserRole)
+                if sid is not None:
+                    sids.append(int(sid))
+        return {
+            "read_only": self._chk_read_only.isChecked(),
+            "all_societes": self._rb_all_soc.isChecked(),
+            "societe_ids": sids,
+            "allowed_tabs": [tid for tid, cb in self._tab_checks.items() if cb.isChecked()],
+            "allowed_features": [fid for fid, cb in self._feat_checks.items() if cb.isChecked()],
+        }
+
     def _populate(self, user):
         self._prenom.setText(user.prenom or "")
         self._nom.setText(user.nom or "")
         self._email.setText(user.email or "")
         self._is_admin.setChecked(bool(user.is_admin))
+        perms = parse_permissions_json(getattr(user, "permissions_json", None))
+        self._apply_permissions_dict(perms)
 
     @Slot()
     def _save(self):
@@ -137,8 +341,24 @@ class UserFormDialog(QDialog):
         password = self._pwd.text()
         is_admin = self._is_admin.isChecked()
 
+        perms_dict = self._collect_permissions_dict()
+        if not is_admin:
+            if not perms_dict["all_societes"] and not perms_dict["societe_ids"]:
+                styled_warning(
+                    self, "Dossiers requis",
+                    "Sélectionnez au moins un dossier autorisé ou choisissez « Tous les dossiers »."
+                )
+                return
+            if not perms_dict["allowed_tabs"]:
+                styled_warning(
+                    self, "Onglets requis",
+                    "Autorisez au moins un onglet dans l'onglet « Droits d'accès »."
+                )
+                return
+
+        perms_json = serialize_permissions(perms_dict)
+
         if not self.user:
-            # Création
             if not username:
                 styled_warning(self, "Champ requis", "L'identifiant est obligatoire.")
                 return
@@ -147,7 +367,8 @@ class UserFormDialog(QDialog):
                 return
             ok, result = self.db_manager.create_user(
                 username=username, password=password, email=email,
-                nom=nom, prenom=prenom, is_admin=is_admin
+                nom=nom, prenom=prenom, is_admin=is_admin,
+                permissions_json=perms_json,
             )
             if ok:
                 styled_info(self, "✅ Succès", f"Utilisateur '{username}' créé avec succès.")
@@ -155,14 +376,14 @@ class UserFormDialog(QDialog):
             else:
                 styled_critical(self, "Erreur", result)
         else:
-            # Modification
             ok, msg = self.db_manager.update_user(
                 user_id=self.user.id,
                 nom=nom, prenom=prenom, email=email, is_admin=is_admin,
-                new_password=password if password else None
+                new_password=password if password else None,
+                permissions_json=perms_json,
             )
             if ok:
-                styled_info(self, "✅ Succès", "Informations mises à jour.")
+                styled_info(self, "✅ Succès", "Informations et droits d'accès mis à jour.")
                 self.accept()
             else:
                 styled_critical(self, "Erreur", msg)
@@ -174,14 +395,14 @@ class UserFormDialog(QDialog):
 class UsersManagementDialog(QDialog):
     """Interface complète de gestion des utilisateurs (admin seulement)."""
 
-    COLS = ["ID", "Identifiant", "Prénom Nom", "Email", "Admin", "Actif", "Dernière connexion"]
+    COLS = ["ID", "Identifiant", "Prénom Nom", "Email", "Droits / Accès", "Actif", "Dernière connexion"]
 
     def __init__(self, parent, db_manager, current_user=None):
         super().__init__(parent)
         self.db_manager   = db_manager
         self.current_user = current_user
-        self.setWindowTitle("👥  Gestion des utilisateurs")
-        self.setMinimumSize(820, 520)
+        self.setWindowTitle("👥  Gestion des utilisateurs & Droits d'accès")
+        self.setMinimumSize(940, 540)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
         self._build()
         self._load()
@@ -244,8 +465,9 @@ class UsersManagementDialog(QDialog):
         self._table.setAlternatingRowColors(True)
         self._table.verticalHeader().setVisible(False)
         self._table.setColumnWidth(0, 40)
-        self._table.setColumnWidth(4, 60)
-        self._table.setColumnWidth(5, 60)
+        self._table.setColumnWidth(4, 240)
+        self._table.setColumnWidth(5, 65)
+        self._table.doubleClicked.connect(self._edit_selected)
         self._table.setStyleSheet(f"""
             QTableWidget {{
                 border: 1px solid {COLORS['border']};
@@ -316,8 +538,7 @@ class UsersManagementDialog(QDialog):
             full = f"{u.prenom or ''} {u.nom or ''}".strip() or "—"
             self._table.setItem(r, 2, self._cell(full))
             self._table.setItem(r, 3, self._cell(u.email or "—"))
-            self._table.setItem(r, 4, self._badge("🔑 Oui" if u.is_admin else "—",
-                                                    COLORS['kpi_ret'] if u.is_admin else COLORS['text_secondary']))
+            self._table.setItem(r, 4, self._cell(format_permissions_summary(u)))
             actif_item = self._badge("✅ Oui" if u.is_active else "❌ Non",
                                       COLORS['success'] if u.is_active else COLORS['error'])
             self._table.setItem(r, 5, actif_item)
