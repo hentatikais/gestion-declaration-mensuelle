@@ -54,7 +54,7 @@ jobs:
       - name: Install Python dependencies & Nuitka
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements_qt.txt nuitka zstandard ordered-set bcrypt
+          pip install -r requirements_qt.txt nuitka zstandard ordered-set bcrypt pgserver
 
       - name: Install Velopack CLI (vpk)
         run: |
@@ -73,12 +73,14 @@ jobs:
         run: |
           python -m py_compile startup_fix_qt.py app_qt.py updater_qt.py models.py database_pg.py
 
-      - name: Build application bundle with Nuitka (Standalone)
-        run: |
-          python -m nuitka --standalone --enable-plugin=pyside6 --assume-yes-for-downloads --output-dir=dist app_qt.py
-          if (-not (Test-Path "dist\app_qt.dist\app_qt.exe")) {
-            throw "Executable dist\app_qt.dist\app_qt.exe manquant"
-          }
+      # Cache Nuitka pour accélérer les futurs builds (évite de ré-attendre 1h)
+      - name: Cache Nuitka build artifacts
+        uses: actions/cache@v4
+        with:
+          path: dist_nuitka/*.build
+          key: nuitka-build-${{ hashFiles('startup_fix_qt.py', 'app_qt.py', 'requirements_qt.txt') }}
+          restore-keys: |
+            nuitka-build-
 
       - name: Download previous release from GitHub (for delta packages)
         continue-on-error: true
@@ -86,18 +88,10 @@ jobs:
           New-Item -ItemType Directory -Force -Path Releases | Out-Null
           vpk download github --repoUrl "${{ github.server_url }}/${{ github.repository }}" --token "${{ secrets.GITHUB_TOKEN }}" --outputDir Releases
 
-      - name: Pack Velopack release
+      - name: Build with Nuitka & Pack with Velopack (via script local)
         run: |
-          $v = "${{ steps.ver.outputs.version }}"
-          vpk pack `
-            --packId GestionDeclarations `
-            --packVersion "$v" `
-            --packDir dist\app_qt.dist `
-            --mainExe app_qt.exe `
-            --packTitle "GestionDeclarations" `
-            --packAuthors "CinqEtoiles" `
-            --icon assets\icon.ico `
-            --outputDir Releases
+          # Exécute votre script build_all_versions.py en ignorant Inno Setup (car pas d'ISCC sur le runner cloud)
+          python build_all_versions.py --no-inno
 
       - name: Create GitHub Release & upload Velopack assets
         uses: softprops/action-gh-release@v2
