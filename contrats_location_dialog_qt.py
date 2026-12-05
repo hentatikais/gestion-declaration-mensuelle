@@ -1220,6 +1220,8 @@ class ContratEditDialogQt(QDialog):
                     generer_historique_augmentations_auto(session, c)
 
                 session.commit()
+            if hasattr(self, "_dirty_tracker"):
+                self._dirty_tracker.mark_clean()
             self.accept()
         except Exception as e:
             logger.error(f"Erreur enregistrement contrat : {e}", exc_info=True)

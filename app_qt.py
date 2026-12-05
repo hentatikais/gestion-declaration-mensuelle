@@ -17,14 +17,74 @@ from PySide6.QtWidgets import (
     QPushButton, QLabel, QFrame, QStatusBar,
     QApplication, QDialog, QMessageBox, QStyle
 )
-from PySide6.QtCore import Qt, Signal, Slot, QTimer, QSize
-from PySide6.QtGui import QAction
+from PySide6.QtCore import Qt, Signal, Slot, QTimer, QSize, QRect
+from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from compat_bridge import QtSignalBridge, QtDBManager
 from theme_qt import COLORS, fade_in, slide_width, apply_theme, refresh_all_themes
 import config_manager
 from i18n import tr, set_language, get_language, SUPPORTED_LANGUAGES
 
 logger = logging.getLogger(__name__)  # ✅ Correction 2
+
+_MENU_ICON_CACHE: dict[str, QIcon] = {}
+_LANG_BADGE_COLORS: dict[str, tuple[str, str]] = {
+    "LANG:fr": ("#2563EB", "FR"),
+    "LANG:ar": ("#DC2626", "AR"),
+    "LANG:en": ("#4F46E5", "EN"),
+}
+_LEADING_MENU_EMOJIS = (
+    "📤", "📥", "⏭️", "🏛️", "📈", "🏗️", "🧾", "💼", "📋", "📅",
+    "📊", "🔍", "⚡", "⚠️", "🗄️", "🎨", "📖", "🔄", "📄", "🌐",
+    "🇫🇷", "🇹🇳", "🇬🇧",
+)
+
+
+def _clean_menu_text(text: str) -> str:
+    """Retire un éventuel emoji en début de libellé une fois l'icône QIcon posée."""
+    stripped = text.lstrip()
+    for prefix in _LEADING_MENU_EMOJIS:
+        if stripped.startswith(prefix):
+            return stripped[len(prefix):].lstrip()
+    return text
+
+
+def _menu_icon(glyph: str) -> QIcon:
+    """Génère et met en cache une petite icône nette 16x16 (@2x) pour les éléments de menu."""
+    if not glyph:
+        return QIcon()
+    cached = _MENU_ICON_CACHE.get(glyph)
+    if cached is not None:
+        return cached
+
+    pm = QPixmap(32, 32)
+    pm.fill(Qt.GlobalColor.transparent)
+    pm.setDevicePixelRatio(2.0)
+
+    painter = QPainter(pm)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+    painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+
+    badge = _LANG_BADGE_COLORS.get(glyph)
+    if badge is not None:
+        bg, code = badge
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(bg))
+        painter.drawRoundedRect(1, 2, 14, 12, 3.0, 3.0)
+        painter.setPen(QColor("#FFFFFF"))
+        f = QFont("Segoe UI", 7)
+        f.setBold(True)
+        painter.setFont(f)
+        painter.drawText(QRect(1, 2, 14, 12), Qt.AlignmentFlag.AlignCenter, code)
+    else:
+        f = QFont("Segoe UI Emoji")
+        f.setPixelSize(13)
+        painter.setFont(f)
+        painter.drawText(QRect(0, 0, 16, 16), Qt.AlignmentFlag.AlignCenter, glyph)
+
+    painter.end()
+    icon = QIcon(pm)
+    _MENU_ICON_CACHE[glyph] = icon
+    return icon
 
 NAV_ITEMS = [
     ("societes", "🏢 ", "Sociétés"),
@@ -351,27 +411,40 @@ class MainWindowQt(QMainWindow):
         self._menu_bar = mb
         self._refresh_menu_bar_style()
 
-        def act(label, slot, shortcut=""):
-            """Crée une QAction traduite avec le texte et le raccourci donnés."""
-            a = QAction(tr(label), self)
+        def act(label, slot, shortcut="", icon=""):
+            """Crée une QAction traduite avec icône 16x16 et raccourci optionnel."""
+            translated = tr(label)
+            text = _clean_menu_text(translated) if icon else translated
+            a = QAction(text, self)
+            if icon:
+                a.setIcon(_menu_icon(icon))
             if shortcut:
                 a.setShortcut(shortcut)
             a.triggered.connect(slot)
             return a
 
+        def add_submenu(parent_menu, label, icon=""):
+            """Crée un sous-menu traduit doté d'une petite icône."""
+            translated = tr(label)
+            text = _clean_menu_text(translated) if icon else translated
+            sub = parent_menu.addMenu(text)
+            if icon:
+                sub.setIcon(_menu_icon(icon))
+            return sub
+
         # ── Fichier ───────────────────────────────────────────────────────
         m_file = mb.addMenu(tr("Fichier"))
-        m_file.addAction(act("Exporter CSV comptable", self._open_export_widget, "Ctrl+E"))
-        m_file.addAction(act("📤 Exporter TEJ XML (Retenues)", self._export_tej_xml))
-        m_file.addAction(act("Rapport annuel Excel", self._open_annual_report))
+        m_file.addAction(act("Exporter CSV comptable", self._open_export_widget, "Ctrl+E", "📊"))
+        m_file.addAction(act("📤 Exporter TEJ XML (Retenues)", self._export_tej_xml, icon="📤"))
+        m_file.addAction(act("Rapport annuel Excel", self._open_annual_report, icon="📈"))
         m_file.addSeparator()
-        m_file.addAction(act("Imprimer PDF (Ctrl+P)", self._menu_print_pdf, "Ctrl+P"))
+        m_file.addAction(act("Imprimer PDF (Ctrl+P)", self._menu_print_pdf, "Ctrl+P", "🖨️"))
         m_file.addSeparator()
-        m_file.addAction(act("📥 Importer Excel (DM)", self._open_import_excel))
-        m_file.addAction(act("📥 Importer Classeur1 ventes", self._open_import_excel))
-        m_file.addAction(act("📥 Charger taxes depuis Excel", self._charger_taxes_depuis_excel))
+        m_file.addAction(act("📥 Importer Excel (DM)", self._open_import_excel, icon="📥"))
+        m_file.addAction(act("📥 Importer Classeur1 ventes", self._open_import_excel, icon="📥"))
+        m_file.addAction(act("📥 Charger taxes depuis Excel", self._charger_taxes_depuis_excel, icon="📥"))
         m_file.addSeparator()
-        m_file.addAction(act("Quitter", self.close, "Ctrl+Q"))
+        m_file.addAction(act("Quitter", self.close, "Ctrl+Q", "🚪"))
 
         # Détermination des droits une seule fois
         guest    = self.is_guest
@@ -379,9 +452,9 @@ class MainWindowQt(QMainWindow):
             hasattr(self.current_user, 'is_admin') and self.current_user.is_admin
         ) if self.current_user else False
 
-        def rw_act(label, slot, shortcut=""):
+        def rw_act(label, slot, shortcut="", icon=""):
             """Action active seulement si l'utilisateur a le droit d'écriture."""
-            a = act(label, slot, shortcut)
+            a = act(label, slot, shortcut, icon=icon)
             if guest:
                 a.setEnabled(False)
                 a.setToolTip("Non disponible en mode lecture seule")
@@ -391,89 +464,98 @@ class MainWindowQt(QMainWindow):
         m_decl = mb.addMenu(tr("Déclaration"))
 
         # 1. Déclaration Mensuelle
-        m_dm = m_decl.addMenu(tr("📄 Déclaration Mensuelle"))
-        m_dm.addAction(rw_act("Sauvegarder (Ctrl+S)", self.save_current_declaration, "Ctrl+S"))
+        m_dm = add_submenu(m_decl, "📄 Déclaration Mensuelle", "📄")
+        m_dm.addAction(rw_act("Sauvegarder (Ctrl+S)", self.save_current_declaration, "Ctrl+S", "💾"))
         m_dm.addAction(act("Recalculer (F5)",
-                           lambda: self.bridge.data_refreshed.emit(), "F5"))
-        m_dm.addAction(rw_act("⏭️ Préparer mois suivant…", self._prepare_next_month))
+                           lambda: self.bridge.data_refreshed.emit(), "F5", "🔄"))
+        m_dm.addAction(rw_act("⏭️ Préparer mois suivant…", self._prepare_next_month, icon="⏭️"))
         m_dm.addSeparator()
-        m_dm.addAction(rw_act("Valider déclaration", self._menu_validate))
-        m_dm.addAction(rw_act("Enregistrer paiement", self._menu_pay))
-        m_dm.addAction(rw_act("Créer rectificative", self._menu_rectify))
+        m_dm.addAction(rw_act("Valider déclaration", self._menu_validate, icon="✅"))
+        m_dm.addAction(rw_act("Enregistrer paiement", self._menu_pay, icon="💳"))
+        m_dm.addAction(rw_act("Créer rectificative", self._menu_rectify, icon="📝"))
         m_dm.addSeparator()
-        m_dm.addAction(rw_act("Type de déclaration…", self._select_type_declaration))
-        m_dm.addAction(rw_act("Taxes applicables…", self._show_tax_selection_dialog))
-        m_dm.addAction(rw_act("Init retenues par défaut", self._init_default_retenues))
-        m_dm.addAction(rw_act("Init taxes CA par défaut", self._init_default_autres_taxes))
+        m_dm.addAction(rw_act("Type de déclaration…", self._select_type_declaration, icon="🏷️"))
+        m_dm.addAction(rw_act("Taxes applicables…", self._show_tax_selection_dialog, icon="⚖️"))
+        m_dm.addAction(rw_act("Init retenues par défaut", self._init_default_retenues, icon="🧰"))
+        m_dm.addAction(rw_act("Init taxes CA par défaut", self._init_default_autres_taxes, icon="🧮"))
 
         # 2. IRPP / IS & Comptabilité fiscale annuelle
-        m_irpp = m_decl.addMenu(tr("🏛️ IRPP / IS & Acomptes"))
-        m_irpp.addAction(act("🏛️ IRPP / IS & Acomptes provisionnels…", self._open_irpp_is_acomptes))
+        m_irpp = add_submenu(m_decl, "🏛️ IRPP / IS & Acomptes", "🏛️")
+        m_irpp.addAction(act("🏛️ IRPP / IS & Acomptes provisionnels…", self._open_irpp_is_acomptes, icon="🏛️"))
         m_irpp.addSeparator()
-        m_irpp.addAction(act("📈 État de Résultat Comptable & Fiscal…", self._open_etat_resultat))
-        m_irpp.addAction(rw_act("🏗️ Immobilisations & Amortissements…", self._open_immobilisations))
-        m_irpp.addAction(rw_act("🧾 Frais Généraux & Charges Diverses…", self._open_charges_diverses))
+        m_irpp.addAction(act("📈 État de Résultat Comptable & Fiscal…", self._open_etat_resultat, icon="📈"))
+        m_irpp.addAction(rw_act("🏗️ Immobilisations & Amortissements…", self._open_immobilisations, icon="🏗️"))
+        m_irpp.addAction(rw_act("🧾 Frais Généraux & Charges Diverses…", self._open_charges_diverses, icon="🧾"))
 
         # 3. Paie & Déclaration Employeur
-        m_emp = m_decl.addMenu(tr("💼 Paie & Déclaration Employeur"))
-        m_emp.addAction(rw_act("💼 Saisie de la Paie (RS · TFP · FOPROLOS)…", self._open_paie_mensuelle))
-        m_emp.addAction(act("📋 Déclaration Employeur (template officiel)", self._generate_dec_employeur))
+        m_emp = add_submenu(m_decl, "💼 Paie & Déclaration Employeur", "💼")
+        m_emp.addAction(rw_act("💼 Saisie de la Paie (RS · TFP · FOPROLOS)…", self._open_paie_mensuelle, icon="💼"))
+        m_emp.addAction(act("📋 Déclaration Employeur (template officiel)", self._generate_dec_employeur, icon="📋"))
 
         m_decl.addSeparator()
 
         # 4. Pilotage & Suivi
-        m_pil = m_decl.addMenu(tr("📊 Pilotage & Suivi"))
-        m_pil.addAction(act("📅 Calendrier des échéances fiscales…", self._open_echeances_fiscales))
-        m_pil.addAction(act("📊 Tableau de bord annuel…", self._open_dashboard_annuel))
-        m_pil.addAction(act("🔍 Recherche globale factures (Ctrl+F)", self._open_global_search, "Ctrl+F"))
+        m_pil = add_submenu(m_decl, "📊 Pilotage & Suivi", "📊")
+        m_pil.addAction(act("📅 Calendrier des échéances fiscales…", self._open_echeances_fiscales, icon="📅"))
+        m_pil.addAction(act("📊 Tableau de bord annuel…", self._open_dashboard_annuel, icon="📊"))
+        m_pil.addAction(act("🔍 Recherche globale factures (Ctrl+F)", self._open_global_search, "Ctrl+F", "🔍"))
 
         # ── Fichier Tiers & Bénéficiaires (unifié) ─────────────────────────
-        m_tiers = mb.addMenu(tr("📁 Tiers & Bénéficiaires"))
-        m_tiers.addAction(act("Tous les tiers (Ctrl+T)", self._open_tiers_file, "Ctrl+T"))
-        m_tiers.addAction(act("Fournisseurs", lambda: self._open_tiers_file("fournisseur")))
-        m_tiers.addAction(act("Clients", lambda: self._open_tiers_file("client")))
-        m_tiers.addAction(act("Salariés", lambda: self._open_tiers_file("salarie")))
-        m_tiers.addAction(act("Bailleurs", lambda: self._open_tiers_file("bailleur")))
+        m_tiers = mb.addMenu(tr("Tiers & Bénéficiaires"))
+        m_tiers.addAction(act("Tous les tiers (Ctrl+T)", self._open_tiers_file, "Ctrl+T", "👥"))
+        m_tiers.addAction(act("Fournisseurs", lambda: self._open_tiers_file("fournisseur"), icon="🏭"))
+        m_tiers.addAction(act("Clients", lambda: self._open_tiers_file("client"), icon="🤝"))
+        m_tiers.addAction(act("Salariés", lambda: self._open_tiers_file("salarie"), icon="👷"))
+        m_tiers.addAction(act("Bailleurs", lambda: self._open_tiers_file("bailleur"), icon="🏠"))
         m_tiers.addSeparator()
-        m_tiers.addAction(act("🔍 Recherche bénéficiaires RS", self._open_beneficiaires))
-        m_tiers.addAction(act("Fiche bénéficiaire PDF", lambda: self._generate_etats_retenues("fiche")))
-        m_tiers.addAction(act("État global retenues PDF", lambda: self._generate_etats_retenues("global")))
-        m_tiers.addAction(act("État annuel retenues PDF", lambda: self._generate_etats_retenues("annuel")))
+        m_tiers.addAction(act("🔍 Recherche bénéficiaires RS", self._open_beneficiaires, icon="🔍"))
+        m_tiers.addAction(act("Fiche bénéficiaire PDF", lambda: self._generate_etats_retenues("fiche"), icon="🪪"))
+        m_tiers.addAction(act("État global retenues PDF", lambda: self._generate_etats_retenues("global"), icon="📄"))
+        m_tiers.addAction(act("État annuel retenues PDF", lambda: self._generate_etats_retenues("annuel"), icon="📆"))
         m_tiers.addSeparator()
-        m_tiers.addAction(rw_act("⚡ Fusionner doublons auto", self._merge_all_tiers_duplicates))
-        m_tiers.addAction(act("⚠️ Factures sans tiers...", self._open_factures_sans_tiers))
+        m_tiers.addAction(rw_act("⚡ Fusionner doublons auto", self._merge_all_tiers_duplicates, icon="⚡"))
+        m_tiers.addAction(act("⚠️ Factures sans tiers...", self._open_factures_sans_tiers, icon="⚠️"))
 
         # ── Paramètres ─────────────────────────────────────────────────────
         m_set = mb.addMenu(tr("Paramètres"))
-        m_set.addAction(rw_act("Paramètres application", self._open_settings))
+        m_set.addAction(rw_act("Paramétrage fiscal", self._open_settings_fiscal, icon="⚖️"))
+        m_set.addAction(rw_act("Paie & CNSS", self._open_settings_paie, icon="💼"))
+        act_db_conn = act("🗄️ Connexion base de données & Service PG…", self._open_db_connection, icon="🗄️")
+        if not is_admin or guest:
+            act_db_conn.setEnabled(False)
+            act_db_conn.setToolTip("Réservé aux administrateurs")
+        m_set.addAction(act_db_conn)
 
         # Sous-menu Langue (FR / AR / EN)
-        m_lang = m_set.addMenu(tr("🌐 Langue / اللغة / Language"))
+        m_lang = add_submenu(m_set, "🌐 Langue / اللغة / Language", "🌐")
         cur_lang = get_language()
         for code, lbl in SUPPORTED_LANGUAGES:
-            a_lang = QAction(lbl, self)
+            clean_lbl = _clean_menu_text(lbl)
+            display_lbl = f"✓ {clean_lbl}" if code == cur_lang else clean_lbl
+            a_lang = QAction(display_lbl, self)
+            a_lang.setIcon(_menu_icon(f"LANG:{code}"))
             a_lang.setCheckable(True)
             a_lang.setChecked(code == cur_lang)
             a_lang.triggered.connect(lambda checked=False, c=code: self._change_language(c))
             m_lang.addAction(a_lang)
 
         m_set.addSeparator()
-        m_set.addAction(rw_act("Sauvegarder société", self._backup_societe))
-        m_set.addAction(rw_act("Restaurer société", self._restore_societe))
+        m_set.addAction(rw_act("Sauvegarder société", self._backup_societe, icon="💾"))
+        m_set.addAction(rw_act("Restaurer société", self._restore_societe, icon="📂"))
 
         # ── Utilisateurs ───────────────────────────────────────────────────
         m_users = mb.addMenu(tr("Utilisateurs"))
-        act_users = act("Gérer les utilisateurs", self._open_users_management)
+        act_users = act("Gérer les utilisateurs", self._open_users_management, icon="👤")
         if not is_admin or guest:
             act_users.setEnabled(False)
             act_users.setToolTip("Réservé aux administrateurs")
         m_users.addAction(act_users)
-        act_stats = act("Statistiques utilisateurs", self._user_statistics)
+        act_stats = act("Statistiques utilisateurs", self._user_statistics, icon="📈")
         if not is_admin or guest:
             act_stats.setEnabled(False)
         m_users.addAction(act_stats)
         m_users.addSeparator()
-        act_pwd = act("Changer mon mot de passe", self._change_my_password)
+        act_pwd = act("Changer mon mot de passe", self._change_my_password, icon="🔑")
         if guest:
             act_pwd.setEnabled(False)
             act_pwd.setToolTip("Non disponible en mode invité")
@@ -481,18 +563,18 @@ class MainWindowQt(QMainWindow):
 
         # ── Outils ────────────────────────────────────────────────────────
         m_tools = mb.addMenu(tr("Outils"))
-        m_tools.addAction(act("Voir les erreurs", lambda: self._open_logs("errors")))
-        m_tools.addAction(act("Logs récents", lambda: self._open_logs("recent")))
-        m_tools.addAction(act("Ouvrir dossier logs", lambda: self._open_logs("folder")))
+        m_tools.addAction(act("Voir les erreurs", lambda: self._open_logs("errors"), icon="🚨"))
+        m_tools.addAction(act("Logs récents", lambda: self._open_logs("recent"), icon="📜"))
+        m_tools.addAction(act("Ouvrir dossier logs", lambda: self._open_logs("folder"), icon="📂"))
         m_tools.addSeparator()
-        m_tools.addAction(act("🎨  Studio Interface & Coordonnées PDF", self._open_coords_editor))
+        m_tools.addAction(act("🎨  Studio Interface & Coordonnées PDF", self._open_coords_editor, icon="🎨"))
 
         # ── Aide ──────────────────────────────────────────────────────────
         m_help = mb.addMenu(tr("Aide"))
-        m_help.addAction(act(tr("📖  Guide d'utilisation"), self._show_help, "F1"))
-        m_help.addAction(act(tr("🔄  Vérifier les mises à jour…"), self._open_updates))
+        m_help.addAction(act("📖  Guide d'utilisation", self._show_help, "F1", "📖"))
+        m_help.addAction(act("🔄  Vérifier les mises à jour…", self._open_updates, icon="🔄"))
         m_help.addSeparator()
-        m_help.addAction(act(tr("À propos"), self._open_about))
+        m_help.addAction(act("À propos", self._open_about, icon="ℹ️"))
 
     def _refresh_menu_bar_style(self):
         """(Re)applique le style de la barre de menus selon le thème courant.
@@ -515,17 +597,24 @@ class MainWindowQt(QMainWindow):
             }}
             QMenu {{
                 background:{COLORS['surface']};
+                color:{COLORS['text_primary']};
                 border:1px solid {COLORS['border']};
                 border-radius:6px;
                 padding:4px;
             }}
+            QMenu::icon {{
+                padding-left:8px;
+            }}
             QMenu::item {{
-                padding:6px 20px;
+                padding:6px 24px 6px 28px;
                 border-radius:4px;
             }}
             QMenu::item:selected {{
                 background:{COLORS['primary_50']};
                 color:{COLORS['primary']};
+            }}
+            QMenu::item:disabled {{
+                color:{COLORS['text_secondary']};
             }}
             QMenu::separator {{
                 height:1px;
@@ -1740,15 +1829,35 @@ class MainWindowQt(QMainWindow):
             logger.error(f"_merge_all_tiers_duplicates: {e}", exc_info=True)
             styled_critical(self, "Erreur fusion doublons", str(e))
 
-    def _open_settings(self):
+    def _open_settings(self, mode: str = "fiscal"):
         from compat_bridge import require_feature
         if not require_feature("parametres", self):
             return
         try:
             from settings_qt import SettingsDialog
-            dlg = SettingsDialog(self, self.db_manager, self.current_societe)  # ✅ Espace supprimé
+            dlg = SettingsDialog(self, self.db_manager, self.current_societe, mode=mode)
             dlg.exec()
         except Exception as e:
+            styled_critical(self, "Erreur", str(e))
+
+    def _open_settings_fiscal(self):
+        self._open_settings(mode="fiscal")
+
+    def _open_settings_paie(self):
+        self._open_settings(mode="paie")
+
+    def _open_db_connection(self):
+        """Ouvre le paramétrage de connexion base de données et gestion du service PostgreSQL."""
+        is_admin = bool(self.current_user and getattr(self.current_user, 'is_admin', False))
+        if self.is_guest or not is_admin:
+            styled_warning(self, "Accès refusé", "Réservé aux administrateurs.")
+            return
+        try:
+            from db_connection_dialog_qt import DbConnectionDialogQt
+            dlg = DbConnectionDialogQt(self, self.db_manager)
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_db_connection: {e}", exc_info=True)
             styled_critical(self, "Erreur", str(e))
 
     def _backup_societe(self):

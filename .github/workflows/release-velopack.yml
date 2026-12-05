@@ -1,4 +1,4 @@
-name: Release Velopack (Windows)
+ame: Release Velopack (Windows)
 
 on:
   push:
@@ -54,11 +54,15 @@ jobs:
       - name: Install Python dependencies & Nuitka
         run: |
           python -m pip install --upgrade pip
+<<<<<<< HEAD
           pip install -r requirements_qt.txt nuitka zstandard ordered-set bcrypt pgserver
+=======
+          pip install -r requirements_qt.txt nuitka zstandard ordered-set bcrypt psutil
+>>>>>>> cbe4fca (Mise à jour du workflow ou correctifs)
 
       - name: Install Velopack CLI (vpk)
         run: |
-          dotnet tool install -g vpk
+          dotnet tool install -g vpk --add-source https://api.nuget.org/v3/index.json
           echo "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Sync version into constants.py
@@ -66,11 +70,12 @@ jobs:
           $v = "${{ steps.ver.outputs.version }}"
           (Get-Content constants.py -Raw) -replace 'APP_VERSION\s*=\s*"[^"]+"', "APP_VERSION    = `"$v`"" | Set-Content constants.py -Encoding UTF8
 
-      - name: Run unit tests (offscreen)
+      - name: Preflight & unit tests (offscreen)
         env:
           QT_QPA_PLATFORM: offscreen
           PYTEST_CURRENT_TEST: "1"
         run: |
+<<<<<<< HEAD
           python -m py_compile startup_fix_qt.py app_qt.py updater_qt.py models.py database_pg.py
 
       # Cache Nuitka pour accélérer les futurs builds (évite de ré-attendre 1h)
@@ -81,6 +86,10 @@ jobs:
           key: nuitka-build-${{ hashFiles('startup_fix_qt.py', 'app_qt.py', 'requirements_qt.txt') }}
           restore-keys: |
             nuitka-build-
+=======
+          python build_all_versions.py --check-only
+          python -m py_compile startup_fix_qt.py app_qt.py updater_qt.py models.py database_pg.py pg_service_manager.py db_connection_dialog_qt.py
+>>>>>>> cbe4fca (Mise à jour du workflow ou correctifs)
 
       - name: Download previous release from GitHub (for delta packages)
         continue-on-error: true
@@ -88,10 +97,19 @@ jobs:
           New-Item -ItemType Directory -Force -Path Releases | Out-Null
           vpk download github --repoUrl "${{ github.server_url }}/${{ github.repository }}" --token "${{ secrets.GITHUB_TOKEN }}" --outputDir Releases
 
+<<<<<<< HEAD
       - name: Build with Nuitka & Pack with Velopack (via script local)
         run: |
           # Exécute votre script build_all_versions.py en ignorant Inno Setup (car pas d'ISCC sur le runner cloud)
           python build_all_versions.py --no-inno
+=======
+      - name: Build Nuitka standalone & pack Velopack release
+        run: |
+          python build_all_versions.py --full-only --no-inno
+          if (-not (Test-Path "Releases\GestionDeclarations-win-Setup.exe")) {
+            throw "Installeur Velopack manquant dans Releases\"
+          }
+>>>>>>> cbe4fca (Mise à jour du workflow ou correctifs)
 
       - name: Create GitHub Release & upload Velopack assets
         uses: softprops/action-gh-release@v2
@@ -102,5 +120,6 @@ jobs:
           files: |
             Releases/*-Setup.exe
             Releases/*.nupkg
+            Releases/*.json
             Releases/RELEASES
-            Releases/releases.win.json
+          fail_on_unmatched_files: false

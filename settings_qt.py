@@ -30,18 +30,26 @@ logger = logging.getLogger(__name__)
 
 
 class SettingsDialog(QDialog):
-    """Dialog paramètres de l'application."""
+    """Dialog paramètres de l'application (`mode`: 'fiscal', 'paie' ou 'all')."""
 
     def __init__(self, parent: Optional[QWidget], db_manager,
-                 current_societe=None):
+                 current_societe=None, mode: str = "all"):
         super().__init__(parent)
         self.db_manager      = db_manager
         self.current_societe = current_societe
-        self.setWindowTitle("⚙️  Paramètres")
+        self.mode            = mode if mode in ("fiscal", "paie", "all") else "all"
+        titles = {
+            "fiscal": "⚖️  Paramétrage fiscal",
+            "paie":   "💼  Paie & CNSS",
+            "all":    "⚙️  Paramètres",
+        }
+        self.setWindowTitle(titles[self.mode])
         self.setModal(True)
-        self.setMinimumSize(560, 480)
+        self.setMinimumSize(560, 460)
         self._build()
         self._load_config()
+        if hasattr(self, "_dirty_tracker"):
+            self._dirty_tracker.mark_clean()
 
     @contextmanager
     def _db_session(self):
@@ -62,7 +70,12 @@ class SettingsDialog(QDialog):
     def _build(self):
         vl = QVBoxLayout(self)
 
-        header = QLabel("⚙️  Paramètres de l'application")
+        headers = {
+            "fiscal": "⚖️  Paramétrage fiscal (TVA · TFP · Retenues)",
+            "paie":   "💼  Paramétrage Paie, CNSS & Barème IRPP",
+            "all":    "⚙️  Paramètres de l'application",
+        }
+        header = QLabel(headers[self.mode])
         header.setStyleSheet(
             f"color:{COLORS['primary_dark']}; font-size:13pt; font-weight:700;")
         vl.addWidget(header)
@@ -71,13 +84,16 @@ class SettingsDialog(QDialog):
         sep.setStyleSheet(f"color:{COLORS['border']};")
         vl.addWidget(sep)
 
-        tabs = QTabWidget()
-        tabs.addTab(self._build_tva_tab(),      "💰  Taux TVA")
-        tabs.addTab(self._build_tfp_tab(),      "📊  Taux TFP")
-        tabs.addTab(self._build_paie_tab(),     "💼  Paie && CNSS")
-        tabs.addTab(self._build_retenues_tab(), "👤  Retenues")
-        tabs.addTab(self._build_backup_tab(),   "💾  Backup")
-        vl.addWidget(tabs, stretch=1)
+        if self.mode == "paie":
+            vl.addWidget(self._build_paie_tab(), stretch=1)
+        else:
+            tabs = QTabWidget()
+            tabs.addTab(self._build_tva_tab(),      "💰  Taux TVA")
+            tabs.addTab(self._build_tfp_tab(),      "📊  Taux TFP")
+            if self.mode == "all":
+                tabs.addTab(self._build_paie_tab(), "💼  Paie && CNSS")
+            tabs.addTab(self._build_retenues_tab(), "👤  Retenues")
+            vl.addWidget(tabs, stretch=1)
 
         bar = QHBoxLayout()
         btn_save = QPushButton("💾  Sauvegarder")
@@ -98,7 +114,6 @@ class SettingsDialog(QDialog):
         vl.addLayout(bar)
         from ui_components_qt import DirtyTracker
         self._dirty_tracker = DirtyTracker(self, save_callback=self._save_all)
-        self._dirty_tracker.mark_clean()
 
     def reject(self):
         if hasattr(self, "_dirty_tracker") and not self._dirty_tracker.confirm_close():
@@ -462,25 +477,27 @@ class SettingsDialog(QDialog):
 
     # ── Chargement / Sauvegarde config ────────────────────────────────────────
     def _load_config(self):
-        for cfg_file, loader in [
-            (APP_DIR / "tva_config.json",  self._load_tva_config),
-            (APP_DIR / "tfp_config.json",  self._load_tfp_config),
-        ]:
-            if os.path.exists(cfg_file):
-                try:
-                    with open(cfg_file) as f:
-                        loader(json.load(f))
-                except Exception as e:
-                    logger.warning(f"_load_config {cfg_file}: {e}")
+        if self.mode in ("fiscal", "all"):
+            for cfg_file, loader in [
+                (APP_DIR / "tva_config.json",  self._load_tva_config),
+                (APP_DIR / "tfp_config.json",  self._load_tfp_config),
+            ]:
+                if os.path.exists(cfg_file):
+                    try:
+                        with open(cfg_file) as f:
+                            loader(json.load(f))
+                    except Exception as e:
+                        logger.warning(f"_load_config {cfg_file}: {e}")
         # Paie, CNSS & Barème IRPP
-        try:
-            from config_manager import get_paie_config
-            pcfg = get_paie_config()
-            self._spin_cnss_sal.setValue(float(pcfg["taux_cnss_salarie"]))
-            self._spin_cnss_pat.setValue(float(pcfg["taux_cnss_patronale"]))
-            self._populate_bareme_table(pcfg["bareme_irpp"])
-        except Exception as e:
-            logger.warning(f"_load_config paie: {e}")
+        if self.mode in ("paie", "all"):
+            try:
+                from config_manager import get_paie_config
+                pcfg = get_paie_config()
+                self._spin_cnss_sal.setValue(float(pcfg["taux_cnss_salarie"]))
+                self._spin_cnss_pat.setValue(float(pcfg["taux_cnss_patronale"]))
+                self._populate_bareme_table(pcfg["bareme_irpp"])
+            except Exception as e:
+                logger.warning(f"_load_config paie: {e}")
 
     def _load_tva_config(self, cfg):
         if "tva_standard" in cfg:
@@ -497,34 +514,38 @@ class SettingsDialog(QDialog):
     @Slot()
     def _save_all(self):
         try:
-            # TVA
-            tva_cfg = {
-                "tva_standard": [float(x.strip())
-                                  for x in self._tva_std.text().split(",")
-                                  if x.strip()],
-                "tva_majores":  [float(x.strip())
-                                  for x in self._tva_maj.text().split(",")
-                                  if x.strip()],
-            }
-            with open(APP_DIR / "tva_config.json", "w", encoding="utf-8") as f:
-                json.dump(tva_cfg, f, indent=2)
+            if self.mode in ("fiscal", "all"):
+                # TVA
+                tva_cfg = {
+                    "tva_standard": [float(x.strip())
+                                      for x in self._tva_std.text().split(",")
+                                      if x.strip()],
+                    "tva_majores":  [float(x.strip())
+                                      for x in self._tva_maj.text().split(",")
+                                      if x.strip()],
+                }
+                with open(APP_DIR / "tva_config.json", "w", encoding="utf-8") as f:
+                    json.dump(tva_cfg, f, indent=2)
 
-            # TFP
-            tfp_cfg = {
-                "tfp_taux": {act: spin.value()
-                             for act, spin in self._tfp_spins.items()}
-            }
-            with open(APP_DIR / "tfp_config.json", "w", encoding="utf-8") as f:
-                json.dump(tfp_cfg, f, indent=2)
+                # TFP
+                tfp_cfg = {
+                    "tfp_taux": {act: spin.value()
+                                 for act, spin in self._tfp_spins.items()}
+                }
+                with open(APP_DIR / "tfp_config.json", "w", encoding="utf-8") as f:
+                    json.dump(tfp_cfg, f, indent=2)
 
-            # Paie, CNSS & Barème IRPP
-            from config_manager import save_paie_config
-            save_paie_config({
-                "taux_cnss_salarie": round(self._spin_cnss_sal.value(), 2),
-                "taux_cnss_patronale": round(self._spin_cnss_pat.value(), 2),
-                "bareme_irpp": self._collect_bareme_rows(),
-            })
+            if self.mode in ("paie", "all"):
+                # Paie, CNSS & Barème IRPP
+                from config_manager import save_paie_config
+                save_paie_config({
+                    "taux_cnss_salarie": round(self._spin_cnss_sal.value(), 2),
+                    "taux_cnss_patronale": round(self._spin_cnss_pat.value(), 2),
+                    "bareme_irpp": self._collect_bareme_rows(),
+                })
 
+            if hasattr(self, "_dirty_tracker"):
+                self._dirty_tracker.mark_clean()
             styled_info(self, "✅ Succès", "Paramètres sauvegardés.")
         except Exception as e:
             styled_critical(self, "Erreur", str(e))

@@ -213,7 +213,11 @@ def _create_update_manager(source_url: Optional[str] = None, prereleases: Option
     channel = get_update_settings().get("update_channel", "")
     if channel and hasattr(velopack, "UpdateOptions"):
         try:
-            opts = velopack.UpdateOptions(ExplicitChannel=channel)
+            opts = velopack.UpdateOptions(
+                AllowVersionDowngrade=False,
+                MaximumDeltasBeforeFallback=10,
+                ExplicitChannel=channel,
+            )
             return velopack.UpdateManager(src, opts)
         except Exception:
             pass

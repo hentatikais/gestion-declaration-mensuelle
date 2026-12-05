@@ -1,0 +1,358 @@
+{
+  "captured": [
+    {
+      "key": "01_login",
+      "title": "LoginDialog",
+      "file": "captures/01_login.png",
+      "size": "650x420"
+    },
+    {
+      "key": "02_societe_dialog",
+      "title": "SocieteDialog",
+      "file": "captures/02_societe_dialog.png",
+      "size": "680x573"
+    },
+    {
+      "key": "03_new_declaration",
+      "title": "NewDeclarationDialog",
+      "file": "captures/03_new_declaration.png",
+      "size": "400x460"
+    },
+    {
+      "key": "04_tiers_create_tab0",
+      "title": "TiersCreateDialogQt — Onglet 0 (👤 Identité)",
+      "file": "captures/04_tiers_create_tab0.png",
+      "size": "860x620"
+    },
+    {
+      "key": "04_tiers_create_tab1",
+      "title": "TiersCreateDialogQt — Onglet 1 (📞 Coordonnées)",
+      "file": "captures/04_tiers_create_tab1.png",
+      "size": "860x620"
+    },
+    {
+      "key": "04_tiers_create_tab2",
+      "title": "TiersCreateDialogQt — Onglet 2 (⚙️ Fiscalité)",
+      "file": "captures/04_tiers_create_tab2.png",
+      "size": "860x620"
+    },
+    {
+      "key": "04_tiers_create_tab3",
+      "title": "TiersCreateDialogQt — Onglet 3 (💼 Paie && IRPP)",
+      "file": "captures/04_tiers_create_tab3.png",
+      "size": "860x620"
+    },
+    {
+      "key": "04_tiers_create_tab4",
+      "title": "TiersCreateDialogQt — Onglet 4 (🏢 Disponibilité)",
+      "file": "captures/04_tiers_create_tab4.png",
+      "size": "860x620"
+    },
+    {
+      "key": "05_tiers_search",
+      "title": "TiersSearchDialogQt",
+      "file": "captures/05_tiers_search.png",
+      "size": "1040x620"
+    },
+    {
+      "key": "06_achat_facture_tab0",
+      "title": "AchatFactureDialogQt — Onglet 0 (Général)",
+      "file": "captures/06_achat_facture_tab0.png",
+      "size": "800x620"
+    },
+    {
+      "key": "06_achat_facture_tab1",
+      "title": "AchatFactureDialogQt — Onglet 1 (Taux)",
+      "file": "captures/06_achat_facture_tab1.png",
+      "size": "800x620"
+    },
+    {
+      "key": "06_achat_facture_tab2",
+      "title": "AchatFactureDialogQt — Onglet 2 (💳 Règlement)",
+      "file": "captures/06_achat_facture_tab2.png",
+      "size": "800x620"
+    },
+    {
+      "key": "07_vente_facture_tab0",
+      "title": "VenteFactureDialogQt — Onglet 0 (Général)",
+      "file": "captures/07_vente_facture_tab0.png",
+      "size": "780x640"
+    },
+    {
+      "key": "07_vente_facture_tab1",
+      "title": "VenteFactureDialogQt — Onglet 1 (Taux TVA)",
+      "file": "captures/07_vente_facture_tab1.png",
+      "size": "780x640"
+    },
+    {
+      "key": "07_vente_facture_tab2",
+      "title": "VenteFactureDialogQt — Onglet 2 (💳 Règlement)",
+      "file": "captures/07_vente_facture_tab2.png",
+      "size": "780x640"
+    },
+    {
+      "key": "08_paie_dialog",
+      "title": "PaieDialogQt",
+      "file": "captures/08_paie_dialog.png",
+      "size": "1180x660"
+    },
+    {
+      "key": "09_irpp_is_acomptes_tab0",
+      "title": "IrppIsAcomptesDialogQt — Onglet 0 (🧮 Calcul IRPP / IS)",
+      "file": "captures/09_irpp_is_acomptes_tab0.png",
+      "size": "1060x740"
+    },
+    {
+      "key": "09_irpp_is_acomptes_tab1",
+      "title": "IrppIsAcomptesDialogQt — Onglet 1 (💳 Acomptes && Liquidation)",
+      "file": "captures/09_irpp_is_acomptes_tab1.png",
+      "size": "1060x740"
+    },
+    {
+      "key": "10_etat_resultat_tab0",
+      "title": "EtatResultatDialogQt — Onglet 0 (📋 État de Résultat && Passage Fiscal)",
+      "file": "captures/10_etat_resultat_tab0.png",
+      "size": "980x807"
+    },
+    {
+      "key": "10_etat_resultat_tab1",
+      "title": "EtatResultatDialogQt — Onglet 1 (✏️ Ajustements Stocks, Amortissements && Fiscal)",
+      "file": "captures/10_etat_resultat_tab1.png",
+      "size": "980x807"
+    },
+    {
+      "key": "11_settings_tab0",
+      "title": "SettingsDialog — Onglet 0 (💰  Taux TVA)",
+      "file": "captures/11_settings_tab0.png",
+      "size": "560x533"
+    },
+    {
+      "key": "11_settings_tab1",
+      "title": "SettingsDialog — Onglet 1 (📊  Taux TFP)",
+      "file": "captures/11_settings_tab1.png",
+      "size": "560x533"
+    },
+    {
+      "key": "11_settings_tab2",
+      "title": "SettingsDialog — Onglet 2 (💼  Paie && CNSS)",
+      "file": "captures/11_settings_tab2.png",
+      "size": "560x533"
+    },
+    {
+      "key": "11_settings_tab3",
+      "title": "SettingsDialog — Onglet 3 (👤  Retenues)",
+      "file": "captures/11_settings_tab3.png",
+      "size": "560x533"
+    },
+    {
+      "key": "11_settings_tab4",
+      "title": "SettingsDialog — Onglet 4 (💾  Backup)",
+      "file": "captures/11_settings_tab4.png",
+      "size": "560x533"
+    },
+    {
+      "key": "12_tej_export_tab0",
+      "title": "TejExportDialog — Onglet 0 (📑 Factures && Certificats TEJ)",
+      "file": "captures/12_tej_export_tab0.png",
+      "size": "1080x720"
+    },
+    {
+      "key": "12_tej_export_tab1",
+      "title": "TejExportDialog — Onglet 1 (📄 Code XML TEJ)",
+      "file": "captures/12_tej_export_tab1.png",
+      "size": "1080x720"
+    },
+    {
+      "key": "12_tej_export_tab2",
+      "title": "TejExportDialog — Onglet 2 (⚠️ Avertissements (1))",
+      "file": "captures/12_tej_export_tab2.png",
+      "size": "1080x720"
+    },
+    {
+      "key": "13_tej_dashboard",
+      "title": "TejDashboardDialog",
+      "file": "captures/13_tej_dashboard.png",
+      "size": "1100x600"
+    },
+    {
+      "key": "14_dashboard_annuel",
+      "title": "DashboardAnnuelDialogQt",
+      "file": "captures/14_dashboard_annuel.png",
+      "size": "1020x640"
+    },
+    {
+      "key": "15_echeances_fiscales",
+      "title": "EcheancesFiscalesDialogQt",
+      "file": "captures/15_echeances_fiscales.png",
+      "size": "980x620"
+    },
+    {
+      "key": "16_contrats_location",
+      "title": "ContratsLocationDialogQt",
+      "file": "captures/16_contrats_location.png",
+      "size": "1150x680"
+    },
+    {
+      "key": "17_charges_diverses",
+      "title": "ChargesDiversesDialogQt",
+      "file": "captures/17_charges_diverses.png",
+      "size": "1000x620"
+    },
+    {
+      "key": "18_immobilisations",
+      "title": "ImmobilisationsDialogQt",
+      "file": "captures/18_immobilisations.png",
+      "size": "1060x640"
+    },
+    {
+      "key": "19_retenues_etat",
+      "title": "RetenuesEtatDialog",
+      "file": "captures/19_retenues_etat.png",
+      "size": "860x640"
+    },
+    {
+      "key": "20_factures_sans_tiers",
+      "title": "FacturesSansTiersDialogQt",
+      "file": "captures/20_factures_sans_tiers.png",
+      "size": "1050x640"
+    },
+    {
+      "key": "21_users_management",
+      "title": "UsersManagementDialog",
+      "file": "captures/21_users_management.png",
+      "size": "820x520"
+    },
+    {
+      "key": "22_calculatrice",
+      "title": "CalculatriceDialog",
+      "file": "captures/22_calculatrice.png",
+      "size": "280x380"
+    },
+    {
+      "key": "23_logs_viewer",
+      "title": "LogsViewerDialog",
+      "file": "captures/23_logs_viewer.png",
+      "size": "820x520"
+    },
+    {
+      "key": "24_about",
+      "title": "AboutDialog",
+      "file": "captures/24_about.png",
+      "size": "600x520"
+    },
+    {
+      "key": "31_tab_retenues",
+      "title": "RetenueSourceTabQt",
+      "file": "captures/31_tab_retenues.png",
+      "size": "1100x700"
+    },
+    {
+      "key": "32_tab_tfp_tab0",
+      "title": "TFPFoprolosTabQt — Onglet 0 (📊 TFP)",
+      "file": "captures/32_tab_tfp_tab0.png",
+      "size": "1050x737"
+    },
+    {
+      "key": "32_tab_tfp_tab1",
+      "title": "TFPFoprolosTabQt — Onglet 1 (🏠 FOPROLOS)",
+      "file": "captures/32_tab_tfp_tab1.png",
+      "size": "1050x737"
+    },
+    {
+      "key": "33_tab_dc",
+      "title": "DroitConsoTabQt",
+      "file": "captures/33_tab_dc.png",
+      "size": "1050x680"
+    },
+    {
+      "key": "34_tab_tva",
+      "title": "TVATabQt",
+      "file": "captures/34_tab_tva.png",
+      "size": "1100x720"
+    },
+    {
+      "key": "35_tab_autres_taxes",
+      "title": "AutresTaxesTabQt",
+      "file": "captures/35_tab_autres_taxes.png",
+      "size": "1050x680"
+    },
+    {
+      "key": "36_tab_factures_tab0",
+      "title": "FacturesTabQt — Onglet 0 (📥 Factures d'achat)",
+      "file": "captures/36_tab_factures_tab0.png",
+      "size": "1217x720"
+    },
+    {
+      "key": "36_tab_factures_tab1",
+      "title": "FacturesTabQt — Onglet 1 (📤 Factures de vente)",
+      "file": "captures/36_tab_factures_tab1.png",
+      "size": "1217x720"
+    },
+    {
+      "key": "36_tab_factures_tab2",
+      "title": "FacturesTabQt — Onglet 2 (🔖 Timbre fiscal)",
+      "file": "captures/36_tab_factures_tab2.png",
+      "size": "1217x720"
+    },
+    {
+      "key": "36_tab_factures_tab3",
+      "title": "FacturesTabQt — Onglet 3 (💼 FODEC)",
+      "file": "captures/36_tab_factures_tab3.png",
+      "size": "1217x720"
+    },
+    {
+      "key": "37_tab_municipales",
+      "title": "TaxesMunicipalesTabQt",
+      "file": "captures/37_tab_municipales.png",
+      "size": "1050x680"
+    },
+    {
+      "key": "38_tab_recap",
+      "title": "RecapTabQt",
+      "file": "captures/38_tab_recap.png",
+      "size": "1100x720"
+    }
+  ],
+  "skipped": [
+    {
+      "key": "25_ui_studio",
+      "title": "UiStudioDialogQt",
+      "reason": "PermissionError: [WinError 5] Accès refusé: 'C:\\\\Users\\\\henta\\\\AppData\\\\Roaming\\\\GestionDeclarations\\\\ui_layout.json'"
+    },
+    {
+      "key": "30_tab_societes",
+      "title": "SocietesTabQt",
+      "reason": "TypeError: 'PySide6.QtWidgets.QWidget.__init__' called with wrong argument types:\n  PySide6.QtWidgets.QWidget.__init__(function)\nSupported signatures:\n  PySide6.QtWidgets.QWidget.__init__(parent: PySide6.QtWidgets.QWidget | None = None, f: PySide6.QtCore.Qt.WindowType = Default(Qt.WindowFlags), *, modal: bool | None = None, windowModality: PySide6.QtCore.Qt.WindowModality | None = None, enabled: bool | None = None, geometry: PySide6.QtCore.QRect | None = None, frameGeometry: PySide6.QtCore.QRect | None = None, normalGeometry: PySide6.QtCore.QRect | None = None, x: int | None = None, y: int | None = None, pos: PySide6.QtCore.QPoint | None = None, frameSize: PySide6.QtCore.QSize | None = None, size: PySide6.QtCore.QSize | None = None, width: int | None = None, height: int | None = None, rect: PySide6.QtCore.QRect | None = None, childrenRect: PySide6.QtCore.QRect | None = None, childrenRegion: PySide6.QtGui.QRegion | None = None, sizePolicy: PySide6.QtWidgets.QSizePolicy | None = None, minimumSize: PySide6.QtCore.QSize | None = None, maximumSize: PySide6.QtCore.QSize | None = None, minimumWidth: int | None = None, minimumHeight: int | None = None, maximumWidth: int | None = None, maximumHeight: int | None = None, sizeIncrement: PySide6.QtCore.QSize | None = None, baseSize: PySide6.QtCore.QSize | None = None, palette: PySide6.QtGui.QPalette | None = None, font: PySide6.QtGui.QFont | None = None, cursor: PySide6.QtGui.QCursor | None = None, mouseTracking: bool | None = None, tabletTracking: bool | None = None, isActiveWindow: bool | None = None, focusPolicy: PySide6.QtCore.Qt.FocusPolicy | None = None, focus: bool | None = None, contextMenuPolicy: PySide6.QtCore.Qt.ContextMenuPolicy | None = None, updatesEnabled: bool | None = None, visible: bool | None = None, minimized: bool | None = None, maximized: bool | None = None, fullScreen: bool | None = None, sizeHint: PySide6.QtCore.QSize | None = None, minimumSizeHint: PySide6.QtCore.QSize | None = None, acceptDrops: bool | None = None, windowTitle: str | None = None, windowIcon: PySide6.QtGui.QIcon | None = None, windowIconText: str | None = None, windowOpacity: float | None = None, windowModified: bool | None = None, toolTip: str | None = None, toolTipDuration: int | None = None, statusTip: str | None = None, whatsThis: str | None = None, accessibleName: str | None = None, accessibleDescription: str | None = None, accessibleIdentifier: str | None = None, layoutDirection: PySide6.QtCore.Qt.LayoutDirection | None = None, autoFillBackground: bool | None = None, styleSheet: str | None = None, locale: PySide6.QtCore.QLocale | None = None, windowFilePath: str | None = None, inputMethodHints: PySide6.QtCore.Qt.InputMethodHint | None = None)"
+    },
+    {
+      "key": "MainWindowQt",
+      "title": "Fenêtre principale complète",
+      "reason": "Nécessite session utilisateur authentifiée + séquence startup complète"
+    },
+    {
+      "key": "RestoreSocieteDialog",
+      "title": "RestoreSocieteDialog",
+      "reason": "Nécessite un fichier archive .gdbak valide sélectionné par l'utilisateur"
+    },
+    {
+      "key": "TejImportPreviewDialog",
+      "title": "TejImportPreviewDialog",
+      "reason": "Nécessite un payload XML TEJ parsé en entrée"
+    },
+    {
+      "key": "ValidationDialog / PaiementDialog / RectificativeDialog",
+      "title": "Dialogues workflow déclaration",
+      "reason": "Déclenchés contextuellement depuis WorkflowBarQt selon statut de déclaration"
+    },
+    {
+      "key": "_PaieLigneDialog / _ChargeEditDialog / _ImmobilisationEditDialog",
+      "title": "Sous-dialogues d'édition ligne",
+      "reason": "Instanciés depuis leurs dialogues parents avec une ligne sélectionnée"
+    },
+    {
+      "key": "DatabaseSetupDialog",
+      "title": "Configuration PostgreSQL",
+      "reason": "Assistant de configuration initiale serveur BDD"
+    }
+  ]
+}

@@ -69,6 +69,9 @@ if sys.version_info >= (3, 14):
 if __name__ == "__main__":
     import multiprocessing
     multiprocessing.freeze_support()
+    if len(sys.argv) >= 3 and sys.argv[1] == "--pg-service-elevated":
+        from pg_service_manager import run_elevated_task_cli
+        raise SystemExit(run_elevated_task_cli(sys.argv[2]))
     # Velopack DOIT s'exécuter en premier (gestion des hooks install/update/uninstall
     # et application automatique des mises à jour en attente au démarrage).
     try:
@@ -217,8 +220,8 @@ class DBInitWorker(QObject):
                 except OSError as e:
                     logger.warning(f"settings.json non sauvegardé: {e}")
 
-            # ── Valider intégrité pgdata si db_type=postgres ────────
-            if db_type == "postgres":
+            # ── Valider intégrité pgdata si db_type=postgres (hors mode client) ────────
+            if db_type == "postgres" and db_mode != "client":
                 pgdata = APP_DIR / "pgdata"
                 if pgdata.exists() and not (pgdata / "PG_VERSION").exists():
                     logger.warning(f"pgdata corrompu ({pgdata}) → assistant de configuration")
@@ -693,8 +696,27 @@ def main():
                 f"Impossible d'initialiser la base de données.\n\n{err_msg}\n\n"
                 "Vérifiez votre configuration dans settings.json."
             )
-        styled_critical(None, "Erreur de connexion", detail)
-        sys.exit(1)
+        from msgbox_qt import styled_question
+        if styled_question(
+            None,
+            "Erreur de connexion",
+            f"{detail}\n\nSouhaitez-vous ouvrir le paramétrage de connexion maintenant ?",
+            yes_text="⚙️ Paramétrer la connexion",
+            no_text="Quitter",
+        ):
+            from db_connection_dialog_qt import DbConnectionDialogQt
+            cfg_dlg = DbConnectionDialogQt(None)
+            if cfg_dlg.exec() == QDialog.DialogCode.Accepted:
+                ok, msg, db = init_database()
+                if ok:
+                    _r.update({"ok": ok, "msg": msg, "db": db})
+                else:
+                    styled_critical(None, "Erreur de connexion", f"Nouvelle tentative échouée :\n\n{msg}")
+                    sys.exit(1)
+            else:
+                sys.exit(1)
+        else:
+            sys.exit(1)
 
     legacy_db = _r["db"]
 

@@ -1166,6 +1166,8 @@ class IrppIsAcomptesDialogQt(QDialog):
             rec.statut = self._combo_statut.currentText()
             rec.notes = self._txt_notes.toPlainText().strip() or None
             session.commit()
+            if hasattr(self, "_dirty_tracker"):
+                self._dirty_tracker.mark_clean()
             styled_info(self, "Enregistré", f"Déclaration {reg} {self._spin_annee.value()} enregistrée avec succès.")
         except Exception as e:
             session.rollback()

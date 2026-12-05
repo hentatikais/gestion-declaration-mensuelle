@@ -130,6 +130,7 @@ DB_NAME  = "declarations"              # nom de la base
 # ── Singleton pgserver ──────────────────────────────────────────────────────
 _pg_server   = None
 _pg_lock     = threading.Lock()
+_pg_service_mode = False  # True si PostgreSQL tourne via le service Windows (ne pas l'arrêter à la fermeture)
 
 
 def _kill_stale_postgres() -> None:
@@ -323,6 +324,8 @@ def _pg_atexit_stop() -> None:
 
     Tente pg_ctl stop -m fast, puis kill via psutil si nécessaire.
     """
+    if _pg_service_mode:
+        return  # PostgreSQL est géré par le service Windows : ne jamais l'arrêter ici
     try:
         logger.info("pgserver : arrêt en cours (atexit)...")
     except Exception:
@@ -627,7 +630,7 @@ def _start_pgserver(listen_all: bool = False):  # -> MockServer
 
     Délègue à trois sous-fonctions ou utilise pg0-embedded en fallback.
     """
-    global _pg_server
+    global _pg_server, _pg_service_mode
     with _pg_lock:
         if _pg_server is not None:
             return _pg_server
@@ -666,6 +669,37 @@ def _start_pgserver(listen_all: bool = False):  # -> MockServer
                 """Retourne uri."""
                 pw_part = f":{self._gd_password}" if self._gd_password else ""
                 return f"postgresql://{user}{pw_part}@localhost:{self._gd_server_port}/declarations"
+
+        # ── Service Windows PostgreSQL installé : se connecter sans lancer pg_ctl ──
+        try:
+            import pg_service_manager as _svc
+            _svc_state = _svc.service_status() if _svc.is_supported() else _svc.STATUS_NOT_INSTALLED
+        except Exception as _svc_e:
+            logger.debug(f"Service PostgreSQL : détection impossible ({_svc_e})")
+            _svc = None
+            _svc_state = "NOT_INSTALLED"
+        if _svc is not None and _svc_state not in (_svc.STATUS_NOT_INSTALLED, _svc.STATUS_UNKNOWN):
+            svc_port = _svc.get_service_port()
+            if _svc_state != _svc.STATUS_RUNNING:
+                logger.info(f"Service {_svc.SERVICE_NAME} non démarré ({_svc_state}) → démarrage...")
+                ok_start, msg_start = _svc.start_service(timeout=40)
+                if not ok_start:
+                    raise RuntimeError(
+                        f"Le service Windows PostgreSQL « {_svc.SERVICE_NAME} » n'a pas pu être démarré : "
+                        f"{msg_start}\nDémarrez-le depuis services.msc ou désinstallez-le dans "
+                        f"Paramètres → Connexion base de données."
+                    )
+            elif not _svc.wait_for_port(svc_port, timeout=30):
+                raise RuntimeError(f"Le service PostgreSQL ne répond pas sur le port {svc_port}.")
+
+            svc_password = ""
+            if listen_all:
+                svc_password = _secure_network_access(PG_DATA, candidate_ports=(svc_port,))
+            srv = MockServer(svc_port, password=svc_password)
+            _pg_server = srv
+            _pg_service_mode = True
+            logger.info(f"PostgreSQL fourni par le service Windows {_svc.SERVICE_NAME} (port {svc_port}).")
+            return srv
 
         if has_pgserver and _ps is not None:
             # --- Chemin standard pgserver ---

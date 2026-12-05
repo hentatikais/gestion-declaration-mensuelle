@@ -18,6 +18,7 @@
     "Déclaration": "التصريح",
     "Bénéficiaires": "المنتفعون",
     "📁 Tiers": "📁 المتعاملون",
+    "Tiers & Bénéficiaires": "المتعاملون والمنتفعون",
     "📁 Tiers & Bénéficiaires": "📁 المتعاملون والمنتفعون",
     "🔍 Recherche bénéficiaires RS": "🔍 بحث في منتفعي الخصم من المورد",
     "Paramètres": "الإعدادات",
@@ -58,6 +59,8 @@
     "⚠️ Factures sans tiers...": "⚠️ فواتير بدون متعامل...",
 
     "Paramètres application": "إعدادات التطبيق",
+    "Paramétrage fiscal": "الإعدادات الجبائية",
+    "Paie & CNSS": "الأجور والضمان الاجتماعي",
     "🌐 Langue / اللغة / Language": "🌐 اللغة / Langue / Language",
     "Sauvegarder société": "نسخ احتياطي للشركة",
     "Restaurer société": "استرجاع الشركة",
