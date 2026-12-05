@@ -220,7 +220,6 @@ def build_version(
         "--include-data-dir=assets=assets",
         "--include-data-dir=locales=locales",
         "--include-data-dir=templates=templates",
-        "--include-data-dir=resources=resources",
         "--include-data-files=qt.conf=qt.conf",
         "--include-data-files=GUIDE_UTILISATION.md=GUIDE_UTILISATION.md",
         "--output-dir=dist_nuitka",

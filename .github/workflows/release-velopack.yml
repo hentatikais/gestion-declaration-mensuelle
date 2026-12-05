@@ -104,6 +104,9 @@ jobs:
       - name: Build Nuitka standalone & pack Velopack release
         run: |
           python build_all_versions.py --full-only --no-inno
+          if ($LASTEXITCODE -ne 0) {
+            throw "La compilation Nuitka/Velopack a échoué (code $LASTEXITCODE)"
+          }
           if (-not (Test-Path "Releases\GestionDeclarations-win-Setup.exe")) {
             throw "Installeur Velopack manquant dans Releases\"
           }
