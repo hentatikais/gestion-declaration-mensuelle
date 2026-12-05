@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-velopack-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   build-and-release:
     runs-on: windows-latest
@@ -27,15 +31,20 @@ jobs:
 
       - name: Determine release version
         id: ver
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_REF: ${{ github.ref_name }}
+          RELEASE_VERSION_INPUT: ${{ inputs.version }}
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $v = "${{ github.event.inputs.version }}".TrimStart('v')
+          if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $candidate = $env:RELEASE_VERSION_INPUT
           } else {
-            $v = "${{ github.ref_name }}".TrimStart('v')
+            $candidate = $env:RELEASE_REF
           }
-          if ($v -notmatch '^\d+\.\d+\.\d+') {
-            throw "Version SemVer invalide : '$v' (attendu X.Y.Z)"
+          if ($candidate -notmatch '^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') {
+            throw "Version SemVer invalide : '$candidate' (attendu X.Y.Z, éventuellement préfixé par v)"
           }
+          $v = "$($Matches[1]).$($Matches[2]).$($Matches[3])"
           "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Publishing version: $v"
 
@@ -53,18 +62,22 @@ jobs:
 
       - name: Install Python dependencies & Nuitka
         run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements_qt.txt nuitka zstandard ordered-set bcrypt pgserver psutil
+          python -m pip install --disable-pip-version-check -r requirements_qt.txt nuitka zstandard ordered-set bcrypt psutil
 
       - name: Install Velopack CLI (vpk)
         run: |
-          dotnet tool install -g vpk --add-source https://api.nuget.org/v3/index.json
+          dotnet tool install -g vpk --version 1.2.161 --add-source https://api.nuget.org/v3/index.json
           echo "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Sync version into constants.py
         run: |
           $v = "${{ steps.ver.outputs.version }}"
-          (Get-Content constants.py -Raw) -replace 'APP_VERSION\s*=\s*"[^"]+"', "APP_VERSION    = `"$v`"" | Set-Content constants.py -Encoding UTF8
+          $content = Get-Content constants.py -Raw
+          $updated = [regex]::Replace($content, '(?m)^APP_VERSION\s*=\s*"[^"]+"', "APP_VERSION    = `"$v`"", 1)
+          if ($updated -eq $content) {
+            throw "APP_VERSION introuvable dans constants.py"
+          }
+          Set-Content constants.py -Value $updated -Encoding utf8 -NoNewline
 
       - name: Preflight & unit tests (offscreen)
         env:
@@ -78,7 +91,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: dist_nuitka/*.build
-          key: nuitka-build-${{ hashFiles('startup_fix_qt.py', 'app_qt.py', 'requirements_qt.txt') }}
+          key: nuitka-build-${{ hashFiles('**/*.py', 'requirements_qt.txt') }}
           restore-keys: |
             nuitka-build-
 
@@ -94,6 +107,12 @@ jobs:
           if (-not (Test-Path "Releases\GestionDeclarations-win-Setup.exe")) {
             throw "Installeur Velopack manquant dans Releases\"
           }
+          if (-not (Test-Path "Releases\GestionDeclarations-${{ steps.ver.outputs.version }}-full.nupkg")) {
+            throw "Paquet Velopack complet manquant pour la version publiée"
+          }
+          if (-not (Test-Path "Releases\releases.win.json") -or -not (Test-Path "Releases\RELEASES")) {
+            throw "Métadonnées Velopack manquantes dans Releases"
+          }
 
       - name: Create GitHub Release & upload Velopack assets
         uses: softprops/action-gh-release@v2
@@ -103,7 +122,7 @@ jobs:
           generate_release_notes: true
           files: |
             Releases/*-Setup.exe
-            Releases/*.nupkg
+            Releases/GestionDeclarations-${{ steps.ver.outputs.version }}-*.nupkg
             Releases/*.json
             Releases/RELEASES
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true
