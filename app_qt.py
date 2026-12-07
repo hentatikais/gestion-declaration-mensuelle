@@ -663,6 +663,22 @@ class MainWindowQt(QMainWindow):
             logger.error(f"_export_tej_xml error: {e}", exc_info=True)
             styled_critical(self, "Erreur", f"Impossible d'ouvrir l'export TEJ :\n{e}")
 
+    def _export_tej_loyers_xml(self):
+        from compat_bridge import require_feature
+        if not require_feature("export_tej", self):
+            return
+        decl = self.current_declaration
+        if not decl:
+            styled_warning(self, "Attention", "Veuillez charger une déclaration avant d'exporter les loyers vers TEJ.")
+            return
+        try:
+            from export_tej import TejLoyersExportDialog
+            dlg = TejLoyersExportDialog(self, self.db_manager, decl.id)
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_export_tej_loyers_xml error: {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Impossible d'ouvrir l'export TEJ Loyers :\n{e}")
+
     def _menu_validate(self):
         if not self._require_write(): return
         if not self.current_declaration:

@@ -4566,7 +4566,9 @@ class FacturesTabQt(QWidget):
                 if r_ttc <= 0 and r_ht <= 0:
                     continue
 
-                aux = params.get('compte_tiers', '')
+                t_cli = getattr(f, "tiers_client", None)
+                aux_tiers = t_cli.get_compte_tiers(f.societe_id) if (t_cli is not None and hasattr(t_cli, "get_compte_tiers")) else ""
+                aux = aux_tiers or params.get('compte_tiers', '')
                 if not is_avoir:
                     # Facture normale : Débit Client TTC, Crédits Produits & Taxes
                     if r_ttc > 0:
@@ -4672,8 +4674,10 @@ class FacturesTabQt(QWidget):
                 is_avoir = getattr(f, 'type_facture', 'Normal') == 'Avoir'
                 lib = f"{'Avoir' if is_avoir else 'Facture'} {fournisseur_nom} N° {num}"
 
-                # Code auxiliaire : tiers si configuré, sinon compte_tiers par défaut
-                aux = params.get('compte_tiers', '')
+                # Code auxiliaire : compte tiers spécifique au dossier si configuré, sinon compte_tiers par défaut
+                t_frn = getattr(f, "tiers_fournisseur", None)
+                aux_tiers = t_frn.get_compte_tiers(f.societe_id) if (t_frn is not None and hasattr(t_frn, "get_compte_tiers")) else ""
+                aux = aux_tiers or params.get('compte_tiers', '')
 
                 r_ht = round(abs(float(f.total_ht or 0)), 3)
                 r_tva19 = round(abs(float(f.tva_19 or 0)), 3) if abs(float(f.tva_19 or 0)) > 0 and not getattr(f, 'tva_19_non_ded', False) else 0.0

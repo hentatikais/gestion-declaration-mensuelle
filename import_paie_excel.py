@@ -42,7 +42,7 @@ def _to_float(val: Any, default: float = 0.0) -> float:
 
 def _to_int(val: Any, default: int = 0) -> int:
     try:
-        return int(round(_to_float(val, float(default))))
+        return round(_to_float(val, float(default)))
     except (TypeError, ValueError):
         return default
 
@@ -150,6 +150,18 @@ def _find_or_create_salarie(
                 and_(Tiers.salarie_societe_id.is_(None), Tiers.societe_id == societe_id),
             ),
         ).first()
+    # Appariement par préfixe unique (ex: 'EL BASSET FAJRA' -> 'EL BASSET FAJRA BT AHMED')
+    if existing is None and nom_clean and len(nom_clean) >= 8:
+        cands = session.query(Tiers).filter(
+            tiers_role_filter(TypeTiers.SALARIE),
+            Tiers.nom.ilike(f"{nom_clean} %"),
+            or_(
+                Tiers.salarie_societe_id == societe_id,
+                and_(Tiers.salarie_societe_id.is_(None), Tiers.societe_id == societe_id),
+            ),
+        ).all()
+        if len(cands) == 1:
+            existing = cands[0]
 
     created = False
     if existing is None:
@@ -391,7 +403,8 @@ def importer_journal_paie_excel(
                 )
                 session.add(new_d)
                 session.flush()
-                decl_cache[(an, mo)] = (int(new_d.id), True)
+                new_d_id: Any = getattr(new_d, "id")
+                decl_cache[(an, mo)] = (int(new_d_id), True)
             decl_id, was_new = decl_cache[(an, mo)]
             mois_touches.add((an, mo))
 

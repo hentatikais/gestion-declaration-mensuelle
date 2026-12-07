@@ -1201,6 +1201,7 @@ class DatabaseManager:  # noqa: SIM115
             ("tiers",          "rs_defaut_taux",             "FLOAT"),
             ("tiers",          "rs_defaut_code",             "INTEGER"),
             ("tiers",          "compte_tiers",               "VARCHAR(50)"),
+            ("tiers",          "comptes_tiers_par_societe",  "TEXT"),
             # Spécificités PP / PM et Matricule Fiscal (Remarques 12, 13, 14)
             ("tiers",          "type_personne",              "VARCHAR(10) DEFAULT 'PM'"),
             ("tiers",          "date_naissance",             "DATE"),
@@ -1284,6 +1285,8 @@ class DatabaseManager:  # noqa: SIM115
             ("paies_mensuelles", "nb_enfants_handicapes",    "INTEGER DEFAULT 0"),
             ("paies_mensuelles", "parents_charge",           "INTEGER DEFAULT 0"),
             ("paies_mensuelles", "autres_deductions_irpp",   "FLOAT DEFAULT 0"),
+            ("paies_mensuelles", "est_cloturee",             "BOOLEAN DEFAULT FALSE"),
+            ("paies_mensuelles", "date_cloture",             "TIMESTAMP"),
             # Fiche Tiers Salarié : champs spécifiques Paie & abattements IRPP
             ("tiers",          "salarie_societe_id",         "INTEGER"),
             ("tiers",          "matricule_cnss",             "VARCHAR(30)"),

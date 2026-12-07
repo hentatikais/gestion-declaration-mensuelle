@@ -45,7 +45,7 @@ class SettingsDialog(QDialog):
         }
         self.setWindowTitle(titles[self.mode])
         self.setModal(True)
-        self.setMinimumSize(560, 460)
+        self.setMinimumSize(640, 520)
         self._build()
         self._load_config()
         if hasattr(self, "_dirty_tracker"):
@@ -88,11 +88,11 @@ class SettingsDialog(QDialog):
             vl.addWidget(self._build_paie_tab(), stretch=1)
         else:
             tabs = QTabWidget()
-            tabs.addTab(self._build_tva_tab(),      "💰  Taux TVA")
-            tabs.addTab(self._build_tfp_tab(),      "📊  Taux TFP")
+            tabs.addTab(self._build_tva_tab(),      "💰  TVA && Timbre")
+            tabs.addTab(self._build_tfp_tab(),      "📊  TFP · FOPRO · TCL")
             if self.mode == "all":
                 tabs.addTab(self._build_paie_tab(), "💼  Paie && CNSS")
-            tabs.addTab(self._build_retenues_tab(),        "👤  Retenues")
+            tabs.addTab(self._build_retenues_tab(),        "👤  Retenues (DGI)")
             tabs.addTab(self._build_tcl_repartition_tab(), "🏛️  Défalcation TCL")
             vl.addWidget(tabs, stretch=1)
 
@@ -121,19 +121,23 @@ class SettingsDialog(QDialog):
             return
         super().reject()
 
-    # ── Onglet TVA ────────────────────────────────────────────────────────────
+    # ── Onglet TVA & Timbre ──────────────────────────────────────────────────
     def _build_tva_tab(self) -> QWidget:
         w = QWidget()
         vl = QVBoxLayout(w)
         vl.setContentsMargins(16, 12, 16, 12)
+        vl.setSpacing(10)
 
         info = QLabel(
-            "ℹ️ Taux TVA séparés par des virgules (ex : 7, 13, 19)"
+            "ℹ️ Taux TVA en vigueur en Tunisie (Code de la TVA) : standards 7 %, 13 %, 19 % · "
+            "majorés (+25 % non assujettis) 7,5 %, 15 %, 22,5 % · FODEC 1 % · Timbre fiscal 1,000 DT."
         )
+        info.setWordWrap(True)
         info.setStyleSheet(f"color:{COLORS['info']}; font-style:italic;")
         vl.addWidget(info)
 
-        fl = QFormLayout(); fl.setSpacing(12)
+        grp_tva = QGroupBox("Taux TVA applicables")
+        fl = QFormLayout(grp_tva); fl.setSpacing(10)
 
         self._tva_std = QLineEdit("7, 13, 19")
         self._tva_std.setPlaceholderText("7, 13, 19")
@@ -143,39 +147,108 @@ class SettingsDialog(QDialog):
         self._tva_maj.setPlaceholderText("7.5, 15, 22.5")
         fl.addRow("Taux majorés (%) :", self._tva_maj)
 
-        vl.addLayout(fl)
+        self._cb_tva_def = QComboBox()
+        for rate_v, rate_lbl in [(19.0, "19 % (Taux normal)"), (13.0, "13 % (Intermédiaire)"), (7.0, "7 % (Réduit)"), (0.0, "0 % (Exonéré / Suspension)")]:
+            self._cb_tva_def.addItem(rate_lbl, userData=rate_v)
+        fl.addRow("Taux TVA par défaut :", self._cb_tva_def)
+        vl.addWidget(grp_tva)
+
+        grp_tax = QGroupBox("FODEC & Droit de Timbre Fiscal")
+        fl2 = QFormLayout(grp_tax); fl2.setSpacing(10)
+
+        self._spin_fodec = QDoubleSpinBox()
+        self._spin_fodec.setRange(0.0, 20.0); self._spin_fodec.setDecimals(2); self._spin_fodec.setSuffix(" %")
+        self._spin_fodec.setValue(1.0); self._spin_fodec.setFixedWidth(130)
+        fl2.addRow("Taux FODEC :", self._spin_fodec)
+
+        self._spin_timbre = QDoubleSpinBox()
+        self._spin_timbre.setRange(0.0, 100.0); self._spin_timbre.setDecimals(3); self._spin_timbre.setSuffix(" DT")
+        self._spin_timbre.setValue(1.0); self._spin_timbre.setFixedWidth(130)
+        fl2.addRow("Droit de timbre fiscal :", self._spin_timbre)
+        vl.addWidget(grp_tax)
+
+        b_rst_tva = self._small_btn("↺ Taux légaux Tunisie", COLORS['primary'], self._reset_tva_defaults)
+        vl.addWidget(b_rst_tva, alignment=Qt.AlignmentFlag.AlignRight)
         vl.addStretch()
         return w
 
-    # ── Onglet TFP ────────────────────────────────────────────────────────────
+    def _reset_tva_defaults(self):
+        self._tva_std.setText("7, 13, 19")
+        self._tva_maj.setText("7.5, 15, 22.5")
+        self._cb_tva_def.setCurrentIndex(0)
+        self._spin_fodec.setValue(1.0)
+        self._spin_timbre.setValue(1.0)
+
+    # ── Onglet TFP · FOPROLOS · TCL · Seuil RS ───────────────────────────────
     def _build_tfp_tab(self) -> QWidget:
         w = QWidget()
         vl = QVBoxLayout(w)
         vl.setContentsMargins(16, 12, 16, 12)
+        vl.setSpacing(10)
 
-        info = QLabel("ℹ️ Taux TFP par type d'activité (ex : 0.02 = 2%)")
+        info = QLabel(
+            "ℹ️ Taux légaux Tunisie : TFP 1 % (Industrie) / 2 % (Commerce, Services, Autres) · "
+            "FOPROLOS 1 % · TCL 0,20 % (Local) / 0,10 % (Export) · Seuil RS marchés 1 000 DT TTC."
+        )
+        info.setWordWrap(True)
         info.setStyleSheet(f"color:{COLORS['info']}; font-style:italic;")
         vl.addWidget(info)
 
-        fl = QFormLayout(); fl.setSpacing(12)
+        grp_tfp = QGroupBox("Taux TFP par secteur d'activité (%)")
+        fl = QFormLayout(grp_tfp); fl.setSpacing(8)
 
         self._tfp_spins: dict[str, QDoubleSpinBox] = {}
         defaults = {
-            "industrielle": 0.01,
-            "commerciale":  0.02,
-            "service":      0.02,
-            "autre":        0.02,
+            "industrielle": 1.0,
+            "commerciale":  2.0,
+            "service":      2.0,
+            "autre":        2.0,
         }
         for act, default in defaults.items():
             spin = QDoubleSpinBox()
-            spin.setMinimum(0); spin.setMaximum(1.0); spin.setDecimals(4)
-            spin.setValue(default); spin.setFixedWidth(120)
+            spin.setRange(0.0, 20.0); spin.setDecimals(2); spin.setSuffix(" %")
+            spin.setValue(default); spin.setFixedWidth(130)
             self._tfp_spins[act] = spin
             fl.addRow(f"{act.capitalize()} :", spin)
+        vl.addWidget(grp_tfp)
 
-        vl.addLayout(fl)
+        grp_other = QGroupBox("FOPROLOS, TCL & Seuil Retenue à la Source")
+        fl2 = QFormLayout(grp_other); fl2.setSpacing(8)
+
+        self._spin_foprolos = QDoubleSpinBox()
+        self._spin_foprolos.setRange(0.0, 10.0); self._spin_foprolos.setDecimals(2); self._spin_foprolos.setSuffix(" %")
+        self._spin_foprolos.setValue(1.0); self._spin_foprolos.setFixedWidth(130)
+        fl2.addRow("Taux FOPROLOS :", self._spin_foprolos)
+
+        self._spin_tcl_local = QDoubleSpinBox()
+        self._spin_tcl_local.setRange(0.0, 5.0); self._spin_tcl_local.setDecimals(2); self._spin_tcl_local.setSuffix(" %")
+        self._spin_tcl_local.setValue(0.20); self._spin_tcl_local.setFixedWidth(130)
+        fl2.addRow("Taux TCL Local (CA brut) :", self._spin_tcl_local)
+
+        self._spin_tcl_export = QDoubleSpinBox()
+        self._spin_tcl_export.setRange(0.0, 5.0); self._spin_tcl_export.setDecimals(2); self._spin_tcl_export.setSuffix(" %")
+        self._spin_tcl_export.setValue(0.10); self._spin_tcl_export.setFixedWidth(130)
+        fl2.addRow("Taux TCL Export :", self._spin_tcl_export)
+
+        self._spin_seuil_rs = QDoubleSpinBox()
+        self._spin_seuil_rs.setRange(0.0, 100000.0); self._spin_seuil_rs.setDecimals(3); self._spin_seuil_rs.setSuffix(" DT")
+        self._spin_seuil_rs.setValue(1000.0); self._spin_seuil_rs.setFixedWidth(150)
+        fl2.addRow("Seuil RS Marchés (TTC) :", self._spin_seuil_rs)
+        vl.addWidget(grp_other)
+
+        b_rst_tfp = self._small_btn("↺ Taux légaux Tunisie", COLORS['primary'], self._reset_tfp_defaults)
+        vl.addWidget(b_rst_tfp, alignment=Qt.AlignmentFlag.AlignRight)
         vl.addStretch()
         return w
+
+    def _reset_tfp_defaults(self):
+        for act, val in (("industrielle", 1.0), ("commerciale", 2.0), ("service", 2.0), ("autre", 2.0)):
+            if act in self._tfp_spins:
+                self._tfp_spins[act].setValue(val)
+        self._spin_foprolos.setValue(1.0)
+        self._spin_tcl_local.setValue(0.20)
+        self._spin_tcl_export.setValue(0.10)
+        self._spin_seuil_rs.setValue(1000.0)
 
     # ── Onglet Paie, CNSS, Calendrier & Tableau d'imposition IRPP ─────────────
     def _build_paie_tab(self) -> QWidget:
@@ -476,31 +549,41 @@ class SettingsDialog(QDialog):
         vl.addWidget(self._ret_table, stretch=1)
 
         btn_bar = QHBoxLayout()
-        btn_add = self._small_btn("➕", COLORS['success'], self._add_retenue)
-        btn_del = self._small_btn("🗑", COLORS['error'],   self._del_retenue)
+        btn_add = self._small_btn("➕ Ajouter", COLORS['success'], self._add_retenue)
+        btn_del = self._small_btn("🗑 Supprimer", COLORS['error'],   self._del_retenue)
+        btn_rst = self._small_btn("↺ Codes officiels DGI", COLORS['primary'], self._load_default_retenues)
         btn_bar.addWidget(btn_add)
         btn_bar.addWidget(btn_del)
         btn_bar.addStretch()
+        btn_bar.addWidget(btn_rst)
         vl.addLayout(btn_bar)
 
-        # Charger les défauts
+        # Charger les défauts officiels DGI
         self._load_default_retenues()
         return w
 
     def _load_default_retenues(self):
         defaults = [
-            (1,  "Honoraires",   10.0),
-            (2,  "Loyers",       15.0),
-            (5,  "Salaires",      0.0),
-            (10, "Marchés",       1.5),
+            (1,  "Traitements, salaires et pensions (IRPP)",         0.0),
+            (3,  "Contribution Sociale de Solidarité (CSS salaires)", 0.5),
+            (4,  "Loyers servis aux personnes physiques",           10.0),
+            (5,  "Loyers servis aux personnes morales",             10.0),
+            (8,  "Honoraires BNC (régime forfaitaire)",             10.0),
+            (9,  "Honoraires BNC (régime réel)",                     3.0),
+            (29, "Marchés ≥ 1 000 DT TTC (IS 15%)",                  1.0),
+            (30, "Marchés ≥ 1 000 DT TTC (IS 10%)",                  0.5),
+            (32, "Marchés ≥ 1 000 DT TTC (autres personnes)",        1.5),
         ]
+        self._populate_retenues_table(defaults)
+
+    def _populate_retenues_table(self, rows: list[tuple[int, str, float]]):
         t = self._ret_table
         t.setRowCount(0)
-        for code, intitule, taux in defaults:
+        for code, intitule, taux in rows:
             r = t.rowCount(); t.insertRow(r)
             t.setItem(r, 0, QTableWidgetItem(str(code)))
             t.setItem(r, 1, QTableWidgetItem(intitule))
-            t.setItem(r, 2, QTableWidgetItem(str(taux)))
+            t.setItem(r, 2, QTableWidgetItem(f"{taux:.2f}"))
 
     def _add_retenue(self):
         r = self._ret_table.rowCount()
@@ -939,12 +1022,13 @@ class SettingsDialog(QDialog):
     def _load_config(self):
         if self.mode in ("fiscal", "all"):
             for cfg_file, loader in [
-                (APP_DIR / "tva_config.json",  self._load_tva_config),
-                (APP_DIR / "tfp_config.json",  self._load_tfp_config),
+                (APP_DIR / "tva_config.json",      self._load_tva_config),
+                (APP_DIR / "tfp_config.json",      self._load_tfp_config),
+                (APP_DIR / "retenues_config.json", self._load_retenues_config),
             ]:
                 if os.path.exists(cfg_file):
                     try:
-                        with open(cfg_file) as f:
+                        with open(cfg_file, encoding="utf-8") as f:
                             loader(json.load(f))
                     except Exception as e:
                         logger.warning(f"_load_config {cfg_file}: {e}")
@@ -987,12 +1071,65 @@ class SettingsDialog(QDialog):
             self._tva_std.setText(", ".join(str(v) for v in cfg["tva_standard"]))
         if "tva_majores" in cfg:
             self._tva_maj.setText(", ".join(str(v) for v in cfg["tva_majores"]))
+        if "tva_defaut" in cfg and hasattr(self, "_cb_tva_def"):
+            idx = self._cb_tva_def.findData(float(cfg["tva_defaut"]))
+            if idx >= 0:
+                self._cb_tva_def.setCurrentIndex(idx)
+        if "fodec_taux" in cfg and hasattr(self, "_spin_fodec"):
+            self._spin_fodec.setValue(float(cfg["fodec_taux"]))
+        if "timbre_fiscal" in cfg and hasattr(self, "_spin_timbre"):
+            self._spin_timbre.setValue(float(cfg["timbre_fiscal"]))
 
     def _load_tfp_config(self, cfg):
         taux = cfg.get("tfp_taux", {})
         for act, spin in self._tfp_spins.items():
             if act in taux:
-                spin.setValue(float(taux[act]))
+                v = float(taux[act])
+                # Compatibilité : stocké en décimal (0.02 = 2%) → afficher en %
+                spin.setValue(v * 100.0 if v <= 0.5 else v)
+        if "foprolos_taux" in cfg and hasattr(self, "_spin_foprolos"):
+            v = float(cfg["foprolos_taux"])
+            self._spin_foprolos.setValue(v * 100.0 if v <= 0.5 else v)
+        if "tcl_local_taux" in cfg and hasattr(self, "_spin_tcl_local"):
+            self._spin_tcl_local.setValue(float(cfg["tcl_local_taux"]))
+        if "tcl_export_taux" in cfg and hasattr(self, "_spin_tcl_export"):
+            self._spin_tcl_export.setValue(float(cfg["tcl_export_taux"]))
+        if "seuil_rs_marches" in cfg and hasattr(self, "_spin_seuil_rs"):
+            self._spin_seuil_rs.setValue(float(cfg["seuil_rs_marches"]))
+
+    def _load_retenues_config(self, cfg):
+        rows_raw = cfg.get("retenues_defaut") if isinstance(cfg, dict) else None
+        if isinstance(rows_raw, list) and rows_raw:
+            parsed: list[tuple[int, str, float]] = []
+            for r in rows_raw:
+                if isinstance(r, dict):
+                    try:
+                        parsed.append((int(r.get("code", 0)), str(r.get("intitule", "")), float(r.get("taux", 0.0))))
+                    except (TypeError, ValueError):
+                        pass
+            if parsed:
+                self._populate_retenues_table(parsed)
+
+    def _collect_retenues_rows(self) -> list[dict]:
+        out: list[dict] = []
+        if not hasattr(self, "_ret_table"):
+            return out
+        for r in range(self._ret_table.rowCount()):
+            it0 = self._ret_table.item(r, 0)
+            it1 = self._ret_table.item(r, 1)
+            it2 = self._ret_table.item(r, 2)
+            try:
+                code_v = int((it0.text() if it0 else "0").strip() or "0")
+            except ValueError:
+                code_v = 0
+            lbl_v = (it1.text() if it1 else "").strip()
+            try:
+                taux_v = float((it2.text() if it2 else "0").replace("%", "").replace(",", ".").strip() or "0")
+            except ValueError:
+                taux_v = 0.0
+            if code_v > 0 or lbl_v:
+                out.append({"code": code_v, "intitule": lbl_v, "taux": round(taux_v, 2)})
+        return out
 
     @Slot()
     def _save_all(self):
@@ -1001,7 +1138,7 @@ class SettingsDialog(QDialog):
             return
         try:
             if self.mode in ("fiscal", "all"):
-                # TVA
+                # TVA & Timbre
                 tva_cfg = {
                     "tva_standard": [float(x.strip())
                                       for x in self._tva_std.text().split(",")
@@ -1009,17 +1146,29 @@ class SettingsDialog(QDialog):
                     "tva_majores":  [float(x.strip())
                                       for x in self._tva_maj.text().split(",")
                                       if x.strip()],
+                    "tva_defaut":    float(self._cb_tva_def.currentData() or 19.0) if hasattr(self, "_cb_tva_def") else 19.0,
+                    "fodec_taux":    round(self._spin_fodec.value(), 2) if hasattr(self, "_spin_fodec") else 1.0,
+                    "timbre_fiscal": round(self._spin_timbre.value(), 3) if hasattr(self, "_spin_timbre") else 1.0,
                 }
                 with open(APP_DIR / "tva_config.json", "w", encoding="utf-8") as f:
                     json.dump(tva_cfg, f, indent=2)
 
-                # TFP
+                # TFP (en décimal ex. 0.02 pour rétrocompatibilité) + FOPROLOS + TCL + Seuil RS
                 tfp_cfg = {
-                    "tfp_taux": {act: spin.value()
-                                 for act, spin in self._tfp_spins.items()}
+                    "tfp_taux": {act: round(spin.value() / 100.0, 4)
+                                 for act, spin in self._tfp_spins.items()},
+                    "foprolos_taux": round((self._spin_foprolos.value() if hasattr(self, "_spin_foprolos") else 1.0) / 100.0, 4),
+                    "tcl_local_taux": round(self._spin_tcl_local.value(), 2) if hasattr(self, "_spin_tcl_local") else 0.20,
+                    "tcl_export_taux": round(self._spin_tcl_export.value(), 2) if hasattr(self, "_spin_tcl_export") else 0.10,
+                    "seuil_rs_marches": round(self._spin_seuil_rs.value(), 3) if hasattr(self, "_spin_seuil_rs") else 1000.0,
                 }
                 with open(APP_DIR / "tfp_config.json", "w", encoding="utf-8") as f:
                     json.dump(tfp_cfg, f, indent=2)
+
+                # Retenues à la source par défaut (DGI)
+                ret_cfg = {"retenues_defaut": self._collect_retenues_rows()}
+                with open(APP_DIR / "retenues_config.json", "w", encoding="utf-8") as f:
+                    json.dump(ret_cfg, f, indent=2, ensure_ascii=False)
 
                 # Défalcation TCL par municipalité
                 self._save_tcl_repartition_config()

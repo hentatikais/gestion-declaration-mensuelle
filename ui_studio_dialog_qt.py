@@ -110,11 +110,14 @@ class _DraggableFieldItem(QGraphicsRectItem):
             value.setX(nx)
             value.setY(ny)
             return value
+        res = super().itemChange(change, value)
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionHasChanged:
             self._on_moved(self.field_idx, int(self.x()), int(self.y()))
-        elif change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged and value:
-            self._on_selected(self.field_idx)
-        return super().itemChange(change, value)
+        elif change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
+            self.setZValue(10 if value else 1)
+            if value:
+                self._on_selected(self.field_idx)
+        return res
 
     def paint(self, painter: QPainter, option, widget=None):
         rect = self.rect()
@@ -221,7 +224,23 @@ class _VisualFormCanvas(QGraphicsView):
         self.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self._items: list[_DraggableFieldItem] = []
         self._bg_pixmap: Optional[QPixmap] = None
+        self._zoom: float = 1.0
         self.on_drop: Optional[Callable[[], None]] = None
+
+    def set_zoom(self, factor: float) -> float:
+        self._zoom = max(0.35, min(2.0, round(factor, 2)))
+        self.resetTransform()
+        self.scale(self._zoom, self._zoom)
+        return self._zoom
+
+    def fit_to_view(self) -> float:
+        sr = self._scene.sceneRect()
+        vp = self.viewport().rect()
+        if sr.width() > 10 and sr.height() > 10 and vp.width() > 40 and vp.height() > 40:
+            fx = (vp.width() - 16) / sr.width()
+            fy = (vp.height() - 16) / sr.height()
+            return self.set_zoom(min(1.0, fx, fy))
+        return self.set_zoom(1.0)
 
     def mouseReleaseEvent(self, event) -> None:
         super().mouseReleaseEvent(event)
@@ -278,7 +297,17 @@ class _VisualFormCanvas(QGraphicsView):
             self._scene.addItem(it)
             self._items.append(it)
             if idx == selected_idx:
+                it.setZValue(10)
                 it.setSelected(True)
+
+    def select_field_index(self, idx: int) -> None:
+        self._scene.clearSelection()
+        for i, it in enumerate(self._items):
+            it.setZValue(10 if i == idx else 1)
+        if 0 <= idx < len(self._items):
+            it = self._items[idx]
+            it.setSelected(True)
+            self.ensureVisible(it, 40, 40)
 
 
 def _capture_widget_snapshot(root: QWidget, min_size: Optional[QSize] = None) -> tuple[QPixmap, list[dict[str, Any]]]:
@@ -321,48 +350,138 @@ def _capture_widget_snapshot(root: QWidget, min_size: Optional[QSize] = None) ->
     # 1. Champs nommés (_fields dict sur SocieteDialog, TiersCreateDialogQt, etc.)
     fields_dict = getattr(root, "_fields", None)
     if isinstance(fields_dict, dict) and fields_dict:
-        # Cas spéciaux SocieteDialog (widgets hors _fields)
-        for attr_name, key_id, lbl_txt, ftype in [
+        # Cas spéciaux hors _fields (SocieteDialog, TiersCreateDialogQt)
+        is_tiers_dlg = root.__class__.__name__ == "TiersCreateDialogQt"
+        special_specs = [
             ("_rb_pm", "nature_dossier", "Nature du dossier (PM/PP)", "checkbox"),
             ("_teledecl_check", "teledeclaration", "Télédéclaration", "checkbox"),
-            ("_mf_num", "identifiant_fiscal", "Identifiant fiscal (MF)", "text"),
-            ("_type_combo", "type_activite", "Type d'activité", "text"),
+            ("_mf_num", "identifiant_fiscal", "Matricule Fiscal (MF)", "text"),
+            ("_type_combo", "type_tiers" if is_tiers_dlg else "type_activite", "Type principal" if is_tiers_dlg else "Type d'activité", "text"),
+            ("_chk_role_fourn", "roles_cumules", "Rôles cumulés (F/C/S/B)", "checkbox"),
+            ("_date_naissance_edit", "date_naissance", "Date de naissance", "date"),
             ("_spin_taux_at", "taux_accident_travail", "Taux AT (%)", "number"),
             ("_active_check", "is_active", "Société active", "checkbox"),
-        ]:
+            ("_tva_taux_combo", "tva_defaut_taux", "TVA par défaut", "text"),
+            ("_tva_regime_combo", "tva_defaut_regime", "Régime TVA", "text"),
+            ("_type_achat_defaut_combo", "type_achat_defaut", "Type d'achat par défaut", "text"),
+            ("_chk_rs_applicable", "rs_applicable", "Assujetti RS", "checkbox"),
+            ("_rs_taux_combo", "rs_defaut_taux", "Taux RS par défaut", "text"),
+            ("_chk_bailleur", "is_bailleur", "Bailleur (Loyers)", "checkbox"),
+            ("_cb_sal_societe", "salarie_societe_id", "Société employeur", "text"),
+            ("_ed_mat_cnss", "matricule_cnss", "N° Matricule CNSS", "text"),
+            ("_ed_poste_sal", "poste_salarie", "Poste / Qualification", "text"),
+            ("_date_entree_edit", "date_entree", "Date d'embauche", "date"),
+            ("_chk_sal_actif", "salarie_actif", "Salarié actif", "checkbox"),
+            ("_date_sortie_edit", "date_sortie", "Date de sortie", "date"),
+            ("_sp_sal_base", "salaire_base", "Salaire de base", "number"),
+            ("_sp_prime_transport", "prime_transport", "Prime de transport", "number"),
+            ("_sp_prime_presence", "prime_presence", "Prime de présence", "number"),
+            ("_sp_prime_rendement", "prime_rendement", "Prime de rendement", "number"),
+            ("_sp_prime_anciennete", "prime_anciennete", "Prime d'ancienneté", "number"),
+            ("_sp_autres_primes", "autres_primes", "Autres primes", "number"),
+            ("_chk_chef_famille", "chef_famille", "Chef de famille", "checkbox"),
+            ("_sp_enf_charge", "nb_enfants", "Enfants à charge", "number"),
+            ("_sp_enf_etud", "nb_enfants_etudiants", "Enfants étudiants", "number"),
+            ("_sp_enf_hand", "nb_enfants_handicapes", "Enfants handicapés", "number"),
+            ("_sp_parents_charge", "nb_parents_charge", "Parents à charge", "number"),
+            ("_sp_autres_ded_irpp", "autres_deductions_irpp", "Autres déductions IRPP", "number"),
+        ]
+        pretty_labels = {
+            "nom": "Nom / Raison Sociale",
+            "compte_tiers": "Compte tiers (dossier)",
+            "cin": "CIN (8 chiffres)",
+            "identifiant_fiscal": "Matricule Fiscal",
+            "telephone": "Téléphone",
+            "email": "Email",
+            "adresse": "Adresse",
+            "notes": "Notes",
+            "banque_beneficiaire": "Banque bénéficiaire",
+            "rib": "RIB bancaire (20 chiffres)",
+            "raison_sociale": "Raison sociale",
+            "registre_commerce": "Registre de commerce",
+            "affiliation_cnss": "Affiliation CNSS",
+            "code_postal": "Code postal",
+            "ville": "Ville",
+            "activite": "Activité",
+        }
+        seen_keys: set[str] = set()
+        for attr_name, key_id, lbl_txt, ftype in special_specs:
             w_sp = getattr(root, attr_name, None)
-            if isinstance(w_sp, QWidget):
+            if isinstance(w_sp, QWidget) and key_id not in seen_keys:
                 _add_rect(key_id, lbl_txt, ftype, w_sp)
+                if extracted and extracted[-1]["key"] == key_id:
+                    seen_keys.add(key_id)
         for k, w_f in fields_dict.items():
-            if isinstance(w_f, QWidget):
-                lbl_clean = k.replace("_", " ").capitalize()
-                _add_rect(str(k), lbl_clean, "text", w_f)
+            ks = str(k)
+            if isinstance(w_f, QWidget) and ks not in seen_keys:
+                lbl_clean = pretty_labels.get(ks, ks.replace("_", " ").capitalize())
+                _add_rect(ks, lbl_clean, "text", w_f)
+                if extracted and extracted[-1]["key"] == ks:
+                    seen_keys.add(ks)
         if extracted:
             extracted.sort(key=lambda d: (d["y"], d["x"]))
             return pm, extracted
 
     # 2. Introspection générique des vrais widgets visibles (GroupBox, TableWidget, entrées…)
-    from PySide6.QtWidgets import QDoubleSpinBox, QTextEdit
+    from PySide6.QtWidgets import QDoubleSpinBox, QTextEdit, QDateEdit
+    # Index inverse id(widget) -> nom d'attribut sur `root` (pour des clés stables et résolvables)
+    attr_by_id: dict[int, str] = {}
+    for aname in dir(root):
+        if aname.startswith("__"):
+            continue
+        try:
+            aval = getattr(root, aname, None)
+            if isinstance(aval, QWidget):
+                attr_by_id.setdefault(id(aval), aname)
+        except Exception:
+            pass
+    # Index libellés QFormLayout : id(widget) -> texte du QLabel associé
+    form_labels_by_id: dict[int, str] = {}
+    for fl in root.findChildren(QFormLayout):
+        for r_i in range(fl.rowCount()):
+            l_it = fl.itemAt(r_i, QFormLayout.ItemRole.LabelRole)
+            f_it = fl.itemAt(r_i, QFormLayout.ItemRole.FieldRole)
+            lw = l_it.widget() if l_it is not None else None
+            if isinstance(lw, QLabel) and f_it is not None:
+                ltxt = lw.text().replace(":", "").strip()
+                if ltxt:
+                    fw = f_it.widget()
+                    if fw is not None:
+                        form_labels_by_id[id(fw)] = ltxt
+                    else:
+                        lay_f = f_it.layout()
+                        if lay_f is not None:
+                            for j in range(lay_f.count()):
+                                sub = lay_f.itemAt(j)
+                                if sub is not None and sub.widget() is not None:
+                                    form_labels_by_id.setdefault(id(sub.widget()), ltxt)
+
     for child in root.findChildren(QWidget):
         if not child.isVisibleTo(root):
             continue
+        w_key = child.objectName() or attr_by_id.get(id(child)) or ""
         if isinstance(child, QTableWidget):
-            _add_rect(child.objectName() or f"table_{len(extracted)+1}", "Tableau", "multiline", child)
+            _add_rect(w_key or f"table_{len(extracted)+1}", "Tableau principal", "multiline", child)
         elif isinstance(child, QGroupBox) and child.title().strip():
-            _add_rect(child.objectName() or f"grp_{len(extracted)+1}", child.title().strip(), "label", child)
-        elif isinstance(child, (QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QCheckBox, QTextEdit)):
-            # Éviter les QLineEdit internes aux QSpinBox / QComboBox
-            if isinstance(child.parent(), (QSpinBox, QDoubleSpinBox, QComboBox)):
+            _add_rect(w_key or f"grp_{len(extracted)+1}", child.title().strip(), "label", child)
+        elif isinstance(child, (QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QCheckBox, QTextEdit, QDateEdit)):
+            # Éviter les QLineEdit internes aux QSpinBox / QComboBox / QDateEdit
+            if isinstance(child.parent(), (QSpinBox, QDoubleSpinBox, QComboBox, QDateEdit)):
                 continue
             lbl_c = (
-                (child.text().strip() if isinstance(child, QCheckBox) else "")
+                form_labels_by_id.get(id(child), "")
+                or (child.text().strip() if isinstance(child, QCheckBox) else "")
                 or (child.placeholderText().strip() if isinstance(child, QLineEdit) else "")
-                or child.objectName()
+                or (w_key.lstrip("_").replace("_", " ").capitalize() if w_key else "")
                 or f"champ_{len(extracted)+1}"
             )
-            ftype_c = "checkbox" if isinstance(child, QCheckBox) else ("number" if isinstance(child, (QSpinBox, QDoubleSpinBox)) else "text")
-            _add_rect(child.objectName() or f"champ_{len(extracted)+1}", lbl_c[:36], ftype_c, child)
-            if len(extracted) >= 24:
+            ftype_c = (
+                "checkbox" if isinstance(child, QCheckBox)
+                else ("date" if isinstance(child, QDateEdit)
+                else ("number" if isinstance(child, (QSpinBox, QDoubleSpinBox)) else "text"))
+            )
+            _add_rect(w_key or f"champ_{len(extracted)+1}", lbl_c[:40], ftype_c, child)
+            if len(extracted) >= 32:
                 break
 
     extracted.sort(key=lambda d: (d["y"], d["x"]))
@@ -394,6 +513,9 @@ class UiStudioDialogQt(QDialog):
         self._current_win_subtab: int = 0
         self._win_subtabs_cache: dict[str, list[str]] = {}
         self._preview_cache: dict[str, tuple[Optional[QPixmap], list[dict[str, Any]]]] = {}
+        self._active_win_fields: list[dict[str, Any]] = []
+        self._tab3_loaded: bool = False
+        self._tab4_loaded: bool = False
 
         self.setWindowTitle("🎨 Studio Visuel Interface & Coordonnées PDF — GestionDeclarations")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
@@ -427,6 +549,7 @@ class UiStudioDialogQt(QDialog):
         self._tabs.addTab(self._build_tab_sidebar(), "📑 Barre latérale")
         self._tabs.addTab(self._build_tab_custom_tabs(), "✨ Éditeur Visuel Onglets")
         self._tabs.addTab(self._build_tab_windows(), "🪟 Éditeur Visuel Fenêtres")
+        self._tabs.currentChanged.connect(self._on_main_tab_changed)
         vl.addWidget(self._tabs, stretch=1)
 
         foot = QHBoxLayout()
@@ -530,8 +653,8 @@ class UiStudioDialogQt(QDialog):
         top.setSpacing(6)
         top.addWidget(QLabel("<b>Onglet :</b>"))
         self._ct_list = QListWidget()
-        self._ct_list.setMaximumHeight(64)
-        self._ct_list.setMaximumWidth(210)
+        self._ct_list.setMaximumHeight(92)
+        self._ct_list.setMaximumWidth(230)
         self._ct_list.currentRowChanged.connect(self._on_ct_selected)
         top.addWidget(self._ct_list)
 
@@ -594,6 +717,15 @@ class UiStudioDialogQt(QDialog):
             b.setStyleSheet(_btn_style("#2563EB", "#FFFFFF"))
             b.clicked.connect(lambda _c=False, ft=code: self._add_ct_field(ft))
             pv.addWidget(b)
+        btn_dup = QPushButton("📋 Dupliquer champ")
+        btn_dup.setStyleSheet(_btn_style("#0F766E", "#FFFFFF"))
+        btn_dup.clicked.connect(self._dup_selected_field)
+        pv.addWidget(btn_dup)
+        btn_grid = QPushButton("📐 Grille 2 colonnes")
+        btn_grid.setToolTip("Réorganise proprement tous les champs en 2 colonnes alignées")
+        btn_grid.setStyleSheet(_btn_style("#475569", "#FFFFFF"))
+        btn_grid.clicked.connect(self._auto_arrange_ct_fields)
+        pv.addWidget(btn_grid)
         pv.addStretch()
         lbl_hint = QLabel("💡 Glissez les boîtes sur le canevas pour les positionner.")
         lbl_hint.setWordWrap(True)
@@ -601,14 +733,39 @@ class UiStudioDialogQt(QDialog):
         pv.addWidget(lbl_hint)
         sp.addWidget(pal)
 
-        # 2. Canevas visuel Drag & Drop
+        # 2. Canevas visuel Drag & Drop + barre de zoom
+        canvas_box = QWidget()
+        cb_vl = QVBoxLayout(canvas_box)
+        cb_vl.setContentsMargins(0, 0, 0, 0)
+        cb_vl.setSpacing(4)
+        z_bar_ct = QHBoxLayout()
+        z_bar_ct.setSpacing(4)
+        self._lbl_ct_zoom = QLabel("100%")
+        self._lbl_ct_zoom.setStyleSheet("color:#475569; font-weight:600; font-size:8.5pt; padding:0 4px;")
+        for txt_z, fn_z in [
+            ("🔍 −", lambda: self._set_canvas_zoom(self._canvas, self._lbl_ct_zoom, self._canvas._zoom - 0.15)),
+            ("100%", lambda: self._set_canvas_zoom(self._canvas, self._lbl_ct_zoom, 1.0)),
+            ("🔍 +", lambda: self._set_canvas_zoom(self._canvas, self._lbl_ct_zoom, self._canvas._zoom + 0.15)),
+            ("⊡ Ajuster", lambda: self._lbl_ct_zoom.setText(f"{int(self._canvas.fit_to_view() * 100)}%")),
+        ]:
+            bz = QPushButton(txt_z)
+            bz.setStyleSheet(_btn_style("#E2E8F0", "#1E293B"))
+            bz.clicked.connect(fn_z)
+            z_bar_ct.addWidget(bz)
+        z_bar_ct.addWidget(self._lbl_ct_zoom)
+        z_bar_ct.addStretch()
+        cb_vl.addLayout(z_bar_ct)
         self._canvas = _VisualFormCanvas()
-        sp.addWidget(self._canvas)
+        cb_vl.addWidget(self._canvas, stretch=1)
+        sp.addWidget(canvas_box)
 
         # 3. Inspecteur de propriétés du champ sélectionné
         insp = QGroupBox("⚙️ Propriétés du champ sélectionné")
         fi = QFormLayout(insp)
         fi.setSpacing(8)
+        self._cb_ct_field_select = QComboBox()
+        self._cb_ct_field_select.setToolTip("Sélectionner directement un champ de l'onglet")
+        self._cb_ct_field_select.currentIndexChanged.connect(self._on_ct_field_combo_changed)
         self._ed_f_key = QLineEdit()
         self._ed_f_label = QLineEdit()
         self._cb_f_lbl_pos = QComboBox()
@@ -626,6 +783,7 @@ class UiStudioDialogQt(QDialog):
         btn_del_f.setStyleSheet(_btn_style("#DC2626", "#FFFFFF"))
         btn_del_f.clicked.connect(self._del_selected_field)
 
+        fi.addRow("Champ cible :", self._cb_ct_field_select)
         fi.addRow("Clé :", self._ed_f_key)
         fi.addRow("Libellé :", self._ed_f_label)
         fi.addRow("Pos. libellé :", self._cb_f_lbl_pos)
@@ -674,6 +832,10 @@ class UiStudioDialogQt(QDialog):
             self._cb_win_select.addItem(lbl, userData=key)
         self._cb_win_select.currentIndexChanged.connect(self._on_win_combo_changed)
 
+        self._cb_win_field_select = QComboBox()
+        self._cb_win_field_select.setToolTip("Sélectionner directement un champ de la fenêtre cible")
+        self._cb_win_field_select.currentIndexChanged.connect(self._on_win_field_combo_changed)
+
         self._ed_win_title = QLineEdit()
         self._ed_win_title.setPlaceholderText("Laisser vide pour le titre par défaut")
 
@@ -695,11 +857,23 @@ class UiStudioDialogQt(QDialog):
         self._sp_win_font.setRange(0, 18)
         self._sp_win_font.setSuffix(" pt (0 = défaut)")
 
+        from PySide6.QtWidgets import QScrollArea
         self._cols_box = QGroupBox("Colonnes visibles (cliquer pour afficher/masquer)")
-        self._cols_layout = QVBoxLayout(self._cols_box)
+        cols_box_vl = QVBoxLayout(self._cols_box)
+        cols_box_vl.setContentsMargins(6, 6, 6, 6)
+        cols_scroll = QScrollArea()
+        cols_scroll.setWidgetResizable(True)
+        cols_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        cols_scroll.setMinimumHeight(140)
+        cols_inner = QWidget()
+        self._cols_layout = QVBoxLayout(cols_inner)
         self._cols_layout.setSpacing(4)
+        self._cols_layout.setContentsMargins(2, 2, 2, 2)
+        cols_scroll.setWidget(cols_inner)
+        cols_box_vl.addWidget(cols_scroll)
 
         fl.addRow("Fenêtre cible :", self._cb_win_select)
+        fl.addRow("Champ cible :", self._cb_win_field_select)
         fl.addRow("Titre :", self._ed_win_title)
         fl.addRow("Largeur :", h_w)
         fl.addRow("Hauteur :", h_h)
@@ -724,6 +898,25 @@ class UiStudioDialogQt(QDialog):
         self._win_subtabs_layout.setSpacing(6)
         self._win_subtabs_bar.setVisible(False)
         rv.addWidget(self._win_subtabs_bar)
+
+        z_bar_w = QHBoxLayout()
+        z_bar_w.setSpacing(4)
+        self._lbl_win_zoom = QLabel("100%")
+        self._lbl_win_zoom.setStyleSheet("color:#475569; font-weight:600; font-size:8.5pt; padding:0 4px;")
+        for txt_z, fn_z in [
+            ("🔍 −", lambda: self._set_canvas_zoom(self._win_canvas, self._lbl_win_zoom, self._win_canvas._zoom - 0.15)),
+            ("100%", lambda: self._set_canvas_zoom(self._win_canvas, self._lbl_win_zoom, 1.0)),
+            ("🔍 +", lambda: self._set_canvas_zoom(self._win_canvas, self._lbl_win_zoom, self._win_canvas._zoom + 0.15)),
+            ("⊡ Ajuster", lambda: self._lbl_win_zoom.setText(f"{int(self._win_canvas.fit_to_view() * 100)}%")),
+            ("🔄 Recapturer", self._refresh_win_live_preview),
+        ]:
+            bz = QPushButton(txt_z)
+            bz.setStyleSheet(_btn_style("#E2E8F0", "#1E293B"))
+            bz.clicked.connect(fn_z)
+            z_bar_w.addWidget(bz)
+        z_bar_w.addWidget(self._lbl_win_zoom)
+        z_bar_w.addStretch()
+        rv.addLayout(z_bar_w)
 
         self._win_canvas = _VisualFormCanvas()
         self._win_canvas.on_drop = self._on_win_canvas_drop
@@ -760,7 +953,12 @@ class UiStudioDialogQt(QDialog):
             self._sp_wf_w.valueChanged,
         ):
             sig_wf.connect(self._on_win_field_inspector_changed)
+        self._ed_wf_label.editingFinished.connect(self._refresh_win_live_preview)
+        self._cb_wf_lbl_pos.currentIndexChanged.connect(self._refresh_win_live_preview)
+        self._chk_wf_vis.toggled.connect(self._refresh_win_live_preview)
+        self._sp_wf_x.editingFinished.connect(self._refresh_win_live_preview)
         self._sp_wf_y.editingFinished.connect(self._refresh_win_live_preview)
+        self._sp_wf_w.editingFinished.connect(self._refresh_win_live_preview)
 
         sp.addWidget(right)
         sp.setSizes([380, 740])
@@ -775,11 +973,30 @@ class UiStudioDialogQt(QDialog):
             sig.connect(self._store_selected_window_cfg)
         return w
 
+    def _set_canvas_zoom(self, canvas: _VisualFormCanvas, lbl: QLabel, factor: float) -> None:
+        z = canvas.set_zoom(factor)
+        lbl.setText(f"{int(z * 100)}%")
+
+    def _on_main_tab_changed(self, idx: int) -> None:
+        if idx == 2 and not self._tab3_loaded:
+            self._tab3_loaded = True
+            self._populate_ct_list()
+        elif idx == 3 and not self._tab4_loaded:
+            self._tab4_loaded = True
+            self._load_selected_window_cfg()
+
     # ── Population & Synchronisation ─────────────────────────────────────────
     def _populate_all(self) -> None:
         self._populate_sidebar_table()
-        self._populate_ct_list()
-        self._load_selected_window_cfg()
+        self._tab3_loaded = False
+        self._tab4_loaded = False
+        cur_t = self._tabs.currentIndex() if hasattr(self, "_tabs") else 0
+        if cur_t == 2:
+            self._tab3_loaded = True
+            self._populate_ct_list()
+        elif cur_t == 3:
+            self._tab4_loaded = True
+            self._load_selected_window_cfg()
 
     def _populate_sidebar_table(self) -> None:
         t = self._sb_table
@@ -927,6 +1144,9 @@ class UiStudioDialogQt(QDialog):
             elif win_key == "VenteFactureDialogQt":
                 from vente_facture_dialog_qt import VenteFactureDialogQt
                 tmp_w = VenteFactureDialogQt(None, db, decl_id)
+            elif win_key == "TejExportDialog":
+                from export_tej import TejExportDialog
+                tmp_w = TejExportDialog(None, db, decl_id)
             elif win_key == "PaieDialogQt":
                 from paie_dialog_qt import PaieDialogQt
                 tmp_w = PaieDialogQt(None, db, decl_id)
@@ -951,6 +1171,13 @@ class UiStudioDialogQt(QDialog):
                     tw.setCurrentIndex(max(0, min(subtab_idx, tw.count() - 1)))
                 else:
                     self._win_subtabs_cache[win_key] = []
+                # Sur TiersCreateDialogQt (onglet Identité), afficher les 2 blocs PP (CIN/Date naiss.) et PM (MF)
+                # pour que tous les champs soient visibles et personnalisables simultanément dans le Studio
+                if win_key == "TiersCreateDialogQt" and subtab_idx == 0:
+                    for _cname in ("_w_pp_container", "_w_mf_container"):
+                        _cw = getattr(tmp_w, _cname, None)
+                        if isinstance(_cw, QWidget):
+                            _cw.setVisible(True)
                 pm, real_fields = _capture_widget_snapshot(tmp_w, QSize(700, 500))
                 res = (pm, real_fields)
             else:
@@ -1150,6 +1377,43 @@ class UiStudioDialogQt(QDialog):
         self._canvas.load_fields(fields, self._on_canvas_field_moved, self._on_canvas_field_selected, self._selected_field_idx)
         self._load_field_inspector()
 
+    def _dup_selected_field(self) -> None:
+        if self._current_tab_entry() is None or self._selected_field_idx < 0:
+            return
+        fields = self._current_tab_fields()
+        if 0 <= self._selected_field_idx < len(fields):
+            dup = copy.deepcopy(fields[self._selected_field_idx])
+            n = len(fields) + 1
+            dup["key"] = f"{dup.get('key', 'champ')}_{n}"
+            dup["label"] = f"{dup.get('label', 'Champ')} (copie)"
+            dup["y"] = int(dup.get("y", 20)) + 60
+            fields.append(dup)
+            self._selected_field_idx = len(fields) - 1
+            self._canvas.load_fields(fields, self._on_canvas_field_moved, self._on_canvas_field_selected, self._selected_field_idx)
+            self._load_field_inspector()
+
+    def _auto_arrange_ct_fields(self) -> None:
+        if self._current_tab_entry() is None:
+            return
+        fields = self._current_tab_fields()
+        if not fields:
+            return
+        y_left, y_right = 20, 20
+        for idx, f in enumerate(fields):
+            h = max(36, int(f.get("h", 54)))
+            if f.get("type") == "label":
+                y_cur = max(y_left, y_right)
+                f["x"], f["y"], f["w"] = 20, y_cur, 660
+                y_left = y_right = y_cur + h + 14
+            elif idx % 2 == 0:
+                f["x"], f["y"], f["w"] = 20, y_left, 320
+                y_left += h + 14
+            else:
+                f["x"], f["y"], f["w"] = 360, y_right, 320
+                y_right += h + 14
+        self._canvas.load_fields(fields, self._on_canvas_field_moved, self._on_canvas_field_selected, self._selected_field_idx)
+        self._load_field_inspector()
+
     def _del_selected_field(self) -> None:
         if self._current_tab_entry() is None or self._selected_field_idx < 0:
             return
@@ -1175,6 +1439,30 @@ class UiStudioDialogQt(QDialog):
                 finally:
                     self._loading_field = False
 
+    def _refresh_ct_field_combo(self) -> None:
+        if not hasattr(self, "_cb_ct_field_select"):
+            return
+        fields = self._current_tab_fields()
+        self._cb_ct_field_select.blockSignals(True)
+        try:
+            self._cb_ct_field_select.clear()
+            for idx, f in enumerate(fields):
+                lbl = str(f.get("label") or f.get("key") or f"Champ {idx + 1}")
+                key = str(f.get("key") or "")
+                txt = f"{idx + 1}. {lbl}" + (f" ({key})" if key and key != lbl else "")
+                self._cb_ct_field_select.addItem(txt, userData=idx)
+            if 0 <= self._selected_field_idx < len(fields):
+                self._cb_ct_field_select.setCurrentIndex(self._selected_field_idx)
+        finally:
+            self._cb_ct_field_select.blockSignals(False)
+
+    def _on_ct_field_combo_changed(self, idx: int) -> None:
+        if self._loading_field or idx < 0:
+            return
+        self._selected_field_idx = idx
+        self._canvas.select_field_index(idx)
+        self._load_field_inspector()
+
     def _on_canvas_field_selected(self, idx: int) -> None:
         self._selected_field_idx = idx
         self._load_field_inspector()
@@ -1182,6 +1470,7 @@ class UiStudioDialogQt(QDialog):
     def _load_field_inspector(self) -> None:
         self._loading_field = True
         try:
+            self._refresh_ct_field_combo()
             if self._current_tab_entry() is None or self._selected_field_idx < 0:
                 self._ed_f_key.setText("")
                 self._ed_f_label.setText("")
@@ -1288,6 +1577,7 @@ class UiStudioDialogQt(QDialog):
         self._win_canvas.set_background_pixmap(pm)
         self._rebuild_win_subtabs_bar(key)
         fields = real_fields if subtab_idx > 0 else self._get_or_init_window_fields(key)
+        self._active_win_fields = fields
         self._selected_win_field_idx = 0 if fields else -1
         self._win_canvas.load_fields(
             fields, self._on_win_canvas_field_moved, self._on_win_canvas_field_selected, self._selected_win_field_idx
@@ -1298,9 +1588,17 @@ class UiStudioDialogQt(QDialog):
         win_cfg = self._layout_data.setdefault("windows", {}).setdefault(key, {
             "title": "", "width": 0, "height": 0, "font_size": 0, "hidden_columns": [], "fields": []
         })
+        _, real_fields = self._capture_real_window_preview(key, 0)
         if not win_cfg.get("fields"):
-            _, real_fields = self._capture_real_window_preview(key, 0)
             win_cfg["fields"] = copy.deepcopy(real_fields) if real_fields else copy.deepcopy(DEFAULT_WINDOW_FIELDS.get(key, []))
+        elif real_fields:
+            # Fusionner automatiquement les nouveaux champs détectés non encore présents dans ui_layout.json
+            existing_keys = {str(f.get("key") or "") for f in win_cfg["fields"]}
+            for rf in real_fields:
+                rk = str(rf.get("key") or "")
+                if rk and rk not in existing_keys:
+                    win_cfg["fields"].append(copy.deepcopy(rf))
+                    existing_keys.add(rk)
         return win_cfg["fields"]
 
     def _load_selected_window_cfg(self) -> None:
@@ -1339,6 +1637,7 @@ class UiStudioDialogQt(QDialog):
                     self._cols_layout.addWidget(cb)
                     self._win_col_checks.append(cb)
 
+            self._active_win_fields = fields
             self._selected_win_field_idx = 0 if fields else -1
             self._win_canvas.load_fields(
                 fields, self._on_win_canvas_field_moved, self._on_win_canvas_field_selected, self._selected_win_field_idx
@@ -1352,7 +1651,7 @@ class UiStudioDialogQt(QDialog):
         key = self._cb_win_select.currentData()
         if not key:
             return
-        fields = self._get_or_init_window_fields(key)
+        fields = self._active_win_fields if self._active_win_fields else self._get_or_init_window_fields(key)
         if 0 <= idx < len(fields):
             fields[idx]["x"] = x
             fields[idx]["y"] = y
@@ -1372,8 +1671,10 @@ class UiStudioDialogQt(QDialog):
         self._win_moved_pending = False
         self._refresh_win_live_preview()
 
-    def _refresh_win_live_preview(self) -> None:
+    def _refresh_win_live_preview(self, *_args) -> None:
         """Recapture la vraie fenêtre avec la disposition en cours, puis recale les calques sur les vrais widgets."""
+        if self._loading_win or self._loading_win_field:
+            return
         key = self._cb_win_select.currentData()
         if not key or self._current_win_subtab != 0:
             return
@@ -1392,6 +1693,30 @@ class UiStudioDialogQt(QDialog):
         )
         self._load_win_field_inspector()
 
+    def _refresh_win_field_combo(self, fields: list[dict[str, Any]]) -> None:
+        if not hasattr(self, "_cb_win_field_select"):
+            return
+        self._cb_win_field_select.blockSignals(True)
+        try:
+            self._cb_win_field_select.clear()
+            for idx, f in enumerate(fields):
+                lbl = str(f.get("label") or f.get("key") or f"Champ {idx + 1}")
+                key = str(f.get("key") or "")
+                prefix = "🚫 " if not bool(f.get("visible", True)) else ""
+                txt = f"{prefix}{idx + 1}. {lbl}" + (f" ({key})" if key and key != lbl else "")
+                self._cb_win_field_select.addItem(txt, userData=idx)
+            if 0 <= self._selected_win_field_idx < len(fields):
+                self._cb_win_field_select.setCurrentIndex(self._selected_win_field_idx)
+        finally:
+            self._cb_win_field_select.blockSignals(False)
+
+    def _on_win_field_combo_changed(self, idx: int) -> None:
+        if self._loading_win or self._loading_win_field or idx < 0:
+            return
+        self._selected_win_field_idx = idx
+        self._win_canvas.select_field_index(idx)
+        self._load_win_field_inspector()
+
     def _on_win_canvas_field_selected(self, idx: int) -> None:
         self._selected_win_field_idx = idx
         self._load_win_field_inspector()
@@ -1400,7 +1725,8 @@ class UiStudioDialogQt(QDialog):
         self._loading_win_field = True
         try:
             key = self._cb_win_select.currentData()
-            fields = self._get_or_init_window_fields(key) if key else []
+            fields = self._active_win_fields if self._active_win_fields else (self._get_or_init_window_fields(key) if key else [])
+            self._refresh_win_field_combo(fields)
             if not (0 <= self._selected_win_field_idx < len(fields)):
                 self._ed_wf_label.setText("")
                 return
@@ -1422,7 +1748,7 @@ class UiStudioDialogQt(QDialog):
         key = self._cb_win_select.currentData()
         if not key:
             return
-        fields = self._get_or_init_window_fields(key)
+        fields = self._active_win_fields if self._active_win_fields else self._get_or_init_window_fields(key)
         if not (0 <= self._selected_win_field_idx < len(fields)):
             return
         f = fields[self._selected_win_field_idx]
@@ -1473,8 +1799,10 @@ class UiStudioDialogQt(QDialog):
 
     # ── Actions globales ─────────────────────────────────────────────────────
     def _collect_all(self) -> dict[str, Any]:
-        self._sync_current_ct_meta()
-        self._store_selected_window_cfg()
+        if self._tab3_loaded:
+            self._sync_current_ct_meta()
+        if self._tab4_loaded:
+            self._store_selected_window_cfg()
         self._layout_data["sidebar"] = self._collect_sidebar()
         return self._layout_data
 
@@ -1502,6 +1830,7 @@ class UiStudioDialogQt(QDialog):
             return
         try:
             raw = json.loads(Path(path).read_text(encoding="utf-8"))
+            self._preview_cache.clear()
             self._layout_data = save_ui_layout(raw, path=self._layout_path)
             self._populate_all()
             self.layout_applied.emit()
@@ -1515,6 +1844,7 @@ class UiStudioDialogQt(QDialog):
             "Restaurer la barre latérale, supprimer les onglets personnalisés et remettre les fenêtres par défaut ?"
         ):
             return
+        self._preview_cache.clear()
         self._layout_data = reset_ui_layout(path=self._layout_path)
         self._populate_all()
         self.layout_applied.emit()

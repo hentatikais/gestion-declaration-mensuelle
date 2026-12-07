@@ -46,6 +46,7 @@ CUSTOMIZABLE_WINDOWS: list[tuple[str, str]] = [
     ("TiersCreateDialogQt",    "Fiche Tiers (Création / Modification)"),
     ("AchatFactureDialogQt",   "Facture d'Achat"),
     ("VenteFactureDialogQt",   "Facture de Vente"),
+    ("TejExportDialog",        "Export TEJ (XML & Certificats RS)"),
     ("PaieDialogQt",           "Journal de Paie Mensuelle"),
     ("IrppIsAcomptesDialogQt", "IRPP / IS & Acomptes Provisionnels"),
     ("EtatResultatDialogQt",   "État de Résultat Comptable & Fiscal"),
@@ -80,8 +81,10 @@ DEFAULT_WINDOW_FIELDS: dict[str, list[dict[str, Any]]] = {
         {"key": "identifiant_fiscal",   "label": "Matricule Fiscal",             "type": "text",     "x": 20,  "y": 200, "w": 640, "h": 50, "visible": True},
         {"key": "telephone",            "label": "Téléphone",                    "type": "text",     "x": 20,  "y": 260, "w": 300, "h": 50, "visible": True},
         {"key": "email",                "label": "Email",                        "type": "text",     "x": 340, "y": 260, "w": 320, "h": 50, "visible": True},
-        {"key": "adresse",              "label": "Adresse",                      "type": "text",     "x": 20,  "y": 320, "w": 300, "h": 50, "visible": True},
-        {"key": "notes",                "label": "Notes",                        "type": "multiline","x": 340, "y": 320, "w": 320, "h": 80, "visible": True},
+        {"key": "banque_beneficiaire",  "label": "Banque bénéficiaire",          "type": "text",     "x": 20,  "y": 320, "w": 300, "h": 50, "visible": True},
+        {"key": "rib",                  "label": "RIB bancaire (20 chiffres)",   "type": "text",     "x": 340, "y": 320, "w": 320, "h": 50, "visible": True},
+        {"key": "adresse",              "label": "Adresse",                      "type": "text",     "x": 20,  "y": 380, "w": 300, "h": 50, "visible": True},
+        {"key": "notes",                "label": "Notes",                        "type": "multiline","x": 340, "y": 380, "w": 320, "h": 80, "visible": True},
     ],
     "AchatFactureDialogQt": [
         {"key": "fournisseur",          "label": "Fournisseur *",                "type": "text",     "x": 20,  "y": 20,  "w": 640, "h": 50, "visible": True},
@@ -147,6 +150,11 @@ WINDOW_COLUMNS: dict[str, list[str]] = {
     "PaieDialogQt": [
         "Salarié", "CIN", "Date Naiss.", "Salaire Brut", "CNSS Sal.",
         "CNSS Pat.", "Imposable", "RS / IRPP", "CSS", "Net à payer", "TFP", "FOPRO",
+    ],
+    "TejExportDialog": [
+        "Sélection", "N° Facture", "Date Fac.", "Fournisseur", "MF / CIN",
+        "Total TTC", "Taux RS %", "Montant RS", "Date Paiement", "N° Déclarant",
+        "Statut Seuil", "Base RS", "Groupe",
     ],
     "MainWindow": [],
     "IrppIsAcomptesDialogQt": [],
@@ -440,8 +448,35 @@ SPECIAL_FIELD_ATTRS: dict[str, str] = {
     "teledeclaration": "_teledecl_check",
     "identifiant_fiscal": "_mf_num",
     "type_activite": "_type_combo",
+    "type_tiers": "_type_combo",
+    "roles_cumules": "_chk_role_fourn",
+    "date_naissance": "_date_naissance_edit",
     "taux_accident_travail": "_spin_taux_at",
     "is_active": "_active_check",
+    "tva_defaut_taux": "_tva_taux_combo",
+    "tva_defaut_regime": "_tva_regime_combo",
+    "type_achat_defaut": "_type_achat_defaut_combo",
+    "rs_applicable": "_chk_rs_applicable",
+    "rs_defaut_taux": "_rs_taux_combo",
+    "is_bailleur": "_chk_bailleur",
+    "salarie_societe_id": "_cb_sal_societe",
+    "matricule_cnss": "_ed_mat_cnss",
+    "poste_salarie": "_ed_poste_sal",
+    "date_entree": "_date_entree_edit",
+    "salarie_actif": "_chk_sal_actif",
+    "date_sortie": "_date_sortie_edit",
+    "salaire_base": "_sp_sal_base",
+    "prime_transport": "_sp_prime_transport",
+    "prime_presence": "_sp_prime_presence",
+    "prime_rendement": "_sp_prime_rendement",
+    "prime_anciennete": "_sp_prime_anciennete",
+    "autres_primes": "_sp_autres_primes",
+    "chef_famille": "_chk_chef_famille",
+    "nb_enfants": "_sp_enf_charge",
+    "nb_enfants_etudiants": "_sp_enf_etud",
+    "nb_enfants_handicapes": "_sp_enf_hand",
+    "nb_parents_charge": "_sp_parents_charge",
+    "autres_deductions_irpp": "_sp_autres_ded_irpp",
 }
 
 
@@ -457,6 +492,14 @@ def resolve_field_widget(root: QWidget, key: str) -> Optional[QWidget]:
         w_f = fd.get(key)
         if isinstance(w_f, QWidget):
             return w_f
+    # Fallback générique : attribut direct sur la fenêtre ou objectName Qt
+    if key:
+        w_direct = getattr(root, key, None)
+        if isinstance(w_direct, QWidget):
+            return w_direct
+        w_named = root.findChild(QWidget, key)
+        if isinstance(w_named, QWidget):
+            return w_named
     return None
 
 
@@ -622,30 +665,40 @@ def apply_window_customization(widget: QWidget, window_key: str, layout: Optiona
             f = widget.font()
             f.setPointSize(fs)
             widget.setFont(f)
-        hidden_cols = cfg.get("hidden_columns") or []
-        if hidden_cols:
+        hidden_cols = set(cfg.get("hidden_columns") or [])
+        known_cols = WINDOW_COLUMNS.get(window_key) or []
+        if hidden_cols or known_cols:
             for tbl in widget.findChildren(QTableWidget):
-                for col_i in hidden_cols:
-                    if 0 <= col_i < tbl.columnCount():
-                        tbl.setColumnHidden(col_i, True)
-        # Appliquer visibilité et libellé des champs sur _fields (ex. SocieteDialog, TiersCreateDialogQt)
-        fields_dict = getattr(widget, "_fields", None)
-        if isinstance(fields_dict, dict):
-            for wf in (cfg.get("fields") or []):
-                fk = wf.get("key")
-                if fk not in fields_dict:
-                    continue
-                ed = fields_dict[fk]
-                is_vis = bool(wf.get("visible", True))
-                lbl_pos = wf.get("label_pos", "left")
-                if not is_vis and hasattr(ed, "setVisible"):
-                    ed.setVisible(False)
-                for fl in widget.findChildren(QFormLayout):
-                    lbl_w = fl.labelForField(ed)
-                    if lbl_w is not None:
-                        if not is_vis or lbl_pos == "hidden":
-                            lbl_w.setVisible(False)
-                        elif isinstance(lbl_w, QLabel) and wf.get("label"):
+                for col_i in range(tbl.columnCount()):
+                    tbl.setColumnHidden(col_i, col_i in hidden_cols)
+        # Appliquer visibilité et libellé sur tous les champs résolus (_fields + SPECIAL_FIELD_ATTRS)
+        for wf in (cfg.get("fields") or []):
+            fk = str(wf.get("key") or "")
+            if not fk:
+                continue
+            ed = resolve_field_widget(widget, fk)
+            if ed is None:
+                continue
+            is_vis = bool(wf.get("visible", True))
+            lbl_pos = wf.get("label_pos", "left")
+            if hasattr(ed, "setVisible"):
+                ed.setVisible(is_vis)
+            for fl in widget.findChildren(QFormLayout):
+                lbl_w = fl.labelForField(ed)
+                if lbl_w is None:
+                    # Rechercher aussi si `ed` est imbriqué dans un QHBoxLayout/QWidget de la ligne
+                    for r_i in range(fl.rowCount()):
+                        f_item = fl.itemAt(r_i, QFormLayout.ItemRole.FieldRole)
+                        if _item_contains(f_item, ed):
+                            l_item = fl.itemAt(r_i, QFormLayout.ItemRole.LabelRole)
+                            lbl_w = l_item.widget() if l_item is not None else None
+                            break
+                if lbl_w is not None:
+                    if not is_vis or lbl_pos == "hidden":
+                        lbl_w.setVisible(False)
+                    else:
+                        lbl_w.setVisible(True)
+                        if isinstance(lbl_w, QLabel) and wf.get("label"):
                             txt_l = str(wf["label"]).strip()
                             lbl_w.setText(txt_l if txt_l.endswith(":") else f"{txt_l} :")
         # Appliquer l'ordre / la position verticale et fusion horizontale des champs déplacés dans le Studio
@@ -655,6 +708,9 @@ def apply_window_customization(widget: QWidget, window_key: str, layout: Optiona
         if not (w >= 400 and h >= 300):
             from theme_qt import auto_fit_dialog
             auto_fit_dialog(widget)
+        else:
+            from theme_qt import clamp_dialog_to_screen
+            clamp_dialog_to_screen(widget)
     except Exception as e:
         logger.debug(f"apply_window_customization({window_key}): {e}")
 

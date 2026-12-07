@@ -491,7 +491,7 @@ class RecapTabQt(QWidget):
 
         logger.info(f"RecapTabQt: chargement pour déclaration {declaration.id}")
         try:
-            from models import DeclarationMensuelle, FactureVente, FactureAchat
+            from models import DeclarationMensuelle, FactureVente, FactureAchat, PaieMensuelle
             from sqlalchemy import func
             from sqlalchemy.orm import joinedload, selectinload
             with self._db_session() as session:
@@ -601,6 +601,27 @@ class RecapTabQt(QWidget):
                         .scalar() or 0.0)
                     loyers_annee = float(rs_loyers)
 
+                # ── Charges de personnel (Paie : Salaires bruts + CNSS patronale) pour la Marge Nette ──
+                paies_ytd = session.query(PaieMensuelle).filter(
+                    PaieMensuelle.societe_id == decl.societe_id,
+                    PaieMensuelle.annee == decl.annee,
+                    PaieMensuelle.mois <= decl.mois,
+                ).all()
+                paie_mois = 0.0
+                paie_annee = 0.0
+                for p in paies_ytd:
+                    b = float(p.salaire_brut or 0.0)
+                    pat = getattr(p, "cnss_patronale", None)
+                    if pat is None:
+                        t_pat = float(getattr(p, "taux_cnss_patronale", 16.57) or 16.57)
+                        pat = round(b * (t_pat / 100.0), 3)
+                    cout_p = b + float(pat or 0.0)
+                    paie_annee += cout_p
+                    if p.mois == decl.mois:
+                        paie_mois += cout_p
+                paie_mois = round(paie_mois, 3)
+                paie_annee = round(paie_annee, 3)
+
                 logger.info(f"RecapTabQt: déclaration {decl.id} chargée avec succès")
                 self._populate(
                     decl,
@@ -609,6 +630,8 @@ class RecapTabQt(QWidget):
                     loyers_annee=loyers_annee,
                     ventes_annee=float(ventes_annee),
                     frais_generaux_annee=float(frais_generaux_annee),
+                    paie_mois=paie_mois,
+                    paie_annee=paie_annee,
                 )
         except Exception as e:
             logger.error(f"RecapTabQt.load_data: {e}", exc_info=True)
@@ -619,7 +642,8 @@ class RecapTabQt(QWidget):
 
     def _populate(self, d, marge_annee: float = 0.0, loyer_mois: float = 0.0,
                   loyers_annee: float = 0.0, ventes_annee: float = 0.0,
-                  frais_generaux_annee: float = 0.0):
+                  frais_generaux_annee: float = 0.0,
+                  paie_mois: float = 0.0, paie_annee: float = 0.0):
         from theme_qt import COLORS
 
         fmt = _fmt_dt
@@ -938,8 +962,8 @@ class RecapTabQt(QWidget):
             if is_achat_frais_generaux(getattr(f, 'type_achat', None))
         )
         marge_mois = ventes_ht_mois - achats_ht_mois
-        marge_nette_mois = marge_mois - loyer_mois - frais_generaux_mois
-        marge_nette_annee = marge_annee - loyers_annee - frais_generaux_annee
+        marge_nette_mois = marge_mois - loyer_mois - frais_generaux_mois - paie_mois
+        marge_nette_annee = marge_annee - loyers_annee - frais_generaux_annee - paie_annee
 
         # 1. Marge Brute Mois
         if ventes_ht_mois > 0:
@@ -969,7 +993,7 @@ class RecapTabQt(QWidget):
                 f"Ventes HT annuelles (Mois 1 à {d.mois}) : {fmt(ventes_annee)}\nTaux marge brute annuelle : {sub_mb_annee}\n(Cliquer pour le détail complet)"
             )
 
-        # 3. Marge Nette Mois (Loyers & Frais généraux déduits)
+        # 3. Marge Nette Mois (Loyers, Frais généraux & Paie déduits)
         if ventes_ht_mois > 0:
             taux_mn_mois = (marge_nette_mois / ventes_ht_mois) * 100.0
             sub_mn_mois = f"{taux_mn_mois:+.1f}% du CA"
@@ -980,10 +1004,15 @@ class RecapTabQt(QWidget):
         kpi("marge_nette_mois", marge_nette_mois, sub_mn_mois, col_mn_mois)
         if "marge_nette_mois" in self._kpis:
             self._kpis["marge_nette_mois"].setToolTip(
-                f"Marge brute mois : {fmt(marge_mois)}\nLoyers déduits : {fmt(loyer_mois)}\nFrais généraux déduits : {fmt(frais_generaux_mois)}\nTaux marge nette : {sub_mn_mois}\n(Cliquer pour le détail complet)"
+                f"Marge brute mois : {fmt(marge_mois)}\n"
+                f"Loyers déduits : {fmt(loyer_mois)}\n"
+                f"Frais généraux déduits : {fmt(frais_generaux_mois)}\n"
+                f"Paie déduite (Brut + CNSS pat.) : {fmt(paie_mois)}\n"
+                f"Taux marge nette : {sub_mn_mois}\n"
+                f"(Cliquer pour le détail complet)"
             )
 
-        # 4. Marge Nette Année (Loyers & Frais généraux annuels déduits)
+        # 4. Marge Nette Année (Loyers, Frais généraux & Paie annuels déduits)
         if ventes_annee > 0:
             taux_mn_annee = (marge_nette_annee / ventes_annee) * 100.0
             sub_mn_annee = f"{taux_mn_annee:+.1f}% du CA"
@@ -994,7 +1023,12 @@ class RecapTabQt(QWidget):
         kpi("marge_nette_annee", marge_nette_annee, sub_mn_annee, col_mn_annee)
         if "marge_nette_annee" in self._kpis:
             self._kpis["marge_nette_annee"].setToolTip(
-                f"Marge brute annuelle (Mois 1 à {d.mois}) : {fmt(marge_annee)}\nLoyers annuels déduits : {fmt(loyers_annee)}\nFrais généraux annuels déduits : {fmt(frais_generaux_annee)}\nTaux marge nette annuelle : {sub_mn_annee}\n(Cliquer pour le détail complet)"
+                f"Marge brute annuelle (Mois 1 à {d.mois}) : {fmt(marge_annee)}\n"
+                f"Loyers annuels déduits : {fmt(loyers_annee)}\n"
+                f"Frais généraux annuels déduits : {fmt(frais_generaux_annee)}\n"
+                f"Paie annuelle déduite (Brut + CNSS pat.) : {fmt(paie_annee)}\n"
+                f"Taux marge nette annuelle : {sub_mn_annee}\n"
+                f"(Cliquer pour le détail complet)"
             )
 
         logger.info(

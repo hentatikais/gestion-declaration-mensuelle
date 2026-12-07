@@ -84,7 +84,7 @@ def preflight_check(require_inno: bool = True) -> None:
     critical_py = [
         "startup_fix_qt.py", "app_qt.py", "models.py", "database_pg.py",
         "tiers_dialogs_qt.py", "paie_dialog_qt.py", "irpp_is_acomptes_dialog_qt.py",
-        "settings_qt.py", "config_manager.py", "updater_qt.py", "feedback_dialog_qt.py", "permissions_manager.py",
+        "settings_qt.py", "config_manager.py", "updater_qt.py", "feedback_dialog_qt.py", "paie_pdf_qt.py", "permissions_manager.py",
         "pg_service_manager.py", "db_connection_dialog_qt.py", "db_setup_qt.py",
         "reglement_groupe_dialog_qt.py", "affectation_rs_tiers_dialog_qt.py",
         "import_paie_excel.py",
@@ -218,6 +218,7 @@ def build_version(
         "--include-package=modules.cheque_printer",
         "--include-module=updater_qt",
         "--include-module=feedback_dialog_qt",
+        "--include-module=paie_pdf_qt",
         "--include-module=affectation_rs_tiers_dialog_qt",
         "--include-module=reglement_groupe_dialog_qt",
         "--include-module=utils_fiscal",

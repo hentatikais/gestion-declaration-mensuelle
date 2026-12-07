@@ -561,11 +561,11 @@ class TejImportPreviewDialog(QDialog):
 
         # ── Options d'enregistrement et boutons ───────────────────────────
         bot_bar = QHBoxLayout()
+        self._rad_merge = QRadioButton("Fusionner avec les retenues existantes (ajoute la Réf. certificat si déjà existante)")
+        self._rad_merge.setChecked(True)
         self._rad_replace = QRadioButton("Remplacer les retenues existantes de cette déclaration")
-        self._rad_replace.setChecked(True)
-        self._rad_merge = QRadioButton("Ajouter / Fusionner avec les retenues existantes")
-        bot_bar.addWidget(self._rad_replace)
         bot_bar.addWidget(self._rad_merge)
+        bot_bar.addWidget(self._rad_replace)
         bot_bar.addStretch()
 
         self._lbl_total_retenue = QLabel("Total Retenues : 0.000 D")
@@ -1051,6 +1051,71 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
     # Suivi des certificats créés au cours de ce lot (évite suppressions intra-lot accidentelles)
     created_detail_ids: set = set()
 
+    # Cache des RetenueDetail déjà existantes dans la déclaration courante (anti-doublon :
+    # si une retenue existe déjà, on ne crée pas de doublon et on renseigne uniquement ref_tej)
+    existing_decl_details: List[Any] = (
+        session.query(RetenueDetail)
+        .filter(RetenueDetail.declaration_id == declaration_id)
+        .all()
+    ) if not replace_existing else []
+    matched_existing_ids: set[int] = set()
+    n_deja_existants_maj = 0
+
+    def _norm_num_cert(s: str | None) -> str:
+        if not s:
+            return ""
+        return re.sub(r"[\s/\-]+", "", s.strip()).upper()
+
+    def _find_existing_detail(
+        ref_val: str,
+        num_val: str,
+        t_obj: Any,
+        mf_s: str,
+        cin_s: str,
+        nom_s: str,
+        rs_amt: float,
+    ) -> Optional[Any]:
+        ref_clean = (ref_val or "").strip()
+        num_norm = _norm_num_cert(num_val)
+        mf_norm = _norm_mf(mf_s)
+        nom_norm = _norm_str(nom_s)
+        tid = getattr(t_obj, "id", None) if t_obj else None
+
+        def _same_benef(d: Any) -> bool:
+            if tid and d.tiers_id == tid:
+                return True
+            if mf_norm and _norm_mf(d.identifiant_fiscal_beneficiaire) == mf_norm:
+                return True
+            if cin_s and (d.cin_beneficiaire or "").strip() == cin_s.strip():
+                return True
+            if nom_norm and _norm_str(d.nom_beneficiaire) == nom_norm:
+                return True
+            return False
+
+        # 1. Correspondance exacte par Référence certificat TEJ
+        if ref_clean:
+            for d in existing_decl_details:
+                if d.id in matched_existing_ids:
+                    continue
+                if (d.ref_tej or "").strip() == ref_clean:
+                    return d
+        # 2. Correspondance par N° facture / N° chez le déclarant (+ bénéficiaire)
+        if num_norm:
+            for d in existing_decl_details:
+                if d.id in matched_existing_ids:
+                    continue
+                if _norm_num_cert(d.num_cert) == num_norm and _same_benef(d):
+                    return d
+        # 3. Correspondance par bénéficiaire + même montant de retenue (lorsque ref_tej est encore vide)
+        for d in existing_decl_details:
+            if d.id in matched_existing_ids:
+                continue
+            if (d.ref_tej or "").strip():
+                continue
+            if _same_benef(d) and abs(float(d.montant_retenue or 0.0) - float(rs_amt or 0.0)) <= 0.02:
+                return d
+        return None
+
     for code, cert_list in grouped.items():
         total_base = round(sum(c['base_ttc'] for c in cert_list), 3)
         total_rs = round(sum(c['montant_rs'] for c in cert_list), 3)
@@ -1182,6 +1247,19 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
             if statut_t == 'Annulé':
                 continue
 
+            # Si la retenue existe déjà dans la déclaration (hors Rectifié), ne pas créer de doublon :
+            # renseigner uniquement la Référence de certificat TEJ (ref_tej).
+            if statut_t != 'Rectifié':
+                existing_det = _find_existing_detail(
+                    ref_t, num_c, tiers_obj, if_val or "", cin_val or "", nom_b, float(c.get('montant_rs', 0.0) or 0.0)
+                )
+                if existing_det is not None:
+                    if ref_t and (existing_det.ref_tej or "").strip() != ref_t.strip():
+                        existing_det.ref_tej = ref_t.strip()
+                    matched_existing_ids.add(existing_det.id)
+                    n_deja_existants_maj += 1
+                    continue
+
             # RECTIFIÉ : supprimer l'ancienne RetenueDetail, créer la nouvelle avec sa date de création.
             # Attention : sur TEJ, les certificats rectifiés CHANGENT de Référence.
             # L'ancien certificat est donc identifié par le N° chez le déclarant (num_cert / N° facture) + Bénéficiaire.
@@ -1283,6 +1361,7 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
 
     # Mettre a jour le compteur apres la boucle (incremente pendant la boucle)
     summary_result['rectifies_remplaces'] = n_rectifies_remplaces
+    summary_result['deja_existants_maj'] = n_deja_existants_maj
 
     # Tout certificat importé directement depuis la plateforme TEJ est déjà déposé sur TEJ :
     # créer (si absent) une entrée TejSubmissionLog en statut « Déposé sur TEJ » afin que

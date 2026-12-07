@@ -1,4 +1,4 @@
-# 📖 Complete User Guide & Reference Manual — GestionDéclarations v0.9 (Qt Edition)
+# 📖 Complete User Guide & Reference Manual — GestionDéclarations v0.9.6 (Qt Edition)
 
 > **Target Audience:** Accountants, financial managers, accounting firms, and business owners in Tunisia.  
 > **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Multi-role Third-Party Directory, Payroll (CNSS · IRPP · CSS), IRPP / Corporate Tax & Provisional Installments, Annual Dashboard, and Accounting Exports.
@@ -23,6 +23,7 @@
 14. [Standard Monthly Workflow (Accounting Checklist)](#14-standard-monthly-workflow-accounting-checklist)
 15. [Keyboard Shortcuts & Settings](#15-keyboard-shortcuts--settings)
 16. [FAQ & Advanced Troubleshooting](#16-faq--advanced-troubleshooting)
+17. [What's New in Version 0.9.6](#17-whats-new-in-version-096)
 
 ---
 
@@ -438,3 +439,37 @@ Accessible from the **Declaration** menu:
 | **The payroll IRPP doesn't match my payroll journal** | Check the family situation and allowances in the employee profile, and the scale in *Settings*. You can always **enter IRPP / CSS manually** in the grid: the value is kept. |
 | **Where are the Lease Contracts?** | Removed from the sidebar: accessible directly from **🏢 Companies → 🏢 Lease contracts** or **👤 Withholding Tax → 🏢 Lease Contracts**. Rent synchronization to withholdings remains automatic. |
 | **How do I declare property income or a salary received by an individual business owner?** | In *IRPP / IS*, **IRPP** regime, **💼 Non-business income** section: enter gross amounts, legal allowances are applied automatically. |
+
+---
+
+## 17. What's New in Version 0.9.6
+
+### 17.1 Cheque, Promissory Note (IORT Traite) & Bank Transfer Printing
+* **Per-company integrated module**: accessible from *Tools → 💳 Print Cheques, Traites & Bank Transfers* or directly from any invoice payment (Purchase / Sales / Grouped Payment / Contact Card) with **automatic prefill** (company, bank account, beneficiary, RIB, amount, document #, purpose, dates).
+* **Banks & Accounts**: in *Companies → 🏦 Banks & Accounts*, bank accounts are isolated per company while the bank directory is shared across all companies.
+* **Automatic allocation to open invoices**: on Cheques, Traites, and Bank Transfers (line by line), the right panel lists unpaid purchase invoices, allocates amounts FIFO (editable), and records the payment on print. When printing from an already-allocated payment, the allocation panel is hidden to prevent duplicates.
+* **Official Tunisian Traite (IORT — NT 112.23)**: millimeter-calibrated template (`175 × 105 mm`) printed horizontally centered on **A4 Portrait**, with automatic 4-block splitting of the 20-digit RIB.
+* **Full legacy `cheque_printer.db` import**: imports banks, accounts (matched to companies without duplicates), templates, schedules, and full document history.
+
+### 17.2 Payroll Module (Closing, Labor Code PDFs, 48h/40h Regimes, CSS & PolyPaye Import)
+* **Attendance & automatic calculation**: worked days, holidays, leave, and overtime with detailed synchronization to the monthly declaration (**WHT Code 1 IRPP** and **Code 3 CSS** per employee, TFP, FOPROLOS).
+* **Sequential closing & reopening**: closing a month locks the grid; a closed month can only be reopened if no later month is closed, and any edit cascades cumulative IRPP/CSS recalculation to subsequent open months.
+* **Tunisian Labor Code compliant PDF printouts** with **interactive print preview** (Print or Save as PDF):
+  * **Payroll Journal (Art. 144)** in A4 Landscape with *Signature* column, totals, employer charges summary, and `Page X / Y` numbering.
+  * **Payslips (Art. 143 & 145)** in **A4 Landscape — 2 copies side by side** on the same page (*Employee Copy* on the left, vertical dashed cut line in the center, *Employer Discharge Copy* on the right).
+* **48h & 40h work regimes (Art. 90)**, **13th/14th month**, **annual cumulative IRPP**, and **PolyPaye Excel import** with smart employee matching.
+
+### 17.3 TEJ Export (DGI Compliance, Session Persistence & Usability)
+* **Strict DGI TEJ schema compliance**: certificate reference normalized to **15 characters max** (`Ref_certif_chez_declarant`), exact integer millime arithmetic with zero floating-point drift (`MontantTVA = (MontantHT × TauxTVA) // 100`, `MontantTTC = MontantHT + MontantTVA`).
+* **Automatic payment date prefill**: if a purchase invoice (or linked withholding record) already has a recorded payment date, it is automatically prefilled in the *📅 Payment Date* column.
+* **Deposit state & cross-session persistence**: saving an XML file locally without uploading it to TEJ keeps the filing status as **`0 - Initial`**; all entered values (selections, payment dates, custom WHT rates, declarant refs, groups) are saved automatically and restored on reopen. Even when *“Extend to invoices < 1,000 DT TTC”* is unchecked, `< 1,000 DT` invoices selected in a previous session remain visible.
+* **Double-click supplier profile**: double-clicking the supplier name (or any read-only column) directly opens the supplier card (`TiersCreateDialogQt`) to update tax ID / CIN / contact details and refreshes the table immediately.
+
+### 17.4 Margins (Payroll Deduction), Multi-Municipality TCL & Overhead Expenses
+* **Enhanced Net Margin**: in the *Summary* tab and *Margin Details* dialog, **Net Margin** (monthly & YTD) now deducts **payroll cost** (*Gross salaries + Employer CNSS*) in addition to rent and overhead (`Net Margin = Gross Margin − Rent − Overhead − Payroll`).
+* **Multi-municipality TCL split & Page 11 PDF**: default percentage split per municipality with editable breakdown and official **Page 11 (Section 2)** DGI PDF printout.
+* **Overhead expenses on purchase invoices**: default purchase type on supplier cards, deductible VAT breakdown, excluded from gross margin and included in net margin & Income Statement.
+
+### 17.5 User Feedback & Automatic Updates (Velopack)
+* **Help → 💡 Send feedback / suggestion…**: built-in dialog to submit suggestions or bug reports directly by email.
+* **Unified Inno Setup + Velopack installer**: automatic delta updates from GitHub Releases (`Help → 🔄 Check for updates…`).

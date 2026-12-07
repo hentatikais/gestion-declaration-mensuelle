@@ -881,10 +881,11 @@ class TiersSearchDialogQt(QDialog):
                 else:
                     dossier_str = "—"
 
+                ct_val = tiers.get_compte_tiers(self.societe_id) if hasattr(tiers, "get_compte_tiers") else (getattr(tiers, 'compte_tiers', '') or "")
                 vals = [str(tiers.id), tiers.nom or "",
                         type_str,
                         dossier_str,
-                        getattr(tiers, 'compte_tiers', '') or "",
+                        ct_val,
                         tiers.cin or "", tiers.identifiant_fiscal or "",
                         tiers.telephone or "",
                         rs_str]
@@ -893,7 +894,7 @@ class TiersSearchDialogQt(QDialog):
                     (tiers.nom or "").lower(),
                     type_str.lower(),
                     dossier_str.lower(),
-                    (getattr(tiers, 'compte_tiers', '') or "").lower(),
+                    ct_val.lower(),
                     (tiers.cin or "").lower(),
                     (tiers.identifiant_fiscal or "").lower(),
                     (tiers.telephone or "").lower(),
@@ -1665,9 +1666,25 @@ class TiersCreateDialogQt(QDialog):
         self._fields["nom"].setPlaceholderText("(obligatoire)")
         fl_id.addRow("Nom / Raison Sociale * :", self._fields["nom"])
 
+        self._ct_map: dict[str, str] = {}
+        self._ct_cur_sid: Optional[int] = int(self.societe_id) if self.societe_id is not None else None
+        h_ct = QHBoxLayout()
+        h_ct.setContentsMargins(0, 0, 0, 0)
+        h_ct.setSpacing(6)
+        self._cb_ct_dossier = QComboBox()
+        self._cb_ct_dossier.setMinimumWidth(180)
+        self._cb_ct_dossier.setToolTip("Choisissez le dossier (société) pour consulter ou saisir son N° de compte tiers spécifique.")
+        self._populate_ct_dossiers_combo()
+        self._cb_ct_dossier.currentIndexChanged.connect(self._on_ct_dossier_changed)
         self._fields["compte_tiers"] = QLineEdit()
         self._fields["compte_tiers"].setPlaceholderText("Ex: 40100001 ou 41100001")
-        fl_id.addRow("Compte tiers :", self._fields["compte_tiers"])
+        self._fields["compte_tiers"].setToolTip(
+            "Numéro de compte comptable auxiliaire spécifique au dossier sélectionné à gauche."
+        )
+        self._fields["compte_tiers"].textChanged.connect(self._on_ct_text_changed)
+        h_ct.addWidget(self._cb_ct_dossier)
+        h_ct.addWidget(self._fields["compte_tiers"], stretch=1)
+        fl_id.addRow("Compte tiers :", h_ct)
 
         # ── Spécifique Personne Physique (CIN + Date de naissance sur la même ligne, Remarque 12) ──
         from PySide6.QtCore import QRegularExpression
@@ -2828,6 +2845,69 @@ class TiersCreateDialogQt(QDialog):
             if it is not None:
                 it.setCheckState(Qt.CheckState.Unchecked)
 
+    def _populate_ct_dossiers_combo(self):
+        """Remplit le sélecteur de dossier (société) associé au champ Compte tiers."""
+        self._ct_dossier_names: dict[int, str] = {}
+        self._cb_ct_dossier.blockSignals(True)
+        try:
+            self._cb_ct_dossier.clear()
+            if self.db_manager:
+                try:
+                    from models import Societe
+                    with self._db_session() as session:
+                        socs = session.query(Societe).order_by(Societe.raison_sociale.asc()).all()
+                        for s in socs:
+                            sid = int(s.id)
+                            nom_s = (s.raison_sociale or f"Dossier #{sid}").strip()
+                            self._ct_dossier_names[sid] = nom_s
+                            self._cb_ct_dossier.addItem(f"🏢 {nom_s}", userData=sid)
+                except Exception as e:
+                    logger.debug(f"_populate_ct_dossiers_combo: {e}")
+            if self._cb_ct_dossier.count() == 0:
+                self._cb_ct_dossier.addItem("🌐 Défaut", userData=None)
+                self._ct_cur_sid = None
+            else:
+                target_idx = 0
+                if self.societe_id is not None:
+                    idx_f = self._cb_ct_dossier.findData(int(self.societe_id))
+                    if idx_f >= 0:
+                        target_idx = idx_f
+                self._cb_ct_dossier.setCurrentIndex(target_idx)
+                cur_d = self._cb_ct_dossier.currentData()
+                self._ct_cur_sid = int(cur_d) if cur_d is not None else None
+        finally:
+            self._cb_ct_dossier.blockSignals(False)
+
+    def _refresh_ct_combo_labels(self):
+        """Affiche [N° compte] à côté du nom de chaque dossier déjà configuré."""
+        if not hasattr(self, "_cb_ct_dossier"):
+            return
+        self._cb_ct_dossier.blockSignals(True)
+        try:
+            for i in range(self._cb_ct_dossier.count()):
+                sid = self._cb_ct_dossier.itemData(i)
+                if sid is None:
+                    continue
+                nom_s = self._ct_dossier_names.get(int(sid), f"Dossier #{sid}")
+                ct_v = (self._ct_map.get(str(int(sid))) or "").strip()
+                self._cb_ct_dossier.setItemText(i, f"🏢 {nom_s} [{ct_v}]" if ct_v else f"🏢 {nom_s}")
+        finally:
+            self._cb_ct_dossier.blockSignals(False)
+
+    def _on_ct_text_changed(self, text: str):
+        if self._ct_cur_sid is not None:
+            self._ct_map[str(self._ct_cur_sid)] = text.strip()
+            self._refresh_ct_combo_labels()
+
+    def _on_ct_dossier_changed(self, _idx: int):
+        new_d = self._cb_ct_dossier.currentData()
+        new_sid = int(new_d) if new_d is not None else None
+        self._ct_cur_sid = new_sid
+        val = self._ct_map.get(str(new_sid), "") if new_sid is not None else ""
+        self._fields["compte_tiers"].blockSignals(True)
+        self._fields["compte_tiers"].setText(val)
+        self._fields["compte_tiers"].blockSignals(False)
+
     def _load_tiers_data(self):
         try:
             from models import Tiers
@@ -2861,7 +2941,25 @@ class TiersCreateDialogQt(QDialog):
                             cb.blockSignals(False)
 
                     self._fields["nom"].setText(t.nom or "")
-                    self._fields["compte_tiers"].setText(getattr(t, 'compte_tiers', '') or "")
+                    self._ct_map = dict(t.get_compte_tiers_map()) if hasattr(t, "get_compte_tiers_map") else {}
+                    # Si l'ancien champ unique existait avant migration, le conserver pour le dossier d'origine
+                    legacy_ct = str(getattr(t, "compte_tiers", None) or "").strip()
+                    if legacy_ct and not self._ct_map:
+                        if t.societe_id is not None:
+                            self._ct_map[str(int(t.societe_id))] = legacy_ct
+                        elif self._ct_cur_sid is not None:
+                            self._ct_map[str(self._ct_cur_sid)] = legacy_ct
+                    self._refresh_ct_combo_labels()
+                    cur_sid = self._cb_ct_dossier.currentData() if hasattr(self, "_cb_ct_dossier") else self.societe_id
+                    self._ct_cur_sid = int(cur_sid) if cur_sid is not None else None
+                    ct_val = (
+                        self._ct_map.get(str(self._ct_cur_sid), "")
+                        if self._ct_cur_sid is not None
+                        else legacy_ct
+                    )
+                    self._fields["compte_tiers"].blockSignals(True)
+                    self._fields["compte_tiers"].setText(ct_val)
+                    self._fields["compte_tiers"].blockSignals(False)
                     raw_cin_db = (t.cin or "").strip()
                     if raw_cin_db and raw_cin_db.isdigit() and len(raw_cin_db) < 8:
                         raw_cin_db = raw_cin_db.zfill(8)
@@ -3397,7 +3495,21 @@ class TiersCreateDialogQt(QDialog):
                     t.is_bailleur = (type_val == TypeTiers.BAILLEUR)
                 t.nom = nom
                 t.type_personne = "PP" if is_pp else "PM"
-                t.compte_tiers = self._fields["compte_tiers"].text().strip() or None
+                # Enregistrer la saisie courante dans _ct_map puis sauvegarder tous les dossiers
+                cur_ct_txt = self._fields["compte_tiers"].text().strip()
+                if self._ct_cur_sid is not None:
+                    self._ct_map[str(self._ct_cur_sid)] = cur_ct_txt
+                if hasattr(t, "set_compte_tiers"):
+                    if self._ct_map:
+                        for sid_k, val_k in self._ct_map.items():
+                            try:
+                                t.set_compte_tiers(val_k, int(sid_k))
+                            except (TypeError, ValueError):
+                                pass
+                    else:
+                        t.set_compte_tiers(cur_ct_txt, self.societe_id)
+                else:
+                    t.compte_tiers = cur_ct_txt or None
                 t.cin = cin
                 if is_pp and self._chk_has_dn.isChecked():
                     qd = self._date_naissance_edit.date()

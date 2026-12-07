@@ -102,7 +102,8 @@ class RetenueSourceTabQt(QWidget):
         self._btn_sage = self._btn("💾 Sage 100 (OD)", "secondary", self._export_sage100_rs)
         self._btn_contrats = self._btn("🏢 Contrats Location", "info", self._open_contrats_location)
         self._btn_sync_loyers = self._btn("⚡ Actualiser RS Loyers", "purple", self._sync_loyers)
-        for b in [self._btn_add, self._btn_edit, self._btn_del, self._btn_save, self._btn_contrats, self._btn_sync_loyers]:
+        self._btn_sync_paie = self._btn("💼 Actualiser RS && CSS Paie", "purple", self._sync_paie_rs_css)
+        for b in [self._btn_add, self._btn_edit, self._btn_del, self._btn_save, self._btn_contrats, self._btn_sync_loyers, self._btn_sync_paie]:
             bar.addWidget(b)
         bar.addStretch()
         vl.addLayout(bar)
@@ -200,7 +201,7 @@ class RetenueSourceTabQt(QWidget):
         if not declaration:
             return
         try:
-            from models import DeclarationMensuelle, RetenueSource
+            from models import DeclarationMensuelle, PaieMensuelle, RetenueSource, StatutDeclaration
             from sqlalchemy.orm import selectinload
             with self._db_session() as session:
                 decl = (session.query(DeclarationMensuelle)
@@ -210,9 +211,64 @@ class RetenueSourceTabQt(QWidget):
                         )
                         .filter_by(id=declaration.id).first())
                 if decl:
-                    self._populate(decl.retenue_source)
+                    # Auto-synchroniser le détail nominatif IRPP (Code 1) & CSS (Code 3) si la paie existe
+                    # mais que les détails n'ont pas encore été générés (ex. anciens imports).
+                    if decl.statut == StatutDeclaration.BROUILLON:
+                        has_paie = session.query(PaieMensuelle.id).filter_by(declaration_id=decl.id).first() is not None
+                        if has_paie:
+                            by_code = {r.code: r for r in decl.retenue_source}
+                            r1 = by_code.get(1)
+                            r3 = by_code.get(3)
+                            if r1 is None or not r1.details or r3 is None or not r3.details:
+                                from paie_dialog_qt import synchroniser_paie_vers_declaration
+                                synchroniser_paie_vers_declaration(session, decl.id)
+                                session.commit()
+                                decl = (session.query(DeclarationMensuelle)
+                                        .options(
+                                            selectinload(DeclarationMensuelle.retenue_source)
+                                            .selectinload(RetenueSource.details)
+                                        )
+                                        .filter_by(id=declaration.id).first())
+                    if decl:
+                        self._populate(decl.retenue_source)
         except Exception as e:
             logger.error(f"RetenueSourceTabQt.load_data: {e}")
+
+    def _sync_paie_rs_css(self):
+        """Synchronise depuis la Paie du mois les lignes Code 1 (IRPP) et Code 3 (CSS) ainsi que le détail par salarié."""
+        decl = self.get_current_declaration()
+        if not decl:
+            styled_warning(self, "Aucune déclaration", "Sélectionnez d'abord une déclaration mensuelle.")
+            return
+        try:
+            from models import PaieMensuelle
+            from paie_dialog_qt import synchroniser_paie_vers_declaration
+            with self._db_session() as session:
+                nb = session.query(PaieMensuelle).filter_by(declaration_id=decl.id).count()
+                if nb == 0:
+                    styled_info(
+                        self, "Aucune paie saisie",
+                        "Aucune ligne de paie n'est enregistrée pour cette période.\n"
+                        "Saisissez ou importez d'abord la paie dans Déclaration → Paie.",
+                    )
+                    return
+                res = synchroniser_paie_vers_declaration(session, decl.id)
+                session.commit()
+            self.load_data(decl)
+            self.data_changed.emit()
+            if callable(self.refresh_callback):
+                self.refresh_callback()
+            styled_info(
+                self,
+                "RS & CSS Paie actualisés ✅",
+                f"Détail salarié par salarié synchronisé ({res['nb_salaries']} salarié(s)) :\n\n"
+                f"• Code 1 (IRPP Salaires) : {res['total_irpp']:,.3f} D\n"
+                f"• Code 3 (CSS Salaires) : {res['total_css']:,.3f} D\n\n"
+                "Cliquez sur la ligne Code 1 ou Code 3 pour afficher le détail nominatif ci-dessous.",
+            )
+        except Exception as e:
+            logger.error(f"RetenueSourceTabQt._sync_paie_rs_css: {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Impossible d'actualiser RS & CSS depuis la paie :\n{e}")
 
     def _populate(self, retenues):
         t = self._ret_table
@@ -524,6 +580,21 @@ class RetenueSourceTabQt(QWidget):
         except Exception as e:
             logger.error(f"_export_tej error: {e}", exc_info=True)
             styled_critical(self, "Erreur export TEJ", f"Impossible d'ouvrir l'export TEJ :\n{e}")
+
+    @Slot()
+    def _export_tej_loyers(self):
+        """Ouvre le formulaire indépendant d'export TEJ XML pour les retenues sur loyers."""
+        decl = self.get_current_declaration()
+        if not decl:
+            styled_warning(self, "Attention", "Veuillez charger une déclaration avant d'exporter les loyers vers TEJ.")
+            return
+        try:
+            from export_tej import TejLoyersExportDialog
+            dlg = TejLoyersExportDialog(self, self.db_manager, decl.id)
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_export_tej_loyers error: {e}", exc_info=True)
+            styled_critical(self, "Erreur export TEJ Loyers", f"Impossible d'ouvrir l'export TEJ Loyers :\n{e}")
 
     def _open_tej_dashboard(self):
         """Ouvre le tableau de bord TEJ (historique des dépôts)."""

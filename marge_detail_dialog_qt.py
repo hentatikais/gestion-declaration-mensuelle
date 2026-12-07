@@ -21,7 +21,7 @@ from PySide6.QtGui import QFont, QColor
 
 from base_dialog_qt import BaseDialogQt
 from theme_qt import COLORS, apply_table_theme
-from models import DeclarationMensuelle, FactureVente, FactureAchat, ContratLocation, RetenueSource, Societe
+from models import DeclarationMensuelle, FactureVente, FactureAchat, ContratLocation, RetenueSource, Societe, PaieMensuelle
 
 logger = logging.getLogger(__name__)
 
@@ -229,6 +229,7 @@ class DetailMargeDialogQt(BaseDialogQt):
         cols = [
             "Mois", "Ventes HT (D)", "Achats HT (D)",
             "Marge Brute (D)", "% Marge B.", "Loyers (D)",
+            "Frais Gén. (D)", "Paie (D)",
             "Marge Nette (D)", "% Marge N."
         ]
         self._table_synth = QTableWidget()
@@ -376,9 +377,26 @@ class DetailMargeDialogQt(BaseDialogQt):
 
             # Organiser par mois 1..decl.mois
             monthly_data: Dict[int, Dict[str, float]] = {
-                m: {"ventes": 0.0, "achats": 0.0, "loyer": 0.0, "frais_generaux": 0.0}
+                m: {"ventes": 0.0, "achats": 0.0, "loyer": 0.0, "frais_generaux": 0.0, "paie": 0.0}
                 for m in range(1, decl.mois + 1)
             }
+
+            # Remplir les charges de personnel (Paie : Salaires bruts + CNSS patronale) par mois
+            paies_list = session.query(PaieMensuelle).filter(
+                PaieMensuelle.societe_id == decl.societe_id,
+                PaieMensuelle.annee == decl.annee,
+                PaieMensuelle.mois <= decl.mois,
+            ).all()
+            for p in paies_list:
+                if p.mois in monthly_data:
+                    b = float(p.salaire_brut or 0.0)
+                    pat = getattr(p, "cnss_patronale", None)
+                    if pat is None:
+                        t_pat = float(getattr(p, "taux_cnss_patronale", 16.57) or 16.57)
+                        pat = round(b * (t_pat / 100.0), 3)
+                    monthly_data[p.mois]["paie"] = round(
+                        monthly_data[p.mois]["paie"] + b + float(pat or 0.0), 3
+                    )
 
             # Remplir les loyers contractuels par mois
             for m in range(1, decl.mois + 1):
@@ -473,14 +491,16 @@ class DetailMargeDialogQt(BaseDialogQt):
             cur_mb = cur_v - cur_a
             cur_loy = monthly_data[m_cur]["loyer"]
             cur_fg = monthly_data[m_cur]["frais_generaux"]
-            cur_mn = cur_mb - cur_loy - cur_fg
+            cur_paie = monthly_data[m_cur]["paie"]
+            cur_mn = cur_mb - cur_loy - cur_fg - cur_paie
 
             tot_v = sum(d["ventes"] for d in monthly_data.values())
             tot_a = sum(d["achats"] for d in monthly_data.values())
             tot_mb = tot_v - tot_a
             tot_loy = sum(d["loyer"] for d in monthly_data.values())
             tot_fg = sum(d["frais_generaux"] for d in monthly_data.values())
-            tot_mn = tot_mb - tot_loy - tot_fg
+            tot_paie = sum(d["paie"] for d in monthly_data.values())
+            tot_mn = tot_mb - tot_loy - tot_fg - tot_paie
 
             # KPI Cards
             def pct_str(val, base):
@@ -507,7 +527,9 @@ class DetailMargeDialogQt(BaseDialogQt):
                 mb = v - a
                 pct_b = f"{(mb / v)*100.0:+.1f}%" if v > 0 else "0.0%"
                 loy = d["loyer"]
-                mn = mb - loy
+                fg = d["frais_generaux"]
+                paie_m = d["paie"]
+                mn = mb - loy - fg - paie_m
                 pct_n = f"{(mn / v)*100.0:+.1f}%" if v > 0 else "0.0%"
 
                 row = self._table_synth.rowCount()
@@ -524,6 +546,8 @@ class DetailMargeDialogQt(BaseDialogQt):
                     QTableWidgetItem(f"{mb:,.3f}".replace(",", " ")),
                     QTableWidgetItem(pct_b),
                     QTableWidgetItem(f"{loy:,.3f}".replace(",", " ")),
+                    QTableWidgetItem(f"{fg:,.3f}".replace(",", " ")),
+                    QTableWidgetItem(f"{paie_m:,.3f}".replace(",", " ")),
                     QTableWidgetItem(f"{mn:,.3f}".replace(",", " ")),
                     QTableWidgetItem(pct_n)
                 ]
@@ -555,6 +579,8 @@ class DetailMargeDialogQt(BaseDialogQt):
                 QTableWidgetItem(f"{tot_mb:,.3f}".replace(",", " ")),
                 QTableWidgetItem(tot_pct_b),
                 QTableWidgetItem(f"{tot_loy:,.3f}".replace(",", " ")),
+                QTableWidgetItem(f"{tot_fg:,.3f}".replace(",", " ")),
+                QTableWidgetItem(f"{tot_paie:,.3f}".replace(",", " ")),
                 QTableWidgetItem(f"{tot_mn:,.3f}".replace(",", " ")),
                 QTableWidgetItem(tot_pct_n)
             ]

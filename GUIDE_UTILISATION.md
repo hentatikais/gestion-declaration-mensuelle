@@ -486,19 +486,26 @@ Accessibles depuis le menu **Déclaration** :
 * **Ordres de virement multi-bénéficiaires** : sélection automatique d'un modèle multi-lignes (ex. *Amen Bank - 4 bénéficiaires*), possibilité d'ajouter des lignes supplémentaires dans l'éditeur de modèle (`+ Ajouter une ligne de bénéficiaire`) avec panneau latéral scrollable.
 * **Import complet de l'ancien `cheque_printer.db`** : importe désormais les banques, comptes (rattachés automatiquement au bon dossier sans doublons), modèles, échelonnements et tout l'historique des documents.
 
-### 17.2 Module Paie (Pointage, Régimes 48h / 40h, CSS, IRPP Cumulatif & Import PolyPaye)
-* **Pointage & calcul automatique** : gestion des jours travaillés, jours fériés, congés et heures supplémentaires avec synchronisation sur la déclaration mensuelle (RS, TFP, FOPROLOS, CSS).
+### 17.2 Module Paie (Clôture, PDF Art. 143/144/145, Régimes 48h / 40h, CSS & Import PolyPaye)
+* **Pointage & calcul automatique** : gestion des jours travaillés, jours fériés, congés et heures supplémentaires avec synchronisation détaillée sur la déclaration mensuelle (**RS Code 1 IRPP** et **Code 3 CSS** par salarié, TFP, FOPROLOS).
+* **Clôture & réouverture séquentielle** : une paie clôturée verrouille la grille ; elle ne peut être rouverte que si aucun mois postérieur n'est clôturé, et toute modification recalcule automatiquement en cascade l'IRPP/CSS cumulatif des mois ouverts suivants.
+* **Impressions PDF conformes au Code du Travail tunisien** avec **aperçu interactif** (Imprimer ou Enregistrer en PDF) :
+  * **Livre / Journal de Paie (Art. 144)** en A4 Paysage avec colonne *Émargement*, totaux, récapitulatif des charges sociales/fiscales et pagination `Page X / Y`.
+  * **Fiches de Paie (Art. 143 & 145)** en **A4 Paysage — 2 exemplaires côte à côte** sur la même page (*Exemplaire Salarié* à gauche, ligne de découpe verticale pointillée au centre, *Décharge Employeur* à droite).
 * **Régimes de travail 48h et 40h (Art. 90 Code du Travail)** : configurable par dossier dans *Paramètres → Paie & Calendrier* — régime 48h (base 208h/mois, majoration +75 %) ou régime 40h (base 173,333h/mois, +25 % jusqu'à 34,667h puis +50 % au-delà).
 * **Calendrier & jours fériés + Mois supplémentaires** : calcul automatique des jours ouvrables, prise en charge du 13ᵉ / 14ᵉ mois, taux CSS configurable et **IRPP cumulatif annuel**.
-* **Import Excel PolyPaye** : import direct des exports paie Excel multi-mois avec création automatique des salariés et synchronisation des déclarations.
+* **Import Excel PolyPaye** : import direct des exports paie Excel multi-mois avec création automatique des salariés, correspondance intelligente des noms et synchronisation des déclarations.
 
-### 17.3 Défalcation TCL Multi-Municipalités & Page 11 PDF
-* Clé de répartition par défaut (%) par municipalité configurable dans *Paramètres fiscaux → 🏛️ Défalcation TCL*.
-* Tableau éditable dans *Taxes Municipales* avec rappel automatique et impression officielle sur la **Page 11 (Section 2)** du formulaire PDF DGI.
-* **Récapitulatif modernisé** : clic direct sur chaque carte KPI de taxe pour ouvrir le détail (incluant la répartition TCL).
+### 17.3 Export TEJ (Conformité DGI, Persistance & Ergonomie)
+* **Conformité stricte schéma DGI TEJ** : référence certificat normalisée à **15 caractères max** (`Ref_certif_chez_declarant`), calcul exact en millimes entiers sans dérive flottante (`MontantTVA = (MontantHT × TauxTVA) // 100`, `MontantTTC = MontantHT + MontantTVA`).
+* **Pré-remplissage automatique de la date de paiement** : si la facture d'achat (ou la retenue liée) possède déjà une date de paiement enregistrée, elle est automatiquement reprise dans la colonne *📅 Date Paiement*.
+* **État de dépôt & persistance entre sessions** : l'enregistrement d'un fichier XML non encore versé sur la plateforme TEJ conserve l'acte en **`0 - Initial`** ; toutes les données saisies (sélections, dates de paiement, taux RS, N° déclarant, groupes) sont sauvegardées automatiquement et restaurées à la réouverture. Même si *« Étendre aux factures < 1 000 DT TTC »* est décoché, les factures `< 1 000 DT` sélectionnées lors d'une session précédente restent visibles.
+* **Accès rapide fiche fournisseur** : double-cliquer sur le nom du fournisseur (ou toute colonne non éditable) ouvre directement sa fiche tiers pour compléter ou corriger son MF/CIN/téléphone/email.
 
-### 17.4 Frais Généraux sur Factures d'Achat
-* Type d'achat par défaut configurable sur la fiche fournisseur (*Onglet Fiscalité*), sélection automatique sur la facture d'achat, ventilation TVA déductible (*Autres locaux*), exclusion de la marge brute et affichage automatique dans les *Charges diverses / Frais généraux* et l'*État de Résultat*.
+### 17.4 Marges (Déduction de la Paie), Défalcation TCL & Frais Généraux
+* **Marge Nette enrichie** : dans l'onglet *Récapitulatif* et la fenêtre *Détail des Marges*, la **Marge Nette** (mois et cumul annuel) déduit désormais la **paie** (*Salaires bruts + CNSS patronale*) en plus des loyers et des frais généraux (`Marge Nette = Marge Brute − Loyers − Frais généraux − Paie`).
+* **Défalcation TCL multi-municipalités & Page 11 PDF** : clé de répartition par défaut (%) par municipalité configurable dans *Paramètres fiscaux → 🏛️ Défalcation TCL*, tableau éditable dans *Taxes Municipales* et impression officielle sur la **Page 11 (Section 2)** du formulaire PDF DGI.
+* **Frais Généraux sur Factures d'Achat** : type d'achat par défaut configurable sur la fiche fournisseur (*Onglet Fiscalité*), ventilation TVA déductible (*Autres locaux*), exclusion de la marge brute et intégration automatique dans la marge nette et l'*État de Résultat*.
 
 ### 17.5 Retours Utilisateurs & Mises à Jour Automatiques (Velopack)
 * **Menu Aide → 💡 Envoyer une remarque / proposition…** : dialogue intégré permettant d'envoyer des suggestions ou anomalies directement par email (envoi direct via Web3Forms / Formspree ou messagerie locale `mailto:`).

@@ -126,39 +126,112 @@ def calculer_ligne_paie(
 
 def synchroniser_paie_vers_declaration(session, declaration_id: int) -> dict[str, float]:
     """Agrège toutes les lignes `PaieMensuelle` de la déclaration et met à jour :
-      1. `RetenueSource` (code 1 : Traitements & salaires)
-      2. `TFP` (base_imposition, taxe_due, reste_a_payer, nombre_beneficiaires)
-      3. `FOPROLOS` (base_contribution, contribution_due)
+      1. `RetenueSource` (code 1 : Traitements & salaires — IRPP) + détail nominatif `RetenueDetail`
+      2. `RetenueSource` (code 3 : CSS sur salaires) + détail nominatif `RetenueDetail`
+      3. `TFP` (base_imposition, taxe_due, reste_a_payer, nombre_beneficiaires)
+      4. `FOPROLOS` (base_contribution, contribution_due)
     """
-    from models import PaieMensuelle, DeclarationMensuelle, RetenueSource, TFP, FOPROLOS
+    from models import (
+        DeclarationMensuelle, FOPROLOS, PaieMensuelle, RetenueDetail, RetenueSource, TFP,
+    )
 
     decl = session.get(DeclarationMensuelle, declaration_id)
     if decl is None:
         raise ValueError(f"Déclaration #{declaration_id} introuvable.")
 
-    lignes = session.query(PaieMensuelle).filter_by(declaration_id=declaration_id).all()
+    lignes = (
+        session.query(PaieMensuelle)
+        .filter_by(declaration_id=declaration_id)
+        .order_by(PaieMensuelle.salarie_nom)
+        .all()
+    )
 
     tot_brut = round(sum(float(l.salaire_brut or 0.0) for l in lignes), 3)
     tot_imposable = round(sum(float(l.salaire_imposable or 0.0) for l in lignes), 3)
-    tot_rs = round(sum(float(l.rs_irpp or 0.0) + float(l.css_salarie or 0.0) for l in lignes), 3)
+    tot_irpp = round(sum(float(l.rs_irpp or 0.0) for l in lignes), 3)
+    tot_css = round(sum(float(l.css_salarie or 0.0) for l in lignes), 3)
+    tot_rs = round(tot_irpp + tot_css, 3)
     base_tfp = round(sum(float(l.salaire_brut or 0.0) for l in lignes if l.soumis_tfp), 3)
     base_fopro = round(sum(float(l.salaire_brut or 0.0) for l in lignes if l.soumis_foprolos), 3)
     nb_salaries = len(lignes)
 
-    # 1. Retenue à la source — Code 1 (Traitements, salaires, pensions et rentes viagères)
+    # 1. Retenue à la source — Code 1 (Traitements, salaires, pensions et rentes viagères — IRPP)
     rs_row = session.query(RetenueSource).filter_by(declaration_id=declaration_id, code=1).first()
     if rs_row is None:
         rs_row = RetenueSource(
             declaration_id=declaration_id,
             code=1,
-            intitule="Traitements, salaires, pensions et rentes viagères",
+            intitule="Traitements, salaires, pensions et rentes viagères (Régime commun)",
         )
         session.add(rs_row)
     rs_row.assiette = tot_imposable
-    rs_row.montant = tot_rs
-    rs_row.taux = round(tot_rs / tot_imposable, 4) if tot_imposable > 0 else 0.0
+    rs_row.montant = tot_irpp
+    rs_row.taux = round(tot_irpp / tot_imposable, 4) if tot_imposable > 0 else 0.0
+    session.flush()
 
-    # 2. TFP
+    # Détail nominatif IRPP par salarié (remplacement propre des détails générés par la paie)
+    session.query(RetenueDetail).filter_by(retenue_id=rs_row.id).delete(synchronize_session=False)
+    for l in lignes:
+        imp_l = round(float(l.salaire_imposable or 0.0), 3)
+        irpp_l = round(float(l.rs_irpp or 0.0), 3)
+        if imp_l <= 0.0 and irpp_l <= 0.0:
+            continue
+        taux_l = round(irpp_l / imp_l, 4) if imp_l > 0 else 0.0
+        session.add(RetenueDetail(
+            retenue_id=rs_row.id,
+            declaration_id=declaration_id,
+            tiers_id=l.tiers_id,
+            nom_beneficiaire=l.salarie_nom or "Salarié",
+            cin_beneficiaire=l.cin or None,
+            identifiant_fiscal_beneficiaire=l.matricule_cnss or l.cin or None,
+            num_cert=f"PAIE-{decl.mois:02d}/{decl.annee}",
+            code_retenue=1,
+            intitule_retenue="Retenue IRPP Salaires",
+            mois=decl.mois,
+            base_retenue=imp_l,
+            taux_retenue=taux_l,
+            montant_retenue=irpp_l,
+        ))
+
+    # 2. Retenue CSS — Code 3 (Contribution Sociale de Solidarité sur salaires)
+    css_row = session.query(RetenueSource).filter_by(declaration_id=declaration_id, code=3).first()
+    if lignes or css_row is not None:
+        if css_row is None:
+            css_row = RetenueSource(
+                declaration_id=declaration_id,
+                code=3,
+                intitule="Contribution Sociale de Solidarité (CSS) sur les salaires, pensions et rentes",
+            )
+            session.add(css_row)
+        css_row.assiette = tot_imposable
+        css_row.montant = tot_css
+        css_row.taux = round(tot_css / tot_imposable, 4) if tot_imposable > 0 else 0.0
+        session.flush()
+
+        session.query(RetenueDetail).filter_by(retenue_id=css_row.id).delete(synchronize_session=False)
+        for l in lignes:
+            imp_l = round(float(l.salaire_imposable or 0.0), 3)
+            css_l = round(float(l.css_salarie or 0.0), 3)
+            if imp_l <= 0.0 and css_l <= 0.0:
+                continue
+            taux_c = round(css_l / imp_l, 4) if imp_l > 0 else 0.0
+            session.add(RetenueDetail(
+                retenue_id=css_row.id,
+                declaration_id=declaration_id,
+                tiers_id=l.tiers_id,
+                nom_beneficiaire=l.salarie_nom or "Salarié",
+                cin_beneficiaire=l.cin or None,
+                identifiant_fiscal_beneficiaire=l.matricule_cnss or l.cin or None,
+                num_cert=f"PAIE-CSS-{decl.mois:02d}/{decl.annee}",
+                code_retenue=3,
+                intitule_retenue="Retenue CSS Salaires",
+                mois=decl.mois,
+                base_retenue=imp_l,
+                taux_retenue=taux_c,
+                montant_retenue=css_l,
+            ))
+
+    # 3. TFP
     tfp_row = session.query(TFP).filter_by(declaration_id=declaration_id).first()
     if tfp_row is None:
         soc = decl.societe
@@ -179,7 +252,7 @@ def synchroniser_paie_vers_declaration(session, declaration_id: int) -> dict[str
         tfp_row.taxe_due = round(base_tfp * float(tfp_row.taux or 0.02), 3)
         tfp_row.reste_a_payer = max(0.0, round(tfp_row.taxe_due - float(tfp_row.avance_formation or 0.0), 3))
 
-    # 3. FOPROLOS (1%)
+    # 4. FOPROLOS (1%)
     fopro_row = session.query(FOPROLOS).filter_by(declaration_id=declaration_id).first()
     if fopro_row is None:
         fopro_row = FOPROLOS(declaration_id=declaration_id, taux=0.01)
@@ -192,12 +265,149 @@ def synchroniser_paie_vers_declaration(session, declaration_id: int) -> dict[str
         "nb_salaries": nb_salaries,
         "total_brut": tot_brut,
         "total_imposable": tot_imposable,
+        "total_irpp": tot_irpp,
+        "total_css": tot_css,
         "total_rs": tot_rs,
         "base_tfp": base_tfp,
         "tfp_a_payer": float(tfp_row.reste_a_payer or 0.0),
         "base_foprolos": base_fopro,
         "foprolos_du": float(fopro_row.contribution_due or 0.0),
     }
+
+
+def verifier_reouverture_paie_autorisee(
+    session, societe_id: int, annee: int, mois: int
+) -> tuple[bool, list[int]]:
+    """Vérifie qu'aucune paie ultérieure de la même année n'est encore clôturée.
+
+    Une paie clôturée ne peut être rouverte que si toutes les paies suivantes (mois > mois)
+    sont déjà ouvertes (non clôturées).
+    """
+    from models import PaieMensuelle
+
+    rows = (
+        session.query(PaieMensuelle.mois)
+        .filter(
+            PaieMensuelle.societe_id == societe_id,
+            PaieMensuelle.annee == annee,
+            PaieMensuelle.mois > mois,
+            PaieMensuelle.est_cloturee == True,  # noqa: E712
+        )
+        .distinct()
+        .order_by(PaieMensuelle.mois.desc())
+        .all()
+    )
+    mois_bloques = [int(m) for (m,) in rows]
+    return (len(mois_bloques) == 0, mois_bloques)
+
+
+def recalculer_paies_suivantes(
+    session,
+    societe_id: int,
+    annee: int,
+    mois_depart: int,
+    taux_css: Optional[float] = None,
+    bareme_irpp: Optional[list[tuple[float, float]]] = None,
+) -> dict[str, Any]:
+    """Propage en cascade toute modification du mois `mois_depart` vers les mois suivants
+    non clôturés de la même année (recalcul IRPP/CSS cumulatif annuel, Net à payer et
+    synchronisation RS Code 1 / CSS Code 3 / TFP / FOPROLOS de chaque mois impacté).
+    """
+    import json as _json
+    import config_manager
+    from models import PaieMensuelle
+
+    all_rows = (
+        session.query(PaieMensuelle)
+        .filter(
+            PaieMensuelle.societe_id == societe_id,
+            PaieMensuelle.annee == annee,
+        )
+        .order_by(PaieMensuelle.mois.asc(), PaieMensuelle.id.asc())
+        .all()
+    )
+    if not all_rows:
+        return {"mois_recalcules": [], "lignes_maj": 0}
+
+    pcfg = config_manager.get_paie_config()
+    css_pct = float(taux_css if taux_css is not None else pcfg.get("taux_css", 0.5))
+    bar = bareme_irpp
+    if bar is None:
+        raw_bar = pcfg.get("bareme_irpp")
+        if raw_bar:
+            from irpp_is_acomptes_dialog_qt import parse_bareme_irpp_json
+            bar = parse_bareme_irpp_json(_json.dumps(raw_bar))
+
+    by_month: dict[int, list[Any]] = {}
+    for row in all_rows:
+        by_month.setdefault(int(row.mois), []).append(row)
+
+    cum_by_tid: dict[int, tuple[float, float, float]] = {}
+    cum_by_nom: dict[str, tuple[float, float, float]] = {}
+
+    def _add_cumul(row: Any) -> None:
+        imp = float(row.salaire_imposable or 0.0)
+        irpp = float(row.rs_irpp or 0.0)
+        css = float(row.css_salarie or 0.0)
+        if row.tiers_id:
+            oi, or_, oc = cum_by_tid.get(int(row.tiers_id), (0.0, 0.0, 0.0))
+            cum_by_tid[int(row.tiers_id)] = (oi + imp, or_ + irpp, oc + css)
+        nk = (row.salarie_nom or "").strip().lower()
+        if nk:
+            oi, or_, oc = cum_by_nom.get(nk, (0.0, 0.0, 0.0))
+            cum_by_nom[nk] = (oi + imp, or_ + irpp, oc + css)
+
+    for m in sorted(by_month.keys()):
+        if m <= mois_depart:
+            for row in by_month[m]:
+                _add_cumul(row)
+
+    mois_recalcules: list[int] = []
+    lignes_maj = 0
+    for m in sorted(by_month.keys()):
+        if m <= mois_depart:
+            continue
+        rows_m = by_month[m]
+        if any(bool(getattr(r, "est_cloturee", False)) for r in rows_m):
+            break
+
+        restants = max(1, 13 - m)
+        decl_ids: set[int] = set()
+        for row in rows_m:
+            imp_m = round(float(row.salaire_imposable or 0.0), 3)
+            if imp_m > 0.0:
+                nk = (row.salarie_nom or "").strip().lower()
+                c_prev = (
+                    cum_by_tid.get(int(row.tiers_id)) if row.tiers_id else None
+                ) or cum_by_nom.get(nk) or (0.0, 0.0, 0.0)
+                cum_imp_prev, cum_irpp_prev, cum_css_prev = c_prev
+                rev_annuel = cum_imp_prev + imp_m * restants
+                ann = calculer_irpp_annuel(
+                    revenu_net_avant_deductions=rev_annuel,
+                    chef_famille=bool(getattr(row, "chef_famille", False)),
+                    nb_enfants=int(getattr(row, "nb_enfants", 0) or 0),
+                    frais_pro_auto=True,
+                    autres_deductions=float(getattr(row, "autres_deductions_irpp", 0.0) or 0.0),
+                    css_taux_pct=css_pct,
+                    bareme=bar,
+                    nb_enfants_etudiants=int(getattr(row, "nb_enfants_etudiants", 0) or 0),
+                    nb_enfants_handicapes=int(getattr(row, "nb_enfants_handicapes", 0) or 0),
+                    parents_charge=int(getattr(row, "parents_charge", 0) or 0),
+                )
+                row.rs_irpp = round(max(0.0, (ann["irpp_brut"] - cum_irpp_prev) / restants), 3)
+                row.css_salarie = round(max(0.0, (ann["css_montant"] - cum_css_prev) / restants), 3)
+                row.net_a_payer = round(max(0.0, imp_m - row.rs_irpp - row.css_salarie), 3)
+                lignes_maj += 1
+            _add_cumul(row)
+            if row.declaration_id:
+                decl_ids.add(int(row.declaration_id))
+
+        for did in decl_ids:
+            synchroniser_paie_vers_declaration(session, did)
+        mois_recalcules.append(m)
+
+    session.flush()
+    return {"mois_recalcules": mois_recalcules, "lignes_maj": lignes_maj}
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -906,10 +1116,21 @@ class PaieDialogQt(QDialog):
         vl.setContentsMargins(14, 14, 14, 14)
         vl.setSpacing(10)
 
+        self._est_cloturee: bool = False
+        self._date_cloture: Any = None
+        hdr_row = QHBoxLayout()
         self._lbl_header = QLabel("<b>Paie Mensuelle</b>")
         self._lbl_header.setWordWrap(True)
         self._lbl_header.setStyleSheet("font-size: 11pt;")
-        vl.addWidget(self._lbl_header)
+        hdr_row.addWidget(self._lbl_header, stretch=1)
+
+        self._lbl_cloture_badge = QLabel("🟢 Paie ouverte")
+        self._lbl_cloture_badge.setStyleSheet(
+            "background:#ECFDF5; color:#047857; border:1px solid #6EE7B7; "
+            "border-radius:12px; padding:4px 12px; font-weight:700; font-size:9pt;"
+        )
+        hdr_row.addWidget(self._lbl_cloture_badge, alignment=Qt.AlignmentFlag.AlignTop)
+        vl.addLayout(hdr_row)
 
         # Barre d'actions — ligne 1 : saisie rapide Excel & outils
         bar = QHBoxLayout()
@@ -961,6 +1182,11 @@ class PaieDialogQt(QDialog):
         for b in (btn_add_row, btn_load_sal, btn_mois_supp, btn_paste, btn_import_xl, btn_save_grid, btn_form, btn_del, btn_copy_prev):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             bar.addWidget(b)
+        self._edit_buttons = [
+            btn_add_row, btn_load_sal, btn_mois_supp, btn_paste,
+            btn_import_xl, btn_save_grid, btn_del, btn_copy_prev,
+        ]
+        self._btn_form = btn_form
         bar.addStretch()
         vl.addLayout(bar)
 
@@ -995,6 +1221,7 @@ class PaieDialogQt(QDialog):
         btn_apply_cal.setStyleSheet(_btn_style("#0369A1", "#FFFFFF"))
         btn_apply_cal.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_apply_cal.clicked.connect(self._apply_calendar_to_grid)
+        self._edit_buttons.append(btn_apply_cal)
         opt_bar.addWidget(btn_apply_cal)
 
         self._chk_irpp_cumul = QCheckBox("📊 IRPP cumulatif annuel")
@@ -1054,13 +1281,45 @@ class PaieDialogQt(QDialog):
         tl.addWidget(self._lbl_totals)
         vl.addWidget(tot_frame)
 
-        # Pied de fenêtre : Synchronisation vers RS, TFP & FOPROLOS
+        # Pied de fenêtre : Synchronisation, Clôture & Impressions PDF
         foot = QHBoxLayout()
-        btn_sync = QPushButton("🔗 Enregistrer && Synchroniser vers RS (Salaires), TFP && FOPROLOS")
+        foot.setSpacing(6)
+        btn_sync = QPushButton("🔗 Enregistrer && Sync RS/CSS/TFP/FOPRO")
         btn_sync.setStyleSheet(_btn_style("#7C3AED", "#FFFFFF"))
         btn_sync.setCursor(Qt.CursorShape.PointingHandCursor)
         btn_sync.clicked.connect(self._sync_to_declaration)
+        self._edit_buttons.append(btn_sync)
         foot.addWidget(btn_sync)
+
+        self._btn_cloturer = QPushButton("🔒 Clôturer la paie")
+        self._btn_cloturer.setToolTip(
+            "Clôture définitivement la paie du mois (synchronisation + verrouillage en lecture seule)"
+        )
+        self._btn_cloturer.setStyleSheet(_btn_style("#B91C1C", "#FFFFFF"))
+        self._btn_cloturer.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_cloturer.clicked.connect(self._toggle_cloture_paie)
+        foot.addWidget(self._btn_cloturer)
+
+        btn_pdf_journal = QPushButton("🖨️ Journal de paie (PDF)")
+        btn_pdf_journal.setStyleSheet(_btn_style("#0369A1", "#FFFFFF"))
+        btn_pdf_journal.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_pdf_journal.clicked.connect(self._print_journal_paie)
+        foot.addWidget(btn_pdf_journal)
+
+        btn_pdf_fiche = QPushButton("📄 Fiche de paie")
+        btn_pdf_fiche.setToolTip("Imprimer / exporter en PDF le bulletin de paie du salarié sélectionné")
+        btn_pdf_fiche.setStyleSheet(_btn_style("#0F766E", "#FFFFFF"))
+        btn_pdf_fiche.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_pdf_fiche.clicked.connect(self._print_fiche_paie_courante)
+        foot.addWidget(btn_pdf_fiche)
+
+        btn_pdf_all = QPushButton("📚 Toutes les fiches")
+        btn_pdf_all.setToolTip("Exporter en un seul PDF tous les bulletins de paie du mois (1 page par salarié)")
+        btn_pdf_all.setStyleSheet(_btn_style("#4338CA", "#FFFFFF"))
+        btn_pdf_all.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_pdf_all.clicked.connect(self._print_toutes_fiches_paie)
+        foot.addWidget(btn_pdf_all)
+
         foot.addStretch()
 
         btn_close = QPushButton("Fermer")
@@ -1315,6 +1574,9 @@ class PaieDialogQt(QDialog):
         self._recalc_totals_bar()
 
     def _add_blank_row(self) -> None:
+        if self._est_cloturee:
+            styled_warning(self, "Paie clôturée", "Cette paie est clôturée et ne peut plus être modifiée.")
+            return
         self._loading_grid = True
         try:
             r = self._table.rowCount()
@@ -1336,6 +1598,9 @@ class PaieDialogQt(QDialog):
 
     def _paste_from_clipboard(self) -> None:
         """Colle des lignes tabulées depuis Excel / Journal de Paie à partir de la cellule active."""
+        if self._est_cloturee:
+            styled_warning(self, "Paie clôturée", "Cette paie est clôturée et ne peut plus être modifiée.")
+            return
         from PySide6.QtWidgets import QApplication
         cb = QApplication.clipboard()
         raw = cb.text() if cb else ""
@@ -1396,6 +1661,10 @@ class PaieDialogQt(QDialog):
 
     def _save_grid(self, show_feedback: bool = False) -> bool:
         """Persiste toutes les lignes de la grille Excel en base (création/mise à jour PaieMensuelle + Tiers Salarié PP)."""
+        if self._est_cloturee:
+            if show_feedback:
+                styled_warning(self, "Paie clôturée", "Cette paie est clôturée et verrouillée en lecture seule.")
+            return False
         if self._societe_id is None:
             return False
         session = self.db_manager.get_session() if self.db_manager else None
@@ -1486,10 +1755,23 @@ class PaieDialogQt(QDialog):
                     for k, v in payload.items():
                         setattr(row, k, v)
                 saved_count += 1
+            prop = recalculer_paies_suivantes(
+                session, self._societe_id, self._annee, self._mois,
+                taux_css=self._taux_css, bareme_irpp=self._bareme_irpp,
+            )
             session.commit()
             self._dirty = False
             if show_feedback:
-                styled_info(self, "Journal de Paie enregistré", f"✅ {saved_count} ligne(s) enregistrée(s) avec succès.")
+                m_list = prop.get("mois_recalcules") or []
+                extra_p = ""
+                if m_list:
+                    noms_m = ", ".join(MOIS_NOMS.get(m, str(m)) for m in m_list)
+                    extra_p = f"\n🔄 Cumuls IRPP/CSS et déclarations recalculés automatiquement sur : {noms_m}."
+                styled_info(
+                    self,
+                    "Journal de Paie enregistré",
+                    f"✅ {saved_count} ligne(s) enregistrée(s) avec succès.{extra_p}",
+                )
             return True
         except Exception as e:
             session.rollback()
@@ -1499,6 +1781,13 @@ class PaieDialogQt(QDialog):
             session.close()
 
     def _open_form_for_current(self) -> None:
+        if self._est_cloturee:
+            styled_info(
+                self, "Paie clôturée",
+                "Cette paie est clôturée (lecture seule).\n"
+                "Utilisez « 📄 Fiche de paie » pour consulter/imprimer le bulletin du salarié sélectionné.",
+            )
+            return
         if self._dirty:
             self._save_grid(show_feedback=False)
         r = self._table.currentRow()
@@ -1617,6 +1906,12 @@ class PaieDialogQt(QDialog):
                 declaration_id=self.declaration_id
             ).order_by(PaieMensuelle.salarie_nom).all()
 
+            self._est_cloturee = any(bool(getattr(l, "est_cloturee", False)) for l in lignes)
+            self._date_cloture = next(
+                (getattr(l, "date_cloture", None) for l in lignes if getattr(l, "date_cloture", None)),
+                None,
+            )
+
             tiers_ids = [l.tiers_id for l in lignes if getattr(l, "tiers_id", None)]
             dn_map: dict[int, Any] = {}
             prof_map: dict[int, dict[str, Any]] = {}
@@ -1676,6 +1971,7 @@ class PaieDialogQt(QDialog):
 
             self._dirty = False
             self._recalc_totals_bar()
+            self._apply_cloture_state()
             # À l'ouverture d'un mois vide, pré-charger automatiquement les Tiers Salariés de la société
             if auto_preload and not lignes:
                 self._loading_grid = False
@@ -1913,6 +2209,9 @@ class PaieDialogQt(QDialog):
             session.close()
 
     def _delete_ligne(self):
+        if self._est_cloturee:
+            styled_warning(self, "Paie clôturée", "Cette paie est clôturée et ne peut plus être modifiée.")
+            return
         r = self._table.currentRow()
         if r < 0:
             return
@@ -2300,6 +2599,9 @@ class PaieDialogQt(QDialog):
             styled_critical(self, "Erreur Import Paie Excel", str(e))
 
     def _sync_to_declaration(self):
+        if self._est_cloturee:
+            styled_warning(self, "Paie clôturée", "Cette paie est déjà clôturée et synchronisée.")
+            return
         if self._dirty:
             if not self._save_grid(show_feedback=False):
                 return
@@ -2308,19 +2610,323 @@ class PaieDialogQt(QDialog):
             return
         try:
             res = synchroniser_paie_vers_declaration(session, self.declaration_id)
+            prop = (
+                recalculer_paies_suivantes(
+                    session, self._societe_id, self._annee, self._mois,
+                    taux_css=self._taux_css, bareme_irpp=self._bareme_irpp,
+                )
+                if self._societe_id is not None else {"mois_recalcules": []}
+            )
             session.commit()
             if self.on_synced:
                 self.on_synced()
+            m_list = prop.get("mois_recalcules") or []
+            extra_p = (
+                "\n• 🔄 Mois suivants recalculés en cascade : "
+                + ", ".join(MOIS_NOMS.get(m, str(m)) for m in m_list)
+                if m_list else ""
+            )
             styled_info(
                 self,
                 "Synchronisation réussie ✅",
                 f"Les données de paie ({res['nb_salaries']} salarié(s)) ont été reportées :\n\n"
-                f"• RS Salaires (Code 1) : Assiette {res['total_imposable']:,.3f} D → Retenue {res['total_rs']:,.3f} D\n"
+                f"• RS Salaires IRPP (Code 1) : Assiette {res['total_imposable']:,.3f} D → Retenue {res['total_irpp']:,.3f} D (détail salarié par salarié)\n"
+                f"• Retenue CSS Salaires (Code 3) : Assiette {res['total_imposable']:,.3f} D → Retenue {res['total_css']:,.3f} D (détail salarié par salarié)\n"
                 f"• TFP : Masse {res['base_tfp']:,.3f} D → À payer {res['tfp_a_payer']:,.3f} D\n"
-                f"• FOPROLOS : Masse {res['base_foprolos']:,.3f} D → Dû {res['foprolos_du']:,.3f} D",
+                f"• FOPROLOS : Masse {res['base_foprolos']:,.3f} D → Dû {res['foprolos_du']:,.3f} D{extra_p}",
             )
         except Exception as e:
             session.rollback()
             styled_critical(self, "Erreur Synchronisation", str(e))
         finally:
             session.close()
+
+    # ── Clôture / Réouverture de la paie ──────────────────────────────────────
+    def _apply_cloture_state(self) -> None:
+        """Verrouille ou déverrouille la grille et les actions selon `self._est_cloturee`."""
+        locked = self._est_cloturee
+        if locked:
+            dc_txt = ""
+            if self._date_cloture is not None and hasattr(self._date_cloture, "strftime"):
+                dc_txt = f" le {self._date_cloture.strftime('%d/%m/%Y')}"
+            self._lbl_cloture_badge.setText(f"🔒 Paie clôturée{dc_txt}")
+            self._lbl_cloture_badge.setStyleSheet(
+                "background:#FEF2F2; color:#B91C1C; border:1px solid #FCA5A5; "
+                "border-radius:12px; padding:4px 12px; font-weight:700; font-size:9pt;"
+            )
+            self._btn_cloturer.setText("🔓 Rouvrir la paie")
+            self._btn_cloturer.setStyleSheet(_btn_style("#D97706", "#FFFFFF"))
+            self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            self._btn_form.setText("👁️ Fiche (verrouillée)")
+        else:
+            self._lbl_cloture_badge.setText("🟢 Paie ouverte")
+            self._lbl_cloture_badge.setStyleSheet(
+                "background:#ECFDF5; color:#047857; border:1px solid #6EE7B7; "
+                "border-radius:12px; padding:4px 12px; font-weight:700; font-size:9pt;"
+            )
+            self._btn_cloturer.setText("🔒 Clôturer la paie")
+            self._btn_cloturer.setStyleSheet(_btn_style("#B91C1C", "#FFFFFF"))
+            self._table.setEditTriggers(
+                QAbstractItemView.EditTrigger.DoubleClicked
+                | QAbstractItemView.EditTrigger.EditKeyPressed
+                | QAbstractItemView.EditTrigger.AnyKeyPressed
+            )
+            self._btn_form.setText("✏️ Fiche détaillée")
+
+        for b in getattr(self, "_edit_buttons", []):
+            b.setEnabled(not locked)
+        self._cb_regime_horaire.setEnabled(not locked)
+        self._cb_base_jrs.setEnabled(not locked)
+        self._chk_irpp_cumul.setEnabled(not locked)
+
+        # Désactiver aussi les cases à cocher TFP / FOPROLOS dans la grille si clôturé
+        self._loading_grid = True
+        try:
+            for r in range(self._table.rowCount()):
+                for c in self.CHK_COLS:
+                    it = self._table.item(r, c)
+                    if it is not None:
+                        flags = Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled
+                        if not locked:
+                            flags |= Qt.ItemFlag.ItemIsUserCheckable
+                        it.setFlags(flags)
+        finally:
+            self._loading_grid = False
+
+    def _toggle_cloture_paie(self) -> None:
+        from datetime import datetime as _dt
+        from models import PaieMensuelle
+
+        mois_nom = MOIS_NOMS.get(self._mois or 1, str(self._mois))
+        if not self._est_cloturee:
+            if self._dirty and not self._save_grid(show_feedback=False):
+                return
+            if self._table.rowCount() == 0:
+                styled_warning(self, "Paie vide", "Ajoutez au moins un salarié avant de clôturer la paie.")
+                return
+            if not styled_question(
+                self,
+                "Clôturer la paie ?",
+                f"Voulez-vous clôturer la paie de <b>{mois_nom} {self._annee}</b> ?\n\n"
+                "• Les montants IRPP (Code 1), CSS (Code 3), TFP et FOPROLOS ainsi que le détail par salarié "
+                "seront synchronisés avec la déclaration.\n"
+                "• La grille de paie sera verrouillée en lecture seule afin d'empêcher toute modification ultérieure.",
+            ):
+                return
+            session = self.db_manager.get_session()
+            if not session:
+                return
+            try:
+                now = _dt.now()
+                lignes = session.query(PaieMensuelle).filter_by(declaration_id=self.declaration_id).all()
+                for l in lignes:
+                    l.est_cloturee = True
+                    l.date_cloture = now
+                res = synchroniser_paie_vers_declaration(session, self.declaration_id)
+                session.commit()
+                self._est_cloturee = True
+                self._date_cloture = now
+                self._apply_cloture_state()
+                if self.on_synced:
+                    self.on_synced()
+                styled_info(
+                    self,
+                    "Paie clôturée 🔒",
+                    f"La paie de {mois_nom} {self._annee} ({res['nb_salaries']} salarié(s)) est désormais clôturée "
+                    f"et synchronisée :\n\n"
+                    f"• IRPP Salaires (Code 1) : {res['total_irpp']:,.3f} D\n"
+                    f"• CSS Salaires (Code 3) : {res['total_css']:,.3f} D\n"
+                    f"• TFP : {res['tfp_a_payer']:,.3f} D  ·  FOPROLOS : {res['foprolos_du']:,.3f} D",
+                )
+            except Exception as e:
+                session.rollback()
+                styled_critical(self, "Erreur Clôture", str(e))
+            finally:
+                session.close()
+        else:
+            session = self.db_manager.get_session()
+            if not session:
+                return
+            try:
+                if self._societe_id is not None:
+                    ok_open, mois_bloques = verifier_reouverture_paie_autorisee(
+                        session, self._societe_id, self._annee, self._mois
+                    )
+                    if not ok_open:
+                        noms_b = ", ".join(MOIS_NOMS.get(m, str(m)) for m in mois_bloques)
+                        styled_warning(
+                            self,
+                            "Réouverture bloquée 🔒",
+                            f"Impossible de rouvrir la paie de <b>{mois_nom} {self._annee}</b> :\n\n"
+                            f"La/les paie(s) suivante(s) sont encore clôturée(s) : <b>{noms_b}</b>.\n"
+                            "Veuillez d'abord rouvrir les mois suivants (du plus récent au plus ancien).",
+                        )
+                        return
+                if not styled_question(
+                    self,
+                    "Rouvrir la paie ?",
+                    f"Cette paie ({mois_nom} {self._annee}) est actuellement <b>clôturée</b>.\n\n"
+                    "Voulez-vous vraiment la rouvrir pour autoriser des modifications ?\n"
+                    "(Toute modification propagera automatiquement le recalcul sur les mois suivants ouverts.)",
+                ):
+                    return
+                lignes = session.query(PaieMensuelle).filter_by(declaration_id=self.declaration_id).all()
+                for l in lignes:
+                    l.est_cloturee = False
+                    l.date_cloture = None
+                session.commit()
+                self._est_cloturee = False
+                self._date_cloture = None
+                self._apply_cloture_state()
+                styled_info(self, "Paie rouverte 🔓", f"La paie de {mois_nom} {self._annee} est de nouveau modifiable.")
+            except Exception as e:
+                session.rollback()
+                styled_critical(self, "Erreur Réouverture", str(e))
+            finally:
+                session.close()
+
+    # ── Impressions PDF : Journal de Paie & Fiche(s) de Paie ──────────────────
+    def _fetch_paie_print_context(self) -> tuple[Any, list[Any], float, float, dict[int, Any]]:
+        from models import DeclarationMensuelle, FOPROLOS, PaieMensuelle, Societe, TFP, Tiers
+        if self._dirty and not self._est_cloturee:
+            self._save_grid(show_feedback=False)
+        session = self.db_manager.get_session()
+        if not session:
+            return None, [], 0.02, 0.01, {}
+        try:
+            decl = session.get(DeclarationMensuelle, self.declaration_id)
+            soc = session.get(Societe, decl.societe_id) if decl else None
+            lignes = (
+                session.query(PaieMensuelle)
+                .filter_by(declaration_id=self.declaration_id)
+                .order_by(PaieMensuelle.salarie_nom)
+                .all()
+            )
+            tids = [int(l.tiers_id) for l in lignes if getattr(l, "tiers_id", None) is not None]
+            tiers_map: dict[int, Any] = {}
+            if tids:
+                for t in session.query(Tiers).filter(Tiers.id.in_(tids)).all():
+                    session.expunge(t)
+                    tiers_map[int(getattr(t, "id"))] = t
+            tfp_row = session.query(TFP).filter_by(declaration_id=self.declaration_id).first()
+            fop_row = session.query(FOPROLOS).filter_by(declaration_id=self.declaration_id).first()
+            if tfp_row is not None:
+                t_tfp = 0.0 if tfp_row.societe_exoneree else float(tfp_row.taux or 0.02)
+            else:
+                t_def, exo_def, _ = detect_tfp_regime(soc)
+                t_tfp = 0.0 if exo_def else float(t_def)
+            t_fop = float(fop_row.taux or 0.01) if fop_row is not None else 0.01
+            if soc is not None:
+                session.expunge(soc)
+            for l in lignes:
+                session.expunge(l)
+            return soc, lignes, t_tfp, t_fop, tiers_map
+        finally:
+            session.close()
+
+    def _open_pdf_file(self, path: str) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+
+    def _print_journal_paie(self) -> None:
+        import tempfile
+        from paie_pdf_qt import afficher_apercu_pdf, generer_journal_paie_pdf
+
+        soc, lignes, t_tfp, t_fop, tiers_map = self._fetch_paie_print_context()
+        if not lignes:
+            styled_warning(self, "Journal vide", "Aucune ligne de paie à imprimer pour ce mois.")
+            return
+        mois_cur = self._mois or 1
+        annee_cur = self._annee or 2026
+        soc_slug = "".join(c if c.isalnum() else "_" for c in (getattr(soc, "raison_sociale", "") or "Societe"))[:30]
+        def_name = f"Journal_Paie_{soc_slug}_{mois_cur:02d}_{annee_cur}.pdf"
+        tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+        tmp_path = tmp.name
+        tmp.close()
+        try:
+            generer_journal_paie_pdf(
+                tmp_path, soc, mois_cur, annee_cur, lignes,
+                taux_tfp=t_tfp, taux_fopro=t_fop,
+                est_cloturee=self._est_cloturee, date_cloture=self._date_cloture,
+                tiers_map=tiers_map,
+            )
+            afficher_apercu_pdf(
+                self, tmp_path, def_name,
+                title=f"🖨️ Aperçu — Livre / Journal de Paie {mois_cur:02d}/{annee_cur}",
+                landscape_mode=True,
+            )
+        except Exception as e:
+            logger.error(f"_print_journal_paie: {e}", exc_info=True)
+            styled_critical(self, "Erreur PDF", f"Impossible de générer le journal de paie :\n{e}")
+
+    def _print_fiche_paie_courante(self) -> None:
+        import tempfile
+        from paie_pdf_qt import afficher_apercu_pdf, generer_fiches_paie_pdf
+
+        r = self._table.currentRow()
+        if r < 0:
+            styled_warning(self, "Aucun salarié sélectionné", "Cliquez d'abord sur la ligne du salarié dans le tableau.")
+            return
+        soc, lignes, t_tfp, t_fop, tiers_map = self._fetch_paie_print_context()
+        lid = self._row_ids.get(r)
+        cible = next((l for l in lignes if l.id == lid), None) if lid is not None else None
+        if cible is None and 0 <= r < len(lignes):
+            cible = lignes[r]
+        if cible is None:
+            styled_warning(self, "Salarié introuvable", "Enregistrez la grille avant d'imprimer cette fiche.")
+            return
+
+        mois_cur = self._mois or 1
+        annee_cur = self._annee or 2026
+        nom_slug = "".join(c if c.isalnum() else "_" for c in (cible.salarie_nom or "Salarie"))[:30]
+        def_name = f"Fiche_Paie_{nom_slug}_{mois_cur:02d}_{annee_cur}.pdf"
+        tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+        tmp_path = tmp.name
+        tmp.close()
+        try:
+            generer_fiches_paie_pdf(
+                tmp_path, soc, mois_cur, annee_cur, [cible],
+                taux_tfp=t_tfp, taux_fopro=t_fop,
+                est_cloturee=self._est_cloturee, date_cloture=self._date_cloture,
+                tiers_map=tiers_map,
+            )
+            afficher_apercu_pdf(
+                self, tmp_path, def_name,
+                title=f"📄 Aperçu — Bulletin de Paie {cible.salarie_nom} ({mois_cur:02d}/{annee_cur})",
+                landscape_mode=True,
+            )
+        except Exception as e:
+            logger.error(f"_print_fiche_paie_courante: {e}", exc_info=True)
+            styled_critical(self, "Erreur PDF", f"Impossible de générer la fiche de paie :\n{e}")
+
+    def _print_toutes_fiches_paie(self) -> None:
+        import tempfile
+        from paie_pdf_qt import afficher_apercu_pdf, generer_fiches_paie_pdf
+
+        soc, lignes, t_tfp, t_fop, tiers_map = self._fetch_paie_print_context()
+        if not lignes:
+            styled_warning(self, "Paie vide", "Aucune fiche de paie à imprimer pour ce mois.")
+            return
+        mois_cur = self._mois or 1
+        annee_cur = self._annee or 2026
+        soc_slug = "".join(c if c.isalnum() else "_" for c in (getattr(soc, "raison_sociale", "") or "Societe"))[:30]
+        def_name = f"Fiches_Paie_{soc_slug}_{mois_cur:02d}_{annee_cur}.pdf"
+        tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+        tmp_path = tmp.name
+        tmp.close()
+        try:
+            generer_fiches_paie_pdf(
+                tmp_path, soc, mois_cur, annee_cur, lignes,
+                taux_tfp=t_tfp, taux_fopro=t_fop,
+                est_cloturee=self._est_cloturee, date_cloture=self._date_cloture,
+                tiers_map=tiers_map,
+            )
+            afficher_apercu_pdf(
+                self, tmp_path, def_name,
+                title=f"📚 Aperçu — Tous les Bulletins de Paie ({len(lignes)} salarié(s) · {mois_cur:02d}/{annee_cur})",
+                landscape_mode=True,
+            )
+        except Exception as e:
+            logger.error(f"_print_toutes_fiches_paie: {e}", exc_info=True)
+            styled_critical(self, "Erreur PDF", f"Impossible de générer les fiches de paie :\n{e}")

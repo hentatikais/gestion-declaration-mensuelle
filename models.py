@@ -1269,7 +1269,52 @@ class Tiers(Base):
     nom = Column(String(200), nullable=False)
     cin = Column(String(20), nullable=True)
     identifiant_fiscal = Column(String(50), nullable=True)
-    compte_tiers = Column(String(50), nullable=True)  # Compte comptable tiers (ex: 40100012, 41100001)
+    compte_tiers = Column(String(50), nullable=True)  # Compte comptable tiers hérité / par défaut (ex: 40100012, 41100001)
+    comptes_tiers_par_societe = Column(Text, nullable=True)  # JSON {"<societe_id>": "<compte_tiers>"} spécifique à chaque dossier
+
+    def get_compte_tiers_map(self) -> dict:
+        """Retourne le dictionnaire {str(societe_id): compte_tiers} spécifique par dossier."""
+        import json as _json
+        raw = getattr(self, "comptes_tiers_par_societe", None)
+        if not raw:
+            return {}
+        try:
+            d = _json.loads(raw)
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+
+    def get_compte_tiers(self, societe_id=None) -> str:
+        """Retourne le N° de compte tiers pour le dossier `societe_id` (spécifique à chaque dossier)."""
+        cmap = self.get_compte_tiers_map()
+        if societe_id is not None:
+            key = str(int(societe_id))
+            if key in cmap:
+                return str(cmap.get(key) or "").strip()
+            # Rétrocompatibilité : si aucune entrée par dossier n'existe encore, reprendre l'ancien champ unique
+            # uniquement si le tiers appartient à ce dossier (ou est global sans autre dossier renseigné)
+            legacy = str(getattr(self, "compte_tiers", None) or "").strip()
+            if legacy and (self.societe_id == int(societe_id) or (self.societe_id is None and not cmap)):
+                return legacy
+            return ""
+        return str(getattr(self, "compte_tiers", None) or "").strip()
+
+    def set_compte_tiers(self, valeur, societe_id=None) -> None:
+        """Enregistre le N° de compte tiers spécifiquement pour le dossier `societe_id`."""
+        import json as _json
+        val = str(valeur or "").strip()
+        if societe_id is not None:
+            cmap = self.get_compte_tiers_map()
+            # Préserver l'ancien compte sur son dossier d'origine si la map était encore vide
+            legacy = str(getattr(self, "compte_tiers", None) or "").strip()
+            if not cmap and legacy and self.societe_id is not None and int(self.societe_id) != int(societe_id):
+                cmap[str(int(self.societe_id))] = legacy
+            cmap[str(int(societe_id))] = val
+            self.comptes_tiers_par_societe = _json.dumps(cmap, ensure_ascii=False)
+            if self.societe_id is None or int(self.societe_id) == int(societe_id):
+                self.compte_tiers = val or None
+        else:
+            self.compte_tiers = val or None
     telephone = Column(String(20))
     email = Column(String(100))
     adresse = Column(String(500))
@@ -1622,6 +1667,8 @@ class PaieMensuelle(Base):
     parents_charge = Column(Integer, default=0, nullable=True)
     autres_deductions_irpp = Column(Float, default=0.0, nullable=True)
     notes = Column(String(300), nullable=True)
+    est_cloturee = Column(Boolean, default=False)
+    date_cloture = Column(DateTime, nullable=True)
 
     created_at = Column(DateTime, default=datetime.now)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
