@@ -14,6 +14,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-velopack-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-release:
     runs-on: windows-latest
@@ -74,13 +78,15 @@ jobs:
           python build_all_versions.py --check-only
           python -m py_compile startup_fix_qt.py app_qt.py updater_qt.py models.py database_pg.py pg_service_manager.py db_connection_dialog_qt.py
 
-      - name: Cache Nuitka build artifacts
+      - name: Cache Nuitka build & clcache artifacts
         uses: actions/cache@v4
         with:
-          path: dist_nuitka/*.build
-          key: nuitka-build-${{ hashFiles('startup_fix_qt.py', 'app_qt.py', 'requirements_qt.txt') }}
+          path: |
+            dist_nuitka/*.build
+            dist_nuitka/nuitka_cache
+          key: nuitka-cache-${{ runner.os }}-${{ hashFiles('requirements_qt.txt', 'startup_fix_qt.py', 'app_qt.py') }}
           restore-keys: |
-            nuitka-build-
+            nuitka-cache-${{ runner.os }}-
 
       - name: Download previous release from GitHub (for delta packages)
         continue-on-error: true

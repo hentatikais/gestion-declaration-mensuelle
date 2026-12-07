@@ -662,11 +662,15 @@ class UiStudioDialogQt(QDialog):
         btn_add_ct = QPushButton("➕ Nouvel onglet")
         btn_add_ct.setStyleSheet(_btn_style("#10B981", "#FFFFFF"))
         btn_add_ct.clicked.connect(self._add_custom_tab)
+        btn_dup_ct = QPushButton("📋 Dupliquer")
+        btn_dup_ct.setStyleSheet(_btn_style("#2563EB", "#FFFFFF"))
+        btn_dup_ct.clicked.connect(self._dup_custom_tab)
         btn_del_ct = QPushButton("🗑️ Supprimer")
         btn_del_ct.setStyleSheet(_btn_style("#DC2626", "#FFFFFF"))
         btn_del_ct.clicked.connect(self._del_custom_tab)
         self._btn_del_ct = btn_del_ct
         v_ct_btns.addWidget(btn_add_ct)
+        v_ct_btns.addWidget(btn_dup_ct)
         v_ct_btns.addWidget(btn_del_ct)
         top.addLayout(v_ct_btns)
 
@@ -1337,6 +1341,40 @@ class UiStudioDialogQt(QDialog):
         self._populate_ct_list()
         self._ct_list.setCurrentRow(self._ct_list.count() - 1)
 
+    def _dup_custom_tab(self) -> None:
+        entry = self._current_tab_entry()
+        if entry is None:
+            return
+        self._sync_current_ct_meta()
+        cts = self._layout_data.setdefault("custom_tabs", [])
+        n = len(cts) + 1
+        existing_ids = {c["id"] for c in cts}
+        while f"custom_{n}" in existing_ids:
+            n += 1
+        kind, idx = entry
+        if kind == "builtin":
+            sb = self._layout_data["sidebar"][idx]
+            src_lbl = sb.get("label", sb["id"])
+            src_icon = sb.get("icon", "📌 ")
+            src_fields = copy.deepcopy(self._current_tab_fields())
+            src_scope = "societe"
+        else:
+            ct = cts[idx]
+            src_lbl = ct.get("label", ct["id"])
+            src_icon = ct.get("icon", "📌 ")
+            src_fields = copy.deepcopy(ct.get("fields") or [])
+            src_scope = ct.get("scope", "societe")
+        cts.append({
+            "id": f"custom_{n}",
+            "icon": src_icon,
+            "label": f"{src_lbl} (copie)",
+            "scope": src_scope,
+            "visible": True,
+            "fields": src_fields,
+        })
+        self._populate_ct_list()
+        self._ct_list.setCurrentRow(self._ct_list.count() - 1)
+
     def _del_custom_tab(self) -> None:
         entry = self._current_tab_entry()
         if entry is None:
@@ -1354,6 +1392,9 @@ class UiStudioDialogQt(QDialog):
             return
         cts = self._layout_data.get("custom_tabs", [])
         if idx < len(cts):
+            lbl = cts[idx].get("label", cts[idx].get("id", ""))
+            if not styled_question(self, "Supprimer l'onglet", f"Supprimer définitivement l'onglet personnalisé « {lbl} » ?"):
+                return
             cts.pop(idx)
             self._populate_ct_list()
 
@@ -1554,11 +1595,16 @@ class UiStudioDialogQt(QDialog):
         if len(tab_names) <= 1:
             self._win_subtabs_bar.setVisible(False)
             return
-        lbl_nav = QLabel("Onglets internes :")
+        lbl_nav = QLabel("Onglets :")
         lbl_nav.setStyleSheet("color:#475569; font-weight:600; font-size:8.5pt;")
         self._win_subtabs_layout.addWidget(lbl_nav)
+        win_cfg = self._layout_data.get("windows", {}).get(win_key, {})
+        st_meta = win_cfg.get("subtabs_meta") if isinstance(win_cfg.get("subtabs_meta"), dict) else {}
         for idx_t, tname in enumerate(tab_names):
-            b = QPushButton(tname)
+            meta_i = st_meta.get(str(idx_t), {}) if isinstance(st_meta, dict) else {}
+            is_hidden = (idx_t > 0 and meta_i.get("visible") is False)
+            btn_txt = f"🚫 {tname}" if is_hidden else tname
+            b = QPushButton(btn_txt)
             is_cur = (idx_t == self._current_win_subtab)
             b.setStyleSheet(
                 _btn_style("#2563EB", "#FFFFFF") if is_cur else _btn_style("#E2E8F0", "#1E293B")
@@ -1566,7 +1612,108 @@ class UiStudioDialogQt(QDialog):
             b.clicked.connect(lambda _c=False, i=idx_t: self._select_win_subtab(i))
             self._win_subtabs_layout.addWidget(b)
         self._win_subtabs_layout.addStretch()
+
+        b_add = QPushButton("➕ Onglet")
+        b_add.setToolTip("Créer un nouvel onglet personnalisé dans cette fenêtre")
+        b_add.setStyleSheet(_btn_style("#10B981", "#FFFFFF"))
+        b_add.clicked.connect(self._add_win_subtab)
+        b_ren = QPushButton("✏️ Renommer")
+        b_ren.setToolTip("Renommer l'onglet interne sélectionné")
+        b_ren.setStyleSheet(_btn_style("#0284C7", "#FFFFFF"))
+        b_ren.clicked.connect(self._rename_win_subtab)
+        b_del = QPushButton("🗑️ Supprimer")
+        b_del.setToolTip("Supprimer un onglet personnalisé (ou masquer/afficher un onglet intégré)")
+        b_del.setStyleSheet(_btn_style("#DC2626", "#FFFFFF"))
+        b_del.clicked.connect(self._delete_or_toggle_win_subtab)
+        for bx in (b_add, b_ren, b_del):
+            self._win_subtabs_layout.addWidget(bx)
         self._win_subtabs_bar.setVisible(True)
+
+    def _add_win_subtab(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+        key = self._cb_win_select.currentData()
+        if not key:
+            return
+        title, ok = QInputDialog.getText(self, "Nouvel onglet interne", "Titre du nouvel onglet :", text="📌 Notes & Suivi")
+        if not ok or not title.strip():
+            return
+        win_cfg = self._layout_data.setdefault("windows", {}).setdefault(key, {
+            "title": "", "width": 0, "height": 0, "font_size": 0, "hidden_columns": [], "fields": [],
+            "subtabs_meta": {}, "custom_subtabs": [],
+        })
+        cst = win_cfg.setdefault("custom_subtabs", [])
+        n = len(cst) + 1
+        used = {str(x.get("id", "")) for x in cst}
+        while f"st_{n}" in used:
+            n += 1
+        cst.append({
+            "id": f"st_{n}",
+            "title": title.strip(),
+            "fields": [
+                {"key": "notes", "label": "Observations", "type": "multiline", "default": "", "x": 20, "y": 20, "w": 420, "h": 110},
+            ],
+        })
+        for ck in [k for k in self._preview_cache if k.startswith(f"win:{key}:")]:
+            self._preview_cache.pop(ck, None)
+        tab_names = self._win_subtabs_cache.get(key, [])
+        self._select_win_subtab(len(tab_names))
+
+    def _rename_win_subtab(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+        key = self._cb_win_select.currentData()
+        if not key:
+            return
+        tab_names = self._win_subtabs_cache.get(key, [])
+        idx = self._current_win_subtab
+        cur_name = tab_names[idx] if 0 <= idx < len(tab_names) else ""
+        new_name, ok = QInputDialog.getText(self, "Renommer l'onglet", "Nouveau titre :", text=cur_name)
+        if not ok or not new_name.strip():
+            return
+        win_cfg = self._layout_data.setdefault("windows", {}).setdefault(key, {
+            "title": "", "width": 0, "height": 0, "font_size": 0, "hidden_columns": [], "fields": [],
+            "subtabs_meta": {}, "custom_subtabs": [],
+        })
+        cst = win_cfg.setdefault("custom_subtabs", [])
+        nb_builtin = max(0, len(tab_names) - len(cst))
+        if idx >= nb_builtin and (idx - nb_builtin) < len(cst):
+            cst[idx - nb_builtin]["title"] = new_name.strip()
+        else:
+            meta = win_cfg.setdefault("subtabs_meta", {}).setdefault(str(idx), {"title": "", "visible": True})
+            meta["title"] = new_name.strip()
+        for ck in [k for k in self._preview_cache if k.startswith(f"win:{key}:")]:
+            self._preview_cache.pop(ck, None)
+        self._select_win_subtab(idx)
+
+    def _delete_or_toggle_win_subtab(self) -> None:
+        key = self._cb_win_select.currentData()
+        if not key:
+            return
+        tab_names = self._win_subtabs_cache.get(key, [])
+        idx = self._current_win_subtab
+        if not (0 <= idx < len(tab_names)):
+            return
+        win_cfg = self._layout_data.setdefault("windows", {}).setdefault(key, {
+            "title": "", "width": 0, "height": 0, "font_size": 0, "hidden_columns": [], "fields": [],
+            "subtabs_meta": {}, "custom_subtabs": [],
+        })
+        cst = win_cfg.setdefault("custom_subtabs", [])
+        nb_builtin = max(0, len(tab_names) - len(cst))
+        if idx >= nb_builtin and (idx - nb_builtin) < len(cst):
+            lbl = cst[idx - nb_builtin].get("title", "")
+            if not styled_question(self, "Supprimer l'onglet", f"Supprimer l'onglet personnalisé « {lbl} » ?"):
+                return
+            cst.pop(idx - nb_builtin)
+            next_idx = max(0, idx - 1)
+        else:
+            if idx == 0:
+                styled_info(self, "Onglet principal", "Le premier onglet principal ne peut pas être supprimé ou masqué.")
+                return
+            meta = win_cfg.setdefault("subtabs_meta", {}).setdefault(str(idx), {"title": "", "visible": True})
+            meta["visible"] = not bool(meta.get("visible", True))
+            next_idx = idx
+        for ck in [k for k in self._preview_cache if k.startswith(f"win:{key}:")]:
+            self._preview_cache.pop(ck, None)
+        self._select_win_subtab(next_idx)
 
     def _select_win_subtab(self, subtab_idx: int) -> None:
         self._current_win_subtab = subtab_idx
@@ -1779,6 +1926,7 @@ class UiStudioDialogQt(QDialog):
             return
         hcols = [i for i, cb in enumerate(self._win_col_checks) if not cb.isChecked()]
         cur_fields = self._get_or_init_window_fields(key)
+        prev_cfg = self._layout_data.get("windows", {}).get(key, {})
         self._layout_data.setdefault("windows", {})[key] = {
             "title": self._ed_win_title.text().strip(),
             "width": self._sp_win_w.value(),
@@ -1786,6 +1934,8 @@ class UiStudioDialogQt(QDialog):
             "font_size": self._sp_win_font.value(),
             "hidden_columns": hcols,
             "fields": cur_fields,
+            "subtabs_meta": prev_cfg.get("subtabs_meta") or {},
+            "custom_subtabs": prev_cfg.get("custom_subtabs") or [],
         }
         self._refresh_window_preview()
 

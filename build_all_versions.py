@@ -16,8 +16,9 @@ Options CLI :
   python build_all_versions.py --velopack-only -> empaquette avec Velopack sans recompiler Nuitka
   python build_all_versions.py --no-inno      -> ignore Inno Setup (Velopack uniquement)
   python build_all_versions.py --no-velopack  -> ignore Velopack (Inno Setup uniquement)
-  python build_all_versions.py --clean-cache  -> purge aussi le cache C Nuitka avant build
-  python build_all_versions.py --check-only   -> vérifie fichiers/modules, ISCC et vpk sans compiler
+  python build_all_versions.py --lto          -> active LTO MSVC (plus lent au link, désactivé par défaut)
+  python build_all_versions.py --clean-cache  -> purge aussi le cache C Nuitka/clcache avant build
+  python build_all_versions.py --check-only   -> vérifie fichiers/modules, cache, ISCC et vpk sans compiler
 """
 from __future__ import annotations
 
@@ -41,8 +42,47 @@ ISCC_CANDIDATES = [
 ]
 EXE_NAME = "GestionDeclarations.exe"
 DIST_FOLDER = os.path.join("dist_nuitka", "GestionDeclarations.dist")
+NUITKA_CACHE_DIR = os.path.abspath(os.path.join("dist_nuitka", "nuitka_cache"))
 VELOPACK_STAGE_DIR = os.path.join("dist_nuitka", "velopack_stage")
 VELOPACK_OUT_DIR = "Releases"
+
+
+def _dir_stats(path: str) -> tuple[int, float]:
+    """Retourne (nombre_fichiers, taille_Mo) d'un dossier de cache."""
+    if not os.path.isdir(path):
+        return 0, 0.0
+    count = 0
+    total_bytes = 0
+    for root, _dirs, files in os.walk(path):
+        for fname in files:
+            count += 1
+            try:
+                total_bytes += os.path.getsize(os.path.join(root, fname))
+            except OSError:
+                pass
+    return count, total_bytes / (1024 * 1024)
+
+
+def configure_compilation_cache(clean_cache: bool = False) -> tuple[dict[str, str], str, str]:
+    """Prépare l'environnement Nuitka/clcache pour réutiliser les objets C compilés."""
+    cache_root = os.path.abspath(os.environ.get("NUITKA_CACHE_DIR") or NUITKA_CACHE_DIR)
+    clcache_dir = os.path.abspath(os.environ.get("CLCACHE_DIR") or os.path.join(cache_root, "clcache"))
+
+    if clean_cache and os.path.exists(cache_root):
+        shutil.rmtree(cache_root, ignore_errors=True)
+
+    os.makedirs(cache_root, exist_ok=True)
+    os.makedirs(clcache_dir, exist_ok=True)
+
+    env = dict(os.environ)
+    env.pop("CLCACHE_DISABLE", None)
+    env["PYTHONUNBUFFERED"] = "1"
+    env["NUITKA_CACHE_DIR"] = cache_root
+    env["CLCACHE_DIR"] = clcache_dir
+    env["CLCACHE_BASEDIR"] = os.path.abspath(".")
+    env["CLCACHE_HARDLINK"] = "1"
+    env.setdefault("NUITKA_CLCACHE_MAX_AGE_DAYS", "60")
+    return env, cache_root, clcache_dir
 
 
 def find_iscc() -> str | None:
@@ -120,6 +160,7 @@ def build_version(
     clean_cache: bool = False,
     build_inno: bool = True,
     build_velopack: bool = True,
+    enable_lto: bool = False,
 ) -> dict[str, str | None]:
     """Construit une version (complète ou essai) avec Nuitka, Inno Setup et/ou Velopack."""
     label = "VERSION ESSAI (60 Jours)" if is_trial else "VERSION COMPLÈTE"
@@ -129,7 +170,7 @@ def build_version(
 
     set_trial_mode(is_trial)
 
-    # 1. Nettoyage ciblé : conserver startup_fix_qt.build (cache C/clcache) sauf si --clean-cache
+    # 1. Nettoyage ciblé : conserver startup_fix_qt.build et nuitka_cache (clcache/bytecode) sauf --clean-cache
     os.makedirs("dist_nuitka", exist_ok=True)
     folders_to_clean = [DIST_FOLDER, os.path.join("dist_nuitka", "startup_fix_qt.dist")]
     if clean_cache:
@@ -138,12 +179,23 @@ def build_version(
         if os.path.exists(folder):
             shutil.rmtree(folder, ignore_errors=True)
 
+    nuitka_env, cache_root, clcache_dir = configure_compilation_cache(clean_cache=clean_cache)
+    cached_files, cached_mb = _dir_stats(clcache_dir)
+    lto_mode = "yes" if enable_lto else "no"
+    print(
+        f">> Cache compilation ACTIF : {cache_root}\n"
+        f"   clcache={clcache_dir} ({cached_files} fichiers, {cached_mb:.1f} Mo, hardlink=ON, LTO={lto_mode})"
+    )
+
     # 2. Commande Nuitka (standalone pour Inno Setup, optimisée sans pandas.tests)
     print(">> Étape 1 : Compilation Nuitka (standalone)...")
     nuitka_cmd = [
         sys.executable, "-m", "nuitka",
         "--msvc=latest",
         "--standalone",
+        f"--lto={lto_mode}",
+        "--show-progress",
+        "--show-scons",
         "--assume-yes-for-downloads",
         "--enable-plugin=pyside6",
         "--include-module=PySide6.QtPrintSupport",
@@ -235,7 +287,10 @@ def build_version(
         STARTUP_FILE,
     ]
 
-    result = subprocess.run(nuitka_cmd)
+    if clean_cache:
+        nuitka_cmd.insert(3, "--clean-cache=all")
+
+    result = subprocess.run(nuitka_cmd, env=nuitka_env)
     if result.returncode != 0:
         raise RuntimeError(f"La compilation Nuitka a échoué ({label}).")
 
@@ -410,6 +465,7 @@ if __name__ == "__main__":
     do_trial = "--full-only" not in args and not do_velopack_only
     do_inno = "--no-inno" not in args and not do_velopack_only
     do_velopack = "--no-velopack" not in args
+    enable_lto = "--lto" in args
     clean_cache = "--clean-cache" in args
     check_only = "--check-only" in args
     try:
@@ -417,6 +473,10 @@ if __name__ == "__main__":
         iscc = find_iscc()
         vpk = find_vpk()
         if check_only:
+            cache_root = os.path.abspath(os.environ.get("NUITKA_CACHE_DIR") or NUITKA_CACHE_DIR)
+            clcache_dir = os.path.abspath(os.environ.get("CLCACHE_DIR") or os.path.join(cache_root, "clcache"))
+            n_files, n_mb = _dir_stats(clcache_dir)
+            print(f">> Cache compilation Nuitka  : {cache_root} (clcache: {n_files} fichiers, {n_mb:.1f} Mo)")
             print(f">> ISCC détecté (Inno Setup 6) : {iscc or 'NON TROUVÉ'}")
             print(f">> Velopack CLI (vpk)        : {vpk or 'NON TROUVÉ'}")
             sys.exit(0)
@@ -450,6 +510,7 @@ if __name__ == "__main__":
                     clean_cache=clean_cache,
                     build_inno=do_inno,
                     build_velopack=do_velopack,
+                    enable_lto=enable_lto,
                 )
             if do_trial:
                 res_trial = build_version(
@@ -458,6 +519,7 @@ if __name__ == "__main__":
                     clean_cache=False,
                     build_inno=do_inno,
                     build_velopack=do_velopack,
+                    enable_lto=enable_lto,
                 )
 
         elapsed = (time.time() - t0) / 60.0

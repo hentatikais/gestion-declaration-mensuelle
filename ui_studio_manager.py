@@ -373,6 +373,32 @@ def _normalize_layout(raw: Any) -> dict[str, Any]:
                         "h": max(18, int(wf.get("h", 48) or 48)),
                         "visible": bool(wf.get("visible", True)),
                     })
+            raw_st_meta = v.get("subtabs_meta")
+            st_meta_clean: dict[str, dict[str, Any]] = {}
+            if isinstance(raw_st_meta, dict):
+                for sk, sv in raw_st_meta.items():
+                    if isinstance(sv, dict):
+                        st_meta_clean[str(sk)] = {
+                            "title": str(sv.get("title", "")).strip(),
+                            "visible": bool(sv.get("visible", True)),
+                        }
+            raw_cst = v.get("custom_subtabs")
+            cst_clean: list[dict[str, Any]] = []
+            if isinstance(raw_cst, list):
+                used_st_ids: set[str] = set()
+                for st_it in raw_cst:
+                    if not isinstance(st_it, dict):
+                        continue
+                    stid = str(st_it.get("id", "")).strip()
+                    if not stid or stid in used_st_ids:
+                        continue
+                    used_st_ids.add(stid)
+                    st_flds = [dict(f) for f in (st_it.get("fields") or []) if isinstance(f, dict)]
+                    cst_clean.append({
+                        "id": stid,
+                        "title": str(st_it.get("title", "Nouvel onglet")).strip() or "Nouvel onglet",
+                        "fields": st_flds,
+                    })
             win_clean[str(k)] = {
                 "title": str(v.get("title", "")).strip(),
                 "width": max(0, int(v.get("width", 0) or 0)),
@@ -380,6 +406,8 @@ def _normalize_layout(raw: Any) -> dict[str, Any]:
                 "font_size": max(0, int(v.get("font_size", 0) or 0)),
                 "hidden_columns": sorted(set(hc_clean)),
                 "fields": wf_clean,
+                "subtabs_meta": st_meta_clean,
+                "custom_subtabs": cst_clean,
             }
         base["windows"] = win_clean
 
@@ -412,9 +440,9 @@ def reset_ui_layout(path: Optional[Path] = None) -> dict[str, Any]:
 
 def _load_custom_data_store(path: Optional[Path] = None) -> dict[str, Any]:
     target = path or CUSTOM_TABS_DATA_FILE
-    if not target.exists():
-        return {}
     try:
+        if not target.exists():
+            return {}
         data = json.loads(target.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
     except Exception:
@@ -701,6 +729,53 @@ def apply_window_customization(widget: QWidget, window_key: str, layout: Optiona
                         if isinstance(lbl_w, QLabel) and wf.get("label"):
                             txt_l = str(wf["label"]).strip()
                             lbl_w.setText(txt_l if txt_l.endswith(":") else f"{txt_l} :")
+        # Appliquer les personnalisations d'onglets internes (renommage, visibilité, sous-onglets personnalisés)
+        from PySide6.QtWidgets import QTabWidget as _QTabWidget
+        tw_win = widget.findChild(_QTabWidget)
+        if tw_win is not None:
+            st_meta = cfg.get("subtabs_meta") or {}
+            if isinstance(st_meta, dict):
+                for sk, sv in st_meta.items():
+                    if not isinstance(sv, dict) or not str(sk).isdigit():
+                        continue
+                    idx_st = int(sk)
+                    if 0 <= idx_st < tw_win.count():
+                        if sv.get("title"):
+                            tw_win.setTabText(idx_st, str(sv["title"]))
+                        if idx_st > 0 and "visible" in sv:
+                            tw_win.setTabVisible(idx_st, bool(sv["visible"]))
+            cst_list = cfg.get("custom_subtabs") or []
+            if isinstance(cst_list, list) and cst_list:
+                existing_st_ids: set[Any] = set()
+                for i in range(tw_win.count()):
+                    w_i = tw_win.widget(i)
+                    if w_i is not None:
+                        existing_st_ids.add(w_i.property("_studio_subtab_id"))
+                for st_def in cst_list:
+                    if not isinstance(st_def, dict):
+                        continue
+                    st_id = str(st_def.get("id", "")).strip()
+                    if not st_id or st_id in existing_st_ids:
+                        continue
+                    tab_payload = {
+                        "id": f"win_{window_key}_{st_id}",
+                        "icon": "",
+                        "label": str(st_def.get("title", "Onglet perso")),
+                        "scope": "societe",
+                        "visible": True,
+                        "fields": st_def.get("fields") or [
+                            {"key": "notes", "label": "Observations", "type": "multiline", "default": "", "x": 20, "y": 20, "w": 420, "h": 110}
+                        ],
+                    }
+                    soc_ref = getattr(widget, "societe_id", None)
+                    cw = CustomTabWidgetQt(
+                        tab_payload,
+                        get_context_cb=(lambda s=soc_ref: (s, None)),
+                        parent=tw_win,
+                    )
+                    cw.setProperty("_studio_subtab_id", st_id)
+                    tw_win.addTab(cw, str(st_def.get("title", "Onglet perso")))
+                    existing_st_ids.add(st_id)
         # Appliquer l'ordre / la position verticale et fusion horizontale des champs déplacés dans le Studio
         if cfg.get("fields"):
             _reorder_form_rows(widget, cfg.get("fields") or [])
