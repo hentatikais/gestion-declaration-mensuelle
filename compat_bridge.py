@@ -158,10 +158,65 @@ def is_guest_user() -> bool:
     return getattr(user, 'role', None) == 'guest'
 
 
-def require_write(parent_widget=None) -> bool:
+_TAB_CLASS_HINTS: tuple[tuple[str, str], ...] = (
+    ("societestab", "societes"),
+    ("retenuestab", "retenues"),
+    ("tfptab", "tfp"),
+    ("droitconsommationtab", "dc"),
+    ("dctab", "dc"),
+    ("tvatab", "tva"),
+    ("autrestaxestab", "autres"),
+    ("facturestab", "factures"),
+    ("achatfacturedialog", "factures"),
+    ("ventefacturedialog", "factures"),
+    ("importexceldialog", "factures"),
+    ("taxesmunic", "municipales"),
+    ("recaptab", "recap"),
+)
+
+_FEATURE_CLASS_HINTS: tuple[tuple[str, str], ...] = (
+    ("reglement", "reglements"),
+    ("chequeprinter", "impression_paiement"),
+    ("tiers", "tiers"),
+    ("beneficiaire", "tiers"),
+    ("paie", "paie"),
+    ("tej", "export_tej"),
+    ("etatresultat", "etat_resultat"),
+    ("immobilisation", "etat_resultat"),
+    ("chargesdiverses", "etat_resultat"),
+    ("irppis", "irpp_is"),
+    ("dashboard", "dashboard"),
+    ("restoresociete", "backup"),
+    ("settingsdialog", "parametres"),
+)
+
+
+def _infer_permission_scope(widget) -> tuple[Optional[str], Optional[str]]:
+    """Déduit `(tab_id, feature_id)` à partir de la hiérarchie du widget Qt."""
+    cur = widget
+    for _ in range(6):
+        if cur is None:
+            break
+        cname = type(cur).__name__.lower()
+        for hint, fid in _FEATURE_CLASS_HINTS:
+            if hint in cname:
+                return None, fid
+        for hint, tid in _TAB_CLASS_HINTS:
+            if hint in cname:
+                return tid, None
+        parent_fn = getattr(cur, "parent", None)
+        cur = parent_fn() if callable(parent_fn) else None
+    return None, None
+
+
+def require_write(
+    parent_widget=None,
+    tab_id: Optional[str] = None,
+    feature_id: Optional[str] = None,
+) -> bool:
     """À appeler en tête de toute action d'écriture (Ajouter/Modifier/
-    Supprimer/Sauvegarder) dans un onglet. Affiche un avertissement et
-    retourne False si l'utilisateur est en mode invité ou en lecture seule."""
+    Supprimer/Sauvegarder) dans un onglet ou un dialogue. Affiche un avertissement
+    et retourne False si l'utilisateur est invité ou en lecture seule sur ce périmètre."""
     user = get_current_user()
     if is_guest_user():
         try:
@@ -176,26 +231,30 @@ def require_write(parent_widget=None) -> bool:
             logger.warning("require_write: action bloquée (mode invité)")
         return False
 
+    if tab_id is None and feature_id is None and parent_widget is not None:
+        tab_id, feature_id = _infer_permission_scope(parent_widget)
+
     from permissions_manager import can_write as _can_write
-    if not _can_write(user):
+    if not _can_write(user, tab_id=tab_id, feature_id=feature_id):
         try:
             from msgbox_qt import styled_warning
             styled_warning(
                 parent_widget, "Accès refusé — Lecture seule",
-                "Votre compte est configuré en mode lecture seule.\n"
+                "Votre compte est configuré en mode lecture seule pour cette section.\n"
                 "Vous n'êtes pas autorisé à modifier ou supprimer des données.\n\n"
                 "Contactez votre administrateur."
             )
         except Exception:
-            logger.warning("require_write: action bloquée (lecture seule)")
+            logger.warning(f"require_write: action bloquée (lecture seule, tab={tab_id}, feat={feature_id})")
         return False
     return True
 
 
-def require_feature(feature_id: str, parent_widget=None) -> bool:
-    """Vérifie que l'utilisateur connecté a accès au module `feature_id`."""
-    from permissions_manager import can_access_feature
-    if not can_access_feature(get_current_user(), feature_id):
+def require_feature(feature_id: str, parent_widget=None, write: bool = False) -> bool:
+    """Vérifie que l'utilisateur connecté a accès (et écriture si `write=True`) au module `feature_id`."""
+    from permissions_manager import ACCESS_NONE, ACCESS_RW, get_feature_access
+    level = get_feature_access(get_current_user(), feature_id)
+    if level == ACCESS_NONE:
         try:
             from msgbox_qt import styled_warning
             styled_warning(
@@ -205,5 +264,16 @@ def require_feature(feature_id: str, parent_widget=None) -> bool:
             )
         except Exception:
             logger.warning(f"require_feature: accès refusé ({feature_id})")
+        return False
+    if write and level != ACCESS_RW:
+        try:
+            from msgbox_qt import styled_warning
+            styled_warning(
+                parent_widget, "Accès refusé — Lecture seule",
+                "Vous disposez uniquement d'un accès en lecture seule sur ce module.\n"
+                "Contactez votre administrateur."
+            )
+        except Exception:
+            logger.warning(f"require_feature: écriture refusée ({feature_id})")
         return False
     return True

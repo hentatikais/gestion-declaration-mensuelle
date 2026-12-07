@@ -20,6 +20,10 @@ from PySide6.QtGui import QColor
 
 from theme_qt import COLORS
 from permissions_manager import (
+    ACCESS_RW,
+    ACCESS_RO,
+    ACCESS_NONE,
+    ACCESS_LEVEL_LABELS,
     ALL_TABS,
     ALL_FEATURES,
     PERMISSION_PROFILES,
@@ -43,11 +47,11 @@ class UserFormDialog(QDialog):
         self.db_manager = db_manager
         self.user = user          # None = création, objet = modification
         self.setWindowTitle("Nouvel utilisateur" if not user else f"Modifier l'utilisateur — {user.username}")
-        self.setMinimumSize(680, 560)
-        self.resize(740, 620)
+        self.setMinimumSize(720, 600)
+        self.resize(800, 680)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
-        self._tab_checks: dict[str, QCheckBox] = {}
-        self._feat_checks: dict[str, QCheckBox] = {}
+        self._tab_combos: dict[str, QComboBox] = {}
+        self._feat_combos: dict[str, QComboBox] = {}
         self._build()
         if user:
             self._populate(user)
@@ -147,9 +151,9 @@ class UserFormDialog(QDialog):
         pc_l.setContentsMargins(0, 0, 0, 0)
         pc_l.setSpacing(10)
 
-        # Préréglage rapide + Lecture seule
+        # Préréglage rapide + Boutons d'affectation en masse (L/É, Lecture seule, Pas d'accès)
         top_row = QHBoxLayout()
-        top_row.setSpacing(10)
+        top_row.setSpacing(8)
         top_row.addWidget(QLabel("Profil rapide :"))
         self._combo_profile = QComboBox()
         self._combo_profile.addItem("— Personnalisé —", None)
@@ -157,10 +161,26 @@ class UserFormDialog(QDialog):
             self._combo_profile.addItem(pname, pname)
         self._combo_profile.currentIndexChanged.connect(self._on_profile_selected)
         top_row.addWidget(self._combo_profile)
-        top_row.addSpacing(12)
-        self._chk_read_only = QCheckBox("🔒 Lecture seule (interdit toute modification/suppression)")
-        self._chk_read_only.setStyleSheet("font-weight:600; color:#B45309;")
-        top_row.addWidget(self._chk_read_only)
+        top_row.addSpacing(8)
+
+        btn_all_rw = QPushButton("✏️ Tout L/É")
+        btn_all_rw.setFixedHeight(26)
+        btn_all_rw.setStyleSheet("background:#ECFDF5; color:#047857; border:1px solid #6EE7B7; border-radius:4px; padding:2px 8px; font-weight:600;")
+        btn_all_rw.clicked.connect(lambda: self._set_all_levels(ACCESS_RW))
+        top_row.addWidget(btn_all_rw)
+
+        btn_all_ro = QPushButton("👁️ Tout Lect. seule")
+        btn_all_ro.setFixedHeight(26)
+        btn_all_ro.setStyleSheet("background:#FFFBEB; color:#B45309; border:1px solid #FCD34D; border-radius:4px; padding:2px 8px; font-weight:600;")
+        btn_all_ro.clicked.connect(lambda: self._set_all_levels(ACCESS_RO))
+        top_row.addWidget(btn_all_ro)
+
+        btn_all_no = QPushButton("🚫 Tout Refuser")
+        btn_all_no.setFixedHeight(26)
+        btn_all_no.setStyleSheet("background:#FEF2F2; color:#B91C1C; border:1px solid #FCA5A5; border-radius:4px; padding:2px 8px; font-weight:600;")
+        btn_all_no.clicked.connect(lambda: self._set_all_levels(ACCESS_NONE))
+        top_row.addWidget(btn_all_no)
+
         top_row.addStretch()
         pc_l.addLayout(top_row)
 
@@ -205,28 +225,36 @@ class UserFormDialog(QDialog):
         sl.addWidget(self._soc_list)
         pc_l.addWidget(grp_soc)
 
-        # 2. Onglets autorisés
-        grp_tabs = QGroupBox("📑 Onglets accessibles (barre latérale)")
+        # 2. Onglets accessibles (3 niveaux : Lecture/Écriture, Lecture seule, Pas d'accès)
+        grp_tabs = QGroupBox("📑 Droits par onglet (barre latérale)")
         gl_t = QGridLayout(grp_tabs)
         gl_t.setContentsMargins(10, 8, 10, 8)
-        gl_t.setSpacing(6)
+        gl_t.setHorizontalSpacing(14)
+        gl_t.setVerticalSpacing(6)
         for idx, (tid, tlbl) in enumerate(ALL_TABS):
-            cb = QCheckBox(tlbl)
-            cb.setChecked(True)
-            self._tab_checks[tid] = cb
-            gl_t.addWidget(cb, idx // 3, idx % 3)
+            row_i = idx // 2
+            col_base = (idx % 2) * 2
+            lbl = QLabel(tlbl)
+            cmb = self._make_level_combo()
+            self._tab_combos[tid] = cmb
+            gl_t.addWidget(lbl, row_i, col_base)
+            gl_t.addWidget(cmb, row_i, col_base + 1)
         pc_l.addWidget(grp_tabs)
 
-        # 3. Modules & fonctions autorisés
-        grp_feat = QGroupBox("⚙️ Modules & fonctions accessibles")
+        # 3. Modules & fonctions accessibles (3 niveaux)
+        grp_feat = QGroupBox("⚙️ Droits par module & fonction")
         gl_f = QGridLayout(grp_feat)
         gl_f.setContentsMargins(10, 8, 10, 8)
-        gl_f.setSpacing(6)
+        gl_f.setHorizontalSpacing(14)
+        gl_f.setVerticalSpacing(6)
         for idx, (fid, flbl) in enumerate(ALL_FEATURES):
-            cb = QCheckBox(flbl)
-            cb.setChecked(True)
-            self._feat_checks[fid] = cb
-            gl_f.addWidget(cb, idx // 2, idx % 2)
+            row_i = idx // 2
+            col_base = (idx % 2) * 2
+            lbl = QLabel(flbl)
+            cmb = self._make_level_combo()
+            self._feat_combos[fid] = cmb
+            gl_f.addWidget(lbl, row_i, col_base)
+            gl_f.addWidget(cmb, row_i, col_base + 1)
         pc_l.addWidget(grp_feat)
 
         perm_l.addWidget(self._perm_container)
@@ -271,6 +299,42 @@ class UserFormDialog(QDialog):
             if it is not None:
                 it.setCheckState(st)
 
+    @staticmethod
+    def _style_level_combo(cmb: QComboBox) -> None:
+        lvl = cmb.currentData()
+        if lvl == ACCESS_RW:
+            bg, fg, bd = "#ECFDF5", "#047857", "#6EE7B7"
+        elif lvl == ACCESS_RO:
+            bg, fg, bd = "#FFFBEB", "#B45309", "#FCD34D"
+        else:
+            bg, fg, bd = "#FEF2F2", "#B91C1C", "#FCA5A5"
+        cmb.setStyleSheet(
+            f"QComboBox {{ background:{bg}; color:{fg}; border:1px solid {bd}; "
+            "border-radius:4px; padding:2px 6px; font-weight:600; }"
+        )
+
+    def _make_level_combo(self) -> QComboBox:
+        cmb = QComboBox()
+        cmb.setFixedWidth(165)
+        for code, lbl in ACCESS_LEVEL_LABELS:
+            cmb.addItem(lbl, code)
+        cmb.currentIndexChanged.connect(lambda _i, c=cmb: self._style_level_combo(c))
+        self._style_level_combo(cmb)
+        return cmb
+
+    @staticmethod
+    def _set_combo_level(cmb: QComboBox, level: str) -> None:
+        idx = cmb.findData(level)
+        if idx >= 0:
+            cmb.setCurrentIndex(idx)
+        UserFormDialog._style_level_combo(cmb)
+
+    def _set_all_levels(self, level: str) -> None:
+        for cmb in self._tab_combos.values():
+            self._set_combo_level(cmb, level)
+        for cmb in self._feat_combos.values():
+            self._set_combo_level(cmb, level)
+
     def _on_profile_selected(self):
         pname = self._combo_profile.currentData()
         if not pname or pname not in PERMISSION_PROFILES:
@@ -285,7 +349,6 @@ class UserFormDialog(QDialog):
         self._apply_permissions_dict(merged)
 
     def _apply_permissions_dict(self, perms: dict):
-        self._chk_read_only.setChecked(bool(perms.get("read_only", False)))
         all_soc = bool(perms.get("all_societes", True))
         self._rb_all_soc.setChecked(all_soc)
         self._rb_sel_soc.setChecked(not all_soc)
@@ -300,13 +363,13 @@ class UserFormDialog(QDialog):
                     Qt.CheckState.Checked if sid in allowed_sids else Qt.CheckState.Unchecked
                 )
 
-        allowed_tabs = set(perms.get("allowed_tabs") or [])
-        for tid, cb in self._tab_checks.items():
-            cb.setChecked(tid in allowed_tabs)
+        tab_levels = perms.get("tab_levels") or {}
+        for tid, cmb in self._tab_combos.items():
+            self._set_combo_level(cmb, str(tab_levels.get(tid, ACCESS_RW)))
 
-        allowed_feats = set(perms.get("allowed_features") or [])
-        for fid, cb in self._feat_checks.items():
-            cb.setChecked(fid in allowed_feats)
+        feat_levels = perms.get("feature_levels") or {}
+        for fid, cmb in self._feat_combos.items():
+            self._set_combo_level(cmb, str(feat_levels.get(fid, ACCESS_RW)))
 
     def _collect_permissions_dict(self) -> dict:
         sids: list[int] = []
@@ -316,12 +379,21 @@ class UserFormDialog(QDialog):
                 sid = it.data(Qt.ItemDataRole.UserRole)
                 if sid is not None:
                     sids.append(int(sid))
+        tab_levels = {tid: str(cmb.currentData() or ACCESS_NONE) for tid, cmb in self._tab_combos.items()}
+        feat_levels = {fid: str(cmb.currentData() or ACCESS_NONE) for fid, cmb in self._feat_combos.items()}
+        allowed_tabs = [tid for tid, lvl in tab_levels.items() if lvl != ACCESS_NONE]
+        allowed_features = [fid for fid, lvl in feat_levels.items() if lvl != ACCESS_NONE]
+        has_write = any(v == ACCESS_RW for v in tab_levels.values()) or any(
+            v == ACCESS_RW for v in feat_levels.values()
+        )
         return {
-            "read_only": self._chk_read_only.isChecked(),
+            "read_only": not has_write,
             "all_societes": self._rb_all_soc.isChecked(),
             "societe_ids": sids,
-            "allowed_tabs": [tid for tid, cb in self._tab_checks.items() if cb.isChecked()],
-            "allowed_features": [fid for fid, cb in self._feat_checks.items() if cb.isChecked()],
+            "tab_levels": tab_levels,
+            "feature_levels": feat_levels,
+            "allowed_tabs": allowed_tabs,
+            "allowed_features": allowed_features,
         }
 
     def _populate(self, user):

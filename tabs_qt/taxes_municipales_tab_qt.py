@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QTabWidget,
     QGroupBox, QLabel, QFrame, QPushButton, QDoubleSpinBox,
     QCheckBox, QComboBox, QTableWidget, QTableWidgetItem,
-    QAbstractItemView, QSpinBox
+    QAbstractItemView, QSpinBox, QScrollArea, QHeaderView
 )
 from PySide6.QtCore import Qt, Signal, Slot
 from theme_qt import COLORS
@@ -66,6 +66,28 @@ LIC_COLS = [("Type", 200, Qt.AlignmentFlag.AlignLeft),
             ("Nb", 50, Qt.AlignmentFlag.AlignCenter),
             ("Tarif (D/an)", 110, Qt.AlignmentFlag.AlignRight),
             ("Montant (D)", 110, Qt.AlignmentFlag.AlignRight)]
+
+MUNICIPALITES_TUNISIE = [
+    "Tunis", "Ariana", "La Marsa", "Carthage", "Le Bardo", "Le Kram", "La Goulette",
+    "Ben Arous", "Radès", "Hammam-Lif", "Mégrine", "Ezzahra", "Mornag",
+    "Manouba", "Oued Ellil", "Tebourba",
+    "Nabeul", "Hammamet", "Kélibia", "Korba", "Menzel Temime", "Grombalia",
+    "Zaghouan", "Bizerte", "Menzel Bourguiba", "Ras Jebel",
+    "Béja", "Medjez el-Bab", "Jendouba", "Tabarka", "Le Kef", "Siliana",
+    "Sousse", "Hammam Sousse", "Msaken", "Akouda", "Kalaa Kebira",
+    "Monastir", "Moknine", "Ksar Hellal", "Jemmal", "Mahdia", "Ksour Essef",
+    "Sfax", "Sakiet Ezzit", "Sakiet Eddaier", "Gremda", "Chihia", "El Ain", "Thyna",
+    "Kairouan", "Kasserine", "Sbeitla", "Sidi Bouzid",
+    "Gabès", "Médenine", "Djerba Houmt Souk", "Djerba Midoun", "Zarzis", "Ben Gardane",
+    "Tataouine", "Gafsa", "Métlaoui", "Tozeur", "Nefta", "Kébili", "Douz",
+]
+
+TCL_REP_COLS = [
+    ("Municipalité / Commune", 230, Qt.AlignmentFlag.AlignLeft),
+    ("Chiffre d'affaires (D)", 150, Qt.AlignmentFlag.AlignRight),
+    ("Part (%)",                90, Qt.AlignmentFlag.AlignRight),
+    ("Quote-part TCL (D)",     150, Qt.AlignmentFlag.AlignRight),
+]
 
 
 class TaxesMunicipalesTabQt(QWidget):
@@ -162,6 +184,10 @@ class TaxesMunicipalesTabQt(QWidget):
 
     # ── TCL ──────────────────────────────────────────────────────────────────
     def _build_tcl_tab(self) -> QWidget:
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+
         w = QWidget()
         vl = QVBoxLayout(w)
         vl.setContentsMargins(16, 12, 16, 12)
@@ -169,7 +195,7 @@ class TaxesMunicipalesTabQt(QWidget):
 
         info = QLabel(
             "ℹ️  La TCL est calculée sur le chiffre d'affaires brut TTC "
-            "au taux de 0.2%.")
+            "au taux de 0.2% (0.1% pour le CA export).")
         info.setWordWrap(True)
         info.setStyleSheet(f"color:{COLORS['info']}; font-style:italic;")
         vl.addWidget(info)
@@ -229,6 +255,80 @@ class TaxesMunicipalesTabQt(QWidget):
         rl.addStretch()
         vl.addWidget(res_box)
 
+        # ── Défalcation du CA sur plusieurs municipalités (Page 11) ──────────
+        self._updating_tcl_rep = False
+        rep_box = QGroupBox("🏛️  Défalcation du chiffre d'affaires par municipalité (Page 11)")
+        rep_vl = QVBoxLayout(rep_box)
+        rep_vl.setSpacing(8)
+
+        rep_info = QLabel(
+            "Répartissez le chiffre d'affaires entre les municipalités concernées : "
+            "la quote-part TCL de chaque commune est calculée au prorata du CA "
+            "(مناب الجماعة = المعلوم × رقم المعاملات بالجماعة / رقم المعاملات الجملي)."
+        )
+        rep_info.setWordWrap(True)
+        rep_info.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:9pt;")
+        rep_vl.addWidget(rep_info)
+
+        add_bar = QHBoxLayout()
+        add_bar.addWidget(QLabel("Municipalité :"))
+        self._tcl_mun_combo = QComboBox()
+        self._tcl_mun_combo.setEditable(True)
+        self._tcl_mun_combo.setMinimumWidth(190)
+        self._tcl_mun_combo.addItems(MUNICIPALITES_TUNISIE)
+        self._tcl_mun_combo.setCurrentText("")
+        _le = self._tcl_mun_combo.lineEdit()
+        if _le is not None:
+            _le.setPlaceholderText("Choisir ou saisir une municipalité...")
+        add_bar.addWidget(self._tcl_mun_combo, stretch=1)
+
+        add_bar.addWidget(QLabel("CA (D) :"))
+        self._tcl_mun_ca = self._spin(max_val=999_999_999)
+        add_bar.addWidget(self._tcl_mun_ca)
+
+        btn_reste = self._btn("⚖️  Solde", COLORS['secondary'] if 'secondary' in COLORS else COLORS['info'],
+                              self._fill_tcl_mun_reste)
+        btn_reste.setToolTip("Remplir automatiquement le chiffre d'affaires restant à répartir")
+        add_bar.addWidget(btn_reste)
+
+        add_bar.addWidget(self._btn("➕  Ajouter", COLORS['primary'], self._add_tcl_mun))
+        rep_vl.addLayout(add_bar)
+
+        self._tcl_rep_table = QTableWidget(0, len(TCL_REP_COLS))
+        self._tcl_rep_table.setHorizontalHeaderLabels([c[0] for c in TCL_REP_COLS])
+        self._tcl_rep_table.setAlternatingRowColors(True)
+        self._tcl_rep_table.verticalHeader().setVisible(False)
+        self._tcl_rep_table.setMinimumHeight(140)
+        self._tcl_rep_table.setMaximumHeight(240)
+        hdr = self._tcl_rep_table.horizontalHeader()
+        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        for i in range(1, len(TCL_REP_COLS)):
+            self._tcl_rep_table.setColumnWidth(i, TCL_REP_COLS[i][1])
+        self._tcl_rep_table.itemChanged.connect(self._on_tcl_rep_item_changed)
+        rep_vl.addWidget(self._tcl_rep_table)
+
+        rep_actions = QHBoxLayout()
+        rep_actions.addWidget(self._btn("🗑  Supprimer", COLORS['error'], self._del_tcl_mun))
+        rep_actions.addWidget(self._btn("🗑  Tout effacer", COLORS['warning'], self._clear_tcl_mun))
+        btn_def = self._btn("📋  Modèle fiscal", COLORS['primary'], self._apply_fiscal_default_rep)
+        btn_def.setToolTip(
+            "Appliquer la clé de répartition (%) configurée dans Paramétrage fiscal → Défalcation TCL"
+        )
+        rep_actions.addWidget(btn_def)
+        btn_apply_ca = self._btn("📥  Appliquer somme au CA local", COLORS['info'], self._apply_rep_total_to_ca)
+        btn_apply_ca.setToolTip("Remplace le CA local brut TTC par la somme des CA répartis par municipalité")
+        rep_actions.addWidget(btn_apply_ca)
+        rep_actions.addStretch()
+        rep_vl.addLayout(rep_actions)
+
+        self._tcl_rep_status_lbl = QLabel("Aucune défalcation saisie (établissement unique).")
+        self._tcl_rep_status_lbl.setWordWrap(True)
+        self._tcl_rep_status_lbl.setStyleSheet(
+            f"color:{COLORS['text_secondary']}; font-weight:600; padding:4px 6px;")
+        rep_vl.addWidget(self._tcl_rep_status_lbl)
+
+        vl.addWidget(rep_box)
+
         bar = QHBoxLayout()
         bar.addWidget(self._btn("🔄  Depuis les ventes", COLORS['info'],
                                 self._recalc_tcl_from_ventes))
@@ -237,7 +337,418 @@ class TaxesMunicipalesTabQt(QWidget):
         bar.addStretch()
         vl.addLayout(bar)
         vl.addStretch()
-        return w
+
+        scroll.setWidget(w)
+        return scroll
+
+    # ── Défalcation TCL par municipalité ─────────────────────────────────────
+    def _get_tcl_rep_rows(self) -> list[dict]:
+        """Lit les lignes (municipalite, ca) depuis le tableau de défalcation."""
+        rows: list[dict] = []
+        if not hasattr(self, "_tcl_rep_table"):
+            return rows
+        for r in range(self._tcl_rep_table.rowCount()):
+            it_m = self._tcl_rep_table.item(r, 0)
+            it_c = self._tcl_rep_table.item(r, 1)
+            mun = (it_m.text() if it_m else "").strip()
+            raw_ca = (it_c.text() if it_c else "0").replace(" ", "").replace(",", ".")
+            try:
+                ca_val = max(0.0, float(raw_ca))
+            except ValueError:
+                ca_val = 0.0
+            if mun or ca_val > 0:
+                rows.append({"municipalite": mun, "ca": round(ca_val, 3)})
+        return rows
+
+    def _get_tcl_repartition_json(self) -> Optional[str]:
+        """Retourne le JSON de défalcation TCL (ou None si vide)."""
+        import json
+        rows = self._get_tcl_rep_rows()
+        if not rows:
+            return None
+        ca_local = self._tcl_ca.value()
+        ca_exp = self._tcl_ca_export.value() if hasattr(self, "_tcl_ca_export") else 0.0
+        due = round(ca_local * 0.002 + ca_exp * 0.001, 3)
+        tcl_a_repartir = round(max(due, self._tcl_min.value()), 3)
+        total_ca = sum(r["ca"] for r in rows)
+
+        # Calcul des quote-parts avec ajustement d'arrondi sur la dernière ligne non nulle
+        last_pos_idx = max((i for i, r in enumerate(rows) if r["ca"] > 0), default=-1)
+        cum_part = 0.0
+        result = []
+        for i, r in enumerate(rows):
+            if total_ca > 0 and r["ca"] > 0:
+                pct = round((r["ca"] / total_ca) * 100.0, 2)
+                if i == last_pos_idx:
+                    part = round(max(0.0, tcl_a_repartir - cum_part), 3)
+                else:
+                    part = round(tcl_a_repartir * (r["ca"] / total_ca), 3)
+                    cum_part = round(cum_part + part, 3)
+            else:
+                pct = 0.0
+                part = 0.0
+            result.append({
+                "municipalite": r["municipalite"],
+                "ca": round(r["ca"], 3),
+                "pourcentage": pct,
+                "part_tcl": part,
+            })
+        return json.dumps(result, ensure_ascii=False)
+
+    def _load_tcl_repartition_json(self, raw_json: Optional[str]):
+        """Charge la table de défalcation TCL depuis le JSON sauvegardé."""
+        if not hasattr(self, "_tcl_rep_table"):
+            return
+        self._updating_tcl_rep = True
+        try:
+            self._tcl_rep_table.setRowCount(0)
+            if raw_json:
+                import json
+                rows = json.loads(raw_json)
+                if isinstance(rows, list):
+                    for rd in rows:
+                        mun = str(rd.get("municipalite", "")).strip()
+                        try:
+                            ca_val = float(rd.get("ca", 0.0) or 0.0)
+                        except (TypeError, ValueError):
+                            ca_val = 0.0
+                        self._insert_tcl_rep_row(mun, ca_val)
+        except Exception as e:
+            logger.warning(f"_load_tcl_repartition_json: {e}")
+        finally:
+            self._updating_tcl_rep = False
+        self._recalc_tcl_repartition(trigger_save=False)
+
+    def _insert_tcl_rep_row(self, mun: str, ca_val: float):
+        """Insère une ligne dans la table de défalcation (appelant gère _updating_tcl_rep)."""
+        t = self._tcl_rep_table
+        r = t.rowCount()
+        t.insertRow(r)
+        R = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+        L = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+
+        it_mun = QTableWidgetItem(mun)
+        it_mun.setTextAlignment(L)
+        t.setItem(r, 0, it_mun)
+
+        it_ca = QTableWidgetItem(f"{ca_val:.3f}")
+        it_ca.setTextAlignment(R)
+        t.setItem(r, 1, it_ca)
+
+        it_pct = QTableWidgetItem("0.00 %")
+        it_pct.setTextAlignment(R)
+        it_pct.setFlags(it_pct.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        t.setItem(r, 2, it_pct)
+
+        it_part = QTableWidgetItem("0.000")
+        it_part.setTextAlignment(R)
+        it_part.setFlags(it_part.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        t.setItem(r, 3, it_part)
+
+    @Slot()
+    def _fill_tcl_mun_reste(self):
+        ca_tcl_total = round(
+            self._tcl_ca.value() + (self._tcl_ca_export.value() if hasattr(self, "_tcl_ca_export") else 0.0),
+            3,
+        )
+        total_rep = sum(r["ca"] for r in self._get_tcl_rep_rows())
+        reste = round(max(0.0, ca_tcl_total - total_rep), 3)
+        self._tcl_mun_ca.setValue(reste)
+
+    def _apply_ratios_to_table(self, ratios: list[tuple[str, float]], ca_total: float, trigger_save: bool = False):
+        """Remplit la table de défalcation à partir d'une liste [(municipalite, pct), ...] et d'un CA total."""
+        if not hasattr(self, "_tcl_rep_table") or not ratios:
+            return
+        total_pct = sum(p for _, p in ratios if p > 0)
+        last_pos = max((i for i, (_, p) in enumerate(ratios) if p > 0), default=-1)
+        cum_ca = 0.0
+        self._updating_tcl_rep = True
+        try:
+            self._tcl_rep_table.setRowCount(0)
+            for i, (mun, pct) in enumerate(ratios):
+                if ca_total > 0 and total_pct > 0 and pct > 0:
+                    if i == last_pos:
+                        ca_v = round(max(0.0, ca_total - cum_ca), 3)
+                    else:
+                        ca_v = round(ca_total * (pct / total_pct), 3)
+                        cum_ca = round(cum_ca + ca_v, 3)
+                else:
+                    ca_v = 0.0
+                self._insert_tcl_rep_row(mun, ca_v)
+        finally:
+            self._updating_tcl_rep = False
+        self._recalc_tcl_repartition(trigger_save=trigger_save)
+
+    @staticmethod
+    def _parse_ratios_from_json(raw_json: Optional[str]) -> list[tuple[str, float]]:
+        """Extrait [(municipalite, pct), ...] depuis un JSON de modèle fiscal ou d'une déclaration précédente."""
+        if not raw_json:
+            return []
+        try:
+            import json
+            rows = json.loads(raw_json) if isinstance(raw_json, str) else raw_json
+            if not isinstance(rows, list):
+                return []
+            out: list[tuple[str, float]] = []
+            # 1. Utiliser pourcentage si présent
+            for rd in rows:
+                if not isinstance(rd, dict):
+                    continue
+                mun = str(rd.get("municipalite", "")).strip()
+                pct = float(rd.get("pourcentage", 0.0) or 0.0)
+                if mun and pct > 0:
+                    out.append((mun, pct))
+            if out:
+                return out
+            # 2. Sinon dériver les pourcentages depuis les CA
+            ca_sum = sum(float(rd.get("ca", 0.0) or 0.0) for rd in rows if isinstance(rd, dict))
+            if ca_sum > 0:
+                for rd in rows:
+                    if not isinstance(rd, dict):
+                        continue
+                    mun = str(rd.get("municipalite", "")).strip()
+                    ca_v = float(rd.get("ca", 0.0) or 0.0)
+                    if mun and ca_v > 0:
+                        out.append((mun, round((ca_v / ca_sum) * 100.0, 4)))
+            return out
+        except Exception as e:
+            logger.debug(f"_parse_ratios_from_json: {e}")
+            return []
+
+    def _fetch_default_tcl_ratios(self, session, decl) -> list[tuple[str, float]]:
+        """Récupère la clé de défalcation TCL : Paramétrage fiscal du dossier, sinon déclaration précédente."""
+        from models import DeclarationMensuelle, TaxesMunicipales, Societe
+        # 1. Modèle fiscal du dossier (Societe.tcl_repartition_defaut)
+        raw_def = None
+        if getattr(decl, "societe", None) is not None:
+            raw_def = getattr(decl.societe, "tcl_repartition_defaut", None)
+        elif getattr(decl, "societe_id", None):
+            soc = session.query(Societe).filter_by(id=decl.societe_id).first()
+            if soc:
+                raw_def = getattr(soc, "tcl_repartition_defaut", None)
+        ratios = self._parse_ratios_from_json(raw_def)
+        if ratios:
+            return ratios
+
+        # 2. Rappel depuis la dernière déclaration précédente du même dossier ayant une défalcation
+        soc_id = getattr(decl, "societe_id", None)
+        if soc_id:
+            prev_list = (
+                session.query(TaxesMunicipales.tcl_repartition)
+                .join(DeclarationMensuelle, TaxesMunicipales.declaration_id == DeclarationMensuelle.id)
+                .filter(
+                    DeclarationMensuelle.societe_id == soc_id,
+                    DeclarationMensuelle.id != decl.id,
+                    TaxesMunicipales.tcl_repartition.isnot(None),
+                    TaxesMunicipales.tcl_repartition != "",
+                )
+                .order_by(DeclarationMensuelle.annee.desc(), DeclarationMensuelle.mois.desc())
+                .limit(5)
+                .all()
+            )
+            for (prev_raw,) in prev_list:
+                ratios = self._parse_ratios_from_json(prev_raw)
+                if ratios:
+                    return ratios
+        return []
+
+    @Slot()
+    def _apply_fiscal_default_rep(self):
+        if not require_write(self):
+            return
+        decl = self.get_current_declaration()
+        if not decl:
+            return
+        try:
+            from models import DeclarationMensuelle
+            from sqlalchemy.orm import joinedload
+            ratios = []
+            with self._db_session() as session:
+                d = (
+                    session.query(DeclarationMensuelle)
+                    .options(joinedload(DeclarationMensuelle.societe))
+                    .filter_by(id=decl.id)
+                    .first()
+                )
+                if d:
+                    ratios = self._fetch_default_tcl_ratios(session, d)
+            if not ratios:
+                styled_info(
+                    self, "Modèle non configuré",
+                    "Aucune clé de défalcation TCL n'est configurée dans "
+                    "Paramétrage fiscal → Défalcation TCL (ni dans une déclaration précédente)."
+                )
+                return
+            ca_total = round(
+                self._tcl_ca.value() + (self._tcl_ca_export.value() if hasattr(self, "_tcl_ca_export") else 0.0),
+                3,
+            )
+            self._tcl_rep_ratios = ratios
+            self._tcl_rep_from_default = True
+            self._apply_ratios_to_table(ratios, ca_total, trigger_save=True)
+        except Exception as e:
+            styled_critical(self, "Erreur", str(e))
+
+    @Slot()
+    def _add_tcl_mun(self):
+        if not require_write(self):
+            return
+        self._tcl_rep_from_default = False
+        mun = self._tcl_mun_combo.currentText().strip()
+        ca_val = round(self._tcl_mun_ca.value(), 3)
+        if not mun:
+            styled_info(self, "Municipalité requise", "Veuillez sélectionner ou saisir une municipalité.")
+            return
+        if ca_val <= 0:
+            styled_info(self, "Montant requis", "Veuillez saisir un chiffre d'affaires supérieur à 0.")
+            return
+
+        self._updating_tcl_rep = True
+        try:
+            # Si la municipalité existe déjà, cumuler son CA
+            merged = False
+            for r in range(self._tcl_rep_table.rowCount()):
+                it0 = self._tcl_rep_table.item(r, 0)
+                if it0 and it0.text().strip().lower() == mun.lower():
+                    it1 = self._tcl_rep_table.item(r, 1)
+                    old_ca = float((it1.text() if it1 else "0").replace(" ", "").replace(",", "."))
+                    if it1:
+                        it1.setText(f"{old_ca + ca_val:.3f}")
+                    merged = True
+                    break
+            if not merged:
+                self._insert_tcl_rep_row(mun, ca_val)
+        finally:
+            self._updating_tcl_rep = False
+
+        self._tcl_mun_combo.setCurrentText("")
+        self._tcl_mun_ca.setValue(0.0)
+        self._recalc_tcl_repartition(trigger_save=True)
+
+    @Slot()
+    def _del_tcl_mun(self):
+        if not require_write(self):
+            return
+        self._tcl_rep_from_default = False
+        row = self._tcl_rep_table.currentRow()
+        if row >= 0:
+            self._tcl_rep_table.removeRow(row)
+            self._recalc_tcl_repartition(trigger_save=True)
+
+    @Slot()
+    def _clear_tcl_mun(self):
+        if not require_write(self):
+            return
+        self._tcl_rep_from_default = False
+        if self._tcl_rep_table.rowCount() == 0:
+            return
+        self._tcl_rep_table.setRowCount(0)
+        self._recalc_tcl_repartition(trigger_save=True)
+
+    @Slot()
+    def _apply_rep_total_to_ca(self):
+        if not require_write(self):
+            return
+        total_rep = round(sum(r["ca"] for r in self._get_tcl_rep_rows()), 3)
+        if total_rep <= 0:
+            return
+        self._tcl_ca.setValue(total_rep)
+
+    @Slot(QTableWidgetItem)
+    def _on_tcl_rep_item_changed(self, item: QTableWidgetItem):
+        if getattr(self, "_updating_tcl_rep", False):
+            return
+        self._tcl_rep_from_default = False
+        if item.column() == 1:
+            raw = item.text().replace(" ", "").replace(",", ".")
+            try:
+                val = max(0.0, float(raw))
+            except ValueError:
+                val = 0.0
+            self._updating_tcl_rep = True
+            try:
+                item.setText(f"{val:.3f}")
+            finally:
+                self._updating_tcl_rep = False
+        self._recalc_tcl_repartition(trigger_save=True)
+
+    def _recalc_tcl_repartition(self, trigger_save: bool = False):
+        """Met à jour les colonnes Part (%) et Quote-part TCL (D) et le bandeau de contrôle."""
+        if not hasattr(self, "_tcl_rep_table"):
+            return
+        ca_local = self._tcl_ca.value()
+        ca_exp = self._tcl_ca_export.value() if hasattr(self, "_tcl_ca_export") else 0.0
+        ca_tcl_total = round(ca_local + ca_exp, 3)
+        due = round(ca_local * 0.002 + ca_exp * 0.001, 3)
+        tcl_a_repartir = round(max(due, self._tcl_min.value()), 3)
+
+        rows = []
+        for r in range(self._tcl_rep_table.rowCount()):
+            it_c = self._tcl_rep_table.item(r, 1)
+            raw = (it_c.text() if it_c else "0").replace(" ", "").replace(",", ".")
+            try:
+                ca_v = max(0.0, float(raw))
+            except ValueError:
+                ca_v = 0.0
+            rows.append(ca_v)
+
+        total_ca_rep = round(sum(rows), 3)
+        last_pos_idx = max((i for i, v in enumerate(rows) if v > 0), default=-1)
+        cum_part = 0.0
+
+        self._updating_tcl_rep = True
+        try:
+            for i, ca_v in enumerate(rows):
+                if total_ca_rep > 0 and ca_v > 0:
+                    pct = (ca_v / total_ca_rep) * 100.0
+                    if i == last_pos_idx:
+                        part = round(max(0.0, tcl_a_repartir - cum_part), 3)
+                    else:
+                        part = round(tcl_a_repartir * (ca_v / total_ca_rep), 3)
+                        cum_part = round(cum_part + part, 3)
+                else:
+                    pct = 0.0
+                    part = 0.0
+                it_pct = self._tcl_rep_table.item(i, 2)
+                it_part = self._tcl_rep_table.item(i, 3)
+                if it_pct:
+                    it_pct.setText(f"{pct:.2f} %")
+                if it_part:
+                    it_part.setText(f"{part:.3f}")
+        finally:
+            self._updating_tcl_rep = False
+
+        if not rows:
+            self._tcl_rep_status_lbl.setText("Aucune défalcation saisie (établissement unique).")
+            self._tcl_rep_status_lbl.setStyleSheet(
+                f"color:{COLORS['text_secondary']}; font-weight:600; padding:4px 6px;")
+        else:
+            sum_parts = round(tcl_a_repartir if total_ca_rep > 0 else 0.0, 3)
+            diff = round(total_ca_rep - ca_tcl_total, 3)
+            if abs(diff) <= 0.005:
+                self._tcl_rep_status_lbl.setText(
+                    f"✅  Répartition équilibrée : {total_ca_rep:,.3f} D (100 %)  ·  "
+                    f"TCL répartie : {sum_parts:,.3f} D"
+                )
+                self._tcl_rep_status_lbl.setStyleSheet(
+                    f"color:{COLORS['success']}; font-weight:700; padding:4px 6px;")
+            else:
+                self._tcl_rep_status_lbl.setText(
+                    f"⚠️  CA réparti : {total_ca_rep:,.3f} D / CA TCL : {ca_tcl_total:,.3f} D "
+                    f"(écart : {diff:+,.3f} D)  ·  TCL répartie : {sum_parts:,.3f} D"
+                )
+                self._tcl_rep_status_lbl.setStyleSheet(
+                    f"color:{COLORS['warning']}; font-weight:700; padding:4px 6px;")
+
+        if trigger_save:
+            if not hasattr(self, "_tcl_save_debouncer"):
+                from ui_components_qt import Debouncer
+                self._tcl_save_debouncer = Debouncer(
+                    lambda: self._auto_save_tcl(emit_refresh=True),
+                    delay_ms=350,
+                    parent=self,
+                )
+            self._tcl_save_debouncer.trigger()
 
     @Slot()
     def _recalc_tcl(self, auto_save: bool = True, emit_refresh: bool = True):
@@ -247,6 +758,7 @@ class TaxesMunicipalesTabQt(QWidget):
         self._tcl_due_lbl.setText(f"{due:.3f} D")
         restant = max(due, self._tcl_min.value())
         self._tcl_result_lbl.setText(f"{restant:.3f} D")
+        self._recalc_tcl_repartition(trigger_save=False)
         if auto_save:
             if emit_refresh:
                 if not hasattr(self, "_tcl_save_debouncer"):
@@ -273,6 +785,7 @@ class TaxesMunicipalesTabQt(QWidget):
             min_ = self._tcl_min.value()
             due = round(ca * 0.002 + ca_exp * 0.001, 3)
             reste = round(max(due, min_), 3)
+            rep_json = self._get_tcl_repartition_json()
 
             changed = False
             with self._db_session() as session:
@@ -291,6 +804,7 @@ class TaxesMunicipalesTabQt(QWidget):
                     or abs((tm.tcl_restant_du or 0.0) - reste) > 0.0005
                     or abs((tm.tcl_ir_is_du or 0.0) - ir) > 0.0005
                     or abs((tm.tcl_minimum or 0.0) - min_) > 0.0005
+                    or (getattr(tm, "tcl_repartition", None) or None) != rep_json
                 ):
                     changed = True
 
@@ -304,6 +818,7 @@ class TaxesMunicipalesTabQt(QWidget):
                 tm.tcl_ir_is_du = ir
                 tm.tcl_minimum = min_
                 tm.tcl_restant_du = reste
+                tm.tcl_repartition = rep_json
                 tm.calculate_totals()
                 d.calculate_total()
 
@@ -344,6 +859,13 @@ class TaxesMunicipalesTabQt(QWidget):
                 self._tcl_ca_export.blockSignals(True)
                 self._tcl_ca_export.setValue(total_export)
                 self._tcl_ca_export.blockSignals(False)
+            # Si la défalcation provient du modèle fiscal / rappel auto, recalculer les CA par commune
+            if getattr(self, "_tcl_rep_from_default", False) and getattr(self, "_tcl_rep_ratios", None):
+                self._apply_ratios_to_table(
+                    self._tcl_rep_ratios,
+                    round(total_local + total_export, 3),
+                    trigger_save=False,
+                )
             # En mode silent (appelé depuis load_data), ne pas émettre refresh_callback
             # pour éviter une boucle infinie declaration_loaded -> load_data -> data_refreshed
             self._recalc_tcl(auto_save=True, emit_refresh=not silent)
@@ -644,6 +1166,7 @@ class TaxesMunicipalesTabQt(QWidget):
                 tm.tcl_ir_is_du  = tcl_ir
                 tm.tcl_minimum   = tcl_min_
                 tm.tcl_restant_du = tcl_reste
+                tm.tcl_repartition = self._get_tcl_repartition_json()
                 
                 # Hôtel
                 tm.hotel_base_nuitees  = h_nuit
@@ -728,11 +1251,15 @@ class TaxesMunicipalesTabQt(QWidget):
             with self._db_session() as session:
                 decl = (session.query(DeclarationMensuelle)
                         .options(
+                            joinedload(DeclarationMensuelle.societe),
                             joinedload(DeclarationMensuelle.taxes_municipales),
                             selectinload(DeclarationMensuelle.factures_vente))
                         .filter_by(id=declaration.id).first())
                 if decl:
-                    self._populate(decl)
+                    tm_existing = decl.taxes_municipales
+                    has_saved_rep = bool(tm_existing and getattr(tm_existing, "tcl_repartition", None))
+                    default_ratios = [] if has_saved_rep else self._fetch_default_tcl_ratios(session, decl)
+                    self._populate(decl, default_ratios=default_ratios)
 
             # ✅ Toujours recalculer la TCL depuis les factures de vente (automatique)
             self._recalc_tcl_from_ventes(silent=True)
@@ -740,9 +1267,21 @@ class TaxesMunicipalesTabQt(QWidget):
         except Exception as e:
             logger.error(f"TaxesMunicipalesTabQt.load_data: {e}")
 
-    def _populate(self, decl):
+    def _populate(self, decl, default_ratios: Optional[list[tuple[str, float]]] = None):
+        self._tcl_rep_from_default = False
+        self._tcl_rep_ratios = []
         tm = decl.taxes_municipales
         if not tm:
+            if default_ratios:
+                self._tcl_rep_ratios = default_ratios
+                self._tcl_rep_from_default = True
+                ca_tot = round(
+                    self._tcl_ca.value() + (self._tcl_ca_export.value() if hasattr(self, "_tcl_ca_export") else 0.0),
+                    3,
+                )
+                self._apply_ratios_to_table(default_ratios, ca_tot, trigger_save=False)
+            else:
+                self._load_tcl_repartition_json(None)
             return
 
         tax_str = decl.tax_selection or ""
@@ -772,7 +1311,20 @@ class TaxesMunicipalesTabQt(QWidget):
             self._tcl_ca_export.blockSignals(False)
         self._tcl_ir.setValue(tm.tcl_ir_is_du or 0)
         self._tcl_min.setValue(tm.tcl_minimum or 0)
-        self._recalc_tcl()
+        saved_rep = getattr(tm, "tcl_repartition", None)
+        if saved_rep:
+            self._load_tcl_repartition_json(saved_rep)
+        elif default_ratios:
+            self._tcl_rep_ratios = default_ratios
+            self._tcl_rep_from_default = True
+            ca_tot = round(
+                float(tm.tcl_base or 0.0) + float(getattr(tm, "tcl_ca_export", 0.0) or 0.0),
+                3,
+            )
+            self._apply_ratios_to_table(default_ratios, ca_tot, trigger_save=False)
+        else:
+            self._load_tcl_repartition_json(None)
+        self._recalc_tcl(auto_save=False)
 
         # Hôtel
         if tm.hotel_categorie:

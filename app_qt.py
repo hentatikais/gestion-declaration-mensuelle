@@ -499,6 +499,8 @@ class MainWindowQt(QMainWindow):
         m_pil.addAction(act("📅 Calendrier des échéances fiscales…", self._open_echeances_fiscales, icon="📅"))
         m_pil.addAction(act("📊 Tableau de bord annuel…", self._open_dashboard_annuel, icon="📊"))
         m_pil.addAction(act("🔍 Recherche globale factures (Ctrl+F)", self._open_global_search, "Ctrl+F", "🔍"))
+        m_decl.addSeparator()
+        m_decl.addAction(act("Impression Chèques · Traites · Virements…", self._open_cheque_printer, icon="💳"))
 
         # ── Fichier Tiers & Bénéficiaires (unifié) ─────────────────────────
         m_tiers = mb.addMenu(tr("Tiers & Bénéficiaires"))
@@ -572,6 +574,7 @@ class MainWindowQt(QMainWindow):
         # ── Aide ──────────────────────────────────────────────────────────
         m_help = mb.addMenu(tr("Aide"))
         m_help.addAction(act("📖  Guide d'utilisation", self._show_help, "F1", "📖"))
+        m_help.addAction(act("💡  Envoyer une remarque / proposition…", self._open_feedback, icon="💡"))
         m_help.addAction(act("🔄  Vérifier les mises à jour…", self._open_updates, icon="🔄"))
         m_help.addSeparator()
         m_help.addAction(act("À propos", self._open_about, icon="ℹ️"))
@@ -1055,8 +1058,9 @@ class MainWindowQt(QMainWindow):
         from msgbox_qt import _btn_style
         from i18n import get_language, SUPPORTED_LANGUAGES
 
+        from constants import APP_VERSION
         dlg = QDialog(self)
-        dlg.setWindowTitle(tr("📖  Guide d'utilisation — GestionDéclarations v0.9"))
+        dlg.setWindowTitle(tr(f"📖  Guide d'utilisation — GestionDéclarations v{APP_VERSION}"))
         dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
         dlg.setMinimumSize(940, 660)
         dlg.resize(1120, 760)
@@ -1259,7 +1263,7 @@ class MainWindowQt(QMainWindow):
                 browser.setMarkdown(_clean_latex_for_qt(md_content))
             else:
                 browser.setHtml(
-                    f"<h2>{tr('📖  Guide d\'utilisation — GestionDéclarations v0.9')}</h2>"
+                    f"<h2>{tr(f'📖  Guide d\'utilisation — GestionDéclarations v{APP_VERSION}')}</h2>"
                     "<p><code>GUIDE_UTILISATION.md</code> introuvable.</p>"
                 )
 
@@ -1846,6 +1850,28 @@ class MainWindowQt(QMainWindow):
     def _open_settings_paie(self):
         self._open_settings(mode="paie")
 
+    def _open_cheque_printer(self, initial_tab: str = "cheque", prefill: dict | None = None):
+        """Ouvre le module intégré d'impression Chèques, Traites et Ordres de Virement."""
+        from compat_bridge import require_feature
+        if not require_feature("impression_paiement", self):
+            return
+        from permissions_manager import can_write_feature
+        try:
+            from modules.cheque_printer.ui.cheque_printer_dialog import ChequePrinterDialog
+            can_w = can_write_feature(self.current_user, "impression_paiement")
+            dlg = ChequePrinterDialog(
+                self,
+                self.db_manager,
+                societe=self.current_societe,
+                initial_tab=initial_tab,
+                prefill=prefill,
+                read_only=not can_w,
+            )
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_cheque_printer: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
+
     def _open_db_connection(self):
         """Ouvre le paramétrage de connexion base de données et gestion du service PostgreSQL."""
         is_admin = bool(self.current_user and getattr(self.current_user, 'is_admin', False))
@@ -1861,6 +1887,9 @@ class MainWindowQt(QMainWindow):
             styled_critical(self, "Erreur", str(e))
 
     def _backup_societe(self):
+        from compat_bridge import require_feature
+        if not require_feature("backup", self):
+            return
         if not self.current_societe:
             styled_warning(self, "Attention", "Sélectionnez une société.")
             return
@@ -1872,6 +1901,9 @@ class MainWindowQt(QMainWindow):
             styled_critical(self, "Erreur", str(e))
 
     def _restore_societe(self):
+        from compat_bridge import require_feature
+        if not require_feature("backup", self, write=True):
+            return
         try:
             from settings_qt import SettingsDialog
             dlg = SettingsDialog(self, self.db_manager)
@@ -1992,6 +2024,21 @@ class MainWindowQt(QMainWindow):
             else:
                 dlg = LogsViewerDialog(self, mode)
                 dlg.show()
+        except Exception as e:
+            styled_critical(self, "Erreur", str(e))
+
+    def _open_feedback(self):
+        try:
+            from compat_bridge import QtSignalBridge
+            from feedback_dialog_qt import FeedbackDialogQt
+            cur_mod = ""
+            if hasattr(self, "_page_title") and self._page_title is not None:
+                cur_mod = self._page_title.text()
+            FeedbackDialogQt(
+                self,
+                current_module=cur_mod,
+                current_user=getattr(QtSignalBridge, "current_user", None),
+            ).exec()
         except Exception as e:
             styled_critical(self, "Erreur", str(e))
 
@@ -2642,8 +2689,13 @@ class MainWindowQt(QMainWindow):
         success_count = 0
         total_tabs = 0
 
-        # Parcourir tous les widgets d'onglets chargés
+        # Parcourir tous les widgets d'onglets chargés (en respectant les droits L/É par onglet)
+        from permissions_manager import can_write_tab
+        _tab_name_to_id = {v: k for k, v in ID_TO_TAB.items()}
         for name, widget in self._decl_widgets.items():
+            tid = _tab_name_to_id.get(name)
+            if tid and not can_write_tab(self.current_user, tid):
+                continue
             if hasattr(widget, "save_data"):
                 total_tabs += 1
                 try:

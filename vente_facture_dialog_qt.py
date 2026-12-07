@@ -166,6 +166,38 @@ class VenteFactureDialogQt(BaseDialogQt):
             tg.addWidget(widget, row, col + 1)
 
         self._root_layout.addWidget(totaux_box)
+
+        # ── Bandeau résumé paiement (visible dès l'ouverture de la facture) ──
+        from PySide6.QtWidgets import QPushButton as _QPB
+        self._pay_info_frame = QFrame()
+        self._pay_info_frame.setObjectName("payInfoFrame")
+        pay_info_lay = QHBoxLayout(self._pay_info_frame)
+        pay_info_lay.setContentsMargins(10, 6, 10, 6)
+        pay_info_lay.setSpacing(8)
+        self._lbl_pay_info = QLabel("⏳ Non réglée")
+        self._lbl_pay_info.setWordWrap(True)
+        pay_info_lay.addWidget(self._lbl_pay_info, stretch=1)
+        btn_go_regl = _QPB("💳 Règlement")
+        btn_go_regl.setFixedHeight(26)
+        btn_go_regl.setStyleSheet(
+            f"background:{COLORS.get('primary', '#2563EB')}; color:white; border:none; "
+            "border-radius:4px; padding:2px 10px; font-weight:600;"
+        )
+        btn_go_regl.clicked.connect(lambda: self._tabs.setCurrentIndex(self._tabs.count() - 1))
+        pay_info_lay.addWidget(btn_go_regl)
+        self._root_layout.addWidget(self._pay_info_frame)
+
+        for _sig in (
+            self._chk_reglee.toggled,
+            self._montant_paye_spin.valueChanged,
+            self._mode_paiement_combo.currentTextChanged,
+            self._ref_paiement_edit.textChanged,
+            self._chk_has_paiement.toggled,
+            self._date_paiement_edit.dateChanged,
+            self._chk_has_echeance.toggled,
+            self._date_echeance_edit.dateChanged,
+        ):
+            _sig.connect(lambda *_a: self._update_payment_info_bar())
         
         # ── Barre de navigation ◄ / ► (visible seulement en mode modification) ──
         if self._factures_list:
@@ -496,8 +528,8 @@ class VenteFactureDialogQt(BaseDialogQt):
         regl_l.addRow("Date paiement :", pay_row)
 
         from compat_bridge import QtSignalBridge
-        from permissions_manager import can_access_feature
-        self._can_edit_reglements = can_access_feature(QtSignalBridge.current_user, "reglements")
+        from permissions_manager import can_write_feature
+        self._can_edit_reglements = can_write_feature(QtSignalBridge.current_user, "reglements")
         if not self._can_edit_reglements:
             lbl_ro = QLabel("🔒 Droit « Règlements & Paiements » non accordé — consultation seule.")
             lbl_ro.setStyleSheet("color:#B45309; font-weight:600; background:#FFFBEB; padding:6px 10px; border-radius:4px;")
@@ -508,6 +540,18 @@ class VenteFactureDialogQt(BaseDialogQt):
                 self._chk_has_paiement, self._date_paiement_edit,
             ):
                 _rw.setEnabled(False)
+
+        from PySide6.QtWidgets import QPushButton as _QPB2
+        self._btn_print_pay = _QPB2("🖨️ Imprimer Chèque…")
+        self._btn_print_pay.setStyleSheet(
+            f"QPushButton {{ background:{COLORS.get('primary', '#2563EB')}; color:white; border:none; "
+            "border-radius:6px; padding:6px 14px; font-weight:600; } "
+            "QPushButton:disabled { background:#CBD5E1; color:#64748B; }"
+        )
+        self._btn_print_pay.clicked.connect(self._open_print_payment)
+        self._mode_paiement_combo.currentTextChanged.connect(lambda _t: self._update_print_payment_button())
+        regl_l.addRow("Impression paiement :", self._btn_print_pay)
+        self._update_print_payment_button()
 
         self._tabs.addTab(regl_w, "💳 Règlement")
 
@@ -679,6 +723,48 @@ class VenteFactureDialogQt(BaseDialogQt):
         if hasattr(self, '_chk_n1') and self._chk_n1.isChecked():
             self._update_n1_warning_text(float(total_ht))
         self._update_control_badges(float(total_ht), float(export_val), float(timbre))
+        self._update_payment_info_bar(float(total_ttc))
+
+    def _update_payment_info_bar(self, ttc_override: Optional[float] = None) -> None:
+        """Met à jour le bandeau récapitulatif de paiement visible dès l'ouverture de la facture."""
+        if not hasattr(self, "_lbl_pay_info"):
+            return
+        from ui_components_qt import format_tnd
+        if ttc_override is not None:
+            ttc = ttc_override
+        else:
+            try:
+                ttc = float(self._tot_ttc_lbl.text().replace(" D", "").replace(" ", "").replace(",", "."))
+            except ValueError:
+                ttc = 0.0
+        paye = self._montant_paye_spin.value() if hasattr(self, "_montant_paye_spin") else 0.0
+        reste = max(0.0, round(ttc - paye, 3))
+        reglee = (self._chk_reglee.isChecked() if hasattr(self, "_chk_reglee") else False) or (ttc > 0 and reste <= 0.001)
+
+        if reglee:
+            badge, bg, fg, bd = "✅ Réglée", "#ECFDF5", "#047857", "#6EE7B7"
+        elif paye > 0.001:
+            badge, bg, fg, bd = "🟡 Partielle", "#FFFBEB", "#B45309", "#FCD34D"
+        else:
+            badge, bg, fg, bd = "⏳ Non réglée", "#FEF2F2", "#B91C1C", "#FCA5A5"
+
+        parts = [f"<b>{badge}</b>", f"Encaissé : <b>{format_tnd(paye)}</b>", f"Reste : <b>{format_tnd(reste)}</b>"]
+        mode = self._mode_paiement_combo.currentText().strip() if hasattr(self, "_mode_paiement_combo") else ""
+        if mode and (paye > 0 or reglee):
+            parts.append(f"Mode : <b>{mode}</b>")
+        ref = self._ref_paiement_edit.text().strip() if hasattr(self, "_ref_paiement_edit") else ""
+        if ref:
+            parts.append(f"Réf : <b>{ref}</b>")
+        if hasattr(self, "_chk_has_paiement") and self._chk_has_paiement.isChecked():
+            parts.append(f"Le : <b>{self._date_paiement_edit.date().toString('dd/MM/yyyy')}</b>")
+        if hasattr(self, "_chk_has_echeance") and self._chk_has_echeance.isChecked():
+            parts.append(f"Échéance : <b>{self._date_echeance_edit.date().toString('dd/MM/yyyy')}</b>")
+
+        self._lbl_pay_info.setText("  ·  ".join(parts))
+        self._pay_info_frame.setStyleSheet(
+            f"QFrame#payInfoFrame {{ background:{bg}; border:1px solid {bd}; border-radius:6px; }}"
+            f"QFrame#payInfoFrame QLabel {{ color:{fg}; background:transparent; font-size:9pt; }}"
+        )
 
     def _update_control_badges(
         self,
@@ -1330,3 +1416,70 @@ class VenteFactureDialogQt(BaseDialogQt):
         except Exception as e:
             logger.error(f"Sauvegarde facture vente : {e}")
             self.show_error(f"Erreur lors de la sauvegarde :\n{e}")
+
+    def _update_print_payment_button(self):
+        """Adapte/filtre le bouton d'impression selon le mode de paiement choisi (Chèque, Traite ou Virement)."""
+        if not hasattr(self, "_btn_print_pay"):
+            return
+        from modules.cheque_printer.ui.cheque_printer_dialog import print_button_label_for_mode
+        mode_txt = self._mode_paiement_combo.currentText() if hasattr(self, "_mode_paiement_combo") else ""
+        enabled, label = print_button_label_for_mode(mode_txt)
+        self._btn_print_pay.setText(label)
+        self._btn_print_pay.setEnabled(enabled)
+
+    def _open_print_payment(self):
+        """Ouvre le module d'impression filtré sur la nature du moyen de paiement et pré-rempli depuis la facture vente."""
+        from compat_bridge import QtSignalBridge, require_feature
+        if not require_feature("impression_paiement", self):
+            return
+        from permissions_manager import can_write_feature
+        from modules.cheque_printer.ui.cheque_printer_dialog import ChequePrinterDialog, map_mode_to_print_type
+        from models import Societe
+
+        mode_txt = self._mode_paiement_combo.currentText() if hasattr(self, "_mode_paiement_combo") else ""
+        ptype = map_mode_to_print_type(mode_txt)
+        if not ptype:
+            from msgbox_qt import styled_warning
+            styled_warning(self, "Mode non imprimable", "L'impression de paiement est disponible pour Chèque, Traite ou Virement.")
+            return
+
+        soc = None
+        soc_id = getattr(self, "_societe_id", None) or getattr(self, "societe_id", None)
+        if soc_id:
+            try:
+                with self._db_session() as s:
+                    soc = s.query(Societe).filter_by(id=soc_id).first()
+                    if soc is not None:
+                        s.expunge(soc)
+            except Exception:
+                soc = None
+
+        montant = self._montant_paye_spin.value() if hasattr(self, "_montant_paye_spin") else 0.0
+        if montant <= 0:
+            try:
+                montant = float(self._tot_ttc_lbl.text().replace(" D", "").replace(" ", "").replace(",", "."))
+            except ValueError:
+                montant = 0.0
+        cli_tiers = getattr(self, "_client_tiers", None)
+        tiers_nom = str(getattr(cli_tiers, "nom", "") or "").strip() if cli_tiers is not None else ""
+        if not tiers_nom and hasattr(self, "_client_display"):
+            raw_c = self._client_display.text().strip()
+            tiers_nom = raw_c.split(" (IF:", 1)[0].strip() if " (IF:" in raw_c else raw_c
+        prefill = {
+            "type": ptype,
+            "deja_affecte": True,
+            "tiers_id": getattr(cli_tiers, "id", None) if cli_tiers is not None else getattr(self, "_client_tiers_id", None),
+            "tiers_nom": tiers_nom,
+            "montant": montant,
+            "numero": self._ref_paiement_edit.text().strip() if hasattr(self, "_ref_paiement_edit") else "",
+            "motif": f"Règlement Facture {self._facture_no.text().strip()}" if self._facture_no.text().strip() else "",
+            "date_emission": self._date_paiement_edit.date().toString("yyyy-MM-dd") if self._chk_has_paiement.isChecked() else "",
+            "date_echeance": self._date_echeance_edit.date().toString("yyyy-MM-dd") if self._chk_has_echeance.isChecked() else "",
+        }
+        can_w = can_write_feature(QtSignalBridge.current_user, "impression_paiement")
+        dlg = ChequePrinterDialog(
+            self, self.db_manager, societe=soc,
+            initial_tab=ptype, prefill=prefill, read_only=not can_w,
+            payment_type_filter=ptype,
+        )
+        dlg.exec()

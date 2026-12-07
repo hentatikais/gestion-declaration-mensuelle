@@ -5,7 +5,7 @@ import json
 import os
 import platform
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 def _get_app_dir() -> Path:
     """Retourne le dossier de données persistant de l'application."""
@@ -93,6 +93,34 @@ DEFAULT_CNSS_SALARIE = 9.68
 DEFAULT_CNSS_PATRONALE = 17.07
 PAIE_CONFIG_FILE = APP_DIR / "paie_config.json"
 
+DEFAULT_TAUX_CSS = 0.5
+DEFAULT_NB_MOIS_PAIE = 12.0
+
+# Jours fériés légaux tunisiens fixes (format "MM-DD" ; les fêtes religieuses mobiles s'ajoutent en "YYYY-MM-DD")
+DEFAULT_JOURS_FERIES_TUNISIE = [
+    {"date": "01-01", "libelle": "Jour de l'An"},
+    {"date": "03-20", "libelle": "Fête de l'Indépendance"},
+    {"date": "04-09", "libelle": "Journée des Martyrs"},
+    {"date": "05-01", "libelle": "Fête du Travail"},
+    {"date": "07-25", "libelle": "Fête de la République"},
+    {"date": "08-13", "libelle": "Fête de la Femme"},
+    {"date": "10-15", "libelle": "Fête de l'Évacuation"},
+    {"date": "12-17", "libelle": "Fête de la Révolution"},
+]
+
+# Modes calendrier :
+#   'forfait_26' : 26 jrs/mois (Régime 48h — standard PolyPaye)
+#   'forfait_22' : 22 jrs/mois (Régime 40h — Lun–Ven)
+#   'ouvrables'  : Jours ouvrables réels du mois (hors repos hebdomadaire)
+#   'ouvres'     : Jours ouvrés réels du mois (Lun–Ven)
+#   'calendaire' : Jours calendaires réels du mois (28/29/30/31)
+DEFAULT_CALENDRIER_PAIE = {
+    "regime_horaire": "48h",  # '48h' (208h/mois, H.Sup +75%) ou '40h' (173.333h/mois, H.Sup +25% <= 34.667h puis +50%)
+    "mode": "forfait_26",
+    "repos_hebdo": [6],  # 0=Lun .. 5=Sam, 6=Dim
+    "jours_feries": [dict(f) for f in DEFAULT_JOURS_FERIES_TUNISIE],
+}
+
 DEFAULT_BAREME_IRPP = [
     {"plafond": 5000.0,  "taux": 0.0},
     {"plafond": 10000.0, "taux": 15.0},
@@ -110,6 +138,15 @@ def get_paie_config() -> dict[str, Any]:
     defaults: dict[str, Any] = {
         "taux_cnss_salarie": DEFAULT_CNSS_SALARIE,
         "taux_cnss_patronale": DEFAULT_CNSS_PATRONALE,
+        "taux_css": DEFAULT_TAUX_CSS,
+        "irpp_cumulatif": False,
+        "nb_mois_paie": DEFAULT_NB_MOIS_PAIE,
+        "calendrier_paie": {
+            "regime_horaire": DEFAULT_CALENDRIER_PAIE["regime_horaire"],
+            "mode": DEFAULT_CALENDRIER_PAIE["mode"],
+            "repos_hebdo": list(DEFAULT_CALENDRIER_PAIE["repos_hebdo"]),
+            "jours_feries": [dict(f) for f in DEFAULT_JOURS_FERIES_TUNISIE],
+        },
         "bareme_irpp": [dict(r) for r in DEFAULT_BAREME_IRPP],
     }
     if not os.path.exists(PAIE_CONFIG_FILE):
@@ -120,11 +157,146 @@ def get_paie_config() -> dict[str, Any]:
         if isinstance(data, dict):
             defaults["taux_cnss_salarie"] = float(data.get("taux_cnss_salarie", DEFAULT_CNSS_SALARIE))
             defaults["taux_cnss_patronale"] = float(data.get("taux_cnss_patronale", DEFAULT_CNSS_PATRONALE))
+            defaults["taux_css"] = float(data.get("taux_css", DEFAULT_TAUX_CSS))
+            defaults["irpp_cumulatif"] = bool(data.get("irpp_cumulatif", False))
+            defaults["nb_mois_paie"] = float(data.get("nb_mois_paie", DEFAULT_NB_MOIS_PAIE))
+            cal = data.get("calendrier_paie")
+            if isinstance(cal, dict):
+                defaults["calendrier_paie"] = {
+                    "regime_horaire": str(cal.get("regime_horaire", "48h")),
+                    "mode": str(cal.get("mode", "forfait_26")),
+                    "repos_hebdo": [int(x) for x in cal.get("repos_hebdo", [6]) if 0 <= int(x) <= 6],
+                    "jours_feries": cal.get("jours_feries") if isinstance(cal.get("jours_feries"), list) else [dict(f) for f in DEFAULT_JOURS_FERIES_TUNISIE],
+                }
             if isinstance(data.get("bareme_irpp"), list) and data["bareme_irpp"]:
                 defaults["bareme_irpp"] = data["bareme_irpp"]
     except (json.JSONDecodeError, OSError, ValueError, TypeError):
         pass
     return defaults
+
+
+def calculer_calendrier_mois(annee: int, mois: int, cal_cfg: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """Calcule les jours calendaires, ouvrables/ouvrés, jours fériés payés et la base de pointage d'un mois."""
+    import calendar
+    from datetime import date as _date
+
+    if cal_cfg is None:
+        cal_cfg = get_paie_config().get("calendrier_paie", DEFAULT_CALENDRIER_PAIE)
+    mode = str(cal_cfg.get("mode", "forfait_26"))
+    repos = set(int(x) for x in cal_cfg.get("repos_hebdo", [6]))
+    if mode in ("forfait_22", "ouvres"):
+        repos_effectif = {5, 6}
+    elif mode == "calendaire":
+        repos_effectif = set()
+    else:
+        repos_effectif = repos
+
+    nb_cal = calendar.monthrange(annee, mois)[1]
+    jours_ouv = sum(1 for d in range(1, nb_cal + 1) if _date(annee, mois, d).weekday() not in repos_effectif)
+
+    # Recenser les jours fériés tombant dans (annee, mois)
+    feries_cfg = cal_cfg.get("jours_feries") or []
+    feries_mois: list[dict[str, str]] = []
+    feries_payes = 0
+    seen_days: set[int] = set()
+    for f in feries_cfg:
+        if not isinstance(f, dict):
+            continue
+        d_str = str(f.get("date", "")).strip()
+        lib = str(f.get("libelle", "")).strip()
+        day_num = None
+        if len(d_str) == 5 and d_str[2] == "-":
+            # Format "MM-DD" (fixe chaque année)
+            try:
+                mm, dd = int(d_str[:2]), int(d_str[3:5])
+                if mm == mois and 1 <= dd <= nb_cal:
+                    day_num = dd
+            except ValueError:
+                pass
+        elif len(d_str) == 10 and d_str[4] == "-" and d_str[7] == "-":
+            # Format "YYYY-MM-DD" (fête mobile)
+            try:
+                yy, mm, dd = int(d_str[:4]), int(d_str[5:7]), int(d_str[8:10])
+                if yy == annee and mm == mois and 1 <= dd <= nb_cal:
+                    day_num = dd
+            except ValueError:
+                pass
+        if day_num is not None and day_num not in seen_days:
+            seen_days.add(day_num)
+            wd = _date(annee, mois, day_num).weekday()
+            is_repos = wd in repos_effectif
+            feries_mois.append({
+                "date": f"{day_num:02d}/{mois:02d}",
+                "libelle": lib,
+                "sur_repos": "1" if is_repos else "0",
+            })
+            if not is_repos:
+                feries_payes += 1
+
+    if mode == "forfait_26":
+        base_jours = 26.0
+    elif mode == "forfait_22":
+        base_jours = 22.0
+    elif mode == "calendaire":
+        base_jours = float(nb_cal)
+    else:
+        base_jours = float(jours_ouv)
+
+    jrs_trav_def = round(max(0.0, base_jours - float(feries_payes)), 1)
+    return {
+        "regime_horaire": str(cal_cfg.get("regime_horaire", "48h")),
+        "mode": mode,
+        "jours_calendaires": nb_cal,
+        "jours_ouvrables": jours_ouv,
+        "jours_feries_payes": feries_payes,
+        "base_jours": base_jours,
+        "jours_travailles_defaut": jrs_trav_def,
+        "liste_feries": sorted(feries_mois, key=lambda x: x["date"]),
+    }
+
+
+def calculer_heures_sup(
+    salaire_base_ref: float,
+    heures_sup: float,
+    regime_horaire: str = "48h",
+) -> dict[str, float]:
+    """Calcule la rémunération des heures supplémentaires selon le Code du Travail tunisien (Art. 90) :
+      - Régime 48 h/semaine (208 h/mois)     : majoration +75 % (× 1,75) sur toutes les heures sup.
+      - Régime 40 h/semaine (173,333 h/mois) : majoration +25 % (× 1,25) jusqu'à 34,667 h/mois (40→48 h/sem),
+                                               puis +50 % (× 1,50) au-delà.
+    """
+    base = max(0.0, float(salaire_base_ref or 0.0))
+    h = max(0.0, float(heures_sup or 0.0))
+    reg = (regime_horaire or "48h").strip().lower()
+
+    if reg.startswith("40"):
+        heures_mois = 173.333333  # 40h × 52 / 12
+        seuil_25 = 34.666667      # (48 - 40) × 52 / 12
+        taux_h = (base / heures_mois) if base > 0.0 else 0.0
+        h_25 = min(h, seuil_25)
+        h_50 = max(0.0, h - seuil_25)
+        montant = round(h_25 * taux_h * 1.25 + h_50 * taux_h * 1.50, 3)
+        return {
+            "heures_mois": round(heures_mois, 3),
+            "taux_horaire": round(taux_h, 4),
+            "h_25": round(h_25, 2),
+            "h_50": round(h_50, 2),
+            "h_75": 0.0,
+            "montant": montant,
+        }
+
+    # Régime 48 h/semaine (défaut)
+    heures_mois = 208.0  # 48h × 52 / 12
+    taux_h = (base / heures_mois) if base > 0.0 else 0.0
+    montant = round(h * taux_h * 1.75, 3)
+    return {
+        "heures_mois": heures_mois,
+        "taux_horaire": round(taux_h, 4),
+        "h_25": 0.0,
+        "h_50": 0.0,
+        "h_75": round(h, 2),
+        "montant": montant,
+    }
 
 
 def save_paie_config(cfg: dict[str, Any]) -> None:

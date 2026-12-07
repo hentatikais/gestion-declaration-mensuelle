@@ -345,17 +345,36 @@ class SocietesTabQt(QWidget):
         """Applique le style Material aux boutons selon le thème actuel."""
         from theme_qt import COLORS
         colors = {
-            "success": (COLORS.get('success', '#198754'), COLORS.get('success_hover', '#157347')),
-            "primary": (COLORS['primary'], COLORS['primary_dark']),
-            "danger":  (COLORS.get('error', '#dc3545'), COLORS.get('error_hover', '#b02a37')),
+            "success": (COLORS.get('success', '#198754'), COLORS.get('success_hover', '#157347'), "white", "none"),
+            "primary": (COLORS['primary'], COLORS['primary_dark'], "white", "none"),
+            "danger":  (COLORS.get('error', '#dc3545'), COLORS.get('error_hover', '#b02a37'), "white", "none"),
+            "secondary": (
+                COLORS.get('surface_hover', '#F1F5F9'),
+                COLORS.get('border', '#E2E8F0'),
+                COLORS.get('text_primary', '#1E293B'),
+                f"1px solid {COLORS.get('border', '#CBD5E1')}",
+            ),
         }
-        bg, hv = colors.get(style_type, (COLORS['border'], COLORS['surface_hover']))
+        bg, hv, fg, brd = colors.get(
+            style_type,
+            (
+                COLORS.get('surface_hover', '#F1F5F9'),
+                COLORS.get('border', '#E2E8F0'),
+                COLORS.get('text_primary', '#1E293B'),
+                f"1px solid {COLORS.get('border', '#CBD5E1')}",
+            ),
+        )
         btn.setStyleSheet(f"""
             QPushButton {{
-                background: {bg}; color: white; border-radius: 6px;
-                padding: 6px 16px; font-weight: 600; border: none;
+                background: {bg}; color: {fg}; border-radius: 6px;
+                padding: 6px 16px; font-weight: 600; border: {brd};
             }}
             QPushButton:hover {{ background: {hv}; }}
+            QPushButton:disabled {{
+                background: {COLORS.get('bg_secondary', '#F1F5F9')};
+                color: {COLORS.get('text_muted', '#94A3B8')};
+                border: 1px solid {COLORS.get('border', '#E2E8F0')};
+            }}
         """)
         btn._style_type = style_type
     @Slot(int)
@@ -856,14 +875,16 @@ class SocieteDialog(QDialog):
 
 
     def _build(self):
-        from PySide6.QtWidgets import QDoubleSpinBox, QRadioButton, QButtonGroup
+        from PySide6.QtWidgets import QDoubleSpinBox, QRadioButton, QButtonGroup, QTabWidget
         from config_manager import get_paie_config
         from PySide6.QtCore import QRegularExpression
         from PySide6.QtGui import QRegularExpressionValidator
         self._updating_mf = False
-        self.setMinimumWidth(680)
+        self.setMinimumWidth(720)
         vl = QVBoxLayout(self)
-        fl = QFormLayout(); fl.setSpacing(8)
+        self._soc_tabs = QTabWidget()
+        tab_info = QWidget()
+        fl = QFormLayout(tab_info); fl.setSpacing(8)
 
         row_nature = QHBoxLayout()
         row_nature.setSpacing(14)
@@ -1091,7 +1112,37 @@ class SocieteDialog(QDialog):
         self._active_check.setChecked(True)
         fl.addRow("", self._active_check)
 
-        vl.addLayout(fl)
+        self._soc_tabs.addTab(tab_info, "🏢 Informations générales")
+
+        # ── Onglet Banques & Comptes du dossier (base unifiée PostgreSQL) ──
+        tab_bank = QWidget()
+        bl = QVBoxLayout(tab_bank)
+        bl.setContentsMargins(8, 8, 8, 8)
+        if self.societe is not None and getattr(self.societe, "id", None) is not None:
+            try:
+                from modules.cheque_printer import database as cp_db, societe_context
+                from modules.cheque_printer.ui.comptes_view import ComptesView
+                cp_db.set_db_manager(self.db_manager)
+                cp_db.init_db()
+                societe_context.definir(self.societe.id, self.societe.raison_sociale or "")
+                self._comptes_view = ComptesView(
+                    tab_bank,
+                    societe_id=self.societe.id,
+                    societe_nom=self.societe.raison_sociale or "",
+                )
+                bl.addWidget(self._comptes_view)
+            except Exception as _ce:
+                bl.addWidget(QLabel(f"Module Banques & Comptes indisponible : {_ce}"))
+        else:
+            lbl_save_first = QLabel(
+                "ℹ️ Enregistrez d'abord ce dossier pour ajouter et gérer ses banques et comptes bancaires."
+            )
+            lbl_save_first.setWordWrap(True)
+            lbl_save_first.setStyleSheet("color:#64748B; padding:16px; font-style:italic;")
+            bl.addWidget(lbl_save_first)
+            bl.addStretch()
+        self._soc_tabs.addTab(tab_bank, "🏦 Banques & Comptes")
+        vl.addWidget(self._soc_tabs, stretch=1)
 
         bar = QHBoxLayout()
         ok = QPushButton("💾 Enregistrer")

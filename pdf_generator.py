@@ -316,7 +316,7 @@ class PDFGenerator:
         self._draw_text(c, 1, 'code_acte', str(declaration.code_acte))
         code_postal = getattr(declaration.societe, 'code_postal', '')
         if code_postal:
-            self._draw_spaced(c, 1, 'code_postal', code_postal, spacing=14)
+            self._draw_spaced(c, 1, 'code_postal', code_postal, spacing=15)
         
         # ── Date cessation activité page 1 ────────────────────────────────
         try:
@@ -335,9 +335,9 @@ class PDFGenerator:
             if d is None:
                 last_day = calendar.monthrange(declaration.annee, declaration.mois)[1]
                 d = _date(declaration.annee, declaration.mois, last_day)
-            self._draw_spaced(c, 1, 'cessation_jour',  f"{d.day:02d}",    spacing=14)
-            self._draw_spaced(c, 1, 'cessation_mois',  f"{d.month:02d}",  spacing=14)
-            self._draw_spaced(c, 1, 'cessation_annee', f"{d.year}",       spacing=14)
+            self._draw_spaced(c, 1, 'cessation_jour',  f"{d.day:02d}",    spacing=15)
+            self._draw_spaced(c, 1, 'cessation_mois',  f"{d.month:02d}",  spacing=15)
+            self._draw_spaced(c, 1, 'cessation_annee', f"{d.year}",       spacing=15)
             logger.debug(f"Date cessation: {d.strftime('%d/%m/%Y')}")
         
         # ── Cases à cocher des taxes applicables (tableau page 1) ──
@@ -407,20 +407,23 @@ class PDFGenerator:
         total_retenues_p4 = sum(r.montant or 0 for r in declaration.retenue_source)
         self._draw_text(c, 4, 'total_retenues_p4', self.format_number(total_retenues_p4))
         
-        # TFP
+        # TFP (ligne 1% si industries manufacturières, sinon ligne 2% — taux déjà pré-imprimés)
         if declaration.tfp:
-            self._draw_text(c, 4, 'tfp_base', self.format_number(declaration.tfp.base_imposition))
-            self._draw_text(c, 4, 'tfp_taux', f"{declaration.tfp.taux*100:.1f}%")
-            self._draw_text(c, 4, 'tfp_due', self.format_number(declaration.tfp.taxe_due))
-            # Avance sur TFP (crédit formation)
+            is_ind = (declaration.tfp.taux or 0) <= 0.015
+            self._draw_text(c, 4, 'tfp_base_1' if is_ind else 'tfp_base', self.format_number(declaration.tfp.base_imposition))
+            self._draw_text(c, 4, 'tfp_due_1' if is_ind else 'tfp_due', self.format_number(declaration.tfp.taxe_due))
+            self._draw_text(c, 4, 'tfp_total_due', self.format_number(declaration.tfp.taxe_due))
+            # Avance sur TFP (crédit formation) — colonne II (gauche)
             avance = getattr(declaration.tfp, 'avance_formation', 0) or 0
             if avance > 0:
                 self._draw_text(c, 4, 'tfp_avance_formation', self.format_number(avance))
+                self._draw_text(c, 4, 'tfp_total_ded', self.format_number(avance))
             # Restant à payer TFP (taxe_due - avance_formation)
             tfp_rap = getattr(declaration.tfp, 'reste_a_payer', None)
             if tfp_rap is None:
-                tfp_rap = max((declaration.tfp.taxe_due or 0) - avance, 0)
-            self._draw_text(c, 4, 'tfp_restant_a_payer', self.format_number(tfp_rap))
+                tfp_rap = (declaration.tfp.taxe_due or 0) - avance
+            self._draw_text(c, 4, 'tfp_restant_a_payer', self.format_number(abs(tfp_rap)))
+            self._draw_text(c, 4, 'tfp_solde_label', 'ب' if tfp_rap >= 0 else 'ف')
             if declaration.tfp.societe_exoneree:
                 self._draw_text(c, 4, 'tfp_exonere_oui', 'X')
             else:
@@ -428,15 +431,12 @@ class PDFGenerator:
             # Case formation professionnelle bénéficiaire OUI/NON
             if avance > 0:
                 self._draw_text(c, 4, 'tfp_formation_oui', 'X')
-            elif (declaration.tfp.taxe_due or 0) > 0 and not declaration.tfp.societe_exoneree:
-                self._draw_text(c, 4, 'tfp_formation_non', 'X')
             else:
                 self._draw_text(c, 4, 'tfp_formation_non', 'X')
         
-        # FOPROLOS
+        # FOPROLOS (%1 déjà pré-imprimé sur le template)
         if declaration.foprolos:
             self._draw_text(c, 4, 'foprolos_base', self.format_number(declaration.foprolos.base_contribution))
-            self._draw_text(c, 4, 'foprolos_taux', '1%')
             self._draw_text(c, 4, 'foprolos_due', self.format_number(declaration.foprolos.contribution_due))
         
         # Case exhaustion report TVA page 4
@@ -522,32 +522,17 @@ class PDFGenerator:
             self._draw_text(c, 5, 'dc_energie_taux',     self.format_number(energie_t))
             self._draw_text(c, 5, 'dc_energie_montant',  self.format_number(energie_m))
         
-            # Totaux DC
+            # Totaux DC (colonne de gauche uniquement, sans nombres flottants au centre)
             self._draw_text(c, 5, 'dc_ventes_montant',    self.format_number(ventes_dc))
             self._draw_text(c, 5, 'dc_achats_locaux',     self.format_number(ach_loc_mnt))
             self._draw_text(c, 5, 'dc_achats_importes',   self.format_number(ach_imp_mnt))
             self._draw_text(c, 5, 'dc_total_achats',      self.format_number(total_ach_mnt))
-            self._draw_text(c, 5, 'dc_difference_ventes_achats', self.format_number(difference_ventes_achats))
-            self._draw_text(c, 5, 'dc_deductible',        self.format_number(total_ach_mnt))
+            self._draw_text(c, 5, 'dc_difference_ventes_achats', self.format_number(abs(difference_ventes_achats)))
+            self._draw_text(c, 5, 'dc_diff_label',        'ب' if difference_ventes_achats >= 0 else 'ف')
             self._draw_text(c, 5, 'dc_report_precedent',  self.format_number(report))
             self._draw_text(c, 5, 'dc_montants_recuperes',self.format_number(recuperes))
-            self._draw_text(c, 5, 'total_dc',             self.format_number(dc_a_payer))
-            self._draw_text(c, 5, 'dc_reste_du',          self.format_number(reste_du))
-        
-            # Bases DC ventes et achats (colonnes base)
-            base_dc_vte = sum(_sign_v(f) * abs(f.base_fodec or f.total_ht or 0) for f in declaration.factures_vente)
-            mnt_dc_vte  = sum(_sign_v(f) * abs(f.fodec or 0) for f in declaration.factures_vente)
-            base_dc_ach = total_ach_base
-            self._draw_text(c, 5, 'dc_base_vente',     self.format_number(base_dc_vte))
-            self._draw_text(c, 5, 'dc_mnt_vente',      self.format_number(mnt_dc_vte))
-            self._draw_text(c, 5, 'dc_base_achat',     self.format_number(base_dc_ach))
-            self._draw_text(c, 5, 'dc_total_base',     self.format_number(base_dc_vte + base_dc_ach))
-            self._draw_text(c, 5, 'dc_total_montant',  self.format_number(mnt_dc_vte + ach_loc_mnt + ach_imp_mnt))
-            # Totaux base DC achats (locaux + importés séparément déjà écrits, total global)
-            dc_total_base_ach = ach_loc_base + ach_imp_base
-            dc_total_mnt_ach  = ach_loc_mnt  + ach_imp_mnt
-            self._draw_text(c, 5, 'dc_base_achat_total',   self.format_number(dc_total_base_ach))
-            self._draw_text(c, 5, 'dc_montant_achat_total', self.format_number(dc_total_mnt_ach))
+            self._draw_text(c, 5, 'dc_reste_du',          self.format_number(abs(reste_du)))
+            self._draw_text(c, 5, 'dc_solde_label',       'ب' if reste_du >= 0 else 'ف')
         
         # TVA
         if declaration.tva:
@@ -619,19 +604,13 @@ class PDFGenerator:
             tva_report  = declaration.tva.montant_restituable or 0
             
             if tva_a_payer > 0:
-                # Cas paiement
+                # Cas paiement : (ب) مستوجب
                 self._draw_text(c, 6, 'tva_a_payer', self.format_number(tva_a_payer))
-                self._draw_text(c, 6, 'tva_paiement_label', "ف")
-                # On efface le report
-                self._draw_text(c, 6, 'tva_nouveau_report', "0.000")
-                self._draw_text(c, 6, 'tva_report_label', "")
+                self._draw_text(c, 6, 'tva_paiement_label', "ب")
             else:
-                # Cas crédit
+                # Cas crédit / report : (ف) فائض
                 self._draw_text(c, 6, 'tva_nouveau_report', self.format_number(tva_report))
-                self._draw_text(c, 6, 'tva_report_label', "ب")
-                # On efface la TVA à payer
-                self._draw_text(c, 6, 'tva_a_payer', "0.000")
-                self._draw_text(c, 6, 'tva_paiement_label', "")
+                self._draw_text(c, 6, 'tva_report_label', "ف")
         
         # Taxes 1-8
         for taxe in declaration.autres_taxes_ca:
@@ -726,14 +705,14 @@ class PDFGenerator:
                 self._draw_text(c, 6, 'ventes_exonerees', self.format_number(ventes_exonerees))
         c.showPage()
         
-        # --- Page 7 : taxes 7-30 ---
-        total_autres_taxes_p7 = 0
+        # --- Page 7 : taxes 7-30 + Total global des autres taxes CA (pages 6 + 7) ---
         for taxe in declaration.autres_taxes_ca:
             if 7 <= taxe.code <= 30 and taxe.montant:
                 self._draw_text(c, 7, f'autre_taxe_{taxe.code}_base', self.format_number(taxe.base))
                 self._draw_text(c, 7, f'autre_taxe_{taxe.code}_montant', self.format_number(taxe.montant))
-                total_autres_taxes_p7 += taxe.montant or 0
-        # Total montant autres taxes sur chiffre d'affaires (page 7)
+        total_autres_taxes_p7 = sum(
+            (t.montant or 0) for t in declaration.autres_taxes_ca if 1 <= t.code <= 30
+        )
         self._draw_text(c, 7, 'total_autres_taxes_p7', self.format_number(total_autres_taxes_p7))
         c.showPage()
         
@@ -743,130 +722,100 @@ class PDFGenerator:
         Appelée par fill_pdf_template().
         """
         logger.debug("_fill_taxes_municipales_recap: début")
-        # --- Page 8 : TCL, licence, timbre fiscal ---
+        # --- Page 8 : Timbre fiscal, Taxe hôtelière, TCL ---
         if declaration.taxes_municipales:
-            self._draw_text(c, 8, 'tcl_assiette', self.format_number(declaration.taxes_municipales.tcl_base))
-            self._draw_text(c, 8, 'tcl_taux', '0,2%')
-            self._draw_text(c, 8, 'tcl_taxe_due', self.format_number(declaration.taxes_municipales.tcl_taxe_due))
-        
-        # Droit de licence (code 18) — base + montant
-        licence_total = sum(t.montant or 0 for t in declaration.autres_taxes_ca if t.code == 18)
-        licence_base  = sum(t.base or 0 for t in declaration.autres_taxes_ca if t.code == 18)
-        if licence_total > 0:
-            self._draw_text(c, 8, 'licence_base',    self.format_number(licence_base))
-            self._draw_text(c, 8, 'licence_montant', self.format_number(licence_total))
-        
-        # Timbre fiscal
-        timbre_total = sum(f.timbre for f in declaration.factures_vente)
-        self._draw_text(c, 8, 'timbre_total', self.format_number(timbre_total))
+            tm = declaration.taxes_municipales
+            self._draw_text(c, 8, 'tcl_assiette', self.format_number(tm.tcl_base))
+            self._draw_text(c, 8, 'tcl_taxe_due', self.format_number(tm.tcl_taxe_due))
+            if not getattr(tm, 'hotel_exonere', False) and (tm.hotel_montant or 0) > 0:
+                hotel_base = getattr(tm, 'hotel_ca', None) or (tm.hotel_montant / 0.02)
+                self._draw_text(c, 8, 'hotel_base_p8', self.format_number(hotel_base))
+                self._draw_text(c, 8, 'hotel_montant_p8', self.format_number(tm.hotel_montant))
+
+        # Timbre fiscal (section 3 : الوثائق الأخرى + totaux III et IV)
+        factures_timbre = [f for f in (declaration.factures_vente or []) if (f.timbre or 0) > 0]
+        timbre_total = sum((f.timbre or 0) for f in factures_timbre)
+        if timbre_total > 0:
+            self._draw_text(c, 8, 'timbre_code_doc', '3')
+            self._draw_text(c, 8, 'timbre_type_doc', 'فاتورة')
+            self._draw_text(c, 8, 'timbre_nb_docs', str(len(factures_timbre)))
+            self._draw_text(c, 8, 'timbre_total', self.format_number(timbre_total))
+            self._draw_text(c, 8, 'timbre_total_nb', str(len(factures_timbre)))
+            self._draw_text(c, 8, 'timbre_total_iii', self.format_number(timbre_total))
+            self._draw_text(c, 8, 'timbre_total_iv', self.format_number(timbre_total))
         c.showPage()
         
-        # --- Page 9 : récapitulatif خالصة الأداءات ---
+        # --- Page 9 : Suite TCL, Droit de licence & Récapitulatif خلاصة الأداءات ---
         if declaration.taxes_municipales:
-            self._draw_text(c, 9, 'tcl_minimum', self.format_number(declaration.taxes_municipales.tcl_minimum))
-            self._draw_text(c, 9, 'tcl_restant_du', self.format_number(declaration.taxes_municipales.tcl_restant_du))
-        
-        # ── DROIT DE LICENCE (Code 18) with details and taux ──
-        licence_base = 0
-        licence_montant = 0
-        licence_taux_text = "Fixe"
-        
-        # Find the licence tax (code 18)
-        for taxe in declaration.autres_taxes_ca:
-            if taxe.code == 18 and taxe.montant and taxe.montant > 0:
-                licence_montant = taxe.montant
-                licence_base = taxe.base or 0
-                
-                # Determine the taux format based on unit
-                unite = taxe.unite if hasattr(taxe, 'unite') else 'Fixe'
-                if unite == '%' and taxe.taux:
-                    licence_taux_text = f"{taxe.taux*100:.1f}%"
-                elif taxe.taux:
-                    licence_taux_text = f"{taxe.taux:.3f} {unite}"
-                else:
-                    licence_taux_text = "Fixe"
-                break
-        
-        # Draw licence details on page 9
+            tm = declaration.taxes_municipales
+            self._draw_text(c, 9, 'tcl_i_p9', self.format_number(tm.tcl_taxe_due))
+            self._draw_text(c, 9, 'tcl_total_p9', self.format_number(tm.tcl_taxe_due))
+            self._draw_text(c, 9, 'tcl_minimum', self.format_number(tm.tcl_minimum))
+            self._draw_text(c, 9, 'tcl_restant_du', self.format_number(tm.tcl_restant_du))
+
+        # ── Droit de licence (معلوم الإجازة — page 9) ──
+        licence_montant = sum((t.montant or 0) for t in declaration.autres_taxes_ca if t.code == 18)
+        if licence_montant <= 0 and declaration.taxes_municipales:
+            licence_montant = getattr(declaration.taxes_municipales, 'licence_montant', 0) or 0
         if licence_montant > 0:
-            self._draw_text(c, 9, 'licence_base_p9', self.format_number(licence_base))
-            self._draw_text(c, 9, 'licence_taux_p9', licence_taux_text)
-            self._draw_text(c, 9, 'licence_montant_p9', self.format_number(licence_montant))
-        
-        if declaration.taxes_municipales:
-            self._draw_text(c, 9, 'tcl_minimum', self.format_number(declaration.taxes_municipales.tcl_minimum))
-            self._draw_text(c, 9, 'tcl_restant_du', self.format_number(declaration.taxes_municipales.tcl_restant_du)) 
-        # ── Retenues source ──
+            self._draw_text(c, 9, 'licence_commune_p9', getattr(declaration.societe, 'ville', '') or 'Tunis')
+            self._draw_text(c, 9, 'licence_total_p9', self.format_number(licence_montant))
+
+        # ── Récapitulatif خلاصة الأداءات : colonnes (I) أصل الأداء, (III) الأداء المستوجب et المجموع ──
+        def _draw_recap_row(key_prefix, amount):
+            val = self.format_number(amount)
+            self._draw_text(c, 9, key_prefix, val)
+            self._draw_text(c, 9, f'{key_prefix}_iii', val)
+            self._draw_text(c, 9, f'{key_prefix}_tot', val)
+
         total_retenues = sum(r.montant or 0 for r in declaration.retenue_source)
-        self._draw_text(c, 9, 'total_retenues', self.format_number(total_retenues))
-        
-        # ── TFP (séparé de FOPROLOS) ──
-        # Utilise reste_a_payer qui tient compte de l'avance formation
+        _draw_recap_row('total_retenues', total_retenues)
+
         total_tfp = 0
         if declaration.tfp:
             total_tfp = getattr(declaration.tfp, 'reste_a_payer', None)
             if total_tfp is None:
                 total_tfp = (declaration.tfp.taxe_due or 0) - (getattr(declaration.tfp, 'avance_formation', 0) or 0)
             total_tfp = max(total_tfp, 0)
-        self._draw_text(c, 9, 'total_tfp', self.format_number(total_tfp))
-        
-        # ── FOPROLOS (séparé de TFP) ──
+        _draw_recap_row('total_tfp', total_tfp)
+
         total_foprolos = declaration.foprolos.contribution_due if declaration.foprolos else 0
-        self._draw_text(c, 9, 'total_foprolos', self.format_number(total_foprolos))
-        
-        # ── Droit de consommation ──
+        _draw_recap_row('total_foprolos', total_foprolos)
+
         total_dc = declaration.droit_consommation.dc_a_payer if declaration.droit_consommation else 0
-        self._draw_text(c, 9, 'dc_a_payer_p9', self.format_number(total_dc))
-        
-        # ── TVA ──
+        _draw_recap_row('dc_a_payer_p9', total_dc)
+
         total_tva = declaration.tva.tva_a_payer if declaration.tva else 0
-        self._draw_text(c, 9, 'total_tva', self.format_number(total_tva))
-        
-        # ── Autres taxes CA (hors TCL, taxes hôtelières, droit de licence) ──
+        _draw_recap_row('total_tva', total_tva)
+
         codes_taxes_mun = [17, 18]
         total_autres = sum(
             t.montant or 0 for t in declaration.autres_taxes_ca
             if t.code not in codes_taxes_mun
         )
-        self._draw_text(c, 9, 'total_autres_taxes', self.format_number(total_autres))
-        
-        # ── Timbre fiscal ──
-        timbre_recap = sum(f.timbre or 0 for f in declaration.factures_vente)
-        self._draw_text(c, 9, 'total_timbre', self.format_number(timbre_recap))
-        
-        # ── TCL (taxe sur la valeur locative) ──
+        _draw_recap_row('total_autres_taxes', total_autres)
+
+        _draw_recap_row('total_timbre', timbre_total)
+
+        hotel_montant = (
+            (declaration.taxes_municipales.hotel_montant or 0)
+            if (declaration.taxes_municipales and not declaration.taxes_municipales.hotel_exonere)
+            else 0
+        )
+        if hotel_montant <= 0:
+            hotel_montant = sum(t.montant or 0 for t in declaration.autres_taxes_ca if t.code == 17)
+        _draw_recap_row('total_taxes_hotelieres', hotel_montant)
+
         tcl_montant = declaration.taxes_municipales.tcl_restant_du if declaration.taxes_municipales else 0
-        self._draw_text(c, 9, 'total_tcl', self.format_number(tcl_montant))
-        
-        # ── Taxes hôtelières (code 17) ──
-        hotel_montant = sum(t.montant or 0 for t in declaration.autres_taxes_ca if t.code == 17)
-        self._draw_text(c, 9, 'total_taxes_hotelieres', self.format_number(hotel_montant))
-        
-        # ── Cases taxe hôtelière page 9 (صنف 1/2/3) ──────────────────────
-        if declaration.taxes_municipales and not declaration.taxes_municipales.hotel_exonere:
-            tm = declaration.taxes_municipales
-            if (tm.hotel_montant or 0) > 0:
-                cat = getattr(tm, 'hotel_categorie', 'hotel_5') or 'hotel_5'
-                if cat in ('hotel_5', 'hotel_4'):
-                    col = 'hotel_case_cat1'
-                elif cat in ('hotel_3', 'hotel_2', 'residence'):
-                    col = 'hotel_case_cat2'
-                else:
-                    col = 'hotel_case_cat3'
-                self._draw_text(c, 9, col, 'X')
-                nuitees = getattr(tm, 'hotel_base_nuitees', 0) or 0
-                n = col[-1]  # '1', '2' ou '3'
-                self._draw_text(c, 9, f'hotel_cat{n}_nb_ligne1',     self.format_number(nuitees, 0))
-                self._draw_text(c, 9, f'hotel_cat{n}_montant_ligne1', self.format_number(tm.hotel_montant))
-                logger.debug(f"Taxe hôtelière: catégorie={cat} montant={tm.hotel_montant}")
-        
-        # ── Droit de licence (code 18) ──
-        licence_montant = sum(t.montant or 0 for t in declaration.autres_taxes_ca if t.code == 18)
-        self._draw_text(c, 9, 'total_droit_licence', self.format_number(licence_montant))
-        
-        # ── Total général ──
-        total_general = self._calculate_total(declaration)
-        self._draw_text(c, 9, 'total_general', self.format_number(total_general))
+        _draw_recap_row('total_tcl', tcl_montant)
+
+        _draw_recap_row('total_droit_licence', licence_montant)
+
+        total_general = (
+            total_retenues + total_tfp + total_foprolos + total_dc + total_tva
+            + total_autres + timbre_total + hotel_montant + tcl_montant + licence_montant
+        )
+        _draw_recap_row('total_general', total_general)
         c.showPage()
         
         # --- Page 9 : Ville, Date et Signature ---
@@ -878,14 +827,74 @@ class PDFGenerator:
         
         c.showPage()
         
-        # --- Pages 11+ : vides (si le template a plus de 10 pages) ---
+        # --- Page 11 : Répartition TCL par municipalité (section 2 : par chiffre d'affaires) ---
         try:
             from pypdf import PdfReader as _PdfReader
-            _n_extra = max(0, len(_PdfReader(self.template_path).pages) - 10)
+            _n_pages = len(_PdfReader(self.template_path).pages)
         except Exception as e:
             logger.debug(f"pages extra template: {e}")
-            _n_extra = 2  # Fallback : 12 pages au total
-        for _ in range(_n_extra):
+            _n_pages = 12  # Fallback : 12 pages au total
+
+        if _n_pages >= 11:
+            rep_rows = []
+            if declaration.taxes_municipales:
+                raw_rep = getattr(declaration.taxes_municipales, 'tcl_repartition', None)
+                if raw_rep:
+                    try:
+                        import json as _json
+                        parsed = _json.loads(raw_rep) if isinstance(raw_rep, str) else raw_rep
+                        if isinstance(parsed, list):
+                            rep_rows = [
+                                r for r in parsed
+                                if isinstance(r, dict) and (str(r.get('municipalite', '')).strip() or float(r.get('ca', 0) or 0) > 0)
+                            ]
+                    except Exception as _e:
+                        logger.debug(f"tcl_repartition parse error: {_e}")
+
+            if rep_rows:
+                tcl_a_repartir = float(tcl_montant or 0.0)
+                total_ca_rep = sum(float(r.get('ca', 0) or 0) for r in rep_rows)
+                self._draw_text(c, 11, 'tcl_p11_montant_repartir', self.format_number(tcl_a_repartir))
+
+                # Recalculer / normaliser les quote-parts pour garantir la cohérence au millime
+                norm_rows = []
+                last_pos = max((i for i, r in enumerate(rep_rows) if float(r.get('ca', 0) or 0) > 0), default=-1)
+                cum_p = 0.0
+                for idx_r, r in enumerate(rep_rows):
+                    ca_v = round(float(r.get('ca', 0) or 0), 3)
+                    mun_v = str(r.get('municipalite', '')).strip()
+                    if total_ca_rep > 0 and ca_v > 0:
+                        if idx_r == last_pos:
+                            part_v = round(max(0.0, tcl_a_repartir - cum_p), 3)
+                        else:
+                            part_v = round(tcl_a_repartir * (ca_v / total_ca_rep), 3)
+                            cum_p = round(cum_p + part_v, 3)
+                    else:
+                        part_v = round(float(r.get('part_tcl', 0) or 0), 3)
+                    norm_rows.append((mun_v, ca_v, part_v))
+
+                # Le tableau officiel page 11 comporte 4 lignes ; si > 4 communes, regrouper le reste sur la 4e ligne
+                if len(norm_rows) > 4:
+                    extra = norm_rows[3:]
+                    display_rows = norm_rows[:3] + [(
+                        f"Autres ({len(extra)} communes)",
+                        round(sum(x[1] for x in extra), 3),
+                        round(sum(x[2] for x in extra), 3),
+                    )]
+                else:
+                    display_rows = norm_rows
+
+                for row_idx, (mun_v, ca_v, part_v) in enumerate(display_rows, start=1):
+                    self._draw_text(c, 11, f'tcl_p11_mun_{row_idx}', mun_v)
+                    self._draw_text(c, 11, f'tcl_p11_ca_{row_idx}', self.format_number(ca_v))
+                    self._draw_text(c, 11, f'tcl_p11_part_{row_idx}', self.format_number(part_v))
+
+                self._draw_text(c, 11, 'tcl_p11_total_ca', self.format_number(total_ca_rep))
+                self._draw_text(c, 11, 'tcl_p11_total_part', self.format_number(sum(x[2] for x in norm_rows)))
+            c.showPage()
+
+        # --- Pages 12+ : vides ---
+        for _ in range(max(0, _n_pages - 11)):
             c.showPage()
         
     def _init_coordinates(self):
@@ -901,32 +910,31 @@ class PDFGenerator:
         coords['matricule_tva'] = (150.0, 675.0, 1, 12)
         coords['code_categorie'] = (85.0, 675.0, 1, 12)
         coords['adresse'] = (256.0, 629.0, 1, 12)
-        coords['code_postal'] = (35.0, 613.0, 1, 12)
+        coords['code_postal'] = (32.0, 613.5, 1, 11)
         coords['activite'] = (318.0, 600.0, 1, 12)
         # coords['type_activite'] = (120.0, 570.0, 1, 10)
         coords['mois'] = (225.0, 725.0, 1, 12)
 
         # Cases à cocher des taxes applicables (tableau page 1)
-        # De droite à gauche : retenues, TFP, FOPROLOS, DC, TVA, autres, timbre, mun(TCL, hôtel, licence)
-        # ⚠️ Coordonnées à affiner via Outils → Éditeur coordonnées PDF
-        chk_y = 568.0      # Hauteur Y commune du tableau des cases
-        coords['chk_retenues']  = (510.0, chk_y, 1, 12)   # الخصم من المورد
-        coords['chk_tfp']       = (467.0, chk_y, 1, 12)   # الأداء على التكوين المهني
-        coords['chk_foprolos']  = (418.0, chk_y, 1, 12)   # المساهمة في صندوق النهوض بالمسكن
-        coords['chk_dc']        = (360.0, chk_y, 1, 12)   # المعلوم على الاستهلاك
-        coords['chk_tva']       = (310.0, chk_y, 1, 12)   # الأداء على القيمة المضافة
-        coords['chk_autres_ca'] = (255.0, chk_y, 1, 12)   # معاليم أخرى على رقم المعاملات
-        coords['chk_timbre']    = (195.0, chk_y, 1, 12)   # معلوم الطابع الجبائي
-        coords['chk_tcl']       = (130.0, chk_y, 1, 12)   # معلوم على المؤسسات
-        coords['chk_hotel']     = (80.0,  chk_y, 1, 12)   # معلوم على النزل
-        coords['chk_licence']   = (40.0,  chk_y, 1, 12)   # معلوم الإجازة
+        # De droite à gauche : retenues, TFP, FOPROLOS, DC, TVA, autres, timbre, TCL, hôtel, licence
+        chk_y = 506.0      # Hauteur Y commune du tableau des cases (ligne y=502.4..516.2)
+        coords['chk_retenues']  = (533.0, chk_y, 1, 11)   # الخصم من المورد
+        coords['chk_tfp']       = (474.0, chk_y, 1, 11)   # الأداء على التكوين المهني
+        coords['chk_foprolos']  = (402.0, chk_y, 1, 11)   # المساهمة في صندوق النهوض بالمسكن
+        coords['chk_dc']        = (329.0, chk_y, 1, 11)   # المعلوم على الاستهلاك
+        coords['chk_tva']       = (283.0, chk_y, 1, 11)   # الأداء على القيمة المضافة
+        coords['chk_autres_ca'] = (238.0, chk_y, 1, 11)   # معاليم أخرى على رقم المعاملات
+        coords['chk_timbre']    = (190.0, chk_y, 1, 11)   # معلوم الطابع الجبائي
+        coords['chk_tcl']       = (141.0, chk_y, 1, 11)   # معلوم على المؤسسات
+        coords['chk_hotel']     = (95.0,  chk_y, 1, 11)   # معلوم على النزل
+        coords['chk_licence']   = (49.0,  chk_y, 1, 11)   # معلوم الإجازة
         coords['annee'] = (95.0, 725.0, 1, 12)
         coords['code_acte'] = (295.0, 725.0, 1, 12)
 
         # ── Date cessation activité — Page 1 ─────────────────────────────
-        coords['cessation_jour']  = (65.0,  600.0, 1, 11)
-        coords['cessation_mois']  = (144.0, 600.0, 1, 11)
-        coords['cessation_annee'] = (35.0,  617.0, 1, 11)
+        coords['cessation_jour']  = (172.0, 596.5, 1, 11)
+        coords['cessation_mois']  = (125.5, 596.5, 1, 11)
+        coords['cessation_annee'] = (32.0,  596.5, 1, 11)
 
         # Retenues 1-12 (page 1) — coordonnées réelles extraites du PDF
         coords['retenue_1_base'] = (253.0, 450.0, 1, 9)
@@ -1042,19 +1050,23 @@ class PDFGenerator:
         coords['retenue_49_montant'] = (34.0, 624.5, 4, 9)
 
         # ===== PAGE 4 – TFP et FOPROLOS =====
-        coords['tfp_base'] = (243.0, 493.5, 4, 9)
-        coords['tfp_taux'] = (177.0, 493.5, 4, 9)
-        coords['tfp_due'] = (108.0, 493.5, 4, 9)
-        coords['tfp_avance_formation'] = (229.0, 420.0, 4, 9)  # Avance sur TFP (crédit formation)
-        coords['tfp_restant_a_payer'] = (229.0, 382.0, 4, 9)   # Ajustable via Outils → Éditeur coordonnées PDF
+        coords['tfp_base_1'] = (235.0, 502.0, 4, 9)            # Industrie 1%
+        coords['tfp_due_1'] = (115.0, 502.0, 4, 9)
+        coords['tfp_base'] = (235.0, 490.5, 4, 9)              # Autres secteurs 2%
+        coords['tfp_due'] = (115.0, 490.5, 4, 9)
+        coords['tfp_avance_formation'] = (43.0, 479.0, 4, 9)   # Avance sur TFP (تسبقة التكوين)
+        coords['tfp_total_due'] = (115.0, 408.0, 4, 9)         # المجموع colonne TFP due
+        coords['tfp_total_ded'] = (43.0, 408.0, 4, 9)          # المجموع colonne déductions
+        coords['tfp_restant_a_payer'] = (229.0, 381.0, 4, 9)   # الباقي المستوجب / الفائض
+        coords['tfp_solde_label'] = (332.0, 381.5, 4, 9)       # ب (à payer) ou ف (crédit)
 
         # ── Cases OUI/NON — Page 4 ───────────────────────────────────────
-        coords['tfp_formation_oui']  = (432.0, 543.0, 4, 10)
-        coords['tfp_formation_non']  = (103.0, 543.0, 4, 10)
-        coords['tva_exhaustion_oui'] = (116.0, 369.0, 4, 10)
-        coords['tva_exhaustion_non'] = (58.0,  369.0, 4, 10)
-        coords['tfp_exonere_oui'] = (85.0, 361.0, 4, 12)
-        coords['tfp_exonere_non'] = (51.0, 361.0, 4, 12)
+        coords['tfp_formation_oui']  = (100.0, 539.5, 4, 10)
+        coords['tfp_formation_non']  = (39.5,  540.0, 4, 10)
+        coords['tva_exhaustion_oui'] = (113.0, 365.5, 4, 10)
+        coords['tva_exhaustion_non'] = (54.0,  365.5, 4, 10)
+        coords['tfp_exonere_oui']    = (428.0, 303.5, 4, 10)
+        coords['tfp_exonere_non']    = (352.0, 303.5, 4, 10)
         coords['foprolos_base'] = (423.0, 239.0, 4, 9)
         coords['foprolos_taux'] = (230.0, 236.0, 4, 9)
         coords['foprolos_due'] = (100.0, 236.0, 4, 9)
@@ -1083,62 +1095,59 @@ class PDFGenerator:
         coords['dc_achats_locaux'] = (53.0, 701.5, 5, 9)
         coords['dc_achats_importes'] = (53.0, 685.0, 5, 9)
         coords['dc_total_achats'] = (55.0, 660.5, 5, 9)
-        coords['dc_difference_ventes_achats'] = (55.0, 622.0, 5, 9)
-        coords['dc_deductible'] = (163.0, 589.5, 5, 9)
-        coords['dc_report_precedent'] = (55.0, 616.0, 5, 9)
-        coords['dc_montants_recuperes'] = (55.0, 605.0, 5, 9)
-        coords['total_dc'] = (166.0, 604.0, 5, 9)
-        coords['dc_reste_du'] = (55.0, 594.5, 5, 9)
-        coords['dc_total_montant'] = (167.0, 621.0, 5, 9)
+        coords['dc_difference_ventes_achats'] = (53.0, 629.0, 5, 9)
+        coords['dc_diff_label'] = (321.5, 628.5, 5, 9)
+        coords['dc_report_precedent'] = (53.0, 616.0, 5, 9)
+        coords['dc_montants_recuperes'] = (53.0, 604.0, 5, 9)
+        coords['dc_reste_du'] = (53.0, 592.5, 5, 9)
+        coords['dc_solde_label'] = (321.5, 597.5, 5, 9)
 
         # ===== PAGE 5 – TVA collectée et déductible =====
-        # TVA collectée: 3 lignes (7%, 13%, 19%) à y~538, 527, 515
+        # TVA collectée: 3 lignes (7%, 13%, 19%) à y~532, 520, 509
         coords['tva_7_base'] = (342.0, 532.0, 5, 9)
         coords['tva_7_tva'] = (156.0, 532.0, 5, 9)
         coords['tva_13_base'] = (341.0, 519.5, 5, 9)
         coords['tva_13_tva'] = (157.0, 521.5, 5, 9)
         coords['tva_19_base'] = (341.0, 508.5, 5, 9)
         coords['tva_19_tva'] = (157.0, 509.5, 5, 9)
-        # Total base TVA collectée et total montant TVA collectée
-        # coords['tva_total_base_collectee'] = (383.0, 103.0, 5, 9)   # Ajustable via Outils → Éditeur coordonnées PDF
-        coords['tva_total_collectee'] = (157.0, 114.0, 5, 11)   # Ajustable via Outils → Éditeur coordonnées PDF
-        # TVA déductible: immobilisations, équipements locaux/importés, autres locaux/importés
-        # TVA déductible page 5 — colonne Base HT (x≈302) + colonne TVA (x≈49)
-        coords['tva_ded_immobilisations_base'] = (341.0, 424.0, 5, 9)  # Ajustable via Outils → Éditeur coordonnées PDF['tva_ded_immobilisations'] = (50.0, 428.0, 5, 9)
-        coords['tva_ded_equipements_locaux_base'] = (341.0, 392.5, 5, 9)  # Ajustable via Outils → Éditeur coordonnées PDF['tva_ded_equipements_locaux'] = (50.0, 392.5, 5, 9)
-        coords['tva_ded_equipements_importes_base'] = (341.0, 380.5, 5, 9)  # Ajustable via Outils → Éditeur coordonnées PDF['tva_ded_equipements_importes'] = (50.0, 377.0, 5, 9)
-        coords['tva_ded_autres_locaux_base'] = (341.0, 351.0, 5, 9)  # Ajustable via Outils → Éditeur coordonnées PDF['tva_ded_autres_locaux'] = (50.0, 351.0, 5, 9)
-        coords['tva_ded_autres_importes_base'] = (341.0, 329.5, 5, 9)  # Ajustable via Outils → Éditeur coordonnées PDF['tva_ded_autres_importes'] = (50.0, 329.5, 5, 9)
-        # Total base HT achats et total TVA déductible
-        # coords['tva_base_achat_total'] = (374.0, 66.0, 5, 9)      # Ajustable via Outils → Éditeur coordonnées PDF
-        coords['tva_total_deductible'] = (48.0, 112.0, 5, 9)      # Ajustable via Outils → Éditeur coordonnées PDF
-        # Totaux base DC achats (global)
-        # coords['dc_base_achat_total'] = (302.0, 619.0, 5, 9)     # Ajustable via Outils → Éditeur coordonnées PDF
-        # coords['dc_montant_achat_total'] = (428.0, 605.0, 5, 9)     # Ajustable via Outils → Éditeur coordonnées PDF
+        # Total montant TVA collectée et déductible
+        coords['tva_total_collectee'] = (150.0, 111.5, 5, 10)
+        # TVA déductible page 5 — colonne Base HT (x=325) + colonne TVA (x=48)
+        coords['tva_ded_immobilisations_base'] = (325.0, 423.5, 5, 9)
+        coords['tva_ded_immobilisations'] = (48.0, 423.5, 5, 9)
+        coords['tva_ded_equipements_locaux_base'] = (325.0, 391.0, 5, 9)
+        coords['tva_ded_equipements_locaux'] = (48.0, 391.0, 5, 9)
+        coords['tva_ded_equipements_importes_base'] = (325.0, 376.5, 5, 9)
+        coords['tva_ded_equipements_importes'] = (48.0, 376.5, 5, 9)
+        coords['tva_ded_autres_locaux_base'] = (325.0, 347.5, 5, 9)
+        coords['tva_ded_autres_locaux'] = (48.0, 347.5, 5, 9)
+        coords['tva_ded_autres_importes_base'] = (325.0, 330.0, 5, 9)
+        coords['tva_ded_autres_importes'] = (48.0, 326.0, 5, 9)
+        # Total TVA déductible
+        coords['tva_total_deductible'] = (48.0, 111.5, 5, 10)
 
-        # ===== PAGE 6 – Résultats TVA et taxes 1-8 =====
-        # Informations complémentaires — Achats exonérés + Achats en suspension (bas page 6)
-        coords['achats_exoneres_base']    = (341.0, 770.0, 6, 9)  # Ajustable via Éditeur coords PDF
-        coords['achats_suspension_base']      = (341.0, 755.0, 6, 9)  # Ajustable via Éditeur coords PDF
-        coords['achats_non_assujetti_base']  = (341.0, 740.0, 6, 9)  # Ajustable via Éditeur coords PDF
-        # TVA non déductible — base HT + montant TVA (infos complémentaires page 6)
-        coords['base_non_deductible_total'] = (341.0, 720.0, 6, 9)  # Ajustable via Éditeur coords PDF
-        coords['tva_non_deductible_total']  = (341.0, 705.0, 6, 9)  # Ajustable via Éditeur coords PDF
-        # Ventes spéciales (export / quai / suspension) — page 6
-        coords['ventes_export_base']      = (341.0, 680.0, 6, 9)
-        coords['ventes_export_tva']       = (480.0, 680.0, 6, 9)
-        coords['ventes_quai_base']        = (341.0, 665.0, 6, 9)
-        coords['ventes_quai_tva']         = (480.0, 665.0, 6, 9)
-        coords['ventes_suspension_base']  = (341.0, 650.0, 6, 9)
-        coords['ventes_suspension_tva']   = (480.0, 650.0, 6, 9)
-        # Vente Exonéré (ancien champ ventes_export legacy des factures de vente)
-        coords['ventes_exonerees']        = (341.0, 635.0, 6, 9)
-        coords['reste_tva'] = (131.0, 805.0, 6, 10)          # <-- NOUVEAU
+        # ===== PAGE 6 – Résultats TVA, إرشادات أخرى et taxes 1-6 =====
+        # Informations complémentaires (إرشادات أخرى — milieu de page 6)
+        coords['achats_suspension_base']    = (252.0, 509.5, 6, 9)
+        coords['achats_exoneres_base']      = (252.0, 445.0, 6, 9)
+        coords['achats_non_assujetti_base'] = (252.0, 426.0, 6, 9)
+        # TVA non déductible — base HT + montant TVA
+        coords['base_non_deductible_total'] = (252.0, 401.0, 6, 9)
+        coords['tva_non_deductible_total']  = (152.0, 401.0, 6, 9)
+        # Ventes spéciales (export / suspension / exonérées / quai) — page 6
+        coords['ventes_export_base']        = (252.0, 378.5, 6, 9)
+        coords['ventes_export_tva']         = (52.0,  378.5, 6, 9)
+        coords['ventes_suspension_base']    = (252.0, 361.5, 6, 9)
+        coords['ventes_suspension_tva']     = (52.0,  361.5, 6, 9)
+        coords['ventes_exonerees']          = (252.0, 344.5, 6, 9)
+        coords['ventes_quai_base']          = (252.0, 327.0, 6, 9)
+        coords['ventes_quai_tva']           = (52.0,  327.0, 6, 9)
+        coords['reste_tva'] = (131.0, 805.0, 6, 10)
         coords['tva_report_precedent'] = (130.0, 790.0, 6, 9)
-        coords['tva_a_payer'] = (21.0, 620.5, 6, 9)
-        coords['tva_nouveau_report'] = (86.0, 618.0, 6, 9)
-        coords['tva_paiement_label'] = (150.0, 620.4, 6, 9)       # Nouveau
-        coords['tva_report_label'] = (300.0, 620.4, 6, 9)       # Nouveau        
+        coords['tva_a_payer'] = (60.0, 619.0, 6, 9)
+        coords['tva_nouveau_report'] = (60.0, 619.0, 6, 9)
+        coords['tva_paiement_label'] = (362.5, 620.8, 6, 9)
+        coords['tva_report_label'] = (362.5, 620.8, 6, 9)
              
         # Taxes 1-8 (page 6) - positions reelles
         coords['autre_taxe_1_base'] = (190.0, 247.0, 6, 9)
@@ -1192,9 +1201,9 @@ class PDFGenerator:
         coords['autre_taxe_23_base'] = (190.0, 375.0, 7, 9)
         coords['autre_taxe_23_montant'] = (40.0, 375.0, 7, 9)
         coords['autre_taxe_24_base'] = (190.0, 345.0, 7, 9)
-        coords['autre_taxe_24_montant'] = (40.0, 330.0, 7, 9)
+        coords['autre_taxe_24_montant'] = (40.0, 345.0, 7, 9)
         coords['autre_taxe_25_base'] = (190.0, 330.0, 7, 9)
-        coords['autre_taxe_25_montant'] = (40.0, 345.0, 7, 9)
+        coords['autre_taxe_25_montant'] = (40.0, 330.0, 7, 9)
         coords['autre_taxe_26_base'] = (190.0, 315.0, 7, 9)
         coords['autre_taxe_26_montant'] = (40.0, 315.0, 7, 9)
         coords['autre_taxe_27_base'] = (188.0, 301.0, 7, 9)
@@ -1208,54 +1217,54 @@ class PDFGenerator:
         # Total montant autres taxes CA (page 7 – bas de page)
         coords['total_autres_taxes_p7'] = (40.0, 235.0, 7, 11)     # Ajustable via Outils → Éditeur coordonnées PDF (debut page 8)
 
-        # ===== PAGE 8 - TCL, licence, timbre =====
-        coords['tcl_assiette'] = (216.0, 283.0, 8, 9)
-        coords['tcl_taux'] = (143.0, 283.0, 8, 9)
-        coords['tcl_taxe_due'] = (61.0, 283.0, 8, 9)
-        coords['tcl_minimum'] = (58.0, 710.0, 9, 9)
-        coords['tcl_restant_du'] = (58.0, 692.0, 9, 9)
-        coords['licence_base'] = (216.0, 357.1, 8, 9)  # Ajustable via Outils → Éditeur coordonnées PDF['licence_montant'] = (94.0, 357.1, 8, 9)
-        coords['timbre_total'] = (67.0, 667.5, 8, 9)
-        # Section MEI (معلوم المؤسسات) en haut de page 9
-        coords['mei_rqm_local'] = (62.0, 339.0, 8, 9)
-        
-        # Totaux page 9 – récapitulatif خالصة الأداءات
-        # Colonne "أصل الأداء" (montant principal) x≈339
-        coords['licence_base_p9'] = (391.0, 580.0, 9, 9)    # Position for licence base
-        coords['licence_taux_p9'] = (476.0, 580.0, 9, 9)    # Position for licence taux
-        coords['licence_montant_p9'] = (345.0, 580.0, 9, 9) # Position for licence montant
-        coords['total_retenues'] = (340.0, 400.0, 9, 9)
-        # TFP séparé de FOPROLOS
-        coords['total_tfp'] = (340.0, 383.0, 9, 9)   # Ajustable via Outils → Éditeur coordonnées PDF
-        coords['total_foprolos'] = (340.0, 350.0, 9, 9)   # Ajustable via Outils → Éditeur coordonnées PDF
-        # Droit de consommation
-        coords['dc_a_payer_p9'] = (340.0, 332.0, 9, 9)
-        # TVA
-        coords['total_tva'] = (340.0, 316.5, 9, 9)
-        # Autres taxes CA (hors TCL, hôtelier, licence)
-        coords['total_autres_taxes'] = (340.0, 296.0, 9, 9)
-        # Timbre
-        coords['total_timbre'] = (340.0, 277.0, 9, 9)
-        # TCL, taxes hôtelières, droit de licence (remplacent taxe_municipale)
-        coords['total_tcl'] = (340.0, 220.0, 9, 9)   # Ajustable via Outils → Éditeur coordonnées PDF
-        coords['total_taxes_hotelieres'] = (340.0, 241.0, 9, 9)   # Ajustable via Outils → Éditeur coordonnées PDF
+        # ===== PAGE 8 – Timbre fiscal, Taxe hôtelière et TCL =====
+        # Timbre fiscal (معلوم الطابع الجبائي)
+        coords['timbre_code_doc']  = (520.0, 664.0, 8, 9)
+        coords['timbre_type_doc']  = (395.0, 664.0, 8, 9)
+        coords['timbre_nb_docs']   = (190.0, 664.0, 8, 9)
+        coords['timbre_total']     = (60.0,  664.0, 8, 9)
+        coords['timbre_total_nb']  = (190.0, 598.0, 8, 9)
+        coords['timbre_total_iii'] = (60.0,  598.0, 8, 9)
+        coords['timbre_total_iv']  = (60.0,  571.5, 8, 9)
+        # Taxe hôtelière (المعلوم على النزل — page 8)
+        coords['hotel_base_p8']    = (330.0, 512.5, 8, 9)
+        coords['hotel_montant_p8'] = (55.0,  507.5, 8, 9)
+        # TCL (المعلوم على المؤسسات ذات الصبغة الصناعية أو التجارية أو المهنية)
+        coords['mei_rqm_local']    = (62.0,  339.0, 8, 9)
+        coords['tcl_assiette']     = (216.0, 283.0, 8, 9)
+        coords['tcl_taux']         = (143.0, 283.0, 8, 9)
+        coords['tcl_taxe_due']     = (61.0,  283.0, 8, 9)
 
-        # ── Cases taxe hôtelière — Page 9 ────────────────────────────────
-        coords['hotel_case_cat1'] = (459.0, 616.0, 9, 10)
-        coords['hotel_case_cat2'] = (332.0, 616.0, 9, 10)
-        coords['hotel_case_cat3'] = (210.0, 616.0, 9, 10)
-        coords['hotel_cat1_nb_ligne1']      = (480.0, 603.0, 9, 9)
-        coords['hotel_cat1_montant_ligne1'] = (440.0, 603.0, 9, 9)
-        coords['hotel_cat2_nb_ligne1']      = (354.0, 603.0, 9, 9)
-        coords['hotel_cat2_montant_ligne1'] = (314.0, 603.0, 9, 9)
-        coords['hotel_cat3_nb_ligne1']      = (230.0, 603.0, 9, 9)
-        coords['hotel_cat3_montant_ligne1'] = (190.0, 603.0, 9, 9)
-        coords['hotel_cat1_total']  = (459.0, 537.0, 9, 9)
-        coords['hotel_cat2_total']  = (332.0, 537.0, 9, 9)
-        coords['hotel_cat3_total']  = (210.0, 537.0, 9, 9)
-        coords['total_droit_licence'] = (340.0, 191.0, 9, 9)   # Ajustable via Outils → Éditeur coordonnées PDF
-        # Total général
-        coords['total_general'] = (340.0, 156.5, 9, 11)
+        # ===== PAGE 9 – Suite TCL, Licence et Récapitulatif (حوصلة الأداءات) =====
+        coords['tcl_i_p9']         = (55.0,  767.5, 9, 9)
+        coords['tcl_total_p9']     = (55.0,  737.5, 9, 9)
+        coords['tcl_minimum']      = (55.0,  706.5, 9, 9)
+        coords['tcl_restant_du']   = (55.0,  694.0, 9, 9)
+        # Droit de licence (معلوم الإجازة — page 9)
+        coords['licence_commune_p9'] = (505.0, 581.5, 9, 9)
+        coords['licence_total_p9']   = (45.0,  581.5, 9, 9)
+
+        # Récapitulatif page 9 : 3 colonnes par ligne :
+        #   - (I)   أصل الأداء              : x = 344.0 (clé de base)
+        #   - (III) المبلغ المستوجب للدفع    : x = 175.0 (clé + "_iii")
+        #   - المجموع (Total)               : x = 44.0  (clé + "_tot")
+        _recap_rows = [
+            ('total_retenues',         397.5, 9),
+            ('total_tfp',              379.8, 9),
+            ('total_foprolos',         346.0, 9),
+            ('dc_a_payer_p9',          330.5, 9),
+            ('total_tva',              312.5, 9),
+            ('total_autres_taxes',     293.0, 9),
+            ('total_timbre',           277.5, 9),
+            ('total_taxes_hotelieres', 243.0, 9),
+            ('total_tcl',              217.5, 9),
+            ('total_droit_licence',    189.0, 9),
+            ('total_general',          162.5, 10),
+        ]
+        for _rkey, _ry, _rfs in _recap_rows:
+            coords[_rkey] = (344.0, _ry, 9, _rfs)
+            coords[f'{_rkey}_iii'] = (175.0, _ry, 9, _rfs)
+            coords[f'{_rkey}_tot'] = (44.0, _ry, 9, _rfs)
 
 
         # ===== PAGE 10 - Ville, Date et Signature =====
@@ -1264,6 +1273,15 @@ class PDFGenerator:
         coords['signature'] = (164.0, 645.5, 10, 10)
         coords['nom_signataire'] = (97.0, 627.0, 10, 10)
         coords['qualite_signataire'] = (97.0, 613.0, 10, 10)
+
+        # ===== PAGE 11 - Répartition TCL par municipalité (Section 2 : CA) =====
+        coords['tcl_p11_montant_repartir'] = (92.0, 358.5, 11, 9)
+        for _i, _y11 in enumerate([321.5, 296.0, 270.5, 245.0], start=1):
+            coords[f'tcl_p11_mun_{_i}']  = (415.0, _y11, 11, 9)
+            coords[f'tcl_p11_ca_{_i}']   = (250.0, _y11, 11, 9)
+            coords[f'tcl_p11_part_{_i}'] = (75.0,  _y11, 11, 9)
+        coords['tcl_p11_total_ca']   = (250.0, 219.0, 11, 9)
+        coords['tcl_p11_total_part'] = (75.0,  219.0, 11, 9)
 
         return coords
 

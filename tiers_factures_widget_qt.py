@@ -406,6 +406,11 @@ class TiersFacturesWidget(QWidget):
         self._btn_regl_groupe.clicked.connect(self._open_reglement_groupe)
         stat_bar.addWidget(self._btn_regl_groupe)
 
+        self._btn_print_pay = QPushButton("🖨️ Imprimer paiement")
+        self._btn_print_pay.setToolTip("Imprimer un Chèque, Traite ou Ordre de Virement pour ce dossier")
+        self._btn_print_pay.clicked.connect(self._open_print_payment)
+        stat_bar.addWidget(self._btn_print_pay)
+
         self._btn_open = QPushButton("✏️ Ouvrir la facture")
         self._btn_open.setEnabled(False)
         self._btn_open.clicked.connect(self._open_selected_facture)
@@ -951,8 +956,8 @@ tr.total-row td {{ background: #E2E8F0; font-weight: 700; border-top: 2px solid 
     def _open_reglement_groupe(self):
         """Ouvre le dialogue de règlement groupé sur les factures sélectionnées
         (ou toutes les factures affichées du même sens si aucune n'est sélectionnée)."""
-        from compat_bridge import require_write, require_feature
-        if not require_write(self) or not require_feature("reglements", self):
+        from compat_bridge import require_feature
+        if not require_feature("reglements", self, write=True):
             return
         if not self._displayed_items:
             return
@@ -978,6 +983,75 @@ tr.total-row td {{ background: #E2E8F0; font-weight: 700; border-top: 2px solid 
         except Exception as e:
             logger.error(f"TiersFacturesWidget._open_reglement_groupe: {e}", exc_info=True)
             styled_critical(self, "Erreur", f"Impossible d'ouvrir le règlement groupé : {e}")
+
+    def _open_print_payment(self):
+        """Ouvre le module d'impression de paiement sur le dossier courant, pré-rempli depuis la facture sélectionnée."""
+        from compat_bridge import QtSignalBridge, require_feature
+        if not require_feature("impression_paiement", self):
+            return
+        from permissions_manager import can_write_feature
+        from modules.cheque_printer.ui.cheque_printer_dialog import ChequePrinterDialog, map_mode_to_print_type
+        from models import Societe
+
+        item = None
+        row = self._table.currentRow()
+        if 0 <= row < len(self._displayed_items):
+            item = self._displayed_items[row]
+
+        soc = None
+        soc_id = (
+            (item.get("societe_id") if isinstance(item, dict) else None)
+            or getattr(self, "_societe_id", None)
+            or getattr(self, "societe_id", None)
+        )
+        if soc_id is None and self.window() is not None:
+            cur_soc = getattr(self.window(), "current_societe", None)
+            if cur_soc is not None:
+                soc = cur_soc
+        if soc is None and soc_id is not None:
+            try:
+                session = self.db_manager.get_session()
+                if session is not None:
+                    try:
+                        soc = session.query(Societe).filter_by(id=soc_id).first()
+                        if soc is not None:
+                            session.expunge(soc)
+                    finally:
+                        session.close()
+            except Exception:
+                soc = None
+
+        prefill = None
+        ptype = None
+        if isinstance(item, dict):
+            mode_txt = str(item.get("mode_paiement") or "")
+            ptype = map_mode_to_print_type(mode_txt)
+            montant = float(item.get("montant_paye") or 0.0)
+            if montant <= 0:
+                montant = float(item.get("reste") or item.get("ttc") or 0.0)
+            num = str(item.get("numero") or "").strip()
+            d_pay = item.get("date_paiement")
+            d_ech = item.get("date_echeance")
+            prefill = {
+                "type": ptype or "cheque",
+                "facture_id": item.get("id"),
+                "deja_affecte": float(item.get("montant_paye") or 0.0) > 0.0005,
+                "tiers_id": getattr(self, "tiers_id", None) or getattr(self, "_tiers_id", None),
+                "tiers_nom": str(item.get("tiers_nom") or getattr(self, "tiers_nom", "") or getattr(self, "_tiers_nom", "") or "").strip(),
+                "montant": montant,
+                "numero": str(item.get("reference_paiement") or "").strip(),
+                "motif": f"Règlement Facture {num}" if num else "",
+                "date_emission": d_pay.strftime("%Y-%m-%d") if hasattr(d_pay, "strftime") else str(d_pay or ""),
+                "date_echeance": d_ech.strftime("%Y-%m-%d") if hasattr(d_ech, "strftime") else str(d_ech or ""),
+            }
+
+        can_w = can_write_feature(QtSignalBridge.current_user, "impression_paiement")
+        dlg = ChequePrinterDialog(
+            self, self.db_manager, societe=soc,
+            initial_tab=ptype or "cheque", prefill=prefill,
+            read_only=not can_w, payment_type_filter=ptype,
+        )
+        dlg.exec()
 
     def _open_selected_facture(self):
         row = self._table.currentRow()

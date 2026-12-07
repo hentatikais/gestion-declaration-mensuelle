@@ -23,6 +23,29 @@ from typing import Any, Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
+# Niveaux d'accès par onglet / module
+ACCESS_RW   = "rw"    # Lecture / Écriture
+ACCESS_RO   = "ro"    # Lecture seule
+ACCESS_NONE = "none"  # Pas d'accès
+
+VALID_ACCESS_LEVELS: tuple[str, ...] = (ACCESS_RW, ACCESS_RO, ACCESS_NONE)
+
+ACCESS_LEVEL_LABELS: list[tuple[str, str]] = [
+    (ACCESS_RW,   "✏️ Lecture / Écriture"),
+    (ACCESS_RO,   "👁️ Lecture seule"),
+    (ACCESS_NONE, "🚫 Pas d'accès"),
+]
+
+
+def _make_levels(all_ids: list[str], rw_ids: Iterable[str] = (), ro_ids: Iterable[str] = ()) -> dict[str, str]:
+    rw_set = set(rw_ids)
+    ro_set = set(ro_ids)
+    return {
+        k: (ACCESS_RW if k in rw_set else ACCESS_RO if k in ro_set else ACCESS_NONE)
+        for k in all_ids
+    }
+
+
 # Onglets de la barre latérale (ordre identique à app_qt.NAV_ITEMS)
 ALL_TABS: list[tuple[str, str]] = [
     ("societes",    "🏢 Sociétés / Dossiers"),
@@ -40,9 +63,10 @@ ALL_TAB_IDS: list[str] = [tid for tid, _ in ALL_TABS]
 
 # Modules et fonctionnalités transversales (menus & dialogues)
 ALL_FEATURES: list[tuple[str, str]] = [
-    ("tiers",         "👥 Tiers / Bénéficiaires"),
-    ("reglements",    "💳 Règlements & Paiements"),
-    ("paie",          "💼 Paie & Salaires"),
+    ("tiers",               "👥 Tiers / Bénéficiaires"),
+    ("reglements",          "💳 Règlements & Paiements"),
+    ("impression_paiement", "🖨️ Impression Chèques / Traites / Virements"),
+    ("paie",                "💼 Paie & Salaires"),
     ("export_tej",    "📤 Export / Import TEJ"),
     ("etat_resultat", "📑 État de résultat & Bilan"),
     ("irpp_is",       "🏛️ IRPP / IS & Acomptes"),
@@ -55,45 +79,51 @@ ALL_FEATURE_IDS: list[str] = [fid for fid, _ in ALL_FEATURES]
 
 # Profils prédéfinis pour configuration rapide en 1 clic
 PERMISSION_PROFILES: dict[str, dict[str, Any]] = {
-    "Complet (Standard)": {
+    "Complet (Lecture / Écriture)": {
         "read_only": False,
         "all_societes": True,
-        "allowed_tabs": list(ALL_TAB_IDS),
-        "allowed_features": list(ALL_FEATURE_IDS),
+        "tab_levels": _make_levels(ALL_TAB_IDS, rw_ids=ALL_TAB_IDS),
+        "feature_levels": _make_levels(ALL_FEATURE_IDS, rw_ids=ALL_FEATURE_IDS),
     },
     "Comptable / Saisie": {
         "read_only": False,
         "all_societes": True,
-        "allowed_tabs": list(ALL_TAB_IDS),
-        "allowed_features": ["tiers", "reglements", "paie", "export_tej", "etat_resultat", "irpp_is", "dashboard"],
+        "tab_levels": _make_levels(ALL_TAB_IDS, rw_ids=ALL_TAB_IDS),
+        "feature_levels": _make_levels(
+            ALL_FEATURE_IDS,
+            rw_ids=["tiers", "reglements", "impression_paiement", "paie", "export_tej", "etat_resultat", "irpp_is"],
+            ro_ids=["dashboard"],
+        ),
     },
     "Facturation uniquement": {
         "read_only": False,
         "all_societes": True,
-        "allowed_tabs": ["societes", "factures", "recap"],
-        "allowed_features": ["tiers"],
+        "tab_levels": _make_levels(ALL_TAB_IDS, rw_ids=["factures"], ro_ids=["societes", "recap"]),
+        "feature_levels": _make_levels(ALL_FEATURE_IDS, rw_ids=["tiers", "reglements", "impression_paiement"]),
     },
     "Paie & RH uniquement": {
         "read_only": False,
         "all_societes": True,
-        "allowed_tabs": ["societes", "retenues", "tfp"],
-        "allowed_features": ["tiers", "paie"],
+        "tab_levels": _make_levels(ALL_TAB_IDS, rw_ids=["retenues", "tfp"], ro_ids=["societes"]),
+        "feature_levels": _make_levels(ALL_FEATURE_IDS, rw_ids=["paie"], ro_ids=["tiers"]),
     },
     "Consultation seule (Lecture seule)": {
         "read_only": True,
         "all_societes": True,
-        "allowed_tabs": list(ALL_TAB_IDS),
-        "allowed_features": ["tiers", "etat_resultat", "dashboard"],
+        "tab_levels": _make_levels(ALL_TAB_IDS, ro_ids=ALL_TAB_IDS),
+        "feature_levels": _make_levels(ALL_FEATURE_IDS, ro_ids=["tiers", "reglements", "impression_paiement", "etat_resultat", "dashboard"]),
     },
 }
 
 
 def default_permissions() -> dict[str, Any]:
-    """Permissions par défaut (accès complet standard, rétrocompatible)."""
+    """Permissions par défaut (accès complet Lecture / Écriture, rétrocompatible)."""
     return {
         "read_only": False,
         "all_societes": True,
         "societe_ids": [],
+        "tab_levels": {t: ACCESS_RW for t in ALL_TAB_IDS},
+        "feature_levels": {f: ACCESS_RW for f in ALL_FEATURE_IDS},
         "allowed_tabs": list(ALL_TAB_IDS),
         "allowed_features": list(ALL_FEATURE_IDS),
     }
@@ -107,8 +137,15 @@ def is_guest(user: Any) -> bool:
     return bool(user is not None and getattr(user, "role", None) == "guest")
 
 
+def _normalize_level(val: Any, fallback: str = ACCESS_RW) -> str:
+    s = str(val or "").strip().lower()
+    if s in VALID_ACCESS_LEVELS:
+        return s
+    return fallback
+
+
 def parse_permissions_json(raw: Optional[str]) -> dict[str, Any]:
-    """Parse et normalise un JSON de permissions."""
+    """Parse et normalise un JSON de permissions (compatible ancien format booléen et nouveau 3 niveaux)."""
     base = default_permissions()
     if not raw or not raw.strip():
         return base
@@ -120,27 +157,57 @@ def parse_permissions_json(raw: Optional[str]) -> dict[str, Any]:
         logger.debug(f"parse_permissions_json: JSON invalide ({e})")
         return base
 
-    read_only = bool(data.get("read_only", False))
+    legacy_ro = bool(data.get("read_only", False))
+    default_allowed_level = ACCESS_RO if legacy_ro else ACCESS_RW
     all_societes = bool(data.get("all_societes", True))
     raw_sids = data.get("societe_ids") or []
     societe_ids = sorted({int(x) for x in raw_sids if str(x).isdigit()})
 
-    raw_tabs = data.get("allowed_tabs")
-    if isinstance(raw_tabs, list):
-        allowed_tabs = [t for t in ALL_TAB_IDS if t in raw_tabs]
+    raw_tab_levels = data.get("tab_levels")
+    if isinstance(raw_tab_levels, dict):
+        tab_levels = {
+            t: _normalize_level(raw_tab_levels.get(t), default_allowed_level)
+            for t in ALL_TAB_IDS
+        }
     else:
-        allowed_tabs = list(ALL_TAB_IDS)
+        raw_tabs = data.get("allowed_tabs")
+        if isinstance(raw_tabs, list):
+            tab_levels = {
+                t: (default_allowed_level if t in raw_tabs else ACCESS_NONE)
+                for t in ALL_TAB_IDS
+            }
+        else:
+            tab_levels = {t: default_allowed_level for t in ALL_TAB_IDS}
 
-    raw_feats = data.get("allowed_features")
-    if isinstance(raw_feats, list):
-        allowed_features = [f for f in ALL_FEATURE_IDS if f in raw_feats]
+    raw_feat_levels = data.get("feature_levels")
+    if isinstance(raw_feat_levels, dict):
+        feature_levels = {
+            f: _normalize_level(raw_feat_levels.get(f), default_allowed_level)
+            for f in ALL_FEATURE_IDS
+        }
     else:
-        allowed_features = list(ALL_FEATURE_IDS)
+        raw_feats = data.get("allowed_features")
+        if isinstance(raw_feats, list):
+            feature_levels = {
+                f: (default_allowed_level if f in raw_feats else ACCESS_NONE)
+                for f in ALL_FEATURE_IDS
+            }
+        else:
+            feature_levels = {f: default_allowed_level for f in ALL_FEATURE_IDS}
+
+    allowed_tabs = [t for t in ALL_TAB_IDS if tab_levels[t] != ACCESS_NONE]
+    allowed_features = [f for f in ALL_FEATURE_IDS if feature_levels[f] != ACCESS_NONE]
+    has_any_write = any(v == ACCESS_RW for v in tab_levels.values()) or any(
+        v == ACCESS_RW for v in feature_levels.values()
+    )
+    read_only = not has_any_write
 
     return {
         "read_only": read_only,
         "all_societes": all_societes,
         "societe_ids": societe_ids,
+        "tab_levels": tab_levels,
+        "feature_levels": feature_levels,
         "allowed_tabs": allowed_tabs,
         "allowed_features": allowed_features,
     }
@@ -159,13 +226,44 @@ def get_user_permissions(user: Any) -> dict[str, Any]:
     if is_guest(user):
         p = default_permissions()
         p["read_only"] = True
+        p["tab_levels"] = {t: ACCESS_RO for t in ALL_TAB_IDS}
+        p["feature_levels"] = _make_levels(ALL_FEATURE_IDS, ro_ids=["tiers", "dashboard"])
+        p["allowed_tabs"] = list(ALL_TAB_IDS)
         p["allowed_features"] = ["tiers", "dashboard"]
         return p
     raw = getattr(user, "permissions_json", None)
     return parse_permissions_json(raw)
 
 
-def can_write(user: Any) -> bool:
+def get_tab_access(user: Any, tab_id: str) -> str:
+    """Retourne le niveau d'accès (`'rw'`, `'ro'` ou `'none'`) pour l'onglet `tab_id`."""
+    if user is None or is_admin_user(user):
+        return ACCESS_RW
+    if tab_id not in ALL_TAB_IDS:
+        return ACCESS_RO if is_guest(user) else ACCESS_RW
+    return get_user_permissions(user)["tab_levels"].get(tab_id, ACCESS_RW)
+
+
+def get_feature_access(user: Any, feature_id: str) -> str:
+    """Retourne le niveau d'accès (`'rw'`, `'ro'` ou `'none'`) pour le module `feature_id`."""
+    if user is None or is_admin_user(user):
+        return ACCESS_RW
+    if feature_id not in ALL_FEATURE_IDS:
+        return ACCESS_RO if is_guest(user) else ACCESS_RW
+    return get_user_permissions(user)["feature_levels"].get(feature_id, ACCESS_RW)
+
+
+def can_write_tab(user: Any, tab_id: str) -> bool:
+    """Retourne True si l'utilisateur a les droits Lecture / Écriture sur l'onglet `tab_id`."""
+    return get_tab_access(user, tab_id) == ACCESS_RW
+
+
+def can_write_feature(user: Any, feature_id: str) -> bool:
+    """Retourne True si l'utilisateur a les droits Lecture / Écriture sur le module `feature_id`."""
+    return get_feature_access(user, feature_id) == ACCESS_RW
+
+
+def can_write(user: Any, tab_id: Optional[str] = None, feature_id: Optional[str] = None) -> bool:
     """Retourne True si l'utilisateur est autorisé à modifier/ajouter/supprimer."""
     if user is None:
         return True
@@ -173,25 +271,21 @@ def can_write(user: Any) -> bool:
         return True
     if is_guest(user):
         return False
+    if feature_id is not None:
+        return can_write_feature(user, feature_id)
+    if tab_id is not None:
+        return can_write_tab(user, tab_id)
     return not get_user_permissions(user)["read_only"]
 
 
 def can_access_tab(user: Any, tab_id: str) -> bool:
-    """Retourne True si l'utilisateur peut accéder à l'onglet `tab_id`."""
-    if user is None or is_admin_user(user):
-        return True
-    if tab_id not in ALL_TAB_IDS:
-        return True
-    return tab_id in get_user_permissions(user)["allowed_tabs"]
+    """Retourne True si l'utilisateur peut accéder à l'onglet `tab_id` (L/É ou Lecture seule)."""
+    return get_tab_access(user, tab_id) != ACCESS_NONE
 
 
 def can_access_feature(user: Any, feature_id: str) -> bool:
-    """Retourne True si l'utilisateur peut utiliser le module/menu `feature_id`."""
-    if user is None or is_admin_user(user):
-        return True
-    if feature_id not in ALL_FEATURE_IDS:
-        return True
-    return feature_id in get_user_permissions(user)["allowed_features"]
+    """Retourne True si l'utilisateur peut accéder au module `feature_id` (L/É ou Lecture seule)."""
+    return get_feature_access(user, feature_id) != ACCESS_NONE
 
 
 def get_allowed_societe_ids(user: Any) -> Optional[list[int]]:
@@ -230,7 +324,16 @@ def format_permissions_summary(user: Any) -> str:
     if is_admin_user(user):
         return "🔑 Admin (Accès total)"
     perms = get_user_permissions(user)
-    mode = "👁️ Lecture seule" if perms["read_only"] else "✏️ Écriture"
+    t_lvls = list(perms["tab_levels"].values())
+    n_rw = sum(1 for v in t_lvls if v == ACCESS_RW)
+    n_ro = sum(1 for v in t_lvls if v == ACCESS_RO)
+    n_no = sum(1 for v in t_lvls if v == ACCESS_NONE)
     dossiers = "Tous dossiers" if perms["all_societes"] else f"{len(perms['societe_ids'])} dossier(s)"
-    tabs = f"{len(perms['allowed_tabs'])}/{len(ALL_TAB_IDS)} onglets"
-    return f"{mode} · {dossiers} · {tabs}"
+    parts = [dossiers]
+    if n_rw:
+        parts.append(f"✏️ {n_rw} L/É")
+    if n_ro:
+        parts.append(f"👁️ {n_ro} Lect.")
+    if n_no:
+        parts.append(f"🚫 {n_no} Refus")
+    return " · ".join(parts)

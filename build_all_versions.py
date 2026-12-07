@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 
 from constants import APP_ID, APP_ORG, APP_VERSION
 
@@ -40,6 +41,7 @@ ISCC_CANDIDATES = [
 ]
 EXE_NAME = "GestionDeclarations.exe"
 DIST_FOLDER = os.path.join("dist_nuitka", "GestionDeclarations.dist")
+VELOPACK_STAGE_DIR = os.path.join("dist_nuitka", "velopack_stage")
 VELOPACK_OUT_DIR = "Releases"
 
 
@@ -82,9 +84,10 @@ def preflight_check(require_inno: bool = True) -> None:
     critical_py = [
         "startup_fix_qt.py", "app_qt.py", "models.py", "database_pg.py",
         "tiers_dialogs_qt.py", "paie_dialog_qt.py", "irpp_is_acomptes_dialog_qt.py",
-        "settings_qt.py", "config_manager.py", "updater_qt.py", "permissions_manager.py",
+        "settings_qt.py", "config_manager.py", "updater_qt.py", "feedback_dialog_qt.py", "permissions_manager.py",
         "pg_service_manager.py", "db_connection_dialog_qt.py", "db_setup_qt.py",
         "reglement_groupe_dialog_qt.py", "affectation_rs_tiers_dialog_qt.py",
+        "import_paie_excel.py",
     ]
     for fpy in critical_py:
         py_compile.compile(fpy, doraise=True)
@@ -196,6 +199,7 @@ def build_version(
         "--include-module=charges_diverses_dialog_qt",
         "--include-module=irpp_is_acomptes_dialog_qt",
         "--include-module=paie_dialog_qt",
+        "--include-module=import_paie_excel",
         "--include-module=dashboard_annuel_dialog_qt",
         "--include-module=recherche_globale_dialog_qt",
         "--include-module=societe_backup_manager",
@@ -211,7 +215,9 @@ def build_version(
         "--include-module=logs_about_qt",
         "--include-module=users_management_qt",
         "--include-module=permissions_manager",
+        "--include-package=modules.cheque_printer",
         "--include-module=updater_qt",
+        "--include-module=feedback_dialog_qt",
         "--include-module=affectation_rs_tiers_dialog_qt",
         "--include-module=reglement_groupe_dialog_qt",
         "--include-module=utils_fiscal",
@@ -264,33 +270,10 @@ def build_version(
 
     out_inno: str | None = None
     out_vpk: str | None = None
+    inno_source_dir = DIST_FOLDER
 
-    # 3. Inno Setup
-    if build_inno:
-        if not iscc_path:
-            raise RuntimeError(f"Inno Setup 6 (ISCC.exe) introuvable : {ISCC_CANDIDATES}")
-        print("\n>> Étape 2 : Inno Setup (Création de l'installeur)...")
-        os.makedirs("Output", exist_ok=True)
-        base_filename = "GestionDeclarations_Setup_Trial_60J" if is_trial else "GestionDeclarations_Setup_Full"
-        trial_flag = "1" if is_trial else "0"
-
-        cmd = [
-            iscc_path,
-            "/OOutput",
-            f"/F{base_filename}",
-            f"/DIsTrial={trial_flag}",
-            f"/DAppVersion={APP_VERSION}",
-            INNO_SCRIPT,
-        ]
-        result = subprocess.run(cmd)
-        if result.returncode != 0:
-            raise RuntimeError(f"La création de l'installeur Inno Setup a échoué ({label}).")
-
-        out_inno = os.path.join("Output", f"{base_filename}.exe")
-        size_mb = os.path.getsize(out_inno) / (1024 * 1024) if os.path.exists(out_inno) else 0.0
-        print(f"\n[SUCCÈS] Inno Setup ({label}) -> {out_inno} ({size_mb:.1f} Mo)\n")
-
-    # 4. Empaquetage Velopack
+    # 3. Empaquetage Velopack AVANT Inno Setup (pour que l'installeur Inno installe
+    #    directement l'arborescence Velopack : Update.exe + stub + current/ + sq.version)
     if build_velopack:
         out_dir = "Releases_Trial" if is_trial else VELOPACK_OUT_DIR
         pack_id = f"{APP_ID}-Trial" if is_trial else APP_ID
@@ -302,8 +285,81 @@ def build_version(
             pack_id=pack_id,
             pack_title=pack_title,
         )
+        if build_inno:
+            inno_source_dir = prepare_velopack_stage_for_inno(
+                releases_dir=out_dir,
+                pack_id=pack_id,
+                stage_dir=VELOPACK_STAGE_DIR,
+            )
+
+    # 4. Inno Setup (empaquette l'arborescence Velopack préparée ci-dessus)
+    if build_inno:
+        if not iscc_path:
+            raise RuntimeError(f"Inno Setup 6 (ISCC.exe) introuvable : {ISCC_CANDIDATES}")
+        print(f"\n>> Étape 3 : Inno Setup (Création de l'installeur depuis {inno_source_dir})...")
+        os.makedirs("Output", exist_ok=True)
+        base_filename = "GestionDeclarations_Setup_Trial_60J" if is_trial else "GestionDeclarations_Setup_Full"
+        trial_flag = "1" if is_trial else "0"
+
+        cmd = [
+            iscc_path,
+            "/OOutput",
+            f"/F{base_filename}",
+            f"/DIsTrial={trial_flag}",
+            f"/DAppVersion={APP_VERSION}",
+            f"/DSourceDir={inno_source_dir}",
+            INNO_SCRIPT,
+        ]
+        result = subprocess.run(cmd)
+        if result.returncode != 0:
+            raise RuntimeError(f"La création de l'installeur Inno Setup a échoué ({label}).")
+
+        out_inno = os.path.join("Output", f"{base_filename}.exe")
+        size_mb = os.path.getsize(out_inno) / (1024 * 1024) if os.path.exists(out_inno) else 0.0
+        print(f"\n[SUCCÈS] Inno Setup + Velopack ({label}) -> {out_inno} ({size_mb:.1f} Mo)\n")
 
     return {"inno": out_inno, "velopack": out_vpk}
+
+
+def prepare_velopack_stage_for_inno(
+    releases_dir: str,
+    pack_id: str,
+    stage_dir: str = VELOPACK_STAGE_DIR,
+) -> str:
+    """Extrait l'archive Portable Velopack générée par `vpk pack` dans `stage_dir`,
+    retire le marqueur `.portable` et vérifie la présence de `Update.exe`, du stub
+    et de `current/sq.version` afin qu'Inno Setup installe une vraie app Velopack."""
+    portable_zip = os.path.join(releases_dir, f"{pack_id}-win-Portable.zip")
+    if not os.path.exists(portable_zip):
+        raise FileNotFoundError(
+            f"Archive Velopack introuvable pour Inno Setup : {portable_zip}"
+        )
+
+    print(f">> Étape 2.5 : Préparation arborescence Velopack pour Inno Setup ({stage_dir})...")
+    if os.path.exists(stage_dir):
+        shutil.rmtree(stage_dir, ignore_errors=True)
+    os.makedirs(stage_dir, exist_ok=True)
+
+    with zipfile.ZipFile(portable_zip, "r") as zf:
+        zf.extractall(stage_dir)
+
+    portable_marker = os.path.join(stage_dir, ".portable")
+    if os.path.exists(portable_marker):
+        os.remove(portable_marker)
+
+    required = [
+        os.path.join(stage_dir, "Update.exe"),
+        os.path.join(stage_dir, EXE_NAME),
+        os.path.join(stage_dir, "current", "sq.version"),
+        os.path.join(stage_dir, "current", EXE_NAME),
+    ]
+    missing = [p for p in required if not os.path.exists(p)]
+    if missing:
+        raise RuntimeError(
+            f"Arborescence Velopack incomplète dans {stage_dir} : {', '.join(missing)}"
+        )
+    print(f"   Arborescence Velopack prête : Update.exe + {EXE_NAME} + current/sq.version")
+    return stage_dir
 
 
 def pack_velopack(

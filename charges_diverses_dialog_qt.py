@@ -247,7 +247,8 @@ class ChargesDiversesDialogQt(QDialog):
         if not session:
             return
         try:
-            from models import Societe, ChargeDiverse
+            from models import Societe, ChargeDiverse, DeclarationMensuelle, FactureAchat
+            from utils_math import is_achat_frais_generaux, ratio_exercice_n
             from compat_bridge import get_current_user
             from permissions_manager import can_access_societe, filter_accessible_societes
             _u = get_current_user()
@@ -266,6 +267,31 @@ class ChargesDiversesDialogQt(QDialog):
             rows = session.query(ChargeDiverse).filter_by(
                 societe_id=self.societe_id, annee=self.annee
             ).order_by(ChargeDiverse.date_operation).all()
+
+            # Factures d'achat typées "Frais généraux" sur l'exercice (alimentent automatiquement le tableau)
+            decls_map = {
+                d.id: d.mois
+                for d in session.query(DeclarationMensuelle.id, DeclarationMensuelle.mois).filter_by(
+                    societe_id=self.societe_id, annee=self.annee
+                ).all()
+            }
+            fg_factures = []
+            if decls_map:
+                for fa in session.query(FactureAchat).filter(
+                    FactureAchat.declaration_id.in_(list(decls_map.keys()))
+                ).order_by(FactureAchat.date_facture).all():
+                    if not is_achat_frais_generaux(getattr(fa, "type_achat", None)):
+                        continue
+                    ratio_n = ratio_exercice_n(fa)
+                    if ratio_n <= 0.0:
+                        continue
+                    sign = -1.0 if (getattr(fa, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
+                    mt_ht = round(sign * float(fa.total_ht or 0.0) * ratio_n, 3)
+                    d_str = fa.date_facture.strftime("%Y-%m-%d") if getattr(fa, "date_facture", None) else f"{self.annee}-{decls_map.get(fa.declaration_id, 1):02d}-01"
+                    mois_num = decls_map.get(fa.declaration_id, 0)
+                    fourn = (fa.fournisseur or "Fournisseur").strip()
+                    lib = f"{fourn} (Décl. {mois_num:02d}/{self.annee})" if mois_num else fourn
+                    fg_factures.append((d_str, lib, fa.facture_numero or "—", mt_ht))
 
             t_exp = t_fin = t_prod = t_nd = 0.0
             flux_lbl = {
@@ -303,10 +329,34 @@ class ChargesDiversesDialogQt(QDialog):
                 if c.non_deductible_fiscal and c.type_flux != "PRODUIT":
                     t_nd += mt
 
+            # Ajouter les factures d'achat "Frais généraux" (lecture seule ici, gérées dans Achats)
+            for d_str, lib, ref, mt_ht in fg_factures:
+                r = self._table.rowCount()
+                self._table.insertRow(r)
+                # self._row_ids[r] non renseigné -> identifié comme facture d'achat auto
+                vals = [
+                    d_str,
+                    "🧾 Facture Achat",
+                    "61/62 — Frais généraux (Facture TVA)",
+                    lib,
+                    ref,
+                    f"{mt_ht:,.3f}",
+                    "✅ Déd.",
+                ]
+                for col, v in enumerate(vals):
+                    it = QTableWidgetItem(v)
+                    if col == 5:
+                        it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                    elif col in (0, 6):
+                        it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    self._table.setItem(r, col, it)
+                t_exp += mt_ht
+
+            total_lignes = len(rows) + len(fg_factures)
             self._lbl_tot.setText(
-                f"Écritures : {len(rows)}  |  Exploitation : {t_exp:,.3f} D  |  "
-                f"Financières : {t_fin:,.3f} D  |  Produits : {t_prod:,.3f} D  |  "
-                f"Réintégrations (Non déd.) : {t_nd:,.3f} D"
+                f"Écritures : {total_lignes} (dont {len(fg_factures)} fact. achats)  |  "
+                f"Exploitation : {t_exp:,.3f} D  |  Financières : {t_fin:,.3f} D  |  "
+                f"Produits : {t_prod:,.3f} D  |  Réintégrations (Non déd.) : {t_nd:,.3f} D"
             )
         finally:
             session.close()
@@ -335,8 +385,15 @@ class ChargesDiversesDialogQt(QDialog):
 
     def _edit_charge(self):
         r = self._table.currentRow()
+        if r < 0:
+            return
         cid = self._row_ids.get(r)
         if not cid:
+            styled_info(
+                self, "Facture d'achat",
+                "Cette ligne provient automatiquement d'une Facture d'Achat (Frais généraux).\n"
+                "Modifiez-la directement depuis l'onglet Achats de la déclaration concernée."
+            )
             return
         session = self.db_manager.get_session()
         if not session:
@@ -363,8 +420,15 @@ class ChargesDiversesDialogQt(QDialog):
 
     def _del_charge(self):
         r = self._table.currentRow()
+        if r < 0:
+            return
         cid = self._row_ids.get(r)
         if not cid:
+            styled_info(
+                self, "Facture d'achat",
+                "Cette ligne provient automatiquement d'une Facture d'Achat (Frais généraux).\n"
+                "Supprimez-la depuis l'onglet Achats de la déclaration concernée."
+            )
             return
         if not styled_question(self, "Confirmation", "Supprimer cette écriture ?"):
             return

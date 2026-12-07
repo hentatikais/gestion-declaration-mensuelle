@@ -239,8 +239,16 @@ HOTEL_TAUX: dict[str, float] = {
 }
 
 # ── Version application ───────────────────────────────────────────────────────
-APP_VERSION    = "0.9.3"
+APP_VERSION    = "0.9.6"
 APP_NAME       = "GestionDeclarations"
 APP_ID         = "GestionDeclarations"
 APP_ORG        = "CinqEtoiles"
 GITHUB_REPO_URL = "https://github.com/hentatikais/gestion-declaration-mensuelle"
+
+# ── Réception des remarques / propositions utilisateurs (par mail) ────────────
+# Renseignez votre email destinataire (et optionnellement une clé Web3Forms ou
+# une URL Formspree pour l'envoi direct sans client mail local).
+# Peut aussi être configuré depuis l'interface (Aide → Envoyer une remarque → ⚙️).
+FEEDBACK_EMAIL      = ""
+FEEDBACK_ENDPOINT   = ""   # Ex: "https://formspree.io/f/xxxxxxxx" ou "https://api.web3forms.com/submit"
+FEEDBACK_ACCESS_KEY = ""   # Clé publique Web3Forms (gratuit sur https://web3forms.com)

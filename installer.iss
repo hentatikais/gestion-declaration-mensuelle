@@ -6,7 +6,11 @@
 #endif
 
 #ifndef AppVersion
-  #define AppVersion "0.9.3"
+  #define AppVersion "0.9.6"
+#endif
+
+#ifndef SourceDir
+  #define SourceDir "dist_nuitka\velopack_stage"
 #endif
 
 #if IsTrial == "1"
@@ -42,8 +46,12 @@ Password=
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+[Dirs]
+; Autoriser Velopack (Update.exe) à appliquer les mises à jour automatiques sans erreur de droits
+Name: "{app}"; Permissions: users-modify
+
 [Files]
-Source: "dist_nuitka\GestionDeclarations.dist\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\GestionDeclarations{#AppSuffix}"; Filename: "{app}\GestionDeclarations.exe"; WorkingDir: "{app}"
@@ -60,6 +68,7 @@ begin
   // Ferme proprement une ancienne instance éventuelle avant mise à jour
   // (les données dans %APPDATA%\GestionDeclarations restent intactes)
   Exec('taskkill.exe', '/F /IM GestionDeclarations.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Exec('taskkill.exe', '/F /IM Update.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM postgres.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(1000);
   Result := '';

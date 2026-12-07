@@ -31,6 +31,47 @@ logger = logging.getLogger(__name__)
 # Fonctions de calcul de paie & synchronisation DB (testables)
 # ─────────────────────────────────────────────────────────────────────────────
 
+def calculer_brut_depuis_pointage(
+    salaire_base_ref: float,
+    primes_ref: float = 0.0,
+    jours_travailles: float = 26.0,
+    jours_feries: float = 0.0,
+    jours_conges: float = 0.0,
+    heures_sup: float = 0.0,
+    base_jours: float = 26.0,
+    regime_horaire: str = "48h",
+) -> dict[str, float]:
+    """Calcule le salaire brut mensuel à partir du pointage et du régime de travail (48 h ou 40 h).
+    Proratise le salaire de base et les primes sur (Jrs Trav. + Jrs Fériés + Jrs Congés) / base_jours,
+    et calcule les heures supplémentaires selon l'Art. 90 du Code du Travail tunisien :
+      - Régime 48 h (208 h/mois)     : +75 %
+      - Régime 40 h (173,333 h/mois) : +25 % jusqu'à 34,667 h/mois, puis +50 % au-delà."""
+    from config_manager import calculer_heures_sup
+    b_jrs = float(base_jours or 26.0)
+    if b_jrs <= 0.0:
+        b_jrs = 26.0
+    total_jrs = max(0.0, float(jours_travailles or 0.0) + float(jours_feries or 0.0) + float(jours_conges or 0.0))
+    ratio = total_jrs / b_jrs
+    base_ref = max(0.0, float(salaire_base_ref or 0.0))
+    pr_ref = max(0.0, float(primes_ref or 0.0))
+    base_prorata = round(base_ref * ratio, 3)
+    primes_prorata = round(pr_ref * ratio, 3)
+    hs_res = calculer_heures_sup(base_ref, heures_sup, regime_horaire=regime_horaire)
+    mt_hsup = hs_res["montant"]
+    brut = round(base_prorata + primes_prorata + mt_hsup, 3)
+    return {
+        "ratio": round(ratio, 6),
+        "salaire_base_prorata": base_prorata,
+        "primes_prorata": primes_prorata,
+        "montant_heures_sup": mt_hsup,
+        "taux_horaire": hs_res["taux_horaire"],
+        "h_25": hs_res["h_25"],
+        "h_50": hs_res["h_50"],
+        "h_75": hs_res["h_75"],
+        "salaire_brut": brut,
+    }
+
+
 def calculer_ligne_paie(
     salaire_brut: float,
     taux_cnss_pct: float = 9.68,
@@ -172,6 +213,10 @@ class _PaieLigneDialog(QDialog):
         self.result_data: Optional[dict[str, Any]] = None
         self._syncing_brut = False
         self._bareme_irpp: Optional[list[tuple[float, float]]] = None
+        self._ref_base: float = 0.0
+        self._ref_primes: dict[str, float] = {
+            "transport": 0.0, "presence": 0.0, "rendement": 0.0, "anciennete": 0.0, "autres": 0.0,
+        }
         self.setWindowTitle("👤 Fiche Paie Salarié" + (" (Modifier)" if ligne else " (Ajouter)"))
         self.setModal(True)
         self.setMinimumWidth(820)
@@ -188,6 +233,7 @@ class _PaieLigneDialog(QDialog):
         pcfg = get_paie_config()
         def_sal = float(pcfg.get("taux_cnss_salarie", 9.68))
         base_pat = float(pcfg.get("taux_cnss_patronale", 17.07))
+        def_css = float(pcfg.get("taux_css", 0.5))
         raw_bar = pcfg.get("bareme_irpp")
         self._bareme_irpp = parse_bareme_irpp_json(_json.dumps(raw_bar)) if raw_bar else None
         at_val = 0.0
@@ -281,10 +327,48 @@ class _PaieLigneDialog(QDialog):
         fl_sal.addRow("N° CNSS :", self._ed_cnss)
         grid.addWidget(grp_sal, 0, 0)
 
-        # ── Colonne gauche (Bas) : Rémunération (Salaire de base + Primes → Brut) ──
-        grp_remun = QGroupBox("💰 Rémunération : Base + Primes → Brut")
+        # ── Colonne gauche (Bas) : Pointage + Rémunération (Base + Primes → Brut) ──
+        grp_remun = QGroupBox("💰 Pointage && Rémunération : Base + Primes → Brut")
         vl_remun = QVBoxLayout(grp_remun)
         vl_remun.setSpacing(6)
+
+        # Ligne Pointage
+        row_pt = QHBoxLayout(); row_pt.setSpacing(5)
+        def _mk_pt(val: float, mx: float, dec: int = 1, tip: str = "") -> QDoubleSpinBox:
+            sp = QDoubleSpinBox()
+            sp.setRange(0.0, mx); sp.setDecimals(dec); sp.setValue(val)
+            sp.setMaximumWidth(64)
+            if tip:
+                sp.setToolTip(tip)
+            return sp
+
+        self._sp_jrs_trav = _mk_pt(26.0, 31.0, 1, "Jours travaillés")
+        self._sp_jrs_fer = _mk_pt(0.0, 15.0, 1, "Jours fériés payés")
+        self._sp_jrs_cong = _mk_pt(0.0, 31.0, 1, "Jours de congé payés")
+        self._sp_hsup = _mk_pt(0.0, 200.0, 1, "Heures supplémentaires (selon régime 48h : +75%, ou 40h : +25%/+50%)")
+        self._sp_base_jrs = _mk_pt(26.0, 31.0, 0, "Base mensuelle (26 jrs = 48h, 22 jrs = 40h)")
+        self._sp_base_jrs.setMinimum(1.0)
+        self._cb_ligne_regime = QComboBox()
+        self._cb_ligne_regime.addItem("48h", "48h")
+        self._cb_ligne_regime.addItem("40h", "40h")
+        self._cb_ligne_regime.setMaximumWidth(58)
+        def_reg = str((pcfg.get("calendrier_paie") or {}).get("regime_horaire", "48h"))
+        idx_lr = self._cb_ligne_regime.findData(def_reg)
+        if idx_lr >= 0:
+            self._cb_ligne_regime.setCurrentIndex(idx_lr)
+        btn_calc_pt = QPushButton("⏱️ Calc.")
+        btn_calc_pt.setToolTip("Recalculer le salaire de base, les primes et le brut à partir du pointage et du régime")
+        btn_calc_pt.setStyleSheet(_btn_style(COLORS.get("info", "#0284C7"), "#FFFFFF"))
+        btn_calc_pt.clicked.connect(self._apply_pointage_to_remun)
+
+        row_pt.addWidget(QLabel("Trav.:")); row_pt.addWidget(self._sp_jrs_trav)
+        row_pt.addWidget(QLabel("Fér.:")); row_pt.addWidget(self._sp_jrs_fer)
+        row_pt.addWidget(QLabel("Cong.:")); row_pt.addWidget(self._sp_jrs_cong)
+        row_pt.addWidget(QLabel("H.Sup:")); row_pt.addWidget(self._sp_hsup)
+        row_pt.addWidget(QLabel("/")); row_pt.addWidget(self._sp_base_jrs)
+        row_pt.addWidget(self._cb_ligne_regime)
+        row_pt.addWidget(btn_calc_pt)
+        vl_remun.addLayout(row_pt)
 
         def _mk_money(tip: str = "") -> QDoubleSpinBox:
             sp = QDoubleSpinBox()
@@ -363,21 +447,34 @@ class _PaieLigneDialog(QDialog):
         self._sp_taux_cnss_pat.setRange(0, 40.0); self._sp_taux_cnss_pat.setDecimals(2); self._sp_taux_cnss_pat.setValue(round(base_pat + at_val, 2)); self._sp_taux_cnss_pat.setSuffix(" %")
         self._chk_auto_rs = QCheckBox("Calcul auto IRPP / RS (barème tunisien)")
         self._chk_auto_rs.setChecked(True)
+        self._chk_rectif_manuel = QCheckBox("✏️ Rectifier manuellement CNSS / CSS / Net")
+        self._chk_rectif_manuel.setToolTip(
+            "Permet d'ajuster manuellement la retenue CNSS salariale, la CSS ou le Net à payer."
+        )
         self._sp_rs = QDoubleSpinBox()
         self._sp_rs.setRange(0, 999_999.999); self._sp_rs.setDecimals(3); self._sp_rs.setSuffix(" D")
         self._sp_rs.setEnabled(False)
 
-        self._lbl_cnss = QLabel("0.000 D")
+        self._sp_cnss_sal = QDoubleSpinBox()
+        self._sp_cnss_sal.setRange(0, 999_999.999); self._sp_cnss_sal.setDecimals(3); self._sp_cnss_sal.setSuffix(" D")
+        self._sp_cnss_sal.setEnabled(False)
         self._lbl_cnss_pat = QLabel("0.000 D")
         self._lbl_imp = QLabel("0.000 D")
-        self._lbl_css = QLabel("0.000 D")
-        self._lbl_net = QLabel("0.000 D")
-        self._lbl_net.setStyleSheet("font-weight:bold; color:#059669; font-size:11pt;")
+        self._sp_taux_css = QDoubleSpinBox()
+        self._sp_taux_css.setRange(0.0, 10.0); self._sp_taux_css.setDecimals(2); self._sp_taux_css.setValue(def_css); self._sp_taux_css.setSuffix(" %")
+        self._sp_taux_css.setToolTip("Taux CSS (Contribution Sociale de Solidarité) — 0 % pour désactiver")
+        self._sp_css = QDoubleSpinBox()
+        self._sp_css.setRange(0, 999_999.999); self._sp_css.setDecimals(3); self._sp_css.setSuffix(" D")
+        self._sp_css.setEnabled(False)
+        self._sp_net = QDoubleSpinBox()
+        self._sp_net.setRange(0, 999_999.999); self._sp_net.setDecimals(3); self._sp_net.setSuffix(" D")
+        self._sp_net.setEnabled(False)
+        self._sp_net.setStyleSheet("font-weight:bold; color:#059669; font-size:10.5pt;")
 
         self._chk_tfp = QCheckBox("Soumis TFP"); self._chk_tfp.setChecked(True)
         self._chk_fopro = QCheckBox("Soumis FOPROLOS"); self._chk_fopro.setChecked(True)
 
-        r_cnss_s = QHBoxLayout(); r_cnss_s.addWidget(self._sp_taux_cnss); r_cnss_s.addWidget(self._lbl_cnss); r_cnss_s.addStretch()
+        r_cnss_s = QHBoxLayout(); r_cnss_s.addWidget(self._sp_taux_cnss); r_cnss_s.addWidget(self._sp_cnss_sal, stretch=1)
         r_cnss_p = QHBoxLayout(); r_cnss_p.addWidget(self._sp_taux_cnss_pat); r_cnss_p.addWidget(self._lbl_cnss_pat); r_cnss_p.addStretch()
         r_tf = QHBoxLayout(); r_tf.addWidget(self._chk_tfp); r_tf.addWidget(self._chk_fopro); r_tf.addStretch()
 
@@ -385,21 +482,23 @@ class _PaieLigneDialog(QDialog):
         fl_calc.addRow("CNSS Pat. (+AT) :", r_cnss_p)
         fl_calc.addRow("Imposable :", self._lbl_imp)
         fl_calc.addRow(self._chk_auto_rs)
+        fl_calc.addRow(self._chk_rectif_manuel)
+        r_css = QHBoxLayout(); r_css.addWidget(self._sp_taux_css); r_css.addWidget(self._sp_css, stretch=1)
         fl_calc.addRow("RS / IRPP :", self._sp_rs)
-        fl_calc.addRow("CSS (0.5 %) :", self._lbl_css)
-        fl_calc.addRow("Net à payer :", self._lbl_net)
+        fl_calc.addRow("CSS :", r_css)
+        fl_calc.addRow("Net à payer :", self._sp_net)
         fl_calc.addRow("Taxes :", r_tf)
         grid.addWidget(grp_calc, 1, 1)
 
         vl.addLayout(grid)
 
         for w in (
-            self._sp_brut, self._sp_taux_cnss, self._sp_taux_cnss_pat,
+            self._sp_brut, self._sp_taux_cnss, self._sp_taux_cnss_pat, self._sp_taux_css,
             self._sp_enf, self._sp_enf_etud, self._sp_enf_hand, self._sp_parents,
-            self._sp_autres_ded_irpp, self._sp_rs,
+            self._sp_autres_ded_irpp, self._sp_rs, self._sp_cnss_sal, self._sp_css, self._sp_net,
         ):
             w.valueChanged.connect(self._recalc)
-        for c in (self._chk_chef, self._chk_auto_rs):
+        for c in (self._chk_chef, self._chk_auto_rs, self._chk_rectif_manuel):
             c.toggled.connect(self._recalc)
 
         btns = QHBoxLayout()
@@ -412,6 +511,50 @@ class _PaieLigneDialog(QDialog):
         b_ca.clicked.connect(self.reject)
         btns.addWidget(b_ok); btns.addWidget(b_ca)
         vl.addLayout(btns)
+
+    def _apply_pointage_to_remun(self):
+        base_ref = self._ref_base if self._ref_base > 0 else self._sp_base.value()
+        pr_ref = sum(self._ref_primes.values())
+        if pr_ref <= 0:
+            pr_ref = (
+                self._sp_prime_transport.value()
+                + self._sp_prime_presence.value()
+                + self._sp_prime_rendement.value()
+                + self._sp_prime_anciennete.value()
+                + self._sp_autres_primes.value()
+            )
+        pt = calculer_brut_depuis_pointage(
+            salaire_base_ref=base_ref,
+            primes_ref=pr_ref,
+            jours_travailles=self._sp_jrs_trav.value(),
+            jours_feries=self._sp_jrs_fer.value(),
+            jours_conges=self._sp_jrs_cong.value(),
+            heures_sup=self._sp_hsup.value(),
+            base_jours=self._sp_base_jrs.value(),
+            regime_horaire=str(self._cb_ligne_regime.currentData() or "48h"),
+        )
+        ratio = pt["ratio"]
+        self._syncing_brut = True
+        try:
+            self._sp_base.setValue(pt["salaire_base_prorata"])
+            if sum(self._ref_primes.values()) > 0:
+                self._sp_prime_transport.setValue(round(self._ref_primes["transport"] * ratio, 3))
+                self._sp_prime_presence.setValue(round(self._ref_primes["presence"] * ratio, 3))
+                self._sp_prime_rendement.setValue(round(self._ref_primes["rendement"] * ratio, 3))
+                self._sp_prime_anciennete.setValue(round(self._ref_primes["anciennete"] * ratio, 3))
+                self._sp_autres_primes.setValue(round(self._ref_primes["autres"] * ratio + pt["montant_heures_sup"], 3))
+            elif pt["montant_heures_sup"] > 0:
+                self._sp_autres_primes.setValue(round(self._sp_autres_primes.value() + pt["montant_heures_sup"], 3))
+            primes_now = round(
+                self._sp_prime_transport.value() + self._sp_prime_presence.value()
+                + self._sp_prime_rendement.value() + self._sp_prime_anciennete.value()
+                + self._sp_autres_primes.value(), 3
+            )
+            self._lbl_tot_primes.setText(f"Primes : {primes_now:,.3f} D")
+            self._sp_brut.setValue(pt["salaire_brut"])
+        finally:
+            self._syncing_brut = False
+        self._recalc()
 
     def _on_base_or_primes_changed(self):
         if self._syncing_brut:
@@ -451,6 +594,14 @@ class _PaieLigneDialog(QDialog):
         self._sp_enf_hand.setValue(int(data.get("nb_hand", 0) or 0))
         self._sp_parents.setValue(int(data.get("nb_par", 0) or 0))
         self._sp_autres_ded_irpp.setValue(float(data.get("autres_ded", 0.0) or 0.0))
+        self._ref_base = float(data.get("salaire_base", 0.0) or 0.0)
+        self._ref_primes = {
+            "transport": float(data.get("prime_transport", 0.0) or 0.0),
+            "presence": float(data.get("prime_presence", 0.0) or 0.0),
+            "rendement": float(data.get("prime_rendement", 0.0) or 0.0),
+            "anciennete": float(data.get("prime_anciennete", 0.0) or 0.0),
+            "autres": float(data.get("autres_primes", 0.0) or 0.0),
+        }
         if self._sp_brut.value() == 0.0:
             self._syncing_brut = True
             try:
@@ -497,14 +648,29 @@ class _PaieLigneDialog(QDialog):
         self._sp_enf_hand.setValue(int(getattr(l, "nb_enfants_handicapes", 0) or 0))
         self._sp_parents.setValue(int(getattr(l, "parents_charge", 0) or 0))
         self._sp_autres_ded_irpp.setValue(float(getattr(l, "autres_deductions_irpp", 0.0) or 0.0))
+        self._sp_base_jrs.setValue(float(getattr(l, "base_jours", None) or 26.0))
+        _j_trav_raw = getattr(l, "jours_travailles", None)
+        self._sp_jrs_trav.setValue(float(_j_trav_raw) if _j_trav_raw is not None else 26.0)
+        self._sp_jrs_fer.setValue(float(getattr(l, "jours_feries", None) or 0.0))
+        self._sp_jrs_cong.setValue(float(getattr(l, "jours_conges", None) or 0.0))
+        self._sp_hsup.setValue(float(getattr(l, "heures_sup", None) or 0.0))
+        self._ref_base = float(getattr(l, "salaire_base", 0.0) or 0.0)
         self._chk_auto_rs.setChecked(False)
         self._sp_rs.setValue(float(l.rs_irpp or 0.0))
+        self._chk_rectif_manuel.setChecked(True)
+        self._sp_cnss_sal.setValue(float(l.retenue_cnss or 0.0))
+        self._sp_css.setValue(float(l.css_salarie or 0.0))
+        self._sp_net.setValue(float(l.net_a_payer or 0.0))
         self._chk_tfp.setChecked(bool(l.soumis_tfp))
         self._chk_fopro.setChecked(bool(l.soumis_foprolos))
 
     def _recalc(self):
         auto = self._chk_auto_rs.isChecked()
-        self._sp_rs.setEnabled(not auto)
+        rectif = self._chk_rectif_manuel.isChecked()
+        self._sp_rs.setEnabled(not auto or rectif)
+        self._sp_cnss_sal.setEnabled(rectif)
+        self._sp_css.setEnabled(rectif)
+        self._sp_net.setEnabled(rectif)
         res = calculer_ligne_paie(
             salaire_brut=self._sp_brut.value(),
             taux_cnss_pct=self._sp_taux_cnss.value(),
@@ -513,21 +679,40 @@ class _PaieLigneDialog(QDialog):
             nb_enfants=self._sp_enf.value(),
             auto_irpp=auto,
             rs_irpp_manuel=self._sp_rs.value(),
+            css_taux_pct=self._sp_taux_css.value(),
             nb_enfants_etudiants=self._sp_enf_etud.value(),
             nb_enfants_handicapes=self._sp_enf_hand.value(),
             parents_charge=self._sp_parents.value(),
             autres_deductions_irpp=self._sp_autres_ded_irpp.value(),
             bareme=self._bareme_irpp,
         )
-        if auto:
-            self._sp_rs.blockSignals(True)
-            self._sp_rs.setValue(res["rs_irpp"])
-            self._sp_rs.blockSignals(False)
-        self._lbl_cnss.setText(f"{res['retenue_cnss']:,.3f} D")
+        if rectif:
+            cnss_s = round(self._sp_cnss_sal.value(), 3)
+            imp = round(max(0.0, self._sp_brut.value() - cnss_s), 3)
+            rs_v = round(self._sp_rs.value(), 3)
+            css_v = round(self._sp_css.value(), 3)
+            net_v = round(self._sp_net.value(), 3)
+            res = dict(res)
+            res["retenue_cnss"] = cnss_s
+            res["salaire_imposable"] = imp
+            res["rs_irpp"] = rs_v
+            res["css_salarie"] = css_v
+            res["net_a_payer"] = net_v
+        else:
+            for sp_x, key_x in (
+                (self._sp_cnss_sal, "retenue_cnss"),
+                (self._sp_css, "css_salarie"),
+                (self._sp_net, "net_a_payer"),
+            ):
+                sp_x.blockSignals(True)
+                sp_x.setValue(res[key_x])
+                sp_x.blockSignals(False)
+            if auto:
+                self._sp_rs.blockSignals(True)
+                self._sp_rs.setValue(res["rs_irpp"])
+                self._sp_rs.blockSignals(False)
         self._lbl_cnss_pat.setText(f"{res['cnss_patronale']:,.3f} D")
         self._lbl_imp.setText(f"{res['salaire_imposable']:,.3f} D")
-        self._lbl_css.setText(f"{res['css_salarie']:,.3f} D")
-        self._lbl_net.setText(f"{res['net_a_payer']:,.3f} D")
         self._last_res = res
 
     def _accept(self):
@@ -550,6 +735,11 @@ class _PaieLigneDialog(QDialog):
             "date_naissance": dn_val,
             "matricule_cnss": self._ed_cnss.text().strip() or None,
             "salaire_base": round(self._sp_base.value(), 3),
+            "base_jours": round(self._sp_base_jrs.value(), 1),
+            "jours_travailles": round(self._sp_jrs_trav.value(), 2),
+            "jours_feries": round(self._sp_jrs_fer.value(), 2),
+            "jours_conges": round(self._sp_jrs_cong.value(), 2),
+            "heures_sup": round(self._sp_hsup.value(), 2),
             "prime_transport": round(self._sp_prime_transport.value(), 3),
             "prime_presence": round(self._sp_prime_presence.value(), 3),
             "prime_rendement": round(self._sp_prime_rendement.value(), 3),
@@ -642,11 +832,31 @@ class PaieDialogQt(QDialog):
     tous champs modifiables directement, liée aux Tiers Salariés (PP/CIN/DN), RS (code 1), TFP et FOPROLOS."""
 
     COLS = [
-        "Salarié", "CIN", "Date naiss.", "Salaire Brut",
-        "CNSS Sal.", "CNSS Pat.", "Imposable", "RS / IRPP",
-        "CSS", "Net à payer", "TFP", "FOPRO"
+        "Salarié", "CIN", "Date naiss.",
+        "Jrs Trav.", "Jrs Fér.", "Jrs Cong.", "H. Sup",
+        "Salaire Brut", "CNSS Sal.", "CNSS Pat.", "Imposable",
+        "RS / IRPP", "CSS", "Net à payer", "TFP", "FOPRO"
     ]
-    NUM_COLS = (3, 4, 5, 6, 7, 8, 9)
+    COL_NOM = 0
+    COL_CIN = 1
+    COL_DN = 2
+    COL_JRS_TRAV = 3
+    COL_JRS_FER = 4
+    COL_JRS_CONG = 5
+    COL_HSUP = 6
+    COL_BRUT = 7
+    COL_CNSS_SAL = 8
+    COL_CNSS_PAT = 9
+    COL_IMP = 10
+    COL_RS = 11
+    COL_CSS = 12
+    COL_NET = 13
+    COL_TFP = 14
+    COL_FOPRO = 15
+
+    POINTAGE_COLS = (3, 4, 5, 6)
+    NUM_COLS = (7, 8, 9, 10, 11, 12, 13)
+    CHK_COLS = (14, 15)
 
     def __init__(
         self,
@@ -664,6 +874,16 @@ class PaieDialogQt(QDialog):
         self._annee: int = 2026
         self._taux_cnss_sal: float = 9.68
         self._taux_cnss_pat: float = 17.07
+        self._taux_css: float = 0.5
+        self._nb_mois_paie: float = 12.0
+        self._regime_horaire: str = "48h"
+        self._irpp_cumulatif: bool = False
+        self._cal_info: dict[str, Any] = {
+            "mode": "forfait_26", "jours_calendaires": 30, "jours_ouvrables": 26,
+            "jours_feries_payes": 0, "base_jours": 26.0, "jours_travailles_defaut": 26.0, "liste_feries": [],
+        }
+        self._cumul_prev_by_tiers: dict[int, tuple[float, float, float]] = {}
+        self._cumul_prev_by_nom: dict[str, tuple[float, float, float]] = {}
         self._bareme_irpp: Optional[list[tuple[float, float]]] = None
         self._row_ids: dict[int, Optional[int]] = {}
         self._row_sal_profile: dict[int, dict[str, Any]] = {}
@@ -672,8 +892,8 @@ class PaieDialogQt(QDialog):
 
         self.setWindowTitle("💼 Journal de Paie Mensuelle — Saisie façon Excel (RS · TFP · FOPROLOS)")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
-        self.setMinimumSize(1020, 580)
-        self.resize(1180, 660)
+        self.setMinimumSize(1120, 600)
+        self.resize(1300, 680)
         self._build_ui()
         from theme_qt import clamp_dialog_to_screen
         clamp_dialog_to_screen(self)
@@ -728,18 +948,66 @@ class PaieDialogQt(QDialog):
         btn_copy_prev.setStyleSheet(_btn_style("#0F766E", "#FFFFFF"))
         btn_copy_prev.clicked.connect(self._copy_previous_month)
 
-        for b in (btn_add_row, btn_load_sal, btn_paste, btn_save_grid, btn_form, btn_del, btn_copy_prev):
+        btn_import_xl = QPushButton("📥 Importer Excel")
+        btn_import_xl.setToolTip("Importer une liste de salariés ou un journal de paie Excel (format PolyPaye)")
+        btn_import_xl.setStyleSheet(_btn_style("#D97706", "#FFFFFF"))
+        btn_import_xl.clicked.connect(self._import_paie_excel_dialog)
+
+        btn_mois_supp = QPushButton("🎁 Mois supp. (13e/14e)")
+        btn_mois_supp.setToolTip("Calculer et générer un mois de paie supplémentaire (13e mois, 14e mois, prime annuelle)")
+        btn_mois_supp.setStyleSheet(_btn_style("#9333EA", "#FFFFFF"))
+        btn_mois_supp.clicked.connect(self._open_mois_supplementaire_dialog)
+
+        for b in (btn_add_row, btn_load_sal, btn_mois_supp, btn_paste, btn_import_xl, btn_save_grid, btn_form, btn_del, btn_copy_prev):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             bar.addWidget(b)
         bar.addStretch()
         vl.addLayout(bar)
 
-        # Barre d'information saisie Journal de Paie
+        # Barre d'information & Base jours de pointage + Régime horaire
         opt_bar = QHBoxLayout()
-        opt_bar.setSpacing(10)
+        opt_bar.setSpacing(8)
+        opt_bar.addWidget(QLabel("⏱️ Régime :"))
+        self._cb_regime_horaire = QComboBox()
+        self._cb_regime_horaire.addItem("48 h (208h · +75%)", "48h")
+        self._cb_regime_horaire.addItem("40 h (173,3h · +25%/+50%)", "40h")
+        self._cb_regime_horaire.setFixedWidth(165)
+        self._cb_regime_horaire.setToolTip(
+            "Régime légal de travail (Art. 90 Code du Travail) :\n"
+            "• 48 h/sem (208 h/mois) : Heures sup majorées à +75 %\n"
+            "• 40 h/sem (173,33 h/mois) : +25 % jusqu'à 34,67 h/mois puis +50 % au-delà"
+        )
+        self._cb_regime_horaire.currentIndexChanged.connect(self._on_regime_changed)
+        opt_bar.addWidget(self._cb_regime_horaire)
+
+        opt_bar.addWidget(QLabel("Base :"))
+        self._cb_base_jrs = QComboBox()
+        self._cb_base_jrs.addItem("26 jrs (48h)", 26.0)
+        self._cb_base_jrs.addItem("22 jrs (40h)", 22.0)
+        self._cb_base_jrs.addItem("30 jrs (Cal.)", 30.0)
+        self._cb_base_jrs.setFixedWidth(120)
+        opt_bar.addWidget(self._cb_base_jrs)
+
+        btn_apply_cal = QPushButton("📅 Appliquer calendrier")
+        btn_apply_cal.setToolTip(
+            "Applique les jours travaillés et jours fériés du calendrier configuré (Paie & CNSS) aux lignes du mois"
+        )
+        btn_apply_cal.setStyleSheet(_btn_style("#0369A1", "#FFFFFF"))
+        btn_apply_cal.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_apply_cal.clicked.connect(self._apply_calendar_to_grid)
+        opt_bar.addWidget(btn_apply_cal)
+
+        self._chk_irpp_cumul = QCheckBox("📊 IRPP cumulatif annuel")
+        self._chk_irpp_cumul.setToolTip(
+            "Régularisation cumulative annuelle : projette le cumul imposable réel depuis janvier "
+            "et lisse l'IRPP/CSS sur les mois restants jusqu'à décembre."
+        )
+        self._chk_irpp_cumul.toggled.connect(self._on_irpp_cumul_toggled)
+        opt_bar.addWidget(self._chk_irpp_cumul)
+
         self._lbl_regles_paie = QLabel(
-            "💡 CNSS salariale & patronale, IRPP et CSS calculés automatiquement selon les données du salarié "
-            "et le barème IRPP (tous modifiables manuellement) · Entrée/Tab · Ctrl+V Excel"
+            "💡 Saisissez le pointage (Jrs Trav. / Fér. / Cong. / H.Sup) pour calculer automatiquement la paie, "
+            "ou rectifiez directement n'importe quel montant (Brut, CNSS, IRPP, CSS, Net)."
         )
         self._lbl_regles_paie.setWordWrap(True)
         self._lbl_regles_paie.setStyleSheet("color:#475569; font-size:8.5pt; font-style:italic;")
@@ -762,7 +1030,12 @@ class PaieDialogQt(QDialog):
         apply_table_theme(self._table)
         h = self._table.horizontalHeader()
         h.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        col_widths = {1: 88, 2: 92, 3: 98, 4: 86, 5: 86, 6: 96, 7: 88, 8: 74, 9: 98, 10: 48, 11: 56}
+        col_widths = {
+            1: 82, 2: 86,
+            3: 60, 4: 54, 5: 60, 6: 54,
+            7: 92, 8: 82, 9: 82, 10: 90, 11: 82, 12: 68, 13: 92,
+            14: 44, 15: 50,
+        }
         for i in range(1, len(self.COLS)):
             h.setSectionResizeMode(i, QHeaderView.ResizeMode.Interactive)
             self._table.setColumnWidth(i, col_widths.get(i, 85))
@@ -797,10 +1070,15 @@ class PaieDialogQt(QDialog):
         vl.addLayout(foot)
 
     def _make_grid_item(self, col: int, value: Any) -> QTableWidgetItem:
-        if col in (10, 11):
+        if col in self.CHK_COLS:
             it = QTableWidgetItem("")
             it.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
             it.setCheckState(Qt.CheckState.Checked if bool(value) else Qt.CheckState.Unchecked)
+            it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            return it
+        if col in self.POINTAGE_COLS:
+            txt = f"{float(value or 0.0):.1f}"
+            it = QTableWidgetItem(txt)
             it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             return it
         if col in self.NUM_COLS:
@@ -809,7 +1087,7 @@ class PaieDialogQt(QDialog):
             it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             return it
         it = QTableWidgetItem(str(value or ""))
-        if col in (1, 2):
+        if col in (self.COL_CIN, self.COL_DN):
             it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
         return it
 
@@ -825,13 +1103,13 @@ class PaieDialogQt(QDialog):
             def _val(col: int) -> float:
                 it = self._table.item(r, col)
                 return _parse_float_cell(it.text()) if it else 0.0
-            tot_brut += _val(3)
-            tot_cnss += _val(4)
-            tot_pat += _val(5)
-            tot_imp += _val(6)
-            tot_rs += _val(7)
-            tot_css += _val(8)
-            tot_net += _val(9)
+            tot_brut += _val(self.COL_BRUT)
+            tot_cnss += _val(self.COL_CNSS_SAL)
+            tot_pat += _val(self.COL_CNSS_PAT)
+            tot_imp += _val(self.COL_IMP)
+            tot_rs += _val(self.COL_RS)
+            tot_css += _val(self.COL_CSS)
+            tot_net += _val(self.COL_NET)
         self._lbl_totals.setText(
             f"Effectif : {n}  |  Brut : {tot_brut:,.3f} D  |  CNSS Sal. : {tot_cnss:,.3f} D  |  "
             f"CNSS Pat. : {tot_pat:,.3f} D  |  Coût Emp. : {tot_brut + tot_pat:,.3f} D  |  "
@@ -840,30 +1118,106 @@ class PaieDialogQt(QDialog):
 
     @staticmethod
     def _extract_sal_profile(t) -> dict[str, Any]:
-        """Extrait les paramètres d'abattements IRPP d'une fiche Tiers Salarié."""
+        """Extrait les paramètres IRPP et rémunération de référence d'une fiche Tiers Salarié."""
         if t is None:
             return {}
         return {
+            "tiers_id": getattr(t, "id", None),
             "chef_famille": bool(getattr(t, "chef_famille", False)),
             "nb_enfants": int(getattr(t, "nb_enfants_charge", 0) or 0),
             "nb_enfants_etudiants": int(getattr(t, "nb_enfants_etudiants", 0) or 0),
             "nb_enfants_handicapes": int(getattr(t, "nb_enfants_handicapes", 0) or 0),
             "parents_charge": int(getattr(t, "parents_charge", 0) or 0),
             "autres_deductions": float(getattr(t, "autres_deductions_irpp", 0.0) or 0.0),
+            "salaire_base_ref": float(getattr(t, "salaire_base", 0.0) or 0.0),
+            "primes_ref": float(getattr(t, "total_primes", 0.0) or 0.0),
         }
 
+    def _on_regime_changed(self) -> None:
+        self._regime_horaire = str(self._cb_regime_horaire.currentData() or "48h")
+        if self._loading_grid:
+            return
+        # Synchroniser la base jours par défaut si forfait 26/22
+        if self._regime_horaire == "40h" and self._cb_base_jrs.currentData() == 26.0:
+            idx22 = self._cb_base_jrs.findData(22.0)
+            if idx22 >= 0:
+                self._cb_base_jrs.setCurrentIndex(idx22)
+        elif self._regime_horaire == "48h" and self._cb_base_jrs.currentData() == 22.0:
+            idx26 = self._cb_base_jrs.findData(26.0)
+            if idx26 >= 0:
+                self._cb_base_jrs.setCurrentIndex(idx26)
+        # Recalculer les lignes ayant des heures supplémentaires
+        for r in range(self._table.rowCount()):
+            it_h = self._table.item(r, self.COL_HSUP)
+            if it_h is not None and _parse_float_cell(it_h.text()) > 0.0:
+                self._on_cell_changed(it_h)
+
+    def _on_irpp_cumul_toggled(self, checked: bool) -> None:
+        self._irpp_cumulatif = checked
+        if self._loading_grid or self._table.rowCount() == 0:
+            return
+        self._loading_grid = True
+        try:
+            for r in range(self._table.rowCount()):
+                it_imp = self._table.item(r, self.COL_IMP)
+                if it_imp is None:
+                    continue
+                imp_v = _parse_float_cell(it_imp.text())
+                if imp_v <= 0.0:
+                    continue
+                rs_v, css_v = self._calc_irpp_css_for_row(r, imp_v)
+                net_v = round(max(0.0, imp_v - rs_v - css_v), 3)
+                for col_i, num_v in ((self.COL_RS, rs_v), (self.COL_CSS, css_v), (self.COL_NET, net_v)):
+                    it_x = self._table.item(r, col_i)
+                    if it_x is not None:
+                        it_x.setText(f"{num_v:.3f}")
+        finally:
+            self._loading_grid = False
+        self._dirty = True
+        self._recalc_totals_bar()
+
     def _calc_irpp_css_for_row(self, r: int, imposable_mensuel: float) -> tuple[float, float]:
-        """Calcule l'IRPP mensuel et la CSS mensuelle selon le profil IRPP du salarié et le barème global."""
+        """Calcule l'IRPP mensuel et la CSS mensuelle selon le profil IRPP du salarié,
+        en mode mensuel indépendant ou en mode cumulatif annuel (PolyPaye)."""
         if imposable_mensuel <= 0.0:
             return 0.0, 0.0
         prof = self._row_sal_profile.get(r, {})
+        use_cumul = bool(getattr(self, "_irpp_cumulatif", False)) and self._mois > 1
+        if use_cumul:
+            tid = prof.get("tiers_id")
+            it_nom = self._table.item(r, self.COL_NOM)
+            nom_k = (it_nom.text().strip().lower() if it_nom else "")
+            cum_by_tid = self._cumul_prev_by_tiers.get(int(tid)) if tid is not None else None
+            cum_imp_prev, cum_irpp_prev, cum_css_prev = (
+                cum_by_tid
+                or self._cumul_prev_by_nom.get(nom_k)
+                or (0.0, 0.0, 0.0)
+            )
+            restants = max(1, 13 - self._mois)
+            rev_annuel = cum_imp_prev + imposable_mensuel * restants
+            ann = calculer_irpp_annuel(
+                revenu_net_avant_deductions=rev_annuel,
+                chef_famille=bool(prof.get("chef_famille", False)),
+                nb_enfants=int(prof.get("nb_enfants", 0) or 0),
+                frais_pro_auto=True,
+                autres_deductions=float(prof.get("autres_deductions", 0.0) or 0.0),
+                css_taux_pct=self._taux_css,
+                bareme=self._bareme_irpp,
+                nb_enfants_etudiants=int(prof.get("nb_enfants_etudiants", 0) or 0),
+                nb_enfants_handicapes=int(prof.get("nb_enfants_handicapes", 0) or 0),
+                parents_charge=int(prof.get("parents_charge", 0) or 0),
+            )
+            rs_m = round(max(0.0, (ann["irpp_brut"] - cum_irpp_prev) / restants), 3)
+            css_m = round(max(0.0, (ann["css_montant"] - cum_css_prev) / restants), 3)
+            return rs_m, css_m
+
         ann = calculer_irpp_annuel(
             revenu_net_avant_deductions=imposable_mensuel * 12.0,
             chef_famille=bool(prof.get("chef_famille", False)),
             nb_enfants=int(prof.get("nb_enfants", 0) or 0),
             frais_pro_auto=True,
             autres_deductions=float(prof.get("autres_deductions", 0.0) or 0.0),
-            css_taux_pct=0.5,
+            css_taux_pct=self._taux_css,
             bareme=self._bareme_irpp,
             nb_enfants_etudiants=int(prof.get("nb_enfants_etudiants", 0) or 0),
             nb_enfants_handicapes=int(prof.get("nb_enfants_handicapes", 0) or 0),
@@ -878,62 +1232,84 @@ class PaieDialogQt(QDialog):
         self._dirty = True
         self._loading_grid = True
         try:
-            if c == 1:
+            def _get_num(col_i: int) -> float:
+                it_x = self._table.item(r, col_i)
+                return _parse_float_cell(it_x.text()) if it_x else 0.0
+
+            def _set_num(col_i: int, num_v: float) -> None:
+                it_x = self._table.item(r, col_i)
+                if it_x is not None:
+                    it_x.setText(f"{round(num_v, 3):.3f}")
+
+            def _cascade_from_brut(brut_v: float) -> None:
+                cnss_s = round(brut_v * (self._taux_cnss_sal / 100.0), 3)
+                cnss_p = round(brut_v * (self._taux_cnss_pat / 100.0), 3)
+                imp = round(max(0.0, brut_v - cnss_s), 3)
+                rs_auto, css_auto = self._calc_irpp_css_for_row(r, imp)
+                net = round(max(0.0, imp - rs_auto - css_auto), 3)
+                _set_num(self.COL_CNSS_SAL, cnss_s)
+                _set_num(self.COL_CNSS_PAT, cnss_p)
+                _set_num(self.COL_IMP, imp)
+                _set_num(self.COL_RS, rs_auto)
+                _set_num(self.COL_CSS, css_auto)
+                _set_num(self.COL_NET, net)
+
+            if c == self.COL_CIN:
                 digits = "".join(ch for ch in item.text() if ch.isdigit())
                 if digits:
                     item.setText(digits.zfill(8) if len(digits) <= 8 else digits[:8])
-            elif c == 2:
+            elif c == self.COL_DN:
                 dn = _parse_date_cell(item.text())
                 if dn is not None:
                     item.setText(dn.strftime("%d/%m/%Y"))
+            elif c in self.POINTAGE_COLS:
+                val = max(0.0, _parse_float_cell(item.text()))
+                item.setText(f"{val:.1f}")
+                prof = self._row_sal_profile.get(r, {})
+                base_ref = float(prof.get("salaire_base_ref", 0.0) or 0.0)
+                primes_ref = float(prof.get("primes_ref", 0.0) or 0.0)
+                if base_ref > 0.0 or primes_ref > 0.0:
+                    base_jrs = float(self._cb_base_jrs.currentData() or 26.0)
+                    pt = calculer_brut_depuis_pointage(
+                        salaire_base_ref=base_ref,
+                        primes_ref=primes_ref,
+                        jours_travailles=_get_num(self.COL_JRS_TRAV),
+                        jours_feries=_get_num(self.COL_JRS_FER),
+                        jours_conges=_get_num(self.COL_JRS_CONG),
+                        heures_sup=_get_num(self.COL_HSUP),
+                        base_jours=base_jrs,
+                        regime_horaire=self._regime_horaire,
+                    )
+                    _set_num(self.COL_BRUT, pt["salaire_brut"])
+                    _cascade_from_brut(pt["salaire_brut"])
             elif c in self.NUM_COLS:
                 val = _parse_float_cell(item.text())
                 item.setText(f"{val:.3f}")
-
-                def _get_num(col_i: int) -> float:
-                    it_x = self._table.item(r, col_i)
-                    return _parse_float_cell(it_x.text()) if it_x else 0.0
-
-                def _set_num(col_i: int, num_v: float) -> None:
-                    it_x = self._table.item(r, col_i)
-                    if it_x is not None:
-                        it_x.setText(f"{round(num_v, 3):.3f}")
-
-                if c == 3:
-                    # Salaire Brut modifié -> calcul auto CNSS Salariale & Patronale + Imposable + IRPP & CSS + Net
-                    cnss_s = round(val * (self._taux_cnss_sal / 100.0), 3)
-                    cnss_p = round(val * (self._taux_cnss_pat / 100.0), 3)
-                    imp = round(max(0.0, val - cnss_s), 3)
-                    rs_auto, css_auto = self._calc_irpp_css_for_row(r, imp)
-                    net = round(max(0.0, imp - rs_auto - css_auto), 3)
-                    _set_num(4, cnss_s)
-                    _set_num(5, cnss_p)
-                    _set_num(6, imp)
-                    _set_num(7, rs_auto)
-                    _set_num(8, css_auto)
-                    _set_num(9, net)
-                elif c == 4:
-                    # CNSS Salariale modifiée manuellement (ex. part non assujettie) -> recalc Imposable, IRPP, CSS & Net
-                    brut_cur = _get_num(3)
+                if c == self.COL_BRUT:
+                    # Salaire Brut modifié -> calcul auto CNSS Sal. & Pat. + Imposable + IRPP & CSS + Net
+                    _cascade_from_brut(val)
+                elif c == self.COL_CNSS_SAL:
+                    # CNSS Salariale rectifiée manuellement -> recalc Imposable, IRPP, CSS & Net
+                    brut_cur = _get_num(self.COL_BRUT)
                     imp = round(max(0.0, brut_cur - val), 3)
                     rs_auto, css_auto = self._calc_irpp_css_for_row(r, imp)
                     net = round(max(0.0, imp - rs_auto - css_auto), 3)
-                    _set_num(6, imp)
-                    _set_num(7, rs_auto)
-                    _set_num(8, css_auto)
-                    _set_num(9, net)
-                elif c == 6:
-                    # Salaire Imposable modifié manuellement -> recalc IRPP, CSS & Net
+                    _set_num(self.COL_IMP, imp)
+                    _set_num(self.COL_RS, rs_auto)
+                    _set_num(self.COL_CSS, css_auto)
+                    _set_num(self.COL_NET, net)
+                elif c == self.COL_IMP:
+                    # Salaire Imposable rectifié manuellement -> recalc IRPP, CSS & Net
                     rs_auto, css_auto = self._calc_irpp_css_for_row(r, val)
                     net = round(max(0.0, val - rs_auto - css_auto), 3)
-                    _set_num(7, rs_auto)
-                    _set_num(8, css_auto)
-                    _set_num(9, net)
-                elif c in (7, 8):
-                    # RS/IRPP ou CSS modifié manuellement -> conserve la valeur manuelle et recalc Net à payer
-                    imp = _get_num(6)
-                    net = round(max(0.0, imp - _get_num(7) - _get_num(8)), 3)
-                    _set_num(9, net)
+                    _set_num(self.COL_RS, rs_auto)
+                    _set_num(self.COL_CSS, css_auto)
+                    _set_num(self.COL_NET, net)
+                elif c in (self.COL_RS, self.COL_CSS):
+                    # RS/IRPP ou CSS rectifié manuellement -> conserve la valeur manuelle et recalc Net à payer
+                    imp = _get_num(self.COL_IMP)
+                    net = round(max(0.0, imp - _get_num(self.COL_RS) - _get_num(self.COL_CSS)), 3)
+                    _set_num(self.COL_NET, net)
         finally:
             self._loading_grid = False
         self._recalc_totals_bar()
@@ -943,7 +1319,12 @@ class PaieDialogQt(QDialog):
         try:
             r = self._table.rowCount()
             self._table.insertRow(r)
-            self._populate_row(r, ["", "", "", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, True, True], ligne_id=None)
+            base_jrs = float(self._cb_base_jrs.currentData() or 26.0)
+            self._populate_row(
+                r,
+                ["", "", "", base_jrs, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, True, True],
+                ligne_id=None,
+            )
         finally:
             self._loading_grid = False
         self._dirty = True
@@ -978,7 +1359,12 @@ class PaieDialogQt(QDialog):
                 r = start_r + offset_r
                 if r >= self._table.rowCount():
                     self._table.insertRow(r)
-                    self._populate_row(r, ["", "", "", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, True, True], ligne_id=None)
+                    base_jrs = float(self._cb_base_jrs.currentData() or 26.0)
+                    self._populate_row(
+                        r,
+                        ["", "", "", base_jrs, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, True, True],
+                        ligne_id=None,
+                    )
                 for offset_c, val in enumerate(cells):
                     c = start_c + offset_c
                     if c >= len(self.COLS):
@@ -988,15 +1374,17 @@ class PaieDialogQt(QDialog):
                         it = self._make_grid_item(c, "")
                         self._table.setItem(r, c, it)
                     v_clean = val.strip()
-                    if c in (10, 11):
+                    if c in self.CHK_COLS:
                         checked = v_clean.lower() not in ("0", "non", "no", "false", "❌", "n")
                         it.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+                    elif c in self.POINTAGE_COLS:
+                        it.setText(f"{_parse_float_cell(v_clean):.1f}")
                     elif c in self.NUM_COLS:
                         it.setText(f"{_parse_float_cell(v_clean):.3f}")
-                    elif c == 1:
+                    elif c == self.COL_CIN:
                         digits = "".join(ch for ch in v_clean if ch.isdigit())
                         it.setText(digits.zfill(8) if digits and len(digits) <= 8 else v_clean)
-                    elif c == 2:
+                    elif c == self.COL_DN:
                         dn = _parse_date_cell(v_clean)
                         it.setText(dn.strftime("%d/%m/%Y") if dn else v_clean)
                     else:
@@ -1020,24 +1408,29 @@ class PaieDialogQt(QDialog):
                 return it_c.text() if it_c is not None else ""
 
             saved_count = 0
+            base_jrs_cur = float(self._cb_base_jrs.currentData() or 26.0)
             for r in range(self._table.rowCount()):
-                nom = _cell_txt(r, 0).strip()
+                nom = _cell_txt(r, self.COL_NOM).strip()
                 if not nom:
                     continue
-                cin_txt = _cell_txt(r, 1).strip()
+                cin_txt = _cell_txt(r, self.COL_CIN).strip()
                 if cin_txt in ("—", "-"):
                     cin_txt = ""
-                dn_txt = _cell_txt(r, 2).strip()
+                dn_txt = _cell_txt(r, self.COL_DN).strip()
                 dn_val = _parse_date_cell(dn_txt)
-                brut = _parse_float_cell(_cell_txt(r, 3))
-                cnss_sal = _parse_float_cell(_cell_txt(r, 4))
-                cnss_pat = _parse_float_cell(_cell_txt(r, 5))
-                imposable = _parse_float_cell(_cell_txt(r, 6))
-                rs_irpp = _parse_float_cell(_cell_txt(r, 7))
-                css_sal = _parse_float_cell(_cell_txt(r, 8))
-                net_pay = _parse_float_cell(_cell_txt(r, 9))
-                it_tfp = self._table.item(r, 10)
-                it_fop = self._table.item(r, 11)
+                jrs_trav = _parse_float_cell(_cell_txt(r, self.COL_JRS_TRAV))
+                jrs_fer = _parse_float_cell(_cell_txt(r, self.COL_JRS_FER))
+                jrs_cong = _parse_float_cell(_cell_txt(r, self.COL_JRS_CONG))
+                h_sup = _parse_float_cell(_cell_txt(r, self.COL_HSUP))
+                brut = _parse_float_cell(_cell_txt(r, self.COL_BRUT))
+                cnss_sal = _parse_float_cell(_cell_txt(r, self.COL_CNSS_SAL))
+                cnss_pat = _parse_float_cell(_cell_txt(r, self.COL_CNSS_PAT))
+                imposable = _parse_float_cell(_cell_txt(r, self.COL_IMP))
+                rs_irpp = _parse_float_cell(_cell_txt(r, self.COL_RS))
+                css_sal = _parse_float_cell(_cell_txt(r, self.COL_CSS))
+                net_pay = _parse_float_cell(_cell_txt(r, self.COL_NET))
+                it_tfp = self._table.item(r, self.COL_TFP)
+                it_fop = self._table.item(r, self.COL_FOPRO)
                 soumis_tfp = (it_tfp.checkState() == Qt.CheckState.Checked) if it_tfp is not None else True
                 soumis_fop = (it_fop.checkState() == Qt.CheckState.Checked) if it_fop is not None else True
 
@@ -1045,6 +1438,11 @@ class PaieDialogQt(QDialog):
                     "salarie_nom": nom,
                     "cin": cin_txt or None,
                     "date_naissance": dn_val,
+                    "base_jours": base_jrs_cur,
+                    "jours_travailles": jrs_trav,
+                    "jours_feries": jrs_fer,
+                    "jours_conges": jrs_cong,
+                    "heures_sup": h_sup,
                     "salaire_brut": brut,
                     "taux_cnss": self._taux_cnss_sal,
                     "retenue_cnss": cnss_sal,
@@ -1131,13 +1529,58 @@ class PaieDialogQt(QDialog):
             self._societe_id = decl.societe_id
             self._mois = decl.mois
             self._annee = decl.annee
-            from config_manager import get_paie_config
+            from config_manager import get_paie_config, calculer_calendrier_mois
             from irpp_is_acomptes_dialog_qt import parse_bareme_irpp_json
             import json as _json
             pcfg = get_paie_config()
             soc = decl.societe
             self._taux_cnss_sal = float(pcfg.get("taux_cnss_salarie", 9.68))
             base_pat = float(pcfg.get("taux_cnss_patronale", 17.07))
+            self._taux_css = float(pcfg.get("taux_css", 0.5))
+            self._nb_mois_paie = float(pcfg.get("nb_mois_paie", 12.0))
+            self._irpp_cumulatif = bool(pcfg.get("irpp_cumulatif", False))
+            self._cal_info = calculer_calendrier_mois(decl.annee, decl.mois, pcfg.get("calendrier_paie"))
+            self._regime_horaire = str(self._cal_info.get("regime_horaire", "48h"))
+            if hasattr(self, "_cb_regime_horaire"):
+                self._cb_regime_horaire.blockSignals(True)
+                idx_r = self._cb_regime_horaire.findData(self._regime_horaire)
+                if idx_r >= 0:
+                    self._cb_regime_horaire.setCurrentIndex(idx_r)
+                self._cb_regime_horaire.blockSignals(False)
+
+            # Mettre à jour la base jours selon le calendrier configuré
+            base_cal = float(self._cal_info.get("base_jours", 26.0))
+            idx_b = self._cb_base_jrs.findData(base_cal)
+            if idx_b < 0:
+                self._cb_base_jrs.addItem(f"{int(base_cal)} jrs (Cal. réel)", base_cal)
+                idx_b = self._cb_base_jrs.count() - 1
+            self._cb_base_jrs.setCurrentIndex(idx_b)
+
+            if hasattr(self, "_chk_irpp_cumul"):
+                self._chk_irpp_cumul.blockSignals(True)
+                self._chk_irpp_cumul.setChecked(self._irpp_cumulatif)
+                self._chk_irpp_cumul.blockSignals(False)
+
+            # Pré-charger les cumuls annuels (mois 1 .. mois-1) pour le calcul IRPP cumulatif
+            self._cumul_prev_by_tiers = {}
+            self._cumul_prev_by_nom = {}
+            if decl.mois > 1:
+                prev_paies = session.query(PaieMensuelle).filter(
+                    PaieMensuelle.societe_id == decl.societe_id,
+                    PaieMensuelle.annee == decl.annee,
+                    PaieMensuelle.mois < decl.mois,
+                ).all()
+                for pp in prev_paies:
+                    p_imp = float(pp.salaire_imposable or 0.0)
+                    p_irpp = float(pp.rs_irpp or 0.0)
+                    p_css = float(pp.css_salarie or 0.0)
+                    if pp.tiers_id:
+                        oi, or_, oc = self._cumul_prev_by_tiers.get(pp.tiers_id, (0.0, 0.0, 0.0))
+                        self._cumul_prev_by_tiers[pp.tiers_id] = (oi + p_imp, or_ + p_irpp, oc + p_css)
+                    nk = (pp.salarie_nom or "").strip().lower()
+                    if nk:
+                        oi, or_, oc = self._cumul_prev_by_nom.get(nk, (0.0, 0.0, 0.0))
+                        self._cumul_prev_by_nom[nk] = (oi + p_imp, or_ + p_irpp, oc + p_css)
             raw_bar = pcfg.get("bareme_irpp")
             self._bareme_irpp = parse_bareme_irpp_json(_json.dumps(raw_bar)) if raw_bar else None
             t_at = getattr(soc, "taux_accident_travail", None) if soc else None
@@ -1152,10 +1595,22 @@ class PaieDialogQt(QDialog):
                 f"CNSS Pat. {base_pat:.2f} % + AT {at_val:.2f} % = {self._taux_cnss_pat:.2f} %"
                 if at_val > 0 else f"CNSS Pat. {self._taux_cnss_pat:.2f} %"
             )
+            feries_lst = self._cal_info.get("liste_feries") or []
+            feries_txt = (
+                f" · {self._cal_info['jours_feries_payes']} férié(s) ("
+                + ", ".join(f"{f['date']} {f['libelle']}" for f in feries_lst[:2])
+                + ("…" if len(feries_lst) > 2 else "")
+                + ")"
+            ) if feries_lst else " · 0 férié"
+            cal_desc = (
+                f"📅 {self._cal_info['jours_calendaires']} cal. · "
+                f"{self._cal_info['jours_ouvrables']} ouvrables{feries_txt}"
+            )
             self._lbl_header.setText(
                 f"<b>💼 Journal de Paie — {soc_nom} · {mois_nom} {decl.annee}</b>  "
-                f"<span style='color:#475569; font-size:9.5pt;'>"
-                f"(CNSS Sal. {self._taux_cnss_sal:.2f} % · {pat_desc}{aff_txt})</span>"
+                f"<span style='color:#475569; font-size:9pt;'>"
+                f"(CNSS Sal. {self._taux_cnss_sal:.2f} % · {pat_desc} · CSS {self._taux_css:.2f} %{aff_txt})<br>"
+                f"{cal_desc}</span>"
             )
 
             lignes = session.query(PaieMensuelle).filter_by(
@@ -1177,19 +1632,36 @@ class PaieDialogQt(QDialog):
                 tid_l = getattr(l, "tiers_id", None)
                 dn = dn_map.get(tid_l) if tid_l else None
                 if tid_l and tid_l in prof_map:
-                    self._row_sal_profile[r] = dict(prof_map[tid_l])
+                    prof_r = dict(prof_map[tid_l])
+                    if prof_r.get("salaire_base_ref", 0.0) <= 0.0 and getattr(l, "salaire_base", 0.0):
+                        prof_r["salaire_base_ref"] = float(l.salaire_base or 0.0)
+                    self._row_sal_profile[r] = prof_r
                 else:
                     self._row_sal_profile[r] = {
                         "chef_famille": bool(getattr(l, "chef_famille", False)),
                         "nb_enfants": int(getattr(l, "nb_enfants", 0) or 0),
+                        "salaire_base_ref": float(getattr(l, "salaire_base", 0.0) or 0.0),
+                        "primes_ref": float(
+                            (getattr(l, "prime_transport", 0.0) or 0.0)
+                            + (getattr(l, "prime_presence", 0.0) or 0.0)
+                            + (getattr(l, "prime_rendement", 0.0) or 0.0)
+                            + (getattr(l, "prime_anciennete", 0.0) or 0.0)
+                            + (getattr(l, "autres_primes", 0.0) or 0.0)
+                        ),
                     }
                 dn_str = dn.strftime("%d/%m/%Y") if dn else ""
                 pat_v = getattr(l, "cnss_patronale", None)
                 pat_val = float(pat_v if pat_v is not None else round(float(l.salaire_brut or 0.0) * 0.1657, 3))
+                j_trav = getattr(l, "jours_travailles", None)
+                j_trav_v = float(j_trav if j_trav is not None else 26.0)
                 vals = [
                     l.salarie_nom or "",
                     l.cin or "",
                     dn_str,
+                    j_trav_v,
+                    float(getattr(l, "jours_feries", 0.0) or 0.0),
+                    float(getattr(l, "jours_conges", 0.0) or 0.0),
+                    float(getattr(l, "heures_sup", 0.0) or 0.0),
                     float(l.salaire_brut or 0.0),
                     float(l.retenue_cnss or 0.0),
                     pat_val,
@@ -1270,6 +1742,8 @@ class PaieDialogQt(QDialog):
                     prof = self._extract_sal_profile(t)
                     self._row_sal_profile[r] = prof
                     brut_def = float(getattr(t, "salaire_brut_mensuel", 0.0) or getattr(t, "salaire_base", 0.0) or 0.0)
+                    j_trav_def = float(self._cal_info.get("jours_travailles_defaut", 26.0))
+                    j_fer_def = float(self._cal_info.get("jours_feries_payes", 0.0))
                     if brut_def > 0.0:
                         calc = calculer_ligne_paie(
                             salaire_brut=brut_def,
@@ -1278,19 +1752,26 @@ class PaieDialogQt(QDialog):
                             chef_famille=bool(prof.get("chef_famille", False)),
                             nb_enfants=int(prof.get("nb_enfants", 0) or 0),
                             auto_irpp=True,
+                            css_taux_pct=self._taux_css,
                             nb_enfants_etudiants=int(prof.get("nb_enfants_etudiants", 0) or 0),
                             nb_enfants_handicapes=int(prof.get("nb_enfants_handicapes", 0) or 0),
                             parents_charge=int(prof.get("parents_charge", 0) or 0),
-                            autres_deductions_irpp=float(prof.get("autres_deductions_irpp", 0.0) or 0.0),
+                            autres_deductions_irpp=float(prof.get("autres_deductions", 0.0) or 0.0),
                             bareme=self._bareme_irpp,
                         )
                         row_vals = [
-                            nom_clean, cin_norm, dn_str, brut_def,
+                            nom_clean, cin_norm, dn_str,
+                            j_trav_def, j_fer_def, 0.0, 0.0,
+                            brut_def,
                             calc["retenue_cnss"], calc["cnss_patronale"], calc["salaire_imposable"],
                             calc["rs_irpp"], calc["css_salarie"], calc["net_a_payer"], True, True,
                         ]
                     else:
-                        row_vals = [nom_clean, cin_norm, dn_str, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, True, True]
+                        row_vals = [
+                            nom_clean, cin_norm, dn_str,
+                            j_trav_def, j_fer_def, 0.0, 0.0,
+                            0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, True, True,
+                        ]
                     self._populate_row(r, row_vals, ligne_id=None)
                     if cin_norm:
                         existing_cins.add(cin_norm)
@@ -1301,7 +1782,7 @@ class PaieDialogQt(QDialog):
 
             self._recalc_totals_bar()
             if added > 0 and not silent:
-                self._table.setCurrentCell(self._table.rowCount() - added, 3)  # focus sur Salaire Brut
+                self._table.setCurrentCell(self._table.rowCount() - added, self.COL_JRS_TRAV)  # focus sur Jrs Trav.
                 styled_info(
                     self, "Salariés chargés",
                     f"✅ {added} salarié(s) chargé(s) depuis le fichier Tiers.\n"
@@ -1492,6 +1973,18 @@ class PaieDialogQt(QDialog):
                     salarie_nom=p.salarie_nom,
                     cin=p.cin,
                     matricule_cnss=p.matricule_cnss,
+                    salaire_base=getattr(p, "salaire_base", 0.0),
+                    base_jours=getattr(p, "base_jours", 26.0),
+                    jours_travailles=getattr(p, "jours_travailles", 26.0),
+                    jours_feries=getattr(p, "jours_feries", 0.0),
+                    jours_conges=getattr(p, "jours_conges", 0.0),
+                    heures_sup=getattr(p, "heures_sup", 0.0),
+                    montant_heures_sup=getattr(p, "montant_heures_sup", 0.0),
+                    prime_transport=getattr(p, "prime_transport", 0.0),
+                    prime_presence=getattr(p, "prime_presence", 0.0),
+                    prime_rendement=getattr(p, "prime_rendement", 0.0),
+                    prime_anciennete=getattr(p, "prime_anciennete", 0.0),
+                    autres_primes=getattr(p, "autres_primes", 0.0),
                     salaire_brut=p.salaire_brut,
                     taux_cnss=p.taux_cnss,
                     retenue_cnss=p.retenue_cnss,
@@ -1514,6 +2007,297 @@ class PaieDialogQt(QDialog):
             styled_critical(self, "Erreur", str(e))
         finally:
             session.close()
+
+    def _apply_calendar_to_grid(self) -> None:
+        """Applique les jours travaillés & jours fériés payés du calendrier configuré aux lignes du mois."""
+        if self._table.rowCount() == 0:
+            return
+        j_trav = float(self._cal_info.get("jours_travailles_defaut", 26.0))
+        j_fer = float(self._cal_info.get("jours_feries_payes", 0.0))
+        self._loading_grid = True
+        try:
+            for r in range(self._table.rowCount()):
+                it_t = self._table.item(r, self.COL_JRS_TRAV)
+                it_f = self._table.item(r, self.COL_JRS_FER)
+                if it_t is not None:
+                    it_t.setText(f"{j_trav:.1f}")
+                if it_f is not None:
+                    it_f.setText(f"{j_fer:.1f}")
+        finally:
+            self._loading_grid = False
+        self._dirty = True
+        self._recalc_totals_bar()
+        styled_info(
+            self, "Calendrier appliqué ✅",
+            f"Pointage mis à jour sur {self._table.rowCount()} ligne(s) :\n"
+            f"• Base : {self._cal_info.get('base_jours', 26.0):.0f} jrs\n"
+            f"• Jours travaillés : {j_trav:.1f} j · Jours fériés payés : {j_fer:.1f} j"
+        )
+
+    def _open_mois_supplementaire_dialog(self) -> None:
+        """Calcule et ajoute un mois de paie supplémentaire (13e mois, 14e mois, prime de bilan)
+        pour les salariés actifs du dossier."""
+        if self._societe_id is None:
+            return
+        dlg = QDialog(self)
+        dlg.setWindowTitle("🎁 Calcul d'un mois de paie supplémentaire (13e / 14e mois)")
+        dlg.setModal(True)
+        dlg.setMinimumWidth(460)
+        vl = QVBoxLayout(dlg)
+        fl = QFormLayout()
+        fl.setSpacing(8)
+
+        cb_nature = QComboBox()
+        cb_nature.addItem("13ème mois", ("13E_MOIS", "13ème mois"))
+        cb_nature.addItem("14ème mois", ("14E_MOIS", "14ème mois"))
+        cb_nature.addItem("Prime de fin d'année / Bilan", ("PRIME_SUPP", "Prime annuelle"))
+        fl.addRow("Nature :", cb_nature)
+
+        sp_coef = QDoubleSpinBox()
+        sp_coef.setRange(0.05, 3.0)
+        sp_coef.setDecimals(2)
+        sp_coef.setSingleStep(0.25)
+        def_coef = round(self._nb_mois_paie - 12.0, 2) if self._nb_mois_paie > 12.0 else 1.0
+        sp_coef.setValue(max(0.25, min(3.0, def_coef)))
+        sp_coef.setSuffix(" mois")
+        fl.addRow("Coefficient :", sp_coef)
+
+        cb_assiette = QComboBox()
+        cb_assiette.addItem("Salaire Brut de référence (Base + Primes)", "brut")
+        cb_assiette.addItem("Salaire de Base uniquement", "base")
+        fl.addRow("Assiette :", cb_assiette)
+
+        chk_prorata = QCheckBox("Proratiser selon le nombre de mois payés dans l'année (/ 12)")
+        chk_prorata.setChecked(True)
+        fl.addRow("Ancienneté :", chk_prorata)
+
+        chk_diff_irpp = QCheckBox("Calcul IRPP différentiel annuel (règle fiscale primes / 13e mois)")
+        chk_diff_irpp.setChecked(True)
+        chk_diff_irpp.setToolTip(
+            "IRPP sur mois supplémentaire = IRPP annuel(revenu annuel + prime) − IRPP annuel(revenu annuel)."
+        )
+        fl.addRow("Méthode IRPP :", chk_diff_irpp)
+        vl.addLayout(fl)
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        b_ok = QPushButton("🎁 Générer les bulletins")
+        b_ok.setStyleSheet(_btn_style("#9333EA", "#FFFFFF"))
+        b_ok.clicked.connect(dlg.accept)
+        b_ca = QPushButton("Annuler")
+        b_ca.setStyleSheet(_btn_style("#64748B", "#FFFFFF"))
+        b_ca.clicked.connect(dlg.reject)
+        btns.addWidget(b_ok); btns.addWidget(b_ca)
+        vl.addLayout(btns)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        type_code, type_lbl = cb_nature.currentData()
+        coef = float(sp_coef.value())
+        use_base_only = (cb_assiette.currentData() == "base")
+        use_prorata = chk_prorata.isChecked()
+        use_diff_irpp = chk_diff_irpp.isChecked()
+
+        added = self.generer_mois_supplementaire(
+            type_code=type_code,
+            type_label=type_lbl,
+            coefficient=coef,
+            use_base_only=use_base_only,
+            prorata_annee=use_prorata,
+            irpp_differentiel=use_diff_irpp,
+        )
+        self._load_data()
+        styled_info(
+            self, "Mois supplémentaire généré ✅",
+            f"🎁 {added} bulletin(s) « {type_lbl} » (coef. {coef:.2f}) généré(s) et enregistré(s).\n"
+            "Vous pouvez rectifier n'importe quel montant directement dans la grille."
+        )
+
+    def generer_mois_supplementaire(
+        self,
+        type_code: str = "13E_MOIS",
+        type_label: str = "13ème mois",
+        coefficient: float = 1.0,
+        use_base_only: bool = False,
+        prorata_annee: bool = True,
+        irpp_differentiel: bool = True,
+    ) -> int:
+        """Génère et persiste les lignes de paie supplémentaire (13e/14e mois, prime annuelle)
+        pour les salariés actifs du dossier."""
+        if self._societe_id is None:
+            return 0
+        session = self.db_manager.get_session() if self.db_manager else None
+        if not session:
+            return 0
+        added = 0
+        try:
+            from sqlalchemy import and_, or_
+            from models import Tiers, TypeTiers, tiers_role_filter, PaieMensuelle
+
+            salaries = session.query(Tiers).filter(
+                tiers_role_filter(TypeTiers.SALARIE),
+                or_(
+                    Tiers.salarie_societe_id == self._societe_id,
+                    and_(Tiers.salarie_societe_id.is_(None), Tiers.societe_id == self._societe_id),
+                ),
+            ).order_by(Tiers.nom).all()
+
+            # Cumul annuel imposable + nb de mois payés dans l'année par salarié
+            paies_an = session.query(PaieMensuelle).filter(
+                PaieMensuelle.societe_id == self._societe_id,
+                PaieMensuelle.annee == self._annee,
+            ).all()
+            mois_by_tid: dict[int, set[int]] = {}
+            imp_an_by_tid: dict[int, float] = {}
+            for p in paies_an:
+                if p.tiers_id:
+                    if (getattr(p, "type_paie", None) or "MENSUEL") == "MENSUEL":
+                        mois_by_tid.setdefault(p.tiers_id, set()).add(int(p.mois))
+                    imp_an_by_tid[p.tiers_id] = imp_an_by_tid.get(p.tiers_id, 0.0) + float(p.salaire_imposable or 0.0)
+
+            for t in salaries:
+                if getattr(t, "salarie_actif", True) is False:
+                    continue
+                base_ref = float(getattr(t, "salaire_base", 0.0) or 0.0)
+                brut_ref = float(getattr(t, "salaire_brut_mensuel", 0.0) or base_ref)
+                assiette = base_ref if use_base_only else brut_ref
+                if assiette <= 0.0:
+                    continue
+
+                nb_m = len(mois_by_tid.get(t.id, set()))
+                ratio_an = (min(12, nb_m) / 12.0) if (prorata_annee and nb_m > 0) else 1.0
+                brut_supp = round(assiette * coefficient * ratio_an, 3)
+                if brut_supp <= 0.0:
+                    continue
+
+                cnss_s = round(brut_supp * (self._taux_cnss_sal / 100.0), 3)
+                cnss_p = round(brut_supp * (self._taux_cnss_pat / 100.0), 3)
+                imp_supp = round(max(0.0, brut_supp - cnss_s), 3)
+
+                chef = bool(getattr(t, "chef_famille", False))
+                nb_enf = int(getattr(t, "nb_enfants_charge", 0) or 0)
+                nb_et = int(getattr(t, "nb_enfants_etudiants", 0) or 0)
+                nb_ha = int(getattr(t, "nb_enfants_handicapes", 0) or 0)
+                nb_pa = int(getattr(t, "parents_charge", 0) or 0)
+                aut_d = float(getattr(t, "autres_deductions_irpp", 0.0) or 0.0)
+
+                if irpp_differentiel:
+                    rev_base = imp_an_by_tid.get(t.id, 0.0)
+                    if rev_base <= 0.0:
+                        rev_base = round(max(0.0, brut_ref * (1.0 - self._taux_cnss_sal / 100.0)) * 12.0, 3)
+                    ann_avant = calculer_irpp_annuel(
+                        revenu_net_avant_deductions=rev_base,
+                        chef_famille=chef, nb_enfants=nb_enf, frais_pro_auto=True,
+                        autres_deductions=aut_d, css_taux_pct=self._taux_css, bareme=self._bareme_irpp,
+                        nb_enfants_etudiants=nb_et, nb_enfants_handicapes=nb_ha, parents_charge=nb_pa,
+                    )
+                    ann_apres = calculer_irpp_annuel(
+                        revenu_net_avant_deductions=rev_base + imp_supp,
+                        chef_famille=chef, nb_enfants=nb_enf, frais_pro_auto=True,
+                        autres_deductions=aut_d, css_taux_pct=self._taux_css, bareme=self._bareme_irpp,
+                        nb_enfants_etudiants=nb_et, nb_enfants_handicapes=nb_ha, parents_charge=nb_pa,
+                    )
+                    rs_supp = round(max(0.0, ann_apres["irpp_brut"] - ann_avant["irpp_brut"]), 3)
+                    css_supp = round(max(0.0, ann_apres["css_montant"] - ann_avant["css_montant"]), 3)
+                else:
+                    calc = calculer_ligne_paie(
+                        salaire_brut=brut_supp,
+                        taux_cnss_pct=self._taux_cnss_sal,
+                        taux_cnss_patronale_pct=self._taux_cnss_pat,
+                        chef_famille=chef, nb_enfants=nb_enf, auto_irpp=True,
+                        css_taux_pct=self._taux_css, bareme=self._bareme_irpp,
+                        nb_enfants_etudiants=nb_et, nb_enfants_handicapes=nb_ha,
+                        parents_charge=nb_pa, autres_deductions_irpp=aut_d,
+                    )
+                    rs_supp = calc["rs_irpp"]
+                    css_supp = calc["css_salarie"]
+
+                net_supp = round(max(0.0, imp_supp - rs_supp - css_supp), 3)
+                nom_lbl = f"{(t.nom or '').strip()} [{type_label}]"
+
+                session.add(PaieMensuelle(
+                    declaration_id=self.declaration_id,
+                    societe_id=self._societe_id,
+                    tiers_id=t.id,
+                    mois=self._mois,
+                    annee=self._annee,
+                    salarie_nom=nom_lbl,
+                    cin=t.cin,
+                    matricule_cnss=getattr(t, "matricule_cnss", None),
+                    type_paie=type_code,
+                    salaire_base=brut_supp,
+                    base_jours=float(self._cal_info.get("base_jours", 26.0)),
+                    jours_travailles=0.0,
+                    jours_feries=0.0,
+                    jours_conges=0.0,
+                    heures_sup=0.0,
+                    salaire_brut=brut_supp,
+                    taux_cnss=self._taux_cnss_sal,
+                    retenue_cnss=cnss_s,
+                    taux_cnss_patronale=self._taux_cnss_pat,
+                    cnss_patronale=cnss_p,
+                    salaire_imposable=imp_supp,
+                    rs_irpp=rs_supp,
+                    css_salarie=css_supp,
+                    net_a_payer=net_supp,
+                    soumis_tfp=True,
+                    soumis_foprolos=True,
+                    chef_famille=chef,
+                    nb_enfants=nb_enf,
+                    notes=f"{type_label} (coef. {coefficient:.2f}, prorata {ratio_an*100:.0f}%)",
+                ))
+                added += 1
+
+            session.commit()
+            return added
+        except Exception as e:
+            session.rollback()
+            styled_critical(self, "Erreur Mois supplémentaire", str(e))
+            return 0
+        finally:
+            session.close()
+
+    def _import_paie_excel_dialog(self):
+        """Ouvre un sélecteur de fichiers Excel (PolyPaye : Liste Salariés ou Journaux de Paie)
+        et importe les données dans le dossier courant."""
+        if self._societe_id is None:
+            return
+        from PySide6.QtWidgets import QFileDialog
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Importer des fichiers Excel de Paie (PolyPaye)",
+            "",
+            "Fichiers Excel (*.xlsx *.xls)",
+        )
+        if not paths:
+            return
+        try:
+            from import_paie_excel import importer_fichier_paie_excel
+            lines_report = []
+            session = self.db_manager.get_session()
+            if not session:
+                return
+            try:
+                for p in paths:
+                    stats = importer_fichier_paie_excel(session, self._societe_id, p)
+                    lines_report.append(
+                        f"• {stats['fichier']} ({stats['type']}) : "
+                        f"{stats.get('salaries_crees', 0)} créés, {stats.get('salaries_maj', 0)} maj, "
+                        f"{stats.get('bulletins_importes', 0)} bulletins ({stats.get('mois_touches', 0)} mois)"
+                    )
+                session.commit()
+            except Exception:
+                session.rollback()
+                raise
+            finally:
+                session.close()
+            self._load_data()
+            if self.on_synced:
+                self.on_synced()
+            styled_info(self, "Import Paie Excel terminé ✅", "\n".join(lines_report))
+        except Exception as e:
+            styled_critical(self, "Erreur Import Paie Excel", str(e))
 
     def _sync_to_declaration(self):
         if self._dirty:

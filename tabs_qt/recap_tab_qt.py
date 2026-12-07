@@ -1,17 +1,18 @@
 # -*- coding: utf-8 -*-
 # tabs_qt/recap_tab_qt.py
 """
-Onglet Récapitulatif — Material Design avec cartes KPI + accordéon.
+Onglet Récapitulatif — Material Design avec cartes KPI cliquables ouvrant le détail complet.
 """
 from __future__ import annotations
 from contextlib import contextmanager
+import json
 import logging
 from typing import Callable, Optional
 
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QScrollArea,
+    QWidget, QDialog, QVBoxLayout, QHBoxLayout, QGridLayout, QScrollArea,
     QLabel, QFrame, QPushButton, QTableWidget, QTableWidgetItem,
-    QAbstractItemView, QSizePolicy
+    QAbstractItemView, QSizePolicy, QHeaderView
 )
 from PySide6.QtCore import Qt, Signal
 from theme_qt import COLORS, MaterialCard
@@ -19,8 +20,15 @@ from theme_qt import COLORS, MaterialCard
 logger = logging.getLogger(__name__)
 
 
+def _fmt_dt(v) -> str:
+    """Formate une valeur numérique en DT avec séparateur de milliers et 3 décimales."""
+    if v is None:
+        return "0.000 D"
+    return f"{float(v):,.3f} D".replace(",", "\u202f")
+
+
 class KPICard(QWidget):
-    """Carte KPI Material Design avec montant et pourcentage/ratio."""
+    """Carte KPI Material Design cliquable avec montant et pourcentage/ratio."""
     clicked = Signal()
     double_clicked = Signal()
 
@@ -41,16 +49,15 @@ class KPICard(QWidget):
         vl.setContentsMargins(14, 10, 14, 10)
         vl.setSpacing(2)
 
-        # En-tête icône + titre
         hl = QHBoxLayout()
         from i18n import tr
         self._icon_lbl = QLabel(icon)
         self._title_lbl = QLabel(tr(title).upper())
         self._value_lbl = QLabel(value)
         self._sub_lbl = QLabel("")
-        
+
         self._apply_theme_styles()
-        
+
         hl.addWidget(self._icon_lbl)
         hl.addStretch()
         hl.addWidget(self._title_lbl)
@@ -65,6 +72,11 @@ class KPICard(QWidget):
                 background: {COLORS['surface']};
                 border: 1px solid {COLORS['border']};
                 border-radius: 10px;
+                border-left: 5px solid {self._color};
+            }}
+            KPICard:hover {{
+                background: {COLORS.get('surface_hover', COLORS['surface'])};
+                border: 1px solid {self._color};
                 border-left: 5px solid {self._color};
             }}
         """)
@@ -113,161 +125,213 @@ class KPICard(QWidget):
         super().mouseDoubleClickEvent(event)
 
 
-class AccordionRow(QWidget):
-    """Ligne accordéon pour une taxe."""
+class TaxDetailDialogQt(QDialog):
+    """Fenêtre de détail d'une taxe ouverte au clic sur sa carte KPI dans le Récapitulatif."""
 
-    def __init__(self, title: str, icon: str, color: str, parent=None):
+    def __init__(
+        self,
+        parent: Optional[QWidget],
+        title: str,
+        icon: str,
+        color: str,
+        montant: float,
+        periode_lbl: str,
+        detail: dict,
+    ):
         super().__init__(parent)
-        self._expanded = False
-        self._color = color
+        self.setWindowTitle(f"{icon}  Détail — {title}")
+        self.setModal(True)
+        self.resize(780, 520)
 
-        vl = QVBoxLayout(self)
-        vl.setContentsMargins(0, 0, 0, 4)
-        vl.setSpacing(0)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(18, 16, 18, 16)
+        root.setSpacing(12)
 
-        # Header
-        self._header = QWidget()
-        self._header.setFixedHeight(48)
-        self._header.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._header.setObjectName("AccordionHeader")
-        
-        # Capture de clic sur tout le bandeau
-        self._header.mousePressEvent = lambda e: self._do_toggle()
-        
-        # ⚠️ TEMPORAIRE: Désactiver shadow pour éviter erreurs QPainter
-        # add_shadow(self._header, radius=6, color="#00000010", offset_y=1)
+        # ── En-tête ──────────────────────────────────────────────────────────
+        header = QFrame()
+        header.setStyleSheet(
+            f"background:{COLORS['surface']}; border:1px solid {COLORS['border']}; "
+            f"border-left:5px solid {color}; border-radius:8px; padding:8px 14px;"
+        )
+        hl = QHBoxLayout(header)
+        hl.setContentsMargins(6, 4, 6, 4)
 
-        hl = QHBoxLayout(self._header)
-        hl.setContentsMargins(12, 0, 12, 0)
+        lbl_title = QLabel(f"{icon}  {title}")
+        lbl_title.setStyleSheet(
+            f"font-size:13.5pt; font-weight:700; color:{COLORS['text_primary']}; background:transparent;")
+        hl.addWidget(lbl_title)
 
-        self._toggle = QPushButton("▶")
-        self._toggle.setFixedSize(26, 26)
-        self._toggle.clicked.connect(self._do_toggle)
-        # Empêcher le bouton de voler le focus pour que le clic sur le bandeau marche bien
-        self._toggle.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        
-        self._icon_lbl = QLabel(icon)
-        self._title_lbl = QLabel(title)
-        self._base_hint = QLabel("Base :")
-        self.base_lbl = QLabel("—")
-        self._montant_hint = QLabel("Montant :")
-        self.montant_lbl = QLabel("0.000 D")
-        
-        hl.addWidget(self._toggle)
-        hl.addWidget(self._icon_lbl)
-        hl.addWidget(self._title_lbl, stretch=1)
-        hl.addWidget(self._base_hint)
-        hl.addWidget(self.base_lbl)
-        hl.addSpacing(16)
-        hl.addWidget(self._montant_hint)
-        hl.addWidget(self.montant_lbl)
+        hl.addStretch()
 
-        vl.addWidget(self._header)
+        if periode_lbl:
+            lbl_per = QLabel(periode_lbl)
+            lbl_per.setStyleSheet(
+                f"font-size:9.5pt; color:{COLORS['text_secondary']}; background:transparent; margin-right:12px;")
+            hl.addWidget(lbl_per)
 
-        # Détail - IMPORTANT: layout doit être créé d'abord, avant _apply_theme_styles()
-        self._detail = QWidget()
-        self._detail.setVisible(False)
-        self._detail_layout = QVBoxLayout(self._detail)
-        self._detail_layout.setContentsMargins(20, 10, 12, 10)
-        self._detail_layout.setSpacing(6)
-        
-        # MAINTENANT appliquer les styles (après creation de tous les composants)
-        self._apply_theme_styles()
-        
-        vl.addWidget(self._detail)
+        lbl_tot = QLabel(_fmt_dt(montant))
+        lbl_tot.setStyleSheet(
+            f"font-size:13.5pt; font-weight:700; color:{color}; background:transparent;")
+        hl.addWidget(lbl_tot)
+        root.addWidget(header)
 
-    def _do_toggle(self):
-        self._expanded = not self._expanded
-        self._toggle_expanded(self._expanded)
+        # ── Corps (scrollable) ───────────────────────────────────────────────
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        body = QWidget()
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(2, 2, 2, 2)
+        bl.setSpacing(10)
+        scroll.setWidget(body)
+        root.addWidget(scroll, stretch=1)
 
-    def set_expanded(self, expanded: bool):
-        """Définit expanded."""
-        if self._expanded != expanded:
-            self._expanded = expanded
-            self._toggle_expanded(expanded)
+        # 1. Lignes de résumé clé/valeur éventuelles
+        kv_items = detail.get("kv") or []
+        if kv_items:
+            kv_frame = QFrame()
+            kv_frame.setStyleSheet(
+                f"background:{COLORS['surface']}; border:1px solid {COLORS['border']}; border-radius:8px;"
+            )
+            gl = QGridLayout(kv_frame)
+            gl.setContentsMargins(14, 10, 14, 10)
+            gl.setHorizontalSpacing(16)
+            gl.setVerticalSpacing(6)
+            for idx, (k_txt, v_txt, highlight) in enumerate(kv_items):
+                lk = QLabel(k_txt)
+                lk.setStyleSheet(
+                    f"color:{COLORS['text_secondary']}; font-size:9.5pt; "
+                    f"font-weight:{'700' if highlight else '500'}; background:transparent;"
+                )
+                lv = QLabel(v_txt)
+                lv.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                lv.setStyleSheet(
+                    f"color:{color if highlight else COLORS['text_primary']}; "
+                    f"font-size:{'10.5pt' if highlight else '9.5pt'}; "
+                    f"font-weight:{'700' if highlight else '600'}; background:transparent;"
+                )
+                gl.addWidget(lk, idx, 0)
+                gl.addWidget(lv, idx, 1)
+            bl.addWidget(kv_frame)
 
-    def _toggle_expanded(self, expanded: bool):
-        self._detail.setVisible(expanded)
-        self._toggle.setText("▼" if expanded else "▶")
-        if expanded:
-            # ✅ FIX: Créer une animation opacity sans toucher au shadow
-            # Ne pas utiliser fade_in() qui écrase tous les effets !
-            self._animate_detail_opacity(expanded)
-        self.refresh_theme()
-    
-    def _animate_detail_opacity(self, show: bool):
-        """Animation désactivée — incompatible avec Fusion style sous Windows."""
-        pass
+        # 2. Tableaux de détail éventuels
+        tables = detail.get("tables") or []
+        for tbl_def in tables:
+            sec_lbl = tbl_def.get("title")
+            if sec_lbl:
+                lbl = QLabel(sec_lbl)
+                lbl.setStyleSheet(
+                    f"color:{COLORS['text_primary']}; font-size:10pt; font-weight:700; margin-top:4px;")
+                bl.addWidget(lbl)
+            cols = tbl_def.get("columns") or []
+            rows = tbl_def.get("rows") or []
+            aligns = tbl_def.get("aligns")
+            if rows:
+                t = self._build_table(cols, rows, aligns)
+                bl.addWidget(t)
+            else:
+                empty_lbl = QLabel(tbl_def.get("empty_text", "Aucune ligne enregistrée."))
+                empty_lbl.setStyleSheet(
+                    f"color:{COLORS['text_secondary']}; font-style:italic; padding:6px 4px;")
+                bl.addWidget(empty_lbl)
 
-    def detail_layout(self):
-        """Retourne le layout de détail de la carte KPI."""
-        return self._detail_layout
+        # 3. Note / formule récapitulative éventuelle
+        note = detail.get("note")
+        if note:
+            note_lbl = QLabel(note)
+            note_lbl.setWordWrap(True)
+            note_lbl.setStyleSheet(
+                f"background:{COLORS['surface']}; border:1px solid {COLORS['border']}; "
+                f"border-radius:6px; padding:8px 12px; color:{COLORS['text_secondary']}; font-size:9.5pt;"
+            )
+            bl.addWidget(note_lbl)
 
-    def _apply_theme_styles(self):
-        from theme_qt import COLORS
-        self._header.setStyleSheet(f"""
-            QWidget#AccordionHeader {{
-                background: {COLORS['surface']};
-                border: 1px solid {COLORS['border']};
-                border-radius: 8px;
-            }}
-            QWidget#AccordionHeader:hover {{
-                background: {COLORS['surface_hover']};
-                border-color: {self._color}80;
-            }}
-        """)
-        # Forcer un ID pour le sélecteur QSS
-        self._header.setObjectName("AccordionHeader")
+        bl.addStretch()
 
-        self._toggle.setStyleSheet(f"""
-            QPushButton {{
-                background: transparent;
-                color: {self._color if self._expanded else COLORS['text_secondary']};
-                border: none;
-                font-size: 14pt;
-                font-weight: bold;
-            }}
-        """)
-        self._icon_lbl.setStyleSheet(f"color:{self._color}; font-size:16pt; background:transparent;")
-        self._title_lbl.setStyleSheet(f"color:{COLORS['text_primary']}; font-weight:600; font-size:10pt; background:transparent;")
-        
-        hint_style = f"color:{COLORS['text_secondary']}; font-size:8pt; background:transparent;"
-        self._base_hint.setStyleSheet(hint_style)
-        self._montant_hint.setStyleSheet(hint_style)
-        
-        self.base_lbl.setStyleSheet(f"color:{COLORS['text_primary']}; font-weight:500; background:transparent;")
-        self.montant_lbl.setStyleSheet(f"color:{self._color}; font-weight:700; background:transparent;")
+        # ── Pied de fenêtre ──────────────────────────────────────────────────
+        footer = QHBoxLayout()
+        footer.addStretch()
+        btn_close = QPushButton("Fermer")
+        btn_close.setStyleSheet(
+            f"background:{COLORS['primary']}; color:white; border:none; "
+            "border-radius:6px; padding:7px 22px; font-weight:600;"
+        )
+        btn_close.clicked.connect(self.accept)
+        footer.addWidget(btn_close)
+        root.addLayout(footer)
 
-        if hasattr(self, '_detail'):
-            self._detail.setStyleSheet(f"""
-                QWidget {{
-                    background: {COLORS['bg']};
-                    border: 1px solid {COLORS['border']};
-                    border-top: none;
-                    border-radius: 0 0 8px 8px;
-                }}
-            """)
+    @staticmethod
+    def _build_table(columns: list[str], rows: list[list], aligns=None) -> QTableWidget:
+        t = QTableWidget(len(rows), len(columns))
+        t.setHorizontalHeaderLabels(columns)
+        t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        t.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        t.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        t.setAlternatingRowColors(True)
+        t.verticalHeader().setVisible(False)
+        t.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
 
-    def refresh_theme(self):
-        """Rafraîchit l'affichage."""
-        self._apply_theme_styles()
+        L = Qt.AlignmentFlag.AlignLeft
+        R = Qt.AlignmentFlag.AlignRight
+        C = Qt.AlignmentFlag.AlignCenter
+        if aligns is None:
+            aligns = [L] * len(columns)
+
+        for r_idx, rd in enumerate(rows):
+            for c_idx, val in enumerate(rd):
+                it = QTableWidgetItem(str(val))
+                al = aligns[c_idx] if c_idx < len(aligns) else L
+                it.setTextAlignment(al | Qt.AlignmentFlag.AlignVCenter)
+                it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
+                t.setItem(r_idx, c_idx, it)
+
+        hdr = t.horizontalHeader()
+        if len(columns) == 2:
+            hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        elif len(columns) == 3:
+            hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+            hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+            hdr.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        elif len(columns) == 4:
+            hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            for i in range(1, 4):
+                hdr.setSectionResizeMode(i, QHeaderView.ResizeMode.ResizeToContents)
+        elif len(columns) == 5:
+            hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+            hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+            for i in range(2, 5):
+                hdr.setSectionResizeMode(i, QHeaderView.ResizeMode.ResizeToContents)
+        elif len(columns) == 6:
+            hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+            hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+            for i in range(2, 6):
+                hdr.setSectionResizeMode(i, QHeaderView.ResizeMode.ResizeToContents)
+        else:
+            hdr.setStretchLastSection(True)
+
+        t.resizeRowsToContents()
+        row_h = sum(t.rowHeight(i) for i in range(len(rows)))
+        hdr_h = t.horizontalHeader().height() or 28
+        t.setMinimumHeight(min(max(row_h + hdr_h + 10, 90), 280))
+        return t
 
 
 class RecapTabQt(QWidget):
-    """Récapitulatif avec cartes KPI + accordéon Material Design."""
+    """Récapitulatif avec cartes KPI cliquables ouvrant le détail complet."""
 
     def __init__(self, db_manager, current_declaration_callback: Callable,
                  parent: Optional[QWidget] = None):
         super().__init__(parent)
         self.db_manager = db_manager
         self.get_current_declaration = current_declaration_callback
+        self._detail_data: dict[str, dict] = {}
+        self._periode_lbl: str = ""
         self._build_ui()
 
     @contextmanager
     def _db_session(self):
-        """Context manager DB : commit auto, rollback si exception.
-        Usage: with self._db_session() as session: ...
-        """
+        """Context manager DB : commit auto, rollback si exception."""
         session = self.db_manager.get_session()
         if session is None:
             raise RuntimeError("Impossible d'obtenir une session DB")
@@ -279,7 +343,6 @@ class RecapTabQt(QWidget):
             raise
         finally:
             session.close()
-
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
@@ -298,20 +361,34 @@ class RecapTabQt(QWidget):
         scroll.setWidget(inner)
 
         # ── Titre ─────────────────────────────────────────────────────────
+        title_bar = QHBoxLayout()
         self._title = QLabel("Récapitulatif de la déclaration")
-        
-        # Le reste du UI sera stylisé via _apply_theme_styles()
+        self._hint_lbl = QLabel("💡 Cliquez sur une carte pour afficher le détail")
         self._scroll = scroll
         self._inner = inner
         self._apply_theme_styles()
-        
-        vl.addWidget(self._title)
 
-        # ── Grille KPI ─────────────────────────────────────────────────────
+        title_bar.addWidget(self._title)
+        title_bar.addStretch()
+        title_bar.addWidget(self._hint_lbl)
+        vl.addLayout(title_bar)
+
+        # ── Grille KPI (12 cartes cliquables : 8 taxes + 4 marges) ────────
         kpi_grid = QGridLayout()
         kpi_grid.setSpacing(12)
 
         self._kpis: dict[str, KPICard] = {}
+        self._tax_meta: dict[str, tuple[str, str, str]] = {
+            "ret":    ("Retenues à la source",  "👤", COLORS['kpi_ret']),
+            "tfp":    ("TFP",                   "📊", COLORS['kpi_tfp']),
+            "fopro":  ("FOPROLOS",              "🏠", COLORS['primary']),
+            "dc":     ("Droit de consommation", "🏭", COLORS['kpi_dc']),
+            "tva":    ("TVA",                   "💰", COLORS['kpi_tva']),
+            "autres": ("Autres taxes sur CA",   "📋", COLORS['info']),
+            "timbre": ("Timbre fiscal",         "🔖", COLORS['kpi_timbre']),
+            "mun":    ("Taxes municipales",     "🏛️", COLORS['kpi_mun']),
+        }
+
         kpi_defs = [
             ("ret",    "Retenues",    COLORS['kpi_ret'],   "👤"),
             ("tfp",    "TFP",         COLORS['kpi_tfp'],   "📊"),
@@ -328,14 +405,12 @@ class RecapTabQt(QWidget):
         ]
         for i, (key, lbl, color, icon) in enumerate(kpi_defs):
             card = KPICard(lbl, "0.000 D", color, icon)
+            card.setToolTip("Cliquer pour afficher le détail complet")
             self._kpis[key] = card
-            # Connect double click to section jump
-            card.double_clicked.connect(
-                lambda k=key: self._jump_to_section(k)
-            )
-            # Pour les cartes marges, un simple clic ouvre la fenêtre de détail (Remarque 8)
             if key in ("marge_mois", "marge_annee", "marge_nette_mois", "marge_nette_annee"):
                 card.clicked.connect(lambda k=key: self._open_detail_marge(k))
+            else:
+                card.clicked.connect(lambda k=key: self._open_detail_tax(k))
             kpi_grid.addWidget(card, i // 4, i % 4)
         vl.addLayout(kpi_grid)
 
@@ -345,85 +420,23 @@ class RecapTabQt(QWidget):
         sep.setStyleSheet(f"color:{COLORS['divider']};")
         vl.addWidget(sep)
 
-        # ── Accordéon par taxe ────────────────────────────────────────────
-        sections_def = [
-            ("ret",    "Retenues à la source",      "👤", COLORS['kpi_ret']),
-            ("tfp",    "TFP",                        "📊", COLORS['kpi_tfp']),
-            ("fopro",  "FOPROLOS",                   "🏠", COLORS['primary']),
-            ("dc",     "Droit de consommation",      "🏭", COLORS['kpi_dc']),
-            ("tva",    "TVA",                         "💰", COLORS['kpi_tva']),
-            ("autres", "Autres taxes sur CA",         "📋", COLORS['info']),
-            ("timbre", "Timbre fiscal",               "🔖", COLORS['kpi_timbre']),
-            ("mun",    "Taxes municipales",           "🏛️", COLORS['kpi_mun']),
-        ]
-        self._secs: dict[str, AccordionRow] = {}
-        for key, title_s, icon, color in sections_def:
-            row = AccordionRow(title_s, icon, color)
-            self._secs[key] = row
-            vl.addWidget(row)
-
-        # Détail TVA
-        self._tva_coll  = self._mini_table(["Taux","Base (D)","TVA (D)"])
-        self._tva_ded   = self._mini_table(["Catégorie","Montant (D)"])
-        self._tva_calc  = QLabel()
-        self._tva_calc.setWordWrap(True)
-        self._tva_calc.setStyleSheet(
-            f"color:{COLORS['text_secondary']}; font-size:9pt; "
-            "background:transparent;")
-        for w in [QLabel("TVA Collectée :"), self._tva_coll,
-                  QLabel("TVA Déductible :"), self._tva_ded,
-                  self._tva_calc]:
-            self._secs["tva"].detail_layout().addWidget(w)
-
-        # Détail Retenues
-        self._ret_table = self._mini_table(
-            ["Code","Intitulé","Assiette (D)","Taux","Montant (D)"])
-        self._secs["ret"].detail_layout().addWidget(self._ret_table)
-
-        # Détail Autres CA
-        self._ca_table = self._mini_table(
-            ["Code","Taxe","Base","Taux","Unité","Montant (D)"])
-        self._secs["autres"].detail_layout().addWidget(self._ca_table)
-
-        # Détail Timbre
-        self._tmb_table = self._mini_table(["N° Facture","Client","Timbre (D)"])
-        self._secs["timbre"].detail_layout().addWidget(self._tmb_table)
-
-        # Détail Mun
-        self._mun_table = self._mini_table(
-            ["Taxe","Base/Qté","Taux","Montant (D)"])
-        self._secs["mun"].detail_layout().addWidget(self._mun_table)
-
-        # Détail TFP (facultatif - ajout d'un label simple)
-        self._tfp_label = QLabel("Aucun détail disponible pour le TFP.")
-        self._tfp_label.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:9pt;")
-        self._secs["tfp"].detail_layout().addWidget(self._tfp_label)
-
-        # Détail FOPROLOS
-        self._fopro_label = QLabel("Aucun détail disponible pour le FOPROLOS.")
-        self._fopro_label.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:9pt;")
-        self._secs["fopro"].detail_layout().addWidget(self._fopro_label)
-
-        # Détail Droit de consommation
-        self._dc_label = QLabel("Aucun détail disponible pour le droit de consommation.")
-        self._dc_label.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:9pt;")
-        self._secs["dc"].detail_layout().addWidget(self._dc_label)
-
         # ── Total général ─────────────────────────────────────────────────
         total_card = MaterialCard(elevation=3)
         vl.addWidget(total_card)
         tl = QHBoxLayout()
         total_card.layout().addLayout(tl)
-        tl.setContentsMargins(16, 8, 16, 8)
+        tl.setContentsMargins(16, 10, 16, 10)
+        lbl_tot_title = QLabel("Total général à payer :")
+        lbl_tot_title.setStyleSheet(
+            f"color:{COLORS['text_primary']}; font-size:12pt; font-weight:700; background:transparent;")
         self._total_lbl = QLabel("0.000 D")
         self._total_lbl.setStyleSheet(
-            f"color:{COLORS['primary']}; font-size:16pt; font-weight:700;")
-        tl.addWidget(QLabel("Total général :"), stretch=0)
+            f"color:{COLORS['primary']}; font-size:16pt; font-weight:700; background:transparent;")
+        tl.addWidget(lbl_tot_title, stretch=0)
         tl.addStretch()
         tl.addWidget(self._total_lbl, stretch=0)
 
         vl.addStretch()
-
         logger.info("RecapTabQt: UI construite avec succès")
 
     def _apply_theme_styles(self):
@@ -431,10 +444,14 @@ class RecapTabQt(QWidget):
         self._title.setStyleSheet(
             f"color:{COLORS['text_primary']}; font-size:18pt; "
             "font-weight:700; background:transparent;")
+        if hasattr(self, "_hint_lbl"):
+            self._hint_lbl.setStyleSheet(
+                f"color:{COLORS['text_secondary']}; font-size:9pt; "
+                "font-style:italic; background:transparent;")
 
-    # ── Utils ────────────────────────────────────────────────────────────────
+    # ── Ouverture des fenêtres de détail ──────────────────────────────────────
     def _open_detail_marge(self, mode: str = "mois"):
-        """Ouvre la fenêtre de décomposition complète de la marge (Remarque 8)."""
+        """Ouvre la fenêtre de décomposition complète de la marge."""
         decl = self.get_current_declaration()
         if not decl:
             return
@@ -445,85 +462,23 @@ class RecapTabQt(QWidget):
         except Exception as e:
             logger.error(f"Erreur ouverture DetailMargeDialogQt: {e}", exc_info=True)
 
-    def _jump_to_section(self, key: str):
-        """Scroll vers la section et l'ouvre, ou bascule vers l'onglet associé."""
-        if key in self._secs:
-            sec = self._secs[key]
-            sec.set_expanded(True)
-            self._scroll.ensureWidgetVisible(sec)
-        elif key in ("marge_mois", "marge_annee", "marge_nette_mois", "marge_nette_annee"):
-            self._open_detail_marge(key)
-
-    @staticmethod
-    def _mini_table(columns: list[str]) -> QTableWidget:
-        """Crée une mini-table pour détail de taxe."""
-        t = QTableWidget()
-        t.setColumnCount(len(columns))
-        t.setHorizontalHeaderLabels(columns)
-        t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        t.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        t.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        t.setAlternatingRowColors(True)
-        t.verticalHeader().setVisible(False)
-        t.horizontalHeader().setStretchLastSection(True)
-        t.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
-        
-        # ✅ Configurer les largeurs de colonnes selon le nombre de colonnes
-        header = t.horizontalHeader()
-        if len(columns) == 5:
-            # Table Retenues: Code, Intitulé, Assiette, Taux, Montant
-            header.setSectionResizeMode(0, header.ResizeMode.ResizeToContents)  # Code (narrow)
-            header.setSectionResizeMode(1, header.ResizeMode.Stretch)            # Intitulé (stretch!)
-            header.setSectionResizeMode(2, header.ResizeMode.ResizeToContents)  # Assiette
-            header.setSectionResizeMode(3, header.ResizeMode.ResizeToContents)  # Taux
-            header.setSectionResizeMode(4, header.ResizeMode.ResizeToContents)  # Montant
-        elif len(columns) == 6:
-            # Table Autres CA: Code, Taxe, Base, Taux, Unité, Montant
-            header.setSectionResizeMode(0, header.ResizeMode.ResizeToContents)  # Code
-            header.setSectionResizeMode(1, header.ResizeMode.Stretch)            # Taxe (stretch!)
-            header.setSectionResizeMode(2, header.ResizeMode.ResizeToContents)  # Base
-            header.setSectionResizeMode(3, header.ResizeMode.ResizeToContents)  # Taux
-            header.setSectionResizeMode(4, header.ResizeMode.ResizeToContents)  # Unité
-            header.setSectionResizeMode(5, header.ResizeMode.ResizeToContents)  # Montant
-        elif len(columns) == 3:
-            # Table Timbre: N° Facture, Client, Timbre
-            header.setSectionResizeMode(0, header.ResizeMode.ResizeToContents)  # N° Facture
-            header.setSectionResizeMode(1, header.ResizeMode.Stretch)            # Client (stretch!)
-            header.setSectionResizeMode(2, header.ResizeMode.ResizeToContents)  # Timbre
-        elif len(columns) == 4:
-            # Table Mun: Taxe, Base/Qté, Taux, Montant
-            header.setSectionResizeMode(0, header.ResizeMode.ResizeToContents)  # Taxe
-            header.setSectionResizeMode(1, header.ResizeMode.Stretch)            # Base/Qté (stretch!)
-            header.setSectionResizeMode(2, header.ResizeMode.ResizeToContents)  # Taux
-            header.setSectionResizeMode(3, header.ResizeMode.ResizeToContents)  # Montant
-        
-        return t
-
-    @staticmethod
-    def _item(text, align=Qt.AlignmentFlag.AlignLeft):
-        item = QTableWidgetItem(str(text))
-        item.setTextAlignment(align | Qt.AlignmentFlag.AlignVCenter)
-        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-        return item
-
-    def _fill(self, table, rows, aligns=None):
-        """Remplit une table avec des lignes de données."""
-        table.setRowCount(0)
-        R = Qt.AlignmentFlag.AlignRight
-        C = Qt.AlignmentFlag.AlignCenter
-        L = Qt.AlignmentFlag.AlignLeft
-        if aligns is None:
-            aligns = [L, L, R, C, C, R]  # correspond aux colonnes par défaut
-        for rd in rows:
-            r = table.rowCount()
-            table.insertRow(r)
-            for c, v in enumerate(rd):
-                a = aligns[c] if c < len(aligns) else L
-                table.setItem(r, c, self._item(str(v), a))
-        # Ajuster la hauteur après remplissage
-        table.resizeRowsToContents()
-        # Forcer le rafraîchissement
-        table.update()
+    def _open_detail_tax(self, key: str):
+        """Ouvre la fenêtre de détail complet pour la taxe cliquée."""
+        if key not in self._tax_meta:
+            return
+        title, icon, color = self._tax_meta[key]
+        detail = self._detail_data.get(key) or {"kv": [], "tables": [], "note": "Aucune donnée enregistrée."}
+        montant = float(detail.get("montant", 0.0) or 0.0)
+        dlg = TaxDetailDialogQt(
+            self,
+            title=title,
+            icon=icon,
+            color=color,
+            montant=montant,
+            periode_lbl=self._periode_lbl,
+            detail=detail,
+        )
+        dlg.exec()
 
     # ── Chargement ────────────────────────────────────────────────────────────
     def load_data(self, declaration=None):
@@ -560,7 +515,6 @@ class RecapTabQt(QWidget):
                     return
 
                 # ── Calculs Marge Brute et Nette ──
-                # Remarque 7 : la marge annuelle est calculée jusqu'au mois courant (mois <= decl.mois)
                 from sqlalchemy import case
                 from models import ContratLocation, RetenueSource
 
@@ -592,7 +546,22 @@ class RecapTabQt(QWidget):
                             DeclarationMensuelle.mois <= decl.mois,
                             ~_ta_lower.like('%immob%'),
                             ~_ta_lower.like('%equip%'),
-                            ~_ta_lower.like('%équip%'))
+                            ~_ta_lower.like('%équip%'),
+                            ~_ta_lower.like('%frais%'))
+                    .scalar() or 0.0)
+                frais_generaux_annee = (session.query(
+                    func.coalesce(func.sum(
+                        case(
+                            (FactureAchat.type_facture == 'Avoir', -func.abs(FactureAchat.total_ht)),
+                            else_=func.abs(FactureAchat.total_ht)
+                        )
+                    ), 0.0)
+                )
+                    .join(DeclarationMensuelle, FactureAchat.declaration_id == DeclarationMensuelle.id)
+                    .filter(DeclarationMensuelle.societe_id == decl.societe_id,
+                            DeclarationMensuelle.annee == decl.annee,
+                            DeclarationMensuelle.mois <= decl.mois,
+                            _ta_lower.like('%frais%'))
                     .scalar() or 0.0)
                 marge_annee = float(ventes_annee) - float(achats_annee)
 
@@ -604,14 +573,12 @@ class RecapTabQt(QWidget):
 
                 loyer_mois = float(sum(c.get_loyer_mois(decl.annee, decl.mois) for c in contrats)) if contrats else 0.0
 
-                # Fallback : si aucun contrat de location actif, chercher les retenues loyer de la déclaration
                 if loyer_mois == 0.0 and decl.retenue_source:
                     for r in decl.retenue_source:
                         intitule = (r.intitule or "").lower()
                         if str(r.code) in ("4", "5") or "loyer" in intitule or "location" in intitule:
                             loyer_mois += float(r.assiette or 0.0)
 
-                # Loyers cumulés annuels jusqu'au mois courant (Remarque 7)
                 mois_decls = [row[0] for row in session.query(DeclarationMensuelle.mois).filter(
                     DeclarationMensuelle.societe_id == decl.societe_id,
                     DeclarationMensuelle.annee == decl.annee,
@@ -640,135 +607,218 @@ class RecapTabQt(QWidget):
                     marge_annee=marge_annee,
                     loyer_mois=loyer_mois,
                     loyers_annee=loyers_annee,
-                    ventes_annee=float(ventes_annee)
+                    ventes_annee=float(ventes_annee),
+                    frais_generaux_annee=float(frais_generaux_annee),
                 )
         except Exception as e:
             logger.error(f"RecapTabQt.load_data: {e}", exc_info=True)
 
     def save_data(self) -> bool:
-        """Le récapitulatif est en lecture seule — pas de sauvegarde.
-        Retourne True pour ne pas bloquer la sauvegarde globale."""
+        """Le récapitulatif est en lecture seule — pas de sauvegarde."""
         return True
 
-
     def _populate(self, d, marge_annee: float = 0.0, loyer_mois: float = 0.0,
-                  loyers_annee: float = 0.0, ventes_annee: float = 0.0):
+                  loyers_annee: float = 0.0, ventes_annee: float = 0.0,
+                  frais_generaux_annee: float = 0.0):
         from theme_qt import COLORS
 
-        def fmt(v):
-            """Formate une valeur numérique en string avec 3 décimales et séparateurs de milliers."""
-            if v is None:
-                return "0.000 D"
-            # Séparateur de milliers (espace), 3 décimales
-            return f"{v:,.3f} D".replace(",", "\u202f")  # espace fine insécable
+        fmt = _fmt_dt
+        L = Qt.AlignmentFlag.AlignLeft
+        R = Qt.AlignmentFlag.AlignRight
+        C = Qt.AlignmentFlag.AlignCenter
+
+        self._periode_lbl = f"Période : {d.mois:02d}/{d.annee}"
+        self._detail_data = {}
 
         def kpi(key, val, subtext="", sub_color=None):
-            """Met à jour une carte KPI avec valeur et sous-texte/pourcentage."""
             if key in self._kpis:
                 self._kpis[key].set_value(fmt(val), subtext, sub_color)
 
-        def sec(key, base, mont):
-            """Met à jour une section d'accordéon."""
-            if key in self._secs:
-                self._secs[key].base_lbl.setText(fmt(base) if base is not None else "—")
-                self._secs[key].montant_lbl.setText(fmt(mont))
-
-        # Retenues
+        # ── 1. Retenues à la source ──────────────────────────────────────────
         rb = sum(r.assiette or 0 for r in (d.retenue_source or []))
         rm = sum(r.montant  or 0 for r in (d.retenue_source or []))
-        kpi("ret", rm); sec("ret", rb, rm)
-        rows = [
+        ret_rows = [
             [r.code, r.intitule or "", f"{r.assiette or 0:.3f}",
              f"{(r.taux or 0)*100:.1f}%", f"{r.montant or 0:.3f}"]
             for r in (d.retenue_source or [])
         ]
-        self._fill(self._ret_table, rows)
+        self._detail_data["ret"] = {
+            "montant": rm,
+            "kv": [
+                ("Total assiette soumise à retenue", fmt(rb), False),
+                ("Nombre de lignes de retenue", str(len(ret_rows)), False),
+                ("Total retenues à la source", fmt(rm), True),
+            ],
+            "tables": [{
+                "title": "Détail par rubrique de retenue",
+                "columns": ["Code", "Intitulé", "Assiette (D)", "Taux", "Montant (D)"],
+                "rows": ret_rows,
+                "aligns": [C, L, R, C, R],
+                "empty_text": "Aucune retenue à la source saisie pour cette période.",
+            }],
+        }
 
-        # TFP
-        tb = d.tfp.base_imposition if d.tfp else 0
-        tm = d.tfp.taxe_due if d.tfp else 0
-        kpi("tfp", tm); sec("tfp", tb, tm)
-        self._tfp_label.setText(
-            f"Base d'imposition : {fmt(tb)}   |   Taxe due : {fmt(tm)}"
-            if d.tfp else "Aucune donnée TFP"
-        )
+        # ── 2. TFP ───────────────────────────────────────────────────────────
+        tb = d.tfp.base_imposition if d.tfp else 0.0
+        tm = d.tfp.taxe_due if d.tfp else 0.0
+        tfp_avance = float(getattr(d.tfp, "avance_formation", 0.0) or 0.0) if d.tfp else 0.0
+        _tfp_reste_raw = getattr(d.tfp, "reste_a_payer", None) if d.tfp else None
+        tfp_reste = float(_tfp_reste_raw) if _tfp_reste_raw is not None else max(tm - tfp_avance, 0.0)
+        tfp_taux = float(getattr(d.tfp, "taux", 0.02) or 0.02) if d.tfp else 0.02
+        tfp_taux_pct = tfp_taux * 100.0 if tfp_taux <= 0.1 else tfp_taux
+        self._detail_data["tfp"] = {
+            "montant": tm,
+            "kv": [
+                ("Base d'imposition (Masse salariale)", fmt(tb), False),
+                ("Taux TFP appliqué", f"{tfp_taux_pct:.2f} %", False),
+                ("Taxe brute due", fmt(tm), False),
+                ("Avance / Crédit formation", fmt(tfp_avance), False),
+                ("Reste à payer TFP", fmt(tfp_reste), True),
+            ] if d.tfp else [],
+            "note": None if d.tfp else "Aucune donnée TFP enregistrée pour cette période.",
+        }
 
-        # FOPROLOS
-        fb = d.foprolos.base_contribution if d.foprolos else 0
-        fm = d.foprolos.contribution_due  if d.foprolos else 0
-        kpi("fopro", fm); sec("fopro", fb, fm)
-        self._fopro_label.setText(
-            f"Base de contribution : {fmt(fb)}   |   Contribution due : {fmt(fm)}"
-            if d.foprolos else "Aucune donnée FOPROLOS"
-        )
+        # ── 3. FOPROLOS ──────────────────────────────────────────────────────
+        fb = d.foprolos.base_contribution if d.foprolos else 0.0
+        fm = d.foprolos.contribution_due  if d.foprolos else 0.0
+        self._detail_data["fopro"] = {
+            "montant": fm,
+            "kv": [
+                ("Base de contribution (Masse salariale)", fmt(fb), False),
+                ("Taux FOPROLOS", "1,00 %", False),
+                ("Contribution due", fmt(fm), True),
+            ] if d.foprolos else [],
+            "note": None if d.foprolos else "Aucune donnée FOPROLOS enregistrée pour cette période.",
+        }
 
-        # DC
-        dc = d.droit_consommation.dc_a_payer if d.droit_consommation else 0
-        kpi("dc", dc); sec("dc", None, dc)
-        self._dc_label.setText(
-            f"DC à payer : {fmt(dc)}" if d.droit_consommation else "Aucune donnée Droit de consommation"
-        )
+        # ── 4. Droit de consommation ─────────────────────────────────────────
+        dc_obj = d.droit_consommation
+        dc = (dc_obj.dc_a_payer or 0.0) if dc_obj else 0.0
+        self._detail_data["dc"] = {
+            "montant": dc,
+            "kv": [
+                ("DC sur ventes", fmt(getattr(dc_obj, "dc_ventes", 0.0)), False),
+                ("DC achats locaux", fmt(getattr(dc_obj, "dc_achats_locaux", 0.0)), False),
+                ("DC achats importés", fmt(getattr(dc_obj, "dc_achats_importes", 0.0)), False),
+                ("DC déductible", fmt(getattr(dc_obj, "dc_deductible", 0.0)), False),
+                ("Report mois précédent", fmt(getattr(dc_obj, "report_precedent", 0.0)), False),
+                ("DC à payer", fmt(dc), True),
+            ] if dc_obj else [],
+            "note": None if dc_obj else "Aucune donnée de Droit de consommation pour cette période.",
+        }
 
-        # TVA
+        # ── 5. TVA ───────────────────────────────────────────────────────────
         tva_b = tva_m = 0.0
+        crows, drows = [], []
+        tva_note = "Aucune donnée TVA enregistrée pour cette période."
+        tva_kv = []
         if d.tva:
             tva = d.tva
-            tva_b = ((tva.ca_taux_7_base or 0)+(tva.ca_taux_13_base or 0)+
-                     (tva.ca_taux_19_base or 0)+(tva.ca_taux_autre_base or 0))
-            tva_m = tva.tva_a_payer or 0
-            crows = []
-            for pct, ba, ta in [("7%","ca_taux_7_base","ca_taux_7_tva"),
-                                ("13%","ca_taux_13_base","ca_taux_13_tva"),
-                                ("19%","ca_taux_19_base","ca_taux_19_tva"),
-                                ("Autres","ca_taux_autre_base","ca_taux_autre_tva")]:
+            tva_b = ((tva.ca_taux_7_base or 0) + (tva.ca_taux_13_base or 0) +
+                     (tva.ca_taux_19_base or 0) + (tva.ca_taux_autre_base or 0))
+            tva_m = tva.tva_a_payer or 0.0
+            for pct, ba, ta in [("7%", "ca_taux_7_base", "ca_taux_7_tva"),
+                                ("13%", "ca_taux_13_base", "ca_taux_13_tva"),
+                                ("19%", "ca_taux_19_base", "ca_taux_19_tva"),
+                                ("Autres", "ca_taux_autre_base", "ca_taux_autre_tva")]:
                 b = getattr(tva, ba, 0) or 0
                 if b > 0:
                     crows.append([pct, f"{b:.3f}", f"{getattr(tva, ta, 0) or 0:.3f}"])
-            self._fill(self._tva_coll, crows)
-            drows = []
-            for lbl, attr in [("Immobilisations","achats_immobilisations_tva"),
-                              ("Éqp. locaux","achats_equipements_locaux_tva"),
-                              ("Éqp. importés","achats_equipements_importes_tva"),
-                              ("Autres locaux","achats_autres_locaux_tva"),
-                              ("Autres importés","achats_autres_importes_tva")]:
+            for lbl, attr in [("Immobilisations", "achats_immobilisations_tva"),
+                              ("Éqp. locaux", "achats_equipements_locaux_tva"),
+                              ("Éqp. importés", "achats_equipements_importes_tva"),
+                              ("Autres locaux", "achats_autres_locaux_tva"),
+                              ("Autres importés", "achats_autres_importes_tva")]:
                 v = getattr(tva, attr, 0) or 0
-                if v > 0: drows.append([lbl, f"{v:.3f}"])
-            self._fill(self._tva_ded, drows)
-            self._tva_calc.setText(
-                f"Collectée: {tva.total_tva_collectee or 0:.3f} D  —  "
-                f"(Déductible: {tva.total_tva_deductible or 0:.3f} D + "
-                f"Report: {tva.report_mois_precedent or 0:.3f} D)  =  "
-                f"À payer: {tva_m:.3f} D  |  Report: {tva.montant_restituable or 0:.3f} D")
-        kpi("tva", tva_m); sec("tva", tva_b, tva_m)
+                if v > 0:
+                    drows.append([lbl, f"{v:.3f}"])
+            tva_kv = [
+                ("Chiffre d'affaires soumis à TVA", fmt(tva_b), False),
+                ("Total TVA collectée", fmt(tva.total_tva_collectee or 0), False),
+                ("Total TVA déductible", fmt(tva.total_tva_deductible or 0), False),
+                ("Report crédit mois précédent", fmt(tva.report_mois_precedent or 0), False),
+                ("TVA nette à payer", fmt(tva_m), True),
+                ("Nouveau crédit reportable", fmt(tva.montant_restituable or 0), False),
+            ]
+            tva_note = (
+                f"Collectée : {tva.total_tva_collectee or 0:.3f} D  −  "
+                f"(Déductible : {tva.total_tva_deductible or 0:.3f} D + "
+                f"Report : {tva.report_mois_precedent or 0:.3f} D)  =  "
+                f"À payer : {tva_m:.3f} D  |  Nouveau report : {tva.montant_restituable or 0:.3f} D"
+            )
+        self._detail_data["tva"] = {
+            "montant": tva_m,
+            "kv": tva_kv,
+            "tables": [
+                {
+                    "title": "TVA Collectée",
+                    "columns": ["Taux", "Base (D)", "TVA (D)"],
+                    "rows": crows,
+                    "aligns": [C, R, R],
+                    "empty_text": "Aucune TVA collectée.",
+                },
+                {
+                    "title": "TVA Déductible",
+                    "columns": ["Catégorie", "Montant (D)"],
+                    "rows": drows,
+                    "aligns": [L, R],
+                    "empty_text": "Aucune TVA déductible.",
+                },
+            ],
+            "note": tva_note,
+        }
 
-        # Autres CA
+        # ── 6. Autres taxes sur CA ───────────────────────────────────────────
         ab = sum(t.base or 0 for t in (d.autres_taxes_ca or []))
         am = sum(t.montant or 0 for t in (d.autres_taxes_ca or []))
-        kpi("autres", am); sec("autres", ab, am)
         rows_ca = [
             [t.code, t.intitule, f"{t.base or 0:.3f}",
              str(t.taux or 0), t.unite or "%", f"{t.montant or 0:.3f}"]
             for t in (d.autres_taxes_ca or [])
         ]
-        self._fill(self._ca_table, rows_ca)
+        self._detail_data["autres"] = {
+            "montant": am,
+            "kv": [
+                ("Total bases", fmt(ab), False),
+                ("Total autres taxes sur CA", fmt(am), True),
+            ],
+            "tables": [{
+                "title": "Détail des autres taxes sur le chiffre d'affaires",
+                "columns": ["Code", "Taxe", "Base", "Taux", "Unité", "Montant (D)"],
+                "rows": rows_ca,
+                "aligns": [C, L, R, C, C, R],
+                "empty_text": "Aucune autre taxe sur le CA saisie.",
+            }],
+        }
 
-        # Timbre
+        # ── 7. Timbre fiscal ─────────────────────────────────────────────────
         tm_m = sum(f.timbre or 0 for f in (d.factures_vente or []))
-        kpi("timbre", tm_m); sec("timbre", tm_m, tm_m)
         rows_tmb = [
             [f.facture_numero or "-", f.client or "-", f"{f.timbre:.3f}"]
             for f in (d.factures_vente or []) if (f.timbre or 0) > 0
         ]
-        self._fill(self._tmb_table, rows_tmb)
+        self._detail_data["timbre"] = {
+            "montant": tm_m,
+            "kv": [
+                ("Nombre de factures timbrées", str(len(rows_tmb)), False),
+                ("Total timbre fiscal", fmt(tm_m), True),
+            ],
+            "tables": [{
+                "title": "Factures soumises au timbre fiscal",
+                "columns": ["N° Facture", "Client", "Timbre (D)"],
+                "rows": rows_tmb,
+                "aligns": [L, L, R],
+                "empty_text": "Aucune facture timbrée pour cette période.",
+            }],
+        }
 
-        # Mun
+        # ── 8. Taxes municipales (TCL + Défalcation municipalités + Licence + Hôtel) ──
         mun_m = 0.0
         mun_rows = []
         tmun = d.taxes_municipales
         tcl_restant = (tmun.tcl_restant_du or 0) if tmun else 0
         tcl_base = (tmun.tcl_base or 0) if tmun else 0
 
-        # Si pas encore enregistré ou nul en base, calculer dynamiquement depuis les factures de vente
         if (tcl_restant == 0 or tcl_base == 0) and (d.factures_vente):
             ca_ventes = sum(
                 (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1) * abs(float(f.total_ttc or 0))
@@ -781,15 +831,13 @@ class RecapTabQt(QWidget):
                     tcl_restant = round(ca_ventes * 0.002, 3)
 
         if tcl_restant > 0:
-            # Formatage base CA avec séparateur de milliers pour lisibilité
             tcl_base_str = f"{tcl_base:,.3f}".replace(",", " ")
             mun_rows.append(["TCL", tcl_base_str, "0.2%", f"{tcl_restant:.3f}"])
             mun_m += tcl_restant
 
         if tmun:
             if (tmun.licence_montant or 0) > 0:
-                mun_rows.append(["Licence", "-", "Fixe",
-                                 f"{tmun.licence_montant:.3f}"])
+                mun_rows.append(["Licence", "-", "Fixe", f"{tmun.licence_montant:.3f}"])
                 mun_m += tmun.licence_montant
             if (tmun.hotel_montant or 0) > 0:
                 mun_rows.append(["Hôtelier",
@@ -797,12 +845,48 @@ class RecapTabQt(QWidget):
                                  f"{tmun.hotel_taux:.3f} D/Nuit",
                                  f"{tmun.hotel_montant:.3f}"])
                 mun_m += tmun.hotel_montant
-        self._fill(self._mun_table, mun_rows, [Qt.AlignmentFlag.AlignLeft, Qt.AlignmentFlag.AlignRight, Qt.AlignmentFlag.AlignCenter, Qt.AlignmentFlag.AlignRight])
-        # Passer tcl_base comme base de la section (au lieu de None)
-        mun_base = tcl_base if tcl_base > 0 else None
-        sec("mun", mun_base, mun_m)
 
-        # Total Général
+        mun_tables = [{
+            "title": "Détail des taxes municipales",
+            "columns": ["Taxe", "Base / Qté", "Taux", "Montant (D)"],
+            "rows": mun_rows,
+            "aligns": [L, R, C, R],
+            "empty_text": "Aucune taxe municipale due pour cette période.",
+        }]
+
+        # Ajouter la défalcation TCL par municipalité si renseignée
+        if tmun and getattr(tmun, "tcl_repartition", None):
+            try:
+                rep_parsed = json.loads(tmun.tcl_repartition)
+                if isinstance(rep_parsed, list) and rep_parsed:
+                    rep_rows = [
+                        [
+                            str(r.get("municipalite", "")),
+                            f"{float(r.get('ca', 0) or 0):.3f}",
+                            f"{float(r.get('pourcentage', 0) or 0):.2f} %",
+                            f"{float(r.get('part_tcl', 0) or 0):.3f}",
+                        ]
+                        for r in rep_parsed if isinstance(r, dict)
+                    ]
+                    mun_tables.append({
+                        "title": "🏛️  Défalcation TCL par municipalité (Page 11)",
+                        "columns": ["Municipalité", "Chiffre d'affaires (D)", "Part (%)", "Quote-part TCL (D)"],
+                        "rows": rep_rows,
+                        "aligns": [L, R, R, R],
+                    })
+            except Exception as _e:
+                logger.debug(f"RecapTabQt tcl_repartition parse: {_e}")
+
+        self._detail_data["mun"] = {
+            "montant": mun_m,
+            "kv": [
+                ("Assiette TCL (CA brut TTC)", fmt(tcl_base), False),
+                ("Total taxes municipales", fmt(mun_m), True),
+            ],
+            "tables": mun_tables,
+        }
+
+        # ── Total Général ────────────────────────────────────────────────────
         total_gen = round(rm + tm + fm + dc + tva_m + am + tm_m + mun_m, 3)
         self._total_lbl.setText(f"{total_gen:.3f} D")
         logger.info(f"RecapTabQt: total calculé = {total_gen:.3f} D")
@@ -831,9 +915,14 @@ class RecapTabQt(QWidget):
         for key, val in taxes_kpis:
             pct = (val / total_gen * 100.0) if total_gen > 0 else 0.0
             kpi(key, val, subtext=f"{pct:.1f}% du total")
+            if key in self._kpis:
+                t_name = self._tax_meta[key][0]
+                self._kpis[key].setToolTip(
+                    f"{t_name} : {fmt(val)} ({pct:.1f}% du total)\n(Cliquer pour le détail complet)"
+                )
 
-        # ── Marges Brute et Nette (Ventes HT - Achats HT hors immo/équip. - Loyers) ──
-        from utils_math import is_achat_immobilisation
+        # ── Marges Brute et Nette (Ventes HT - Achats HT hors immo/équip./frais généraux - Loyers - Frais généraux) ──
+        from utils_math import is_achat_hors_marge_brute, is_achat_frais_generaux
         ventes_ht_mois = sum(
             (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1) * abs(float(f.total_ht or 0))
             for f in (d.factures_vente or [])
@@ -841,11 +930,16 @@ class RecapTabQt(QWidget):
         achats_ht_mois = sum(
             (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1) * abs(float(f.total_ht or 0))
             for f in (d.factures_achat or [])
-            if not is_achat_immobilisation(getattr(f, 'type_achat', None))
+            if not is_achat_hors_marge_brute(getattr(f, 'type_achat', None))
+        )
+        frais_generaux_mois = sum(
+            (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1) * abs(float(f.total_ht or 0))
+            for f in (d.factures_achat or [])
+            if is_achat_frais_generaux(getattr(f, 'type_achat', None))
         )
         marge_mois = ventes_ht_mois - achats_ht_mois
-        marge_nette_mois = marge_mois - loyer_mois
-        marge_nette_annee = marge_annee - loyers_annee
+        marge_nette_mois = marge_mois - loyer_mois - frais_generaux_mois
+        marge_nette_annee = marge_annee - loyers_annee - frais_generaux_annee
 
         # 1. Marge Brute Mois
         if ventes_ht_mois > 0:
@@ -858,7 +952,7 @@ class RecapTabQt(QWidget):
         kpi("marge_mois", marge_mois, sub_mb_mois, col_mb_mois)
         if "marge_mois" in self._kpis:
             self._kpis["marge_mois"].setToolTip(
-                f"Ventes HT : {fmt(ventes_ht_mois)}\nAchats HT (hors immo/équip.) : {fmt(achats_ht_mois)}\nTaux marge brute : {sub_mb_mois}\n(Cliquer pour le détail complet)"
+                f"Ventes HT : {fmt(ventes_ht_mois)}\nAchats HT (hors immo/équip./frais généraux) : {fmt(achats_ht_mois)}\nTaux marge brute : {sub_mb_mois}\n(Cliquer pour le détail complet)"
             )
 
         # 2. Marge Brute Année
@@ -875,7 +969,7 @@ class RecapTabQt(QWidget):
                 f"Ventes HT annuelles (Mois 1 à {d.mois}) : {fmt(ventes_annee)}\nTaux marge brute annuelle : {sub_mb_annee}\n(Cliquer pour le détail complet)"
             )
 
-        # 3. Marge Nette Mois (Loyers déduits)
+        # 3. Marge Nette Mois (Loyers & Frais généraux déduits)
         if ventes_ht_mois > 0:
             taux_mn_mois = (marge_nette_mois / ventes_ht_mois) * 100.0
             sub_mn_mois = f"{taux_mn_mois:+.1f}% du CA"
@@ -886,10 +980,10 @@ class RecapTabQt(QWidget):
         kpi("marge_nette_mois", marge_nette_mois, sub_mn_mois, col_mn_mois)
         if "marge_nette_mois" in self._kpis:
             self._kpis["marge_nette_mois"].setToolTip(
-                f"Marge brute mois : {fmt(marge_mois)}\nLoyers déduits : {fmt(loyer_mois)}\nTaux marge nette : {sub_mn_mois}\n(Cliquer pour le détail complet)"
+                f"Marge brute mois : {fmt(marge_mois)}\nLoyers déduits : {fmt(loyer_mois)}\nFrais généraux déduits : {fmt(frais_generaux_mois)}\nTaux marge nette : {sub_mn_mois}\n(Cliquer pour le détail complet)"
             )
 
-        # 4. Marge Nette Année (Loyers annuels déduits)
+        # 4. Marge Nette Année (Loyers & Frais généraux annuels déduits)
         if ventes_annee > 0:
             taux_mn_annee = (marge_nette_annee / ventes_annee) * 100.0
             sub_mn_annee = f"{taux_mn_annee:+.1f}% du CA"
@@ -900,7 +994,7 @@ class RecapTabQt(QWidget):
         kpi("marge_nette_annee", marge_nette_annee, sub_mn_annee, col_mn_annee)
         if "marge_nette_annee" in self._kpis:
             self._kpis["marge_nette_annee"].setToolTip(
-                f"Marge brute annuelle (Mois 1 à {d.mois}) : {fmt(marge_annee)}\nLoyers annuels déduits : {fmt(loyers_annee)}\nTaux marge nette annuelle : {sub_mn_annee}\n(Cliquer pour le détail complet)"
+                f"Marge brute annuelle (Mois 1 à {d.mois}) : {fmt(marge_annee)}\nLoyers annuels déduits : {fmt(loyers_annee)}\nFrais généraux annuels déduits : {fmt(frais_generaux_annee)}\nTaux marge nette annuelle : {sub_mn_annee}\n(Cliquer pour le détail complet)"
             )
 
         logger.info(

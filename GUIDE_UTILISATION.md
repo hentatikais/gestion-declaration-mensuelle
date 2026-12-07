@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v0.9 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v0.9.6 (Édition Qt)
 
 > **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
 > **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
@@ -23,6 +23,7 @@
 14. [Workflow Mensuel Type (Check-list Comptable)](#14-workflow-mensuel-type-check-list-comptable)
 15. [Raccourcis Clavier & Paramètres](#15-raccourcis-clavier--paramètres)
 16. [FAQ & Dépannage Avancé](#16-faq--dépannage-avancé)
+17. [Nouveautés de la Version 0.9.6](#17-nouveautés-de-la-version-096)
 
 ---
 
@@ -470,3 +471,35 @@ Accessibles depuis le menu **Déclaration** :
 | **L'IRPP calculé dans la paie ne correspond pas à mon journal de paie** | Vérifiez la situation familiale et les abattements de la fiche salarié, ainsi que le barème des *Paramètres*. Vous pouvez toujours **saisir l'IRPP / la CSS manuellement** dans la grille : la valeur est conservée. |
 | **Où sont passés les Contrats de location ?** | Ils ont été retirés de la barre latérale : accessibles directement depuis **🏢 Sociétés → 🏢 Contrats de location** ou **👤 Retenues → 🏢 Contrats Location**. La synchronisation des loyers vers les retenues reste automatique. |
 | **Comment déclarer des revenus fonciers ou un salaire perçu par un exploitant PP ?** | Dans *IRPP / IS*, régime **IRPP**, section **💼 Revenus hors activité** : saisissez les montants bruts, les abattements légaux sont appliqués automatiquement. |
+
+---
+
+## 17. Nouveautés de la Version 0.9.6
+
+### 17.1 Impression Chèques, Traites (IORT) & Ordres de Virement
+* **Module intégré par dossier** : accessible depuis *Outils → 💳 Impression Chèques, Traites & Virements* ou directement depuis un règlement de facture (Achat / Vente / Règlement groupé / Fiche Tiers) avec **pré-remplissage automatique** (société, compte, bénéficiaire, RIB, montant, N° document, motif, dates).
+* **Banques & Comptes** : dans *Sociétés → 🏦 Banques & Comptes*, les comptes bancaires sont isolés par dossier en haut de l'écran et le catalogue des banques est partagé entre tous les dossiers.
+* **Affectation automatique aux factures ouvertes** :
+  * Sur **Chèque**, **Traite** et **Ordre de Virement (ligne par ligne)**, le panneau droit affiche les factures d'achat impayées du fournisseur pour le dossier courant, répartit automatiquement le montant en FIFO (modifiable manuellement) et enregistre le règlement à l'impression.
+  * Lorsque l'impression est lancée depuis un **règlement déjà affecté**, le panneau d'affectation est masqué et l'ajout de lignes de virement est verrouillé pour éviter tout doublon.
+* **Traite officielle Tunisie (IORT — NT 112.23)** : modèle intégré et calibré au millimètre (`175 × 105 mm`), imprimé en **A4 Portrait centré horizontalement**, avec découpage automatique du RIB 20 chiffres en 4 blocs (haut et bas).
+* **Ordres de virement multi-bénéficiaires** : sélection automatique d'un modèle multi-lignes (ex. *Amen Bank - 4 bénéficiaires*), possibilité d'ajouter des lignes supplémentaires dans l'éditeur de modèle (`+ Ajouter une ligne de bénéficiaire`) avec panneau latéral scrollable.
+* **Import complet de l'ancien `cheque_printer.db`** : importe désormais les banques, comptes (rattachés automatiquement au bon dossier sans doublons), modèles, échelonnements et tout l'historique des documents.
+
+### 17.2 Module Paie (Pointage, Régimes 48h / 40h, CSS, IRPP Cumulatif & Import PolyPaye)
+* **Pointage & calcul automatique** : gestion des jours travaillés, jours fériés, congés et heures supplémentaires avec synchronisation sur la déclaration mensuelle (RS, TFP, FOPROLOS, CSS).
+* **Régimes de travail 48h et 40h (Art. 90 Code du Travail)** : configurable par dossier dans *Paramètres → Paie & Calendrier* — régime 48h (base 208h/mois, majoration +75 %) ou régime 40h (base 173,333h/mois, +25 % jusqu'à 34,667h puis +50 % au-delà).
+* **Calendrier & jours fériés + Mois supplémentaires** : calcul automatique des jours ouvrables, prise en charge du 13ᵉ / 14ᵉ mois, taux CSS configurable et **IRPP cumulatif annuel**.
+* **Import Excel PolyPaye** : import direct des exports paie Excel multi-mois avec création automatique des salariés et synchronisation des déclarations.
+
+### 17.3 Défalcation TCL Multi-Municipalités & Page 11 PDF
+* Clé de répartition par défaut (%) par municipalité configurable dans *Paramètres fiscaux → 🏛️ Défalcation TCL*.
+* Tableau éditable dans *Taxes Municipales* avec rappel automatique et impression officielle sur la **Page 11 (Section 2)** du formulaire PDF DGI.
+* **Récapitulatif modernisé** : clic direct sur chaque carte KPI de taxe pour ouvrir le détail (incluant la répartition TCL).
+
+### 17.4 Frais Généraux sur Factures d'Achat
+* Type d'achat par défaut configurable sur la fiche fournisseur (*Onglet Fiscalité*), sélection automatique sur la facture d'achat, ventilation TVA déductible (*Autres locaux*), exclusion de la marge brute et affichage automatique dans les *Charges diverses / Frais généraux* et l'*État de Résultat*.
+
+### 17.5 Retours Utilisateurs & Mises à Jour Automatiques (Velopack)
+* **Menu Aide → 💡 Envoyer une remarque / proposition…** : dialogue intégré permettant d'envoyer des suggestions ou anomalies directement par email (envoi direct via Web3Forms / Formspree ou messagerie locale `mailto:`).
+* **Installeur unifié Inno Setup + Velopack** : mises à jour différentielles automatiques depuis GitHub Releases (`Aide → 🔄 Vérifier les mises à jour…`).

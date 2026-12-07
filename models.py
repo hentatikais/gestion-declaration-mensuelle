@@ -270,6 +270,7 @@ class Societe(Base):
     taux_cnss_patronale   = Column(Float, default=16.57, nullable=True)
     taux_accident_travail = Column(Float, default=0.0, nullable=True)   # Taux AT secteur (s'ajoute au 16.57%)
     bareme_irpp_json      = Column(Text, nullable=True)   # JSON des tranches IRPP du dossier (None = barème légal LF 2025/2026)
+    tcl_repartition_defaut = Column(Text, nullable=True)  # Modèle de défalcation TCL par municipalité (JSON)
     date_creation = Column(DateTime, default=datetime.now)
     is_active = Column(Boolean, default=True)
     
@@ -724,9 +725,11 @@ class DeclarationMensuelle(Base):
         tm = self.taxes_municipales
         session.add(TaxesMunicipales(
             declaration_id=rectif.id,
-            tcl_base=tm.tcl_base, tcl_taux=tm.tcl_taux, tcl_taxe_due=tm.tcl_taxe_due,
+            tcl_base=tm.tcl_base, tcl_ca_export=tm.tcl_ca_export,
+            tcl_taux=tm.tcl_taux, tcl_taxe_due=tm.tcl_taxe_due,
             tcl_minimum=tm.tcl_minimum, tcl_ir_is_du=tm.tcl_ir_is_du,
             tcl_restant_du=tm.tcl_restant_du,
+            tcl_repartition=tm.tcl_repartition,
             hotel_base_nuitees=tm.hotel_base_nuitees, hotel_taux=tm.hotel_taux,
             hotel_montant=tm.hotel_montant, hotel_categorie=tm.hotel_categorie,
             hotel_haute_saison=tm.hotel_haute_saison, hotel_exonere=tm.hotel_exonere,
@@ -1097,6 +1100,7 @@ class TaxesMunicipales(Base):
     tcl_minimum = Column(Float, default=0)
     tcl_ir_is_du = Column(Float, default=0)
     tcl_restant_du = Column(Float, default=0)
+    tcl_repartition = Column(Text, nullable=True)  # Défalcation CA/TCL par municipalité (JSON)
     
     # Taxe hôtelière (indépendante des codes 17-18)
     hotel_base_nuitees = Column(Float, default=0)  # Nombre de nuitées
@@ -1269,12 +1273,16 @@ class Tiers(Base):
     telephone = Column(String(20))
     email = Column(String(100))
     adresse = Column(String(500))
+    rib = Column(String(64), nullable=True)                  # RIB bancaire (impression chèques / traites / virements)
+    banque_beneficiaire = Column(String(120), nullable=True) # Banque du bénéficiaire (ordres de virement)
     notes = Column(String(1000))
     # TVA par défaut fournisseur (taux : 0.0 / 7.0 / 13.0 / 19.0)
     tva_defaut_taux   = Column(Float, nullable=True)
     # Régime TVA si taux = 0% : 'non_assujetti' | 'suspension' | 'exonere'
     # Régime TVA si taux > 0% : 'deductible' | 'non_deductible'
     tva_defaut_regime = Column(String(30), nullable=True)
+    # Type d'achat par défaut fournisseur (ex: 'autres_locaux', 'frais_generaux', 'immobilisations'...)
+    type_achat_defaut = Column(String(50), nullable=True)
     # Retenue à la source par défaut fournisseur
     rs_applicable     = Column(Boolean, default=False)
     rs_defaut_taux    = Column(Float, nullable=True)
@@ -1583,6 +1591,13 @@ class PaieMensuelle(Base):
     matricule_cnss = Column(String(50), nullable=True)
 
     salaire_base = Column(Float, default=0.0, nullable=True)
+    base_jours = Column(Float, default=26.0, nullable=True)          # Base mensuelle (26 jrs = 48h, 22 jrs = 40h)
+    jours_travailles = Column(Float, default=26.0, nullable=True)    # Pointage : jours travaillés
+    jours_feries = Column(Float, default=0.0, nullable=True)         # Pointage : jours fériés payés
+    jours_conges = Column(Float, default=0.0, nullable=True)         # Pointage : jours de congé payés
+    heures_sup = Column(Float, default=0.0, nullable=True)           # Pointage : heures supplémentaires (75%)
+    montant_heures_sup = Column(Float, default=0.0, nullable=True)   # Rémunération des heures supplémentaires
+    type_paie = Column(String(30), default="MENSUEL", nullable=True) # 'MENSUEL' | '13E_MOIS' | '14E_MOIS' | 'PRIME_SUPP'
     prime_transport = Column(Float, default=0.0, nullable=True)
     prime_presence = Column(Float, default=0.0, nullable=True)
     prime_rendement = Column(Float, default=0.0, nullable=True)
@@ -1702,3 +1717,104 @@ class ChargeDiverse(Base):
     created_at = Column(DateTime, default=datetime.now)
 
     societe = relationship("Societe")
+
+
+# ==================== MODÈLES IMPRESSION PAIEMENTS (CHÈQUES / TRAITES / VIREMENTS) ====================
+
+class CpBanque(Base):
+    """Banques utilisées pour les comptes et modèles d'impression de paiements."""
+    __tablename__ = 'cp_banques'
+
+    id = Column(Integer, primary_key=True)
+    nom = Column(String(150), unique=True, nullable=False)
+    code = Column(String(40), nullable=True)
+
+
+class CpCompte(Base):
+    """Comptes bancaires émetteurs rattachés à une société et une banque."""
+    __tablename__ = 'cp_comptes'
+
+    id = Column(Integer, primary_key=True)
+    banque_id = Column(Integer, ForeignKey('cp_banques.id', ondelete='CASCADE'), nullable=False)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=True, index=True)
+    numero = Column(String(80), nullable=False)
+    titulaire = Column(String(200), nullable=False)
+    rib = Column(String(64), nullable=True)
+    agence = Column(String(150), nullable=True)
+    actif = Column(Boolean, default=True)
+
+    banque = relationship("CpBanque")
+    societe = relationship("Societe")
+
+
+class CpModele(Base):
+    """Modèles de positionnement (en mm) pour chèques, traites et ordres de virement."""
+    __tablename__ = 'cp_modeles'
+
+    id = Column(Integer, primary_key=True)
+    type = Column(String(20), nullable=False, index=True)  # 'cheque' | 'traite' | 'virement'
+    nom = Column(String(200), nullable=False)
+    banque_id = Column(Integer, ForeignKey('cp_banques.id', ondelete='SET NULL'), nullable=True)
+    largeur_mm = Column(Float, nullable=False)
+    hauteur_mm = Column(Float, nullable=False)
+    champs_json = Column(Text, nullable=False)
+    plafond = Column(Float, nullable=True)
+    date_expiration = Column(String(30), nullable=True)
+    fond_image = Column(String(300), nullable=True)
+    par_defaut = Column(Boolean, default=False)
+
+    banque = relationship("CpBanque")
+
+
+class CpEchelonnement(Base):
+    """Plans de paiements échelonnés (plusieurs chèques, traites ou virements)."""
+    __tablename__ = 'cp_echelonnements'
+
+    id = Column(Integer, primary_key=True)
+    type = Column(String(20), nullable=False)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='SET NULL'), nullable=True, index=True)
+    compte_id = Column(Integer, ForeignKey('cp_comptes.id', ondelete='SET NULL'), nullable=True)
+    tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='SET NULL'), nullable=True)
+    modele_id = Column(Integer, ForeignKey('cp_modeles.id', ondelete='SET NULL'), nullable=True)
+    montant_total = Column(Float, nullable=False)
+    nombre_echeances = Column(Integer, nullable=False)
+    motif = Column(Text, nullable=True)
+    lieu = Column(String(120), nullable=True)
+    created_at = Column(String(40), nullable=True)
+
+
+class CpDocument(Base):
+    """Historique des chèques, traites et ordres de virement émis/imprimés (avec snapshots)."""
+    __tablename__ = 'cp_documents'
+
+    id = Column(Integer, primary_key=True)
+    type = Column(String(20), nullable=False, index=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='SET NULL'), nullable=True, index=True)
+    modele_id = Column(Integer, ForeignKey('cp_modeles.id', ondelete='SET NULL'), nullable=True)
+    compte_id = Column(Integer, ForeignKey('cp_comptes.id', ondelete='SET NULL'), nullable=True)
+    tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='SET NULL'), nullable=True)
+    numero = Column(String(80), nullable=True)
+    montant = Column(Float, nullable=False)
+    montant_lettres = Column(Text, nullable=True)
+    date_emission = Column(String(30), nullable=True)
+    date_echeance = Column(String(30), nullable=True)
+    lieu = Column(String(120), nullable=True)
+    motif = Column(Text, nullable=True)
+    statut = Column(String(30), default='imprime')
+    donnees_json = Column(Text, nullable=True)
+    lignes_json = Column(Text, nullable=True)
+    date_impression = Column(String(40), nullable=True)
+    created_at = Column(String(40), nullable=True)
+    echelonnement_id = Column(Integer, ForeignKey('cp_echelonnements.id', ondelete='SET NULL'), nullable=True)
+    numero_echeance = Column(Integer, nullable=True)
+    total_echeances = Column(Integer, nullable=True)
+    # Snapshots figés au moment de l'émission
+    tiers_nom_snapshot = Column(String(200), nullable=True)
+    tiers_rib_snapshot = Column(String(64), nullable=True)
+    tiers_banque_beneficiaire_snapshot = Column(String(120), nullable=True)
+    tiers_adresse_snapshot = Column(String(500), nullable=True)
+    compte_numero_snapshot = Column(String(80), nullable=True)
+    compte_titulaire_snapshot = Column(String(200), nullable=True)
+    compte_rib_snapshot = Column(String(64), nullable=True)
+    compte_agence_snapshot = Column(String(150), nullable=True)
+    banque_nom_snapshot = Column(String(150), nullable=True)

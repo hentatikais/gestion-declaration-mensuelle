@@ -179,7 +179,7 @@ def compute_annual_dashboard_data(db_manager, societe_id: Optional[int], annee: 
         declared_months = {d.mois for d in decls}
 
         if decl_ids:
-            from utils_math import ratio_exercice_n, is_achat_immobilisation
+            from utils_math import ratio_exercice_n, is_achat_hors_marge_brute
             for fv in session.query(FactureVente).filter(FactureVente.declaration_id.in_(decl_ids)).all():
                 m = decls_map.get(fv.declaration_id)
                 if m and 1 <= m <= 12:
@@ -190,7 +190,7 @@ def compute_annual_dashboard_data(db_manager, societe_id: Optional[int], annee: 
                     res["monthly"][m - 1]["ventes"] += round(mult * abs(float(fv.total_ht or 0.0)) * ratio_n, 3)
 
             for fa in session.query(FactureAchat).filter(FactureAchat.declaration_id.in_(decl_ids)).all():
-                if is_achat_immobilisation(getattr(fa, "type_achat", None)):
+                if is_achat_hors_marge_brute(getattr(fa, "type_achat", None)):
                     continue
                 m = decls_map.get(fa.declaration_id)
                 if m and 1 <= m <= 12:

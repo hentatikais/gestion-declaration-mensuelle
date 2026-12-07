@@ -567,7 +567,7 @@ class TVATabQt(QWidget):
                 d_immo  = _ded('immobilisations')
                 d_eq_lo = _ded('equipements_locaux')
                 d_eq_im = _ded('equipements_importes')
-                d_au_lo = _ded('autres_locaux')
+                d_au_lo = _ded('autres_locaux') + _ded('frais_generaux')
                 d_au_im = _ded('autres_importes')
                 total_d = round(d_immo + d_eq_lo + d_eq_im + d_au_lo + d_au_im, 3)
 

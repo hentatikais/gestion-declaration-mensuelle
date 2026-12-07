@@ -40,7 +40,10 @@ logger = logging.getLogger(__name__)
 # Moteur de calcul comptable & fiscal (fonction pure testable)
 # ─────────────────────────────────────────────────────────────────────────────
 
-from utils_math import is_achat_immobilisation as _is_immobilisation
+from utils_math import (
+    is_achat_immobilisation as _is_immobilisation,
+    is_achat_frais_generaux as _is_frais_generaux,
+)
 
 
 def calculer_etat_resultat_annuel(
@@ -85,9 +88,10 @@ def calculer_etat_resultat_annuel(
             ventes_ht += round(sign * float(fv.total_ht or 0.0) * ratio_n, 3)
     ventes_ht = round(ventes_ht, 3)
 
-    # 2. Achats HT (hors part N-1, avoirs soustraits) + Immobilisations + TVA non déductible
+    # 2. Achats HT (hors part N-1, avoirs soustraits) + Immobilisations + Frais généraux + TVA non déductible
     achats_ht = 0.0
     achats_immo_ht = 0.0
+    achats_frais_gen_ht = 0.0
     tva_non_ded = 0.0
     if decl_ids:
         for fa in session.query(FactureAchat).filter(FactureAchat.declaration_id.in_(decl_ids)).all():
@@ -96,10 +100,13 @@ def calculer_etat_resultat_annuel(
                 continue
             sign = -1.0 if (getattr(fa, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
             ht = round(sign * float(fa.total_ht or 0.0) * ratio_n, 3)
-            if _is_immobilisation(getattr(fa, "type_achat", None)):
+            ta = getattr(fa, "type_achat", None)
+            if _is_immobilisation(ta):
                 achats_immo_ht += ht
                 if not exclure_immobilisations:
                     achats_ht += ht
+            elif _is_frais_generaux(ta):
+                achats_frais_gen_ht += ht
             else:
                 achats_ht += ht
             # TVA non déductible cochée par taux (au prorata N)
@@ -162,8 +169,8 @@ def calculer_etat_resultat_annuel(
     amort_auto = round(amort_auto, 3)
     amort_nd_auto = round(amort_nd_auto, 3)
 
-    # 7. Registre Frais généraux, Charges financières & Autres produits
-    frais_exp_auto = 0.0
+    # 7. Registre Frais généraux, Charges financières & Autres produits (+ Factures Achat "Frais généraux")
+    frais_exp_auto = round(achats_frais_gen_ht, 3)
     frais_fin_auto = 0.0
     produits_auto = 0.0
     charges_nd_auto = 0.0

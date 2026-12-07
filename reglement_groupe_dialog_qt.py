@@ -635,6 +635,7 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         self._mode_combo.wheelEvent = lambda e: e.ignore()
         for mp in MODES_PAIEMENT:
             self._mode_combo.addItem(mp, userData=mp)
+        self._mode_combo.currentTextChanged.connect(lambda _t: self._update_print_payment_button())
         row1.addWidget(self._mode_combo, stretch=1)
 
         row1.addWidget(QLabel("Date :"))
@@ -743,6 +744,13 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         self._lbl_summary = QLabel("0 facture(s) sélectionnée(s) | Total à régler : 0.000 D")
         self._lbl_summary.setStyleSheet(f"font-weight: 700; color: {COLORS['text_primary']};")
         foot.addWidget(self._lbl_summary, stretch=1)
+
+        self._btn_print_pay = QPushButton("🖨️ Imprimer Chèque…")
+        self._btn_print_pay.setStyleSheet(_regl_btn_style("#2563EB", "#FFFFFF"))
+        self._btn_print_pay.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_print_pay.clicked.connect(self._open_print_payment)
+        foot.addWidget(self._btn_print_pay)
+        self._update_print_payment_button()
 
         btn_cancel = QPushButton("Annuler")
         btn_cancel.setStyleSheet(_regl_btn_style("#64748B", "#FFFFFF"))
@@ -1067,3 +1075,80 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         except Exception as e:
             logger.error(f"ReglementGroupeDialogQt._on_save: {e}", exc_info=True)
             self.show_error(f"Erreur lors de l'enregistrement du règlement groupé :\n{e}")
+
+    def _update_print_payment_button(self) -> None:
+        """Adapte/filtre le bouton d'impression selon le mode de paiement sélectionné."""
+        if not hasattr(self, "_btn_print_pay"):
+            return
+        from modules.cheque_printer.ui.cheque_printer_dialog import print_button_label_for_mode
+        mode_txt = self._mode_combo.currentText() if hasattr(self, "_mode_combo") else ""
+        enabled, label = print_button_label_for_mode(mode_txt)
+        self._btn_print_pay.setText(label)
+        self._btn_print_pay.setEnabled(enabled)
+
+    def _open_print_payment(self) -> None:
+        """Ouvre le module d'impression filtré selon le mode de paiement et pré-rempli depuis le règlement groupé."""
+        from compat_bridge import QtSignalBridge, require_feature
+        if not require_feature("impression_paiement", self):
+            return
+        from permissions_manager import can_write_feature
+        from modules.cheque_printer.ui.cheque_printer_dialog import ChequePrinterDialog, map_mode_to_print_type
+        from models import Societe, Tiers
+
+        mode_txt = self._mode_combo.currentText() if hasattr(self, "_mode_combo") else ""
+        ptype = map_mode_to_print_type(mode_txt)
+        if not ptype:
+            self.show_warning("L'impression de paiement est disponible pour Chèque, Traite ou Virement.")
+            return
+
+        sel_rows = [
+            (self._rows[i], flt(sp.value()))
+            for i, sp in enumerate(self._row_spins)
+            if sp.value() > 0.0005
+        ]
+        total_amt = flt(sum(m for _r, m in sel_rows)) if sel_rows else flt(self._spin_global.value())
+        nums = [str(r.get("numero") or "").strip() for r, _m in sel_rows if r.get("numero")]
+        motif = ("Règlement factures " + ", ".join(nums[:6]) + ("…" if len(nums) > 6 else "")) if nums else "Règlement groupé"
+
+        # Déterminer société & tiers éventuel
+        soc = None
+        tiers_id = None
+        sel_tiers_name = self._tiers_combo.currentData() if hasattr(self, "_tiers_combo") else None
+        if not sel_tiers_name and sel_rows:
+            names = {str(r.get("tiers") or "").strip() for r, _m in sel_rows if r.get("tiers")}
+            if len(names) == 1:
+                sel_tiers_name = next(iter(names))
+        soc_id = next((r.get("societe_id") for r, _m in sel_rows if r.get("societe_id")), None)
+        if soc_id is None and self._rows:
+            soc_id = self._rows[0].get("societe_id")
+
+        try:
+            with self._get_session() as s:
+                if soc_id:
+                    soc = s.query(Societe).filter_by(id=soc_id).first()
+                    if soc is not None:
+                        s.expunge(soc)
+                if sel_tiers_name:
+                    t_obj = s.query(Tiers).filter(Tiers.nom == sel_tiers_name).first()
+                    if t_obj is not None:
+                        tiers_id = t_obj.id
+        except Exception:
+            pass
+
+        prefill = {
+            "type": ptype,
+            "deja_affecte": True,
+            "tiers_id": tiers_id,
+            "tiers_nom": str(sel_tiers_name or "").strip(),
+            "montant": total_amt,
+            "numero": self._ref_edit.text().strip(),
+            "motif": motif,
+            "date_emission": self._date_edit.date().toString("yyyy-MM-dd"),
+        }
+        can_w = can_write_feature(QtSignalBridge.current_user, "impression_paiement")
+        dlg = ChequePrinterDialog(
+            self, self.db_manager, societe=soc,
+            initial_tab=ptype, prefill=prefill, read_only=not can_w,
+            payment_type_filter=ptype,
+        )
+        dlg.exec()

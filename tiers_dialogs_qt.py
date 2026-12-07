@@ -1827,6 +1827,23 @@ class TiersCreateDialogQt(QDialog):
             self._fields[key] = field
             fl_id.addRow(label + " :", field)
 
+        # ── Coordonnées bancaires (Banque & RIB pour impression paiements) ──
+        row_bank = QHBoxLayout()
+        row_bank.setSpacing(8)
+        f_banque = QLineEdit()
+        f_banque.setPlaceholderText("Ex : Amen Bank, BIAT, BNA…")
+        f_banque.setMinimumWidth(210)
+        self._fields["banque_beneficiaire"] = f_banque
+        f_rib = QLineEdit()
+        f_rib.setPlaceholderText("RIB (20 chiffres) / N° compte")
+        f_rib.setMaxLength(64)
+        f_rib.setMinimumWidth(230)
+        self._fields["rib"] = f_rib
+        row_bank.addWidget(f_banque, stretch=1)
+        row_bank.addWidget(QLabel("RIB :"))
+        row_bank.addWidget(f_rib, stretch=1)
+        fl_id.addRow("🏦 Banque :", row_bank)
+
         self._type_combo.currentIndexChanged.connect(self._on_type_tiers_changed)
         self._on_type_personne_changed(0, True)
         self._on_type_tiers_changed()
@@ -1842,6 +1859,20 @@ class TiersCreateDialogQt(QDialog):
         fl_fisc = QFormLayout(tab_fisc)
         fl_fisc.setSpacing(12)
         fl_fisc.setContentsMargins(14, 16, 14, 14)
+
+        self._type_achat_defaut_combo = QComboBox()
+        self._type_achat_defaut_combo.addItem("-- Par défaut (Autres achats locaux) --", None)
+        self._type_achat_defaut_combo.addItem("Autres achats locaux", "autres_locaux")
+        self._type_achat_defaut_combo.addItem("Frais généraux (Électricité, Eau, Télécom, Services…)", "frais_generaux")
+        self._type_achat_defaut_combo.addItem("Autres achats importés", "autres_importes")
+        self._type_achat_defaut_combo.addItem("Équipements locaux", "equipements_locaux")
+        self._type_achat_defaut_combo.addItem("Équipements importés", "equipements_importes")
+        self._type_achat_defaut_combo.addItem("Immobilisations", "immobilisations")
+        self._type_achat_defaut_combo.setToolTip(
+            "Type d'achat pré-sélectionné automatiquement lors de la saisie d'une facture d'achat "
+            "pour ce fournisseur (ex : Frais généraux pour STEG, SONEDE, Télécom…)."
+        )
+        fl_fisc.addRow("Type d'achat par défaut :", self._type_achat_defaut_combo)
 
         self._tva_taux_combo = QComboBox()
         self._tva_taux_combo.addItem("-- Non défini --", None)
@@ -2840,6 +2871,8 @@ class TiersCreateDialogQt(QDialog):
                     self._fields["email"].setText(t.email or "")
                     self._fields["adresse"].setText(t.adresse or "")
                     self._fields["notes"].setText(t.notes or "")
+                    self._fields["banque_beneficiaire"].setText(getattr(t, "banque_beneficiaire", None) or "")
+                    self._fields["rib"].setText(getattr(t, "rib", None) or "")
 
                     # Forme juridique & date de naissance (Remarques 12 & 14)
                     tp = getattr(t, 'type_personne', None)
@@ -2949,6 +2982,10 @@ class TiersCreateDialogQt(QDialog):
                                 it.setCheckState(Qt.CheckState.Checked if soc_id in assoc_ids else Qt.CheckState.Unchecked)
                     self._on_dispo_mode_changed()
 
+                    type_achat_def = getattr(t, 'type_achat_defaut', None)
+                    idx_ta = self._type_achat_defaut_combo.findData(type_achat_def)
+                    self._type_achat_defaut_combo.setCurrentIndex(idx_ta if idx_ta >= 0 else 0)
+
                     taux = getattr(t, 'tva_defaut_taux', None)
                     if taux is not None:
                         idx = self._tva_taux_combo.findData(taux)
@@ -3005,6 +3042,8 @@ class TiersCreateDialogQt(QDialog):
             "email": self._fields.get("email").text().strip() if "email" in self._fields else "",
             "adresse": self._fields.get("adresse").text().strip() if "adresse" in self._fields else "",
             "notes": self._fields.get("notes").text().strip() if "notes" in self._fields else "",
+            "banque_beneficiaire": self._fields.get("banque_beneficiaire").text().strip() if "banque_beneficiaire" in self._fields else "",
+            "rib": self._fields.get("rib").text().strip() if "rib" in self._fields else "",
             "mf_num": self._mf_num.text().strip() if hasattr(self, "_mf_num") else "",
             "mf_cle": self._mf_cle.text().strip() if hasattr(self, "_mf_cle") else "",
             "is_bailleur": self._chk_bailleur.isChecked() if hasattr(self, "_chk_bailleur") else False,
@@ -3012,6 +3051,7 @@ class TiersCreateDialogQt(QDialog):
             "has_dn": self._chk_has_dn.isChecked() if hasattr(self, "_chk_has_dn") else False,
             "dn": self._date_naissance_edit.date().toString("yyyy-MM-dd") if hasattr(self, "_date_naissance_edit") else "",
             "rs_app": self._chk_rs_applicable.isChecked() if hasattr(self, "_chk_rs_applicable") else False,
+            "type_achat_defaut": self._type_achat_defaut_combo.currentData() if hasattr(self, "_type_achat_defaut_combo") else None,
             "mat_cnss": self._ed_mat_cnss.text().strip() if hasattr(self, "_ed_mat_cnss") else "",
             "poste_sal": self._ed_poste_sal.text().strip() if hasattr(self, "_ed_poste_sal") else "",
             "sal_base": round(self._sp_sal_base.value(), 3) if hasattr(self, "_sp_sal_base") else 0.0,
@@ -3377,6 +3417,8 @@ class TiersCreateDialogQt(QDialog):
                 t.email = self._fields["email"].text().strip() or None
                 t.adresse = self._fields["adresse"].text().strip() or None
                 t.notes = self._fields["notes"].text().strip() or None
+                t.banque_beneficiaire = self._fields["banque_beneficiaire"].text().strip() or None
+                t.rib = self._fields["rib"].text().strip() or None
 
                 if self._rb_dispo_global.isChecked():
                     t.societe_id = None
@@ -3393,6 +3435,12 @@ class TiersCreateDialogQt(QDialog):
                     t.societe_id = checked_soc_ids[0]
                     from models import Societe
                     t.societes_associees = session.query(Societe).filter(Societe.id.in_(checked_soc_ids)).all()
+
+                t.type_achat_defaut = (
+                    self._type_achat_defaut_combo.currentData()
+                    if hasattr(self, "_type_achat_defaut_combo")
+                    else None
+                )
 
                 tva_taux = self._tva_taux_combo.currentData()
                 t.tva_defaut_taux = tva_taux

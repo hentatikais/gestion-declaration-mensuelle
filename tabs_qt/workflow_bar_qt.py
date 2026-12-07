@@ -134,6 +134,15 @@ class WorkflowBarQt(QWidget):
         hl.addWidget(self._btn_print)
 
     @staticmethod
+    def _hex_rgba(hex_color: str, alpha: float) -> str:
+        """Convertit #RRGGBB en rgba(r, g, b, alpha) (Qt QSS interprète #RRGGBBAA comme #AARRGGBB)."""
+        h = hex_color.lstrip("#")
+        if len(h) == 6:
+            r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+            return f"rgba({r}, {g}, {b}, {alpha:.2f})"
+        return hex_color
+
+    @staticmethod
     def _make_btn(label: str, color: str, signal: Any,
                   shortcut: str = "") -> QPushButton:
         btn = QPushButton(label)
@@ -142,22 +151,26 @@ class WorkflowBarQt(QWidget):
             tooltip += f" ({shortcut})"
         btn.setToolTip(tooltip)
         btn.setFixedHeight(32)
+        bg = WorkflowBarQt._hex_rgba(color, 0.12)
+        bg_hv = WorkflowBarQt._hex_rgba(color, 0.22)
+        bg_pr = WorkflowBarQt._hex_rgba(color, 0.34)
+        brd = WorkflowBarQt._hex_rgba(color, 0.40)
         btn.setStyleSheet(f"""
             QPushButton {{
-                background:{color}22;
+                background:{bg};
                 color:{color};
-                border:1px solid {color}66;
+                border:1px solid {brd};
                 border-radius:6px;
                 padding:4px 12px;
                 font-weight:600;
                 font-size:9pt;
             }}
             QPushButton:hover {{
-                background:{color}44;
+                background:{bg_hv};
                 border-color:{color};
             }}
             QPushButton:pressed {{
-                background:{color}66;
+                background:{bg_pr};
             }}
             QPushButton:disabled {{
                 background:#EEEEEE;

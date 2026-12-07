@@ -161,6 +161,23 @@ def is_achat_immobilisation(type_achat) -> bool:
     return ("immob" in t) or ("equip" in t) or ("équip" in t)
 
 
+def is_achat_frais_generaux(type_achat) -> bool:
+    """Retourne True si `type_achat` correspond à des frais généraux (électricité, eau, télécom, services…).
+
+    Ces factures ouvrent droit à la TVA déductible (autres achats locaux), sont exclues
+    de la Marge Brute (achats de marchandises) et déduites en Frais Généraux (Classe 61/62)
+    dans la Marge Nette et l'État de Résultat.
+    """
+    t = (type_achat or "").strip().lower()
+    return ("frais" in t) or ("general" in t) or ("général" in t) or ("généraux" in t)
+
+
+def is_achat_hors_marge_brute(type_achat) -> bool:
+    """Retourne True si `type_achat` doit être exclu des achats de la Marge Brute
+    (immobilisations/équipements ou frais généraux)."""
+    return is_achat_immobilisation(type_achat) or is_achat_frais_generaux(type_achat)
+
+
 def format_affiliation_cnss(value: str | None) -> str:
     """Met en forme un N° d'affiliation CNSS tunisien au format `000000-00`
     (ou `00000000-00` pour 9–10 chiffres : tiret avant les 2 derniers chiffres)."""

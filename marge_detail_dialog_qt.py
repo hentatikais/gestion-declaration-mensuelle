@@ -376,7 +376,7 @@ class DetailMargeDialogQt(BaseDialogQt):
 
             # Organiser par mois 1..decl.mois
             monthly_data: Dict[int, Dict[str, float]] = {
-                m: {"ventes": 0.0, "achats": 0.0, "loyer": 0.0}
+                m: {"ventes": 0.0, "achats": 0.0, "loyer": 0.0, "frais_generaux": 0.0}
                 for m in range(1, decl.mois + 1)
             }
 
@@ -398,7 +398,7 @@ class DetailMargeDialogQt(BaseDialogQt):
                 monthly_data[m]["loyer"] = float(l_val)
 
             # Factures Ventes
-            from utils_math import ratio_exercice_n, is_achat_immobilisation
+            from utils_math import ratio_exercice_n, is_achat_immobilisation, is_achat_frais_generaux
             for f in v_list:
                 m_decl = decls_dict.get(f.declaration_id, decl.mois)
                 f_date = f.date_facture
@@ -441,10 +441,15 @@ class DetailMargeDialogQt(BaseDialogQt):
                 ht = multiplier * abs(float(f.total_ht or 0.0))
                 ttc = multiplier * abs(float(f.total_ttc or 0.0))
 
-                is_immo = is_achat_immobilisation(getattr(f, 'type_achat', None))
+                ta_val = getattr(f, 'type_achat', None)
+                is_immo = is_achat_immobilisation(ta_val)
+                is_frais = is_achat_frais_generaux(ta_val)
                 ratio_n = ratio_exercice_n(f, force_n1=date_n1) if (is_n1 and self._mode_n_minus_1 == "date") else 1.0
-                if not is_immo and ratio_n > 0.0 and m_decl in monthly_data:
-                    monthly_data[m_decl]["achats"] += round(ht * ratio_n, 3)
+                if ratio_n > 0.0 and m_decl in monthly_data:
+                    if is_frais:
+                        monthly_data[m_decl]["frais_generaux"] += round(ht * ratio_n, 3)
+                    elif not is_immo:
+                        monthly_data[m_decl]["achats"] += round(ht * ratio_n, 3)
 
                 self._all_factures_cache.append({
                     "mois": m_decl,
@@ -457,6 +462,7 @@ class DetailMargeDialogQt(BaseDialogQt):
                     "ttc": ttc,
                     "is_n1": is_n1,
                     "is_immo": is_immo,
+                    "is_frais": is_frais,
                     "pct_n1": round((1.0 - ratio_n) * 100.0, 1) if is_n1 else 0.0,
                 })
 
@@ -466,13 +472,15 @@ class DetailMargeDialogQt(BaseDialogQt):
             cur_a = monthly_data[m_cur]["achats"]
             cur_mb = cur_v - cur_a
             cur_loy = monthly_data[m_cur]["loyer"]
-            cur_mn = cur_mb - cur_loy
+            cur_fg = monthly_data[m_cur]["frais_generaux"]
+            cur_mn = cur_mb - cur_loy - cur_fg
 
             tot_v = sum(d["ventes"] for d in monthly_data.values())
             tot_a = sum(d["achats"] for d in monthly_data.values())
             tot_mb = tot_v - tot_a
             tot_loy = sum(d["loyer"] for d in monthly_data.values())
-            tot_mn = tot_mb - tot_loy
+            tot_fg = sum(d["frais_generaux"] for d in monthly_data.values())
+            tot_mn = tot_mb - tot_loy - tot_fg
 
             # KPI Cards
             def pct_str(val, base):
@@ -652,9 +660,9 @@ class DetailMargeDialogQt(BaseDialogQt):
                 if m in data_n1:
                     mult = -1.0 if getattr(fv, 'type_facture', 'Normal') == 'Avoir' else 1.0
                     data_n1[m]["ventes"] += mult * abs(float(fv.total_ht or 0.0))
-            from utils_math import is_achat_immobilisation
+            from utils_math import is_achat_hors_marge_brute
             for fa in session.query(FactureAchat).filter(FactureAchat.declaration_id.in_(n1_ids)).all():
-                if is_achat_immobilisation(getattr(fa, 'type_achat', None)):
+                if is_achat_hors_marge_brute(getattr(fa, 'type_achat', None)):
                     continue
                 m = decls_n1_map.get(fa.declaration_id)
                 if m in data_n1:
