@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen, QPixmap
+from PySide6.QtGui import QBrush, QColor, QFont, QKeySequence, QPainter, QPen, QPixmap, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout,
     QFrame, QGraphicsItem, QGraphicsRectItem, QGraphicsScene, QGraphicsView,
@@ -34,10 +34,13 @@ from ui_studio_manager import (
     DEFAULT_WINDOW_FIELDS,
     WINDOW_COLUMNS,
     CustomTabWidgetQt,
+    apply_theme_customization,
     apply_window_customization,
     get_ui_layout,
+    load_layout_from_db,
     reset_ui_layout,
     save_ui_layout,
+    sync_layout_to_db,
 )
 
 logger = logging.getLogger(__name__)
@@ -47,7 +50,13 @@ FIELD_TYPES = [
     ("multiline", "📄 Texte long (Notes)"),
     ("number",    "💰 Montant / Nombre"),
     ("date",      "📅 Date"),
+    ("combo",     "📋 Liste déroulante"),
+    ("formula",   "🧮 Champ calculé"),
     ("checkbox",  "☑️ Case à cocher"),
+    ("image",     "🖼️ Image / Logo"),
+    ("link",      "🔗 Lien / Fichier"),
+    ("card",      "📦 Cadre / Encadré"),
+    ("section",   "── Section / Séparateur"),
     ("label",     "🏷️ Titre / Étiquette"),
 ]
 
@@ -70,9 +79,10 @@ LABEL_POSITIONS = [
 # ─────────────────────────────────────────────────────────────────────────────
 
 class _DraggableFieldItem(QGraphicsRectItem):
-    """Boîte visuelle déplaçable à la souris sur le canevas (grille magnétique 10 px)."""
+    """Boîte visuelle déplaçable et redimensionnable à la souris (poignées bords/coin, grille magnétique)."""
 
     GRID = 10
+    HANDLE_MARGIN = 8
 
     def __init__(
         self,
@@ -81,6 +91,7 @@ class _DraggableFieldItem(QGraphicsRectItem):
         on_moved: Callable[[int, int, int], None],
         on_selected: Callable[[int], None],
         overlay_mode: bool = False,
+        on_resized: Optional[Callable[[int, int, int], None]] = None,
     ):
         min_w = 24 if overlay_mode else 100
         min_h = 22 if overlay_mode else 32
@@ -93,14 +104,89 @@ class _DraggableFieldItem(QGraphicsRectItem):
         self.field_def = field_def
         self._on_moved = on_moved
         self._on_selected = on_selected
+        self._on_resized = on_resized
         self._overlay_mode = overlay_mode
+        self._min_w = min_w
+        self._min_h = min_h
+        self._resize_mode: str = ""
+        self._resize_start_scene = None
+        self._resize_start_w: float = float(w)
+        self._resize_start_h: float = float(h)
         self.setPos(int(field_def.get("x", 20)), int(field_def.get("y", 20 + field_idx * 65)))
         self.setFlags(
             QGraphicsItem.GraphicsItemFlag.ItemIsMovable
             | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
             | QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges
         )
+        self.setAcceptHoverEvents(True)
         self.setCursor(Qt.CursorShape.OpenHandCursor)
+
+    def _hit_resize_mode(self, pos) -> str:
+        r = self.rect()
+        m = self.HANDLE_MARGIN
+        on_r = (r.right() - pos.x()) <= m
+        on_b = (r.bottom() - pos.y()) <= m
+        if on_r and on_b:
+            return "rb"
+        if on_r:
+            return "r"
+        if on_b:
+            return "b"
+        return ""
+
+    def hoverMoveEvent(self, event) -> None:
+        mode = self._hit_resize_mode(event.pos())
+        if mode == "rb":
+            self.setCursor(Qt.CursorShape.SizeFDiagCursor)
+        elif mode == "r":
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+        elif mode == "b":
+            self.setCursor(Qt.CursorShape.SizeVerCursor)
+        else:
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        super().hoverMoveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            mode = self._hit_resize_mode(event.pos())
+            if mode:
+                self._resize_mode = mode
+                self._resize_start_scene = event.scenePos()
+                self._resize_start_w = self.rect().width()
+                self._resize_start_h = self.rect().height()
+                self.setSelected(True)
+                event.accept()
+                return
+        self._resize_mode = ""
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._resize_mode and self._resize_start_scene is not None:
+            step = 2 if self._overlay_mode else self.GRID
+            delta = event.scenePos() - self._resize_start_scene
+            nw = self._resize_start_w
+            nh = self._resize_start_h
+            if "r" in self._resize_mode:
+                nw = max(self._min_w, round((self._resize_start_w + delta.x()) / step) * step)
+            if "b" in self._resize_mode:
+                nh = max(self._min_h, round((self._resize_start_h + delta.y()) / step) * step)
+            self.prepareGeometryChange()
+            self.setRect(0, 0, nw, nh)
+            self.field_def["w"] = int(nw)
+            self.field_def["h"] = int(nh)
+            if self._on_resized is not None:
+                self._on_resized(self.field_idx, int(nw), int(nh))
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._resize_mode:
+            self._resize_mode = ""
+            self._resize_start_scene = None
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemPositionChange:
@@ -150,6 +236,7 @@ class _DraggableFieldItem(QGraphicsRectItem):
                 painter.setPen(QColor("#FFFFFF"))
                 painter.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
                 painter.drawText(tag_rect.adjusted(4, 0, -4, 0), Qt.AlignmentFlag.AlignVCenter, lbl)
+                self._paint_resize_handles(painter, rect)
             else:
                 painter.setPen(QPen(QColor(37, 99, 235, 85), 1.0, Qt.PenStyle.DashLine))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -166,6 +253,61 @@ class _DraggableFieldItem(QGraphicsRectItem):
             painter.setPen(QColor("#1E3A8A"))
             painter.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
             painter.drawText(rect.adjusted(8, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter, lbl)
+            if selected:
+                self._paint_resize_handles(painter, rect)
+            return
+
+        if ftype == "section":
+            painter.setPen(QColor("#2563EB"))
+            painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+            painter.drawText(rect.adjusted(8, 2, -8, -10), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, lbl)
+            painter.setPen(QPen(QColor("#93C5FD"), 1.6))
+            y_line = rect.bottom() - 6
+            painter.drawLine(int(rect.left() + 8), int(y_line), int(rect.right() - 8), int(y_line))
+            if selected:
+                self._paint_resize_handles(painter, rect)
+            return
+
+        if ftype == "image":
+            img_path = str(self.field_def.get("options") or self.field_def.get("default") or "").strip()
+            pm = QPixmap(img_path) if img_path and Path(img_path).exists() else QPixmap()
+            if not pm.isNull():
+                scaled = pm.scaled(max(16, int(rect.width()) - 8), max(16, int(rect.height()) - 8), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+                px = rect.x() + (rect.width() - scaled.width()) / 2.0
+                py = rect.y() + (rect.height() - scaled.height()) / 2.0
+                painter.drawPixmap(int(px), int(py), scaled)
+            else:
+                painter.setPen(QColor("#64748B"))
+                painter.setFont(QFont("Segoe UI", 8))
+                painter.drawText(rect.adjusted(6, 6, -6, -6), Qt.AlignmentFlag.AlignCenter, f"🖼️ {lbl}\n(Choisir image via 📁)")
+            if selected:
+                self._paint_resize_handles(painter, rect)
+            return
+
+        if ftype == "link":
+            btn_r = rect.adjusted(6, 6, -6, -6)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QBrush(QColor("#2563EB")))
+            painter.drawRoundedRect(btn_r, 6, 6)
+            painter.setPen(QColor("#FFFFFF"))
+            painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+            painter.drawText(btn_r, Qt.AlignmentFlag.AlignCenter, f"🔗 {lbl}")
+            if selected:
+                self._paint_resize_handles(painter, rect)
+            return
+
+        if ftype == "card":
+            bg_c = str(self.field_def.get("options") or "").strip()
+            if not (bg_c.startswith("#") and len(bg_c) == 7):
+                bg_c = "#F8FAFC"
+            painter.setPen(QPen(QColor("#2563EB" if selected else "#94A3B8"), 2.0 if selected else 1.2))
+            painter.setBrush(QBrush(QColor(bg_c)))
+            painter.drawRoundedRect(rect, 8, 8)
+            painter.setPen(QColor("#1E3A8A"))
+            painter.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+            painter.drawText(rect.adjusted(10, 6, -10, -6), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, f"📦 {lbl}")
+            if selected:
+                self._paint_resize_handles(painter, rect)
             return
 
         if ftype == "checkbox":
@@ -205,10 +347,25 @@ class _DraggableFieldItem(QGraphicsRectItem):
             "multiline": "Notes / observations…",
             "number": "0.000 D",
             "date": "JJ/MM/AAAA",
+            "combo": "Choisir… ▾",
+            "formula": f"= {self.field_def.get('options') or 'formule'}",
         }
         painter.setPen(QColor("#94A3B8"))
         painter.setFont(QFont("Segoe UI", 8))
         painter.drawText(inp_rect.adjusted(6, 2, -6, -2), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, sample_map.get(ftype, ""))
+        if selected:
+            self._paint_resize_handles(painter, rect)
+
+    def _paint_resize_handles(self, painter: QPainter, rect: QRectF) -> None:
+        painter.setPen(QPen(QColor("#FFFFFF"), 1.0))
+        painter.setBrush(QBrush(QColor("#2563EB")))
+        hs = 6.0
+        for cx, cy in (
+            (rect.right() - hs * 0.5, rect.center().y()),
+            (rect.center().x(), rect.bottom() - hs * 0.5),
+            (rect.right() - hs * 0.5, rect.bottom() - hs * 0.5),
+        ):
+            painter.drawRect(QRectF(cx - hs * 0.5, cy - hs * 0.5, hs, hs))
 
 
 class _VisualFormCanvas(QGraphicsView):
@@ -222,10 +379,63 @@ class _VisualFormCanvas(QGraphicsView):
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         self.setBackgroundBrush(QBrush(QColor("#E2E8F0")))
         self.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self._items: list[_DraggableFieldItem] = []
         self._bg_pixmap: Optional[QPixmap] = None
         self._zoom: float = 1.0
         self.on_drop: Optional[Callable[[], None]] = None
+        self.on_before_change: Optional[Callable[[], None]] = None
+        self.on_delete_selected: Optional[Callable[[], None]] = None
+
+    def selected_indices(self) -> list[int]:
+        return [it.field_idx for it in self._items if it.isSelected()]
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.itemAt(event.pos()) is not None:
+            cb_b = self.on_before_change
+            if cb_b is not None:
+                cb_b()
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event) -> None:
+        key = event.key()
+        mods = event.modifiers()
+        if key == Qt.Key.Key_A and (mods & Qt.KeyboardModifier.ControlModifier):
+            for it in self._items:
+                it.setSelected(True)
+            event.accept()
+            return
+        if key in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
+            cb_del = self.on_delete_selected
+            if cb_del is not None and self.selected_indices():
+                cb_del()
+                event.accept()
+                return
+        delta_map = {
+            Qt.Key.Key_Left: (-1, 0),
+            Qt.Key.Key_Right: (1, 0),
+            Qt.Key.Key_Up: (0, -1),
+            Qt.Key.Key_Down: (0, 1),
+        }
+        if key in delta_map:
+            sel = [it for it in self._items if it.isSelected()]
+            if sel:
+                cb_b = self.on_before_change
+                if cb_b is not None:
+                    cb_b()
+                step = 10 if (mods & Qt.KeyboardModifier.ShiftModifier) else 2
+                dx, dy = delta_map[key]
+                for it in sel:
+                    nx = max(0, int(it.x()) + dx * step)
+                    ny = max(0, int(it.y()) + dy * step)
+                    it.setPos(nx, ny)
+                cb_d = self.on_drop
+                if cb_d is not None:
+                    cb_d()
+                event.accept()
+                return
+        super().keyPressEvent(event)
 
     def set_zoom(self, factor: float) -> float:
         self._zoom = max(0.35, min(2.0, round(factor, 2)))
@@ -283,6 +493,7 @@ class _VisualFormCanvas(QGraphicsView):
         on_selected: Callable[[int], None],
         selected_idx: int = -1,
         overlay_mode: Optional[bool] = None,
+        on_resized: Optional[Callable[[int, int, int], None]] = None,
     ) -> None:
         use_overlay = (self._bg_pixmap is not None) if overlay_mode is None else overlay_mode
         self._scene.clear()
@@ -293,7 +504,14 @@ class _VisualFormCanvas(QGraphicsView):
                 f["y"] = 20 + idx * 65
                 f["w"] = int(f.get("w", 300))
                 f["h"] = int(f.get("h", 54 if f.get("type") != "multiline" else 90))
-            it = _DraggableFieldItem(idx, f, on_moved=on_moved, on_selected=on_selected, overlay_mode=use_overlay)
+            it = _DraggableFieldItem(
+                idx,
+                f,
+                on_moved=on_moved,
+                on_selected=on_selected,
+                overlay_mode=use_overlay,
+                on_resized=on_resized,
+            )
             self._scene.addItem(it)
             self._items.append(it)
             if idx == selected_idx:
@@ -498,9 +716,16 @@ class UiStudioDialogQt(QDialog):
     layout_applied = Signal()
     coords_saved = Signal(dict)
 
-    def __init__(self, parent: Optional[QWidget] = None, layout_path: Optional[Path] = None, initial_tab: int = 0):
+    def __init__(
+        self,
+        parent: Optional[QWidget] = None,
+        layout_path: Optional[Path] = None,
+        initial_tab: int = 0,
+        initial_window: Optional[str] = None,
+    ):
         super().__init__(parent)
         self._layout_path = layout_path
+        self._initial_window = initial_window
         self._layout_data: dict[str, Any] = get_ui_layout(layout_path)
         self._current_ct_idx: int = -1
         self._selected_field_idx: int = -1
@@ -510,12 +735,15 @@ class UiStudioDialogQt(QDialog):
         self._loading_win: bool = False
         self._loading_win_field: bool = False
         self._win_col_checks: list[QCheckBox] = []
+        self._win_col_rows: list[dict[str, Any]] = []
         self._current_win_subtab: int = 0
         self._win_subtabs_cache: dict[str, list[str]] = {}
         self._preview_cache: dict[str, tuple[Optional[QPixmap], list[dict[str, Any]]]] = {}
         self._active_win_fields: list[dict[str, Any]] = []
         self._tab3_loaded: bool = False
         self._tab4_loaded: bool = False
+        self._undo_stack: list[dict[str, Any]] = []
+        self._redo_stack: list[dict[str, Any]] = []
 
         self.setWindowTitle("🎨 Studio Visuel Interface & Coordonnées PDF — GestionDeclarations")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
@@ -523,9 +751,16 @@ class UiStudioDialogQt(QDialog):
         self.resize(1220, 760)
 
         self._build_ui()
+        QShortcut(QKeySequence.StandardKey.Undo, self).activated.connect(self._undo)
+        QShortcut(QKeySequence.StandardKey.Redo, self).activated.connect(self._redo)
         clamp_dialog_to_screen(self)
         self._populate_all()
-        if 0 <= initial_tab < self._tabs.count():
+        if initial_window:
+            self._tabs.setCurrentIndex(3)
+            idx_iw = self._cb_win_select.findData(initial_window)
+            if idx_iw >= 0:
+                self._cb_win_select.setCurrentIndex(idx_iw)
+        elif 0 <= initial_tab < self._tabs.count():
             self._tabs.setCurrentIndex(initial_tab)
 
     # ── Construction UI ───────────────────────────────────────────────────────
@@ -549,6 +784,7 @@ class UiStudioDialogQt(QDialog):
         self._tabs.addTab(self._build_tab_sidebar(), "📑 Barre latérale")
         self._tabs.addTab(self._build_tab_custom_tabs(), "✨ Éditeur Visuel Onglets")
         self._tabs.addTab(self._build_tab_windows(), "🪟 Éditeur Visuel Fenêtres")
+        self._tabs.addTab(self._build_tab_profiles_theme(), "🎨 Profils & Thème")
         self._tabs.currentChanged.connect(self._on_main_tab_changed)
         vl.addWidget(self._tabs, stretch=1)
 
@@ -573,6 +809,20 @@ class UiStudioDialogQt(QDialog):
         btn_reset.setStyleSheet(_btn_style("#D97706", "#FFFFFF"))
         btn_reset.clicked.connect(self._reset_defaults)
         foot.addWidget(btn_reset)
+
+        self._btn_undo = QPushButton("↩️ Annuler")
+        self._btn_undo.setToolTip("Annuler la dernière modification (Ctrl+Z)")
+        self._btn_undo.setStyleSheet(_btn_style("#475569", "#FFFFFF"))
+        self._btn_undo.setEnabled(False)
+        self._btn_undo.clicked.connect(self._undo)
+        foot.addWidget(self._btn_undo)
+
+        self._btn_redo = QPushButton("↪️ Rétablir")
+        self._btn_redo.setToolTip("Rétablir la modification annulée (Ctrl+Y)")
+        self._btn_redo.setStyleSheet(_btn_style("#475569", "#FFFFFF"))
+        self._btn_redo.setEnabled(False)
+        self._btn_redo.clicked.connect(self._redo)
+        foot.addWidget(self._btn_redo)
 
         foot.addStretch()
         btn_close = QPushButton("Fermer")
@@ -757,9 +1007,22 @@ class UiStudioDialogQt(QDialog):
             bz.clicked.connect(fn_z)
             z_bar_ct.addWidget(bz)
         z_bar_ct.addWidget(self._lbl_ct_zoom)
+        for txt_a, tip_a, mode_a in [
+            ("⫷", "Aligner à gauche (multi-sélection)", "left"),
+            ("⫶", "Aligner en haut (multi-sélection)", "top"),
+            ("↔", "Égaliser la largeur", "same_w"),
+            ("↕", "Répartir verticalement", "dist_v"),
+        ]:
+            ba = QPushButton(txt_a)
+            ba.setToolTip(tip_a)
+            ba.setStyleSheet(_btn_style("#E2E8F0", "#1E293B"))
+            ba.clicked.connect(lambda _c=False, m=mode_a: self._align_ct_fields(m))
+            z_bar_ct.addWidget(ba)
         z_bar_ct.addStretch()
         cb_vl.addLayout(z_bar_ct)
         self._canvas = _VisualFormCanvas()
+        self._canvas.on_before_change = self._push_undo_snapshot
+        self._canvas.on_delete_selected = self._del_selected_field
         cb_vl.addWidget(self._canvas, stretch=1)
         sp.addWidget(canvas_box)
 
@@ -767,6 +1030,10 @@ class UiStudioDialogQt(QDialog):
         insp = QGroupBox("⚙️ Propriétés du champ sélectionné")
         fi = QFormLayout(insp)
         fi.setSpacing(8)
+        self._ed_ct_field_search = QLineEdit()
+        self._ed_ct_field_search.setPlaceholderText("🔍 Filtrer les champs…")
+        self._ed_ct_field_search.setClearButtonEnabled(True)
+        self._ed_ct_field_search.textChanged.connect(self._refresh_ct_field_combo)
         self._cb_ct_field_select = QComboBox()
         self._cb_ct_field_select.setToolTip("Sélectionner directement un champ de l'onglet")
         self._cb_ct_field_select.currentIndexChanged.connect(self._on_ct_field_combo_changed)
@@ -783,10 +1050,29 @@ class UiStudioDialogQt(QDialog):
         self._sp_f_w = QSpinBox(); self._sp_f_w.setRange(40, 1100); self._sp_f_w.setSingleStep(10); self._sp_f_w.setSuffix(" px")
         self._sp_f_h = QSpinBox(); self._sp_f_h.setRange(24, 400); self._sp_f_h.setSingleStep(10); self._sp_f_h.setSuffix(" px")
         self._ed_f_def = QLineEdit()
+        h_opt = QHBoxLayout()
+        h_opt.setSpacing(4)
+        self._ed_f_options = QLineEdit()
+        self._ed_f_options.setPlaceholderText("Choix1; Choix2 / formule / URL / image / #F8FAFC")
+        btn_opt_browse = QPushButton("📁")
+        btn_opt_browse.setFixedWidth(32)
+        btn_opt_browse.setToolTip("Choisir une image (PNG/JPG/SVG) ou un fichier local")
+        btn_opt_browse.setStyleSheet(_btn_style("#E2E8F0", "#1E293B"))
+        btn_opt_browse.clicked.connect(self._browse_field_option_file)
+        h_opt.addWidget(self._ed_f_options, stretch=1)
+        h_opt.addWidget(btn_opt_browse)
+        self._ed_f_tooltip = QLineEdit()
+        self._ed_f_tooltip.setPlaceholderText("Aide affichée au survol")
+        self._chk_f_req = QCheckBox("Champ obligatoire (*)")
+        btn_move_f = QPushButton("↪️ Déplacer vers onglet…")
+        btn_move_f.setToolTip("Transférer ce champ vers un autre onglet personnalisé")
+        btn_move_f.setStyleSheet(_btn_style("#0284C7", "#FFFFFF"))
+        btn_move_f.clicked.connect(self._move_selected_field_to_tab)
         btn_del_f = QPushButton("🗑️ Supprimer ce champ")
         btn_del_f.setStyleSheet(_btn_style("#DC2626", "#FFFFFF"))
         btn_del_f.clicked.connect(self._del_selected_field)
 
+        fi.addRow("Rechercher :", self._ed_ct_field_search)
         fi.addRow("Champ cible :", self._cb_ct_field_select)
         fi.addRow("Clé :", self._ed_f_key)
         fi.addRow("Libellé :", self._ed_f_label)
@@ -797,6 +1083,10 @@ class UiStudioDialogQt(QDialog):
         fi.addRow("Largeur :", self._sp_f_w)
         fi.addRow("Hauteur :", self._sp_f_h)
         fi.addRow("Défaut :", self._ed_f_def)
+        fi.addRow("Options/Cible :", h_opt)
+        fi.addRow("Info-bulle :", self._ed_f_tooltip)
+        fi.addRow("", self._chk_f_req)
+        fi.addRow("", btn_move_f)
         fi.addRow("", btn_del_f)
         sp.addWidget(insp)
 
@@ -810,6 +1100,9 @@ class UiStudioDialogQt(QDialog):
             self._sp_f_w.valueChanged,
             self._sp_f_h.valueChanged,
             self._ed_f_def.textChanged,
+            self._ed_f_options.textChanged,
+            self._ed_f_tooltip.textChanged,
+            self._chk_f_req.toggled,
         ):
             sig.connect(self._on_field_inspector_changed)
 
@@ -836,6 +1129,12 @@ class UiStudioDialogQt(QDialog):
             self._cb_win_select.addItem(lbl, userData=key)
         self._cb_win_select.currentIndexChanged.connect(self._on_win_combo_changed)
 
+        self._ed_win_field_search = QLineEdit()
+        self._ed_win_field_search.setPlaceholderText("🔍 Filtrer les champs…")
+        self._ed_win_field_search.setClearButtonEnabled(True)
+        self._ed_win_field_search.textChanged.connect(
+            lambda: self._refresh_win_field_combo(self._active_win_fields)
+        )
         self._cb_win_field_select = QComboBox()
         self._cb_win_field_select.setToolTip("Sélectionner directement un champ de la fenêtre cible")
         self._cb_win_field_select.currentIndexChanged.connect(self._on_win_field_combo_changed)
@@ -877,6 +1176,7 @@ class UiStudioDialogQt(QDialog):
         cols_box_vl.addWidget(cols_scroll)
 
         fl.addRow("Fenêtre cible :", self._cb_win_select)
+        fl.addRow("Filtrer champ :", self._ed_win_field_search)
         fl.addRow("Champ cible :", self._cb_win_field_select)
         fl.addRow("Titre :", self._ed_win_title)
         fl.addRow("Largeur :", h_w)
@@ -913,17 +1213,31 @@ class UiStudioDialogQt(QDialog):
             ("🔍 +", lambda: self._set_canvas_zoom(self._win_canvas, self._lbl_win_zoom, self._win_canvas._zoom + 0.15)),
             ("⊡ Ajuster", lambda: self._lbl_win_zoom.setText(f"{int(self._win_canvas.fit_to_view() * 100)}%")),
             ("🔄 Recapturer", self._refresh_win_live_preview),
+            ("👁️ Aperçu réel", self._preview_selected_window_live),
         ]:
             bz = QPushButton(txt_z)
             bz.setStyleSheet(_btn_style("#E2E8F0", "#1E293B"))
             bz.clicked.connect(fn_z)
             z_bar_w.addWidget(bz)
         z_bar_w.addWidget(self._lbl_win_zoom)
+        for txt_a, tip_a, mode_a in [
+            ("⫷", "Aligner à gauche (multi-sélection)", "left"),
+            ("⫶", "Aligner en haut (multi-sélection)", "top"),
+            ("↔", "Égaliser la largeur", "same_w"),
+            ("↕", "Répartir verticalement", "dist_v"),
+        ]:
+            ba = QPushButton(txt_a)
+            ba.setToolTip(tip_a)
+            ba.setStyleSheet(_btn_style("#E2E8F0", "#1E293B"))
+            ba.clicked.connect(lambda _c=False, m=mode_a: self._align_win_fields(m))
+            z_bar_w.addWidget(ba)
         z_bar_w.addStretch()
         rv.addLayout(z_bar_w)
 
         self._win_canvas = _VisualFormCanvas()
         self._win_canvas.on_drop = self._on_win_canvas_drop
+        self._win_canvas.on_before_change = self._push_undo_snapshot
+        self._win_canvas.on_delete_selected = self._toggle_hide_selected_win_field
         rv.addWidget(self._win_canvas, stretch=1)
 
         # Mini-inspecteur du champ sélectionné sur la fenêtre
@@ -940,11 +1254,14 @@ class UiStudioDialogQt(QDialog):
         self._sp_wf_x = QSpinBox(); self._sp_wf_x.setRange(0, 1400); self._sp_wf_x.setSingleStep(10); self._sp_wf_x.setPrefix("X:")
         self._sp_wf_y = QSpinBox(); self._sp_wf_y.setRange(0, 1000); self._sp_wf_y.setSingleStep(10); self._sp_wf_y.setPrefix("Y:")
         self._sp_wf_w = QSpinBox(); self._sp_wf_w.setRange(24, 1200); self._sp_wf_w.setSingleStep(10); self._sp_wf_w.setPrefix("L:")
+        self._cb_wf_target_tab = QComboBox()
+        self._cb_wf_target_tab.setToolTip("Déplacer ce champ vers un autre onglet interne de la fenêtre")
+        self._cb_wf_target_tab.setVisible(False)
         btn_wf_reset = QPushButton("🔄 Défaut")
         btn_wf_reset.setToolTip("Recharger la disposition par défaut des champs de cette fenêtre")
         btn_wf_reset.setStyleSheet(_btn_style("#D97706", "#FFFFFF"))
         btn_wf_reset.clicked.connect(self._reset_selected_window_fields)
-        for widget_i in (self._ed_wf_label, self._cb_wf_lbl_pos, self._chk_wf_vis, self._sp_wf_x, self._sp_wf_y, self._sp_wf_w, btn_wf_reset):
+        for widget_i in (self._ed_wf_label, self._cb_wf_lbl_pos, self._chk_wf_vis, self._sp_wf_x, self._sp_wf_y, self._sp_wf_w, self._cb_wf_target_tab, btn_wf_reset):
             w_insp.addWidget(widget_i)
         rv.addLayout(w_insp)
 
@@ -955,6 +1272,7 @@ class UiStudioDialogQt(QDialog):
             self._sp_wf_x.valueChanged,
             self._sp_wf_y.valueChanged,
             self._sp_wf_w.valueChanged,
+            self._cb_wf_target_tab.currentIndexChanged,
         ):
             sig_wf.connect(self._on_win_field_inspector_changed)
         self._ed_wf_label.editingFinished.connect(self._refresh_win_live_preview)
@@ -963,6 +1281,7 @@ class UiStudioDialogQt(QDialog):
         self._sp_wf_x.editingFinished.connect(self._refresh_win_live_preview)
         self._sp_wf_y.editingFinished.connect(self._refresh_win_live_preview)
         self._sp_wf_w.editingFinished.connect(self._refresh_win_live_preview)
+        self._cb_wf_target_tab.currentIndexChanged.connect(self._refresh_win_live_preview)
 
         sp.addWidget(right)
         sp.setSizes([380, 740])
@@ -977,9 +1296,396 @@ class UiStudioDialogQt(QDialog):
             sig.connect(self._store_selected_window_cfg)
         return w
 
+    # ── Onglet 5 : Profils par Rôle, Thème Cabinet & Sync Multi-postes ───────
+    def _build_tab_profiles_theme(self) -> QWidget:
+        w = QWidget()
+        vl = QVBoxLayout(w)
+        vl.setContentsMargins(14, 14, 14, 14)
+        vl.setSpacing(12)
+
+        # 1. Profils par rôle
+        grp_prof = QGroupBox("👥 Profils d'interface par rôle / poste")
+        pv = QVBoxLayout(grp_prof)
+        pv.setSpacing(8)
+        lbl_p = QLabel(
+            "Enregistrez plusieurs variantes de mise en page (ex. vue simplifiée « Saisie » vs vue complète « Comptable / Admin ») "
+            "et basculez d'un clic."
+        )
+        lbl_p.setWordWrap(True)
+        lbl_p.setStyleSheet("color:#475569; font-style:italic;")
+        pv.addWidget(lbl_p)
+
+        h_prof = QHBoxLayout()
+        h_prof.setSpacing(6)
+        self._cb_profile = QComboBox()
+        self._cb_profile.setMinimumWidth(240)
+        h_prof.addWidget(QLabel("<b>Profil :</b>"))
+        h_prof.addWidget(self._cb_profile, stretch=1)
+        for txt_b, col_b, fn_b in [
+            ("➕ Nouveau", "#10B981", self._add_role_profile),
+            ("💾 Sauver dedans", "#2563EB", self._save_into_role_profile),
+            ("✅ Charger / Activer", "#7C3AED", self._load_role_profile),
+            ("🗑️ Supprimer", "#DC2626", self._delete_role_profile),
+        ]:
+            bp = QPushButton(txt_b)
+            bp.setStyleSheet(_btn_style(col_b, "#FFFFFF"))
+            bp.clicked.connect(fn_b)
+            h_prof.addWidget(bp)
+        pv.addLayout(h_prof)
+        vl.addWidget(grp_prof)
+
+        # 2. Thème & Densité cabinet
+        grp_th = QGroupBox("🎨 Thème visuel & Densité des formulaires")
+        fl_th = QFormLayout(grp_th)
+        fl_th.setSpacing(10)
+
+        self._cb_density = QComboBox()
+        self._cb_density.addItem("Compact (espacement réduit — idéal petits écrans)", userData="compact")
+        self._cb_density.addItem("Normal (équilibré par défaut)", userData="normal")
+        self._cb_density.addItem("Confort (espacement aéré)", userData="comfort")
+        self._cb_density.currentIndexChanged.connect(self._store_theme_cfg)
+
+        self._sp_global_font = QSpinBox()
+        self._sp_global_font.setRange(0, 16)
+        self._sp_global_font.setSpecialValueText("Défaut (système)")
+        self._sp_global_font.setSuffix(" pt")
+        self._sp_global_font.valueChanged.connect(self._store_theme_cfg)
+
+        h_acc = QHBoxLayout()
+        h_acc.setSpacing(6)
+        self._ed_accent = QLineEdit()
+        self._ed_accent.setPlaceholderText("#2563EB (vide = défaut)")
+        self._ed_accent.setMaximumWidth(140)
+        self._ed_accent.textChanged.connect(self._store_theme_cfg)
+        h_acc.addWidget(self._ed_accent)
+        for name_c, hex_c in [
+            ("Bleu", "#2563EB"),
+            ("Émeraude", "#059669"),
+            ("Indigo", "#4F46E5"),
+            ("Sarcelle", "#0F766E"),
+            ("Bordeaux", "#BE123C"),
+            ("Ardoise", "#334155"),
+        ]:
+            bc = QPushButton(name_c)
+            bc.setStyleSheet(_btn_style(hex_c, "#FFFFFF"))
+            bc.clicked.connect(lambda _c=False, hx=hex_c: self._ed_accent.setText(hx))
+            h_acc.addWidget(bc)
+        btn_pick = QPushButton("🎨 Choisir…")
+        btn_pick.setStyleSheet(_btn_style("#E2E8F0", "#1E293B"))
+        btn_pick.clicked.connect(self._pick_accent_color)
+        h_acc.addWidget(btn_pick)
+        h_acc.addStretch()
+
+        fl_th.addRow("Densité formulaires :", self._cb_density)
+        fl_th.addRow("Police globale :", self._sp_global_font)
+        fl_th.addRow("Couleur d'accent :", h_acc)
+        vl.addWidget(grp_th)
+
+        # 3. Partage & Synchronisation PostgreSQL cabinet
+        grp_sync = QGroupBox("☁️ Partage multi-postes (Base de données du cabinet)")
+        sv = QVBoxLayout(grp_sync)
+        sv.setSpacing(8)
+        lbl_s = QLabel(
+            "Publiez votre configuration Studio Interface dans la base de données PostgreSQL/SQLite du cabinet "
+            "afin que tous les postes puissent la charger en un clic."
+        )
+        lbl_s.setWordWrap(True)
+        lbl_s.setStyleSheet("color:#475569; font-style:italic;")
+        sv.addWidget(lbl_s)
+        h_sync = QHBoxLayout()
+        h_sync.setSpacing(8)
+        btn_push_db = QPushButton("☁️ Publier vers la base cabinet")
+        btn_push_db.setStyleSheet(_btn_style("#0284C7", "#FFFFFF"))
+        btn_push_db.clicked.connect(self._sync_push_db)
+        btn_pull_db = QPushButton("⬇️ Charger depuis la base cabinet")
+        btn_pull_db.setStyleSheet(_btn_style("#0F766E", "#FFFFFF"))
+        btn_pull_db.clicked.connect(self._sync_pull_db)
+        h_sync.addWidget(btn_push_db)
+        h_sync.addWidget(btn_pull_db)
+        h_sync.addStretch()
+        sv.addLayout(h_sync)
+        vl.addWidget(grp_sync)
+        vl.addStretch()
+        return w
+
+    def _populate_profiles_theme(self) -> None:
+        if not hasattr(self, "_cb_profile"):
+            return
+        self._loading_theme = True
+        try:
+            self._cb_profile.blockSignals(True)
+            self._cb_profile.clear()
+            profs = self._layout_data.get("role_profiles") or {}
+            preset_names = ["default", "saisie", "comptable", "admin"]
+            all_names = list(preset_names)
+            for k in profs:
+                if k not in all_names:
+                    all_names.append(str(k))
+            pretty = {
+                "default": "Défaut (Complet)",
+                "saisie": "Saisie / Secrétaire",
+                "comptable": "Comptable",
+                "admin": "Administrateur",
+            }
+            for nm in all_names:
+                mark = " ★" if nm in profs else ""
+                self._cb_profile.addItem(f"{pretty.get(nm, nm)}{mark}", userData=nm)
+            act = str(self._layout_data.get("active_profile") or "default")
+            idx_a = self._cb_profile.findData(act)
+            if idx_a >= 0:
+                self._cb_profile.setCurrentIndex(idx_a)
+            self._cb_profile.blockSignals(False)
+
+            th = self._layout_data.get("theme") or {}
+            idx_d = self._cb_density.findData(th.get("density", "normal"))
+            self._cb_density.setCurrentIndex(idx_d if idx_d >= 0 else 1)
+            self._sp_global_font.setValue(int(th.get("global_font_size", 0) or 0))
+            self._ed_accent.setText(str(th.get("accent_color", "") or ""))
+        finally:
+            self._loading_theme = False
+
+    def _store_theme_cfg(self, *_args) -> None:
+        if getattr(self, "_loading_theme", False):
+            return
+        self._layout_data["theme"] = {
+            "density": self._cb_density.currentData() or "normal",
+            "global_font_size": self._sp_global_font.value(),
+            "accent_color": self._ed_accent.text().strip(),
+        }
+
+    def _pick_accent_color(self) -> None:
+        from PySide6.QtWidgets import QColorDialog
+        cur = QColor(self._ed_accent.text().strip() or COLORS.get("primary", "#2563EB"))
+        col = QColorDialog.getColor(cur, self, "Couleur d'accent du cabinet")
+        if col.isValid():
+            self._ed_accent.setText(col.name().upper())
+
+    def _add_role_profile(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+        name, ok = QInputDialog.getText(self, "Nouveau profil", "Nom du profil (ex: stagiaire, audit) :")
+        if not ok or not name.strip():
+            return
+        pid = name.strip().lower().replace(" ", "_")
+        self._collect_all()
+        profs = self._layout_data.setdefault("role_profiles", {})
+        profs[pid] = {
+            "sidebar": copy.deepcopy(self._layout_data.get("sidebar", [])),
+            "windows": copy.deepcopy(self._layout_data.get("windows", {})),
+            "theme": copy.deepcopy(self._layout_data.get("theme", {})),
+        }
+        self._layout_data["active_profile"] = pid
+        self._populate_profiles_theme()
+        styled_info(self, "Profil créé", f"Le profil « {pid} » a été créé avec la disposition actuelle.")
+
+    def _save_into_role_profile(self) -> None:
+        pid = str(self._cb_profile.currentData() or "default")
+        self._collect_all()
+        profs = self._layout_data.setdefault("role_profiles", {})
+        profs[pid] = {
+            "sidebar": copy.deepcopy(self._layout_data.get("sidebar", [])),
+            "windows": copy.deepcopy(self._layout_data.get("windows", {})),
+            "theme": copy.deepcopy(self._layout_data.get("theme", {})),
+        }
+        self._layout_data["active_profile"] = pid
+        self._populate_profiles_theme()
+        styled_info(self, "Profil enregistré", f"La disposition courante a été sauvegardée dans le profil « {pid} ».")
+
+    def _load_role_profile(self) -> None:
+        pid = str(self._cb_profile.currentData() or "default")
+        profs = self._layout_data.get("role_profiles") or {}
+        if pid not in profs:
+            styled_info(self, "Profil vide", f"Le profil « {pid} » n'a pas encore été enregistré. Cliquez d'abord sur « 💾 Sauver dedans ».")
+            return
+        self._push_undo_snapshot()
+        snap = profs[pid]
+        if snap.get("sidebar"):
+            self._layout_data["sidebar"] = copy.deepcopy(snap["sidebar"])
+        if snap.get("windows"):
+            self._layout_data["windows"] = copy.deepcopy(snap["windows"])
+        if snap.get("theme"):
+            self._layout_data["theme"] = copy.deepcopy(snap["theme"])
+        self._layout_data["active_profile"] = pid
+        self._preview_cache.clear()
+        self._populate_all()
+        styled_info(self, "Profil activé", f"Le profil « {pid} » est chargé. Cliquez sur « 💾 Enregistrer & Appliquer » pour le valider.")
+
+    def _delete_role_profile(self) -> None:
+        pid = str(self._cb_profile.currentData() or "default")
+        profs = self._layout_data.get("role_profiles") or {}
+        if pid not in profs:
+            return
+        if not styled_question(self, "Supprimer le profil", f"Supprimer les réglages enregistrés du profil « {pid} » ?"):
+            return
+        profs.pop(pid, None)
+        if self._layout_data.get("active_profile") == pid:
+            self._layout_data["active_profile"] = "default"
+        self._populate_profiles_theme()
+
+    def _sync_push_db(self) -> None:
+        mw = self.parent()
+        db = getattr(mw, "db_manager", None) if mw is not None else None
+        pid = str(self._cb_profile.currentData() or "default")
+        if sync_layout_to_db(db, self._collect_all(), profile_name=pid):
+            styled_info(self, "Synchronisation réussie ☁️", f"Le profil « {pid} » a été publié dans la base du cabinet.")
+        else:
+            styled_critical(self, "Base indisponible", "Aucune connexion base de données active pour synchroniser le profil.")
+
+    def _sync_pull_db(self) -> None:
+        mw = self.parent()
+        db = getattr(mw, "db_manager", None) if mw is not None else None
+        pid = str(self._cb_profile.currentData() or "default")
+        loaded = load_layout_from_db(db, profile_name=pid)
+        if loaded is None:
+            styled_info(self, "Aucun profil en base", f"Aucun profil « {pid} » trouvé dans la base de données du cabinet.")
+            return
+        self._push_undo_snapshot()
+        self._preview_cache.clear()
+        self._layout_data = save_ui_layout(loaded, path=self._layout_path)
+        self._populate_all()
+        self.layout_applied.emit()
+        styled_info(self, "Profil chargé ⬇️", f"Le profil « {pid} » a été récupéré depuis la base et appliqué.")
+
     def _set_canvas_zoom(self, canvas: _VisualFormCanvas, lbl: QLabel, factor: float) -> None:
         z = canvas.set_zoom(factor)
         lbl.setText(f"{int(z * 100)}%")
+
+    # ── Historique Annuler / Rétablir (Ctrl+Z / Ctrl+Y) ──────────────────────
+    def _refresh_undo_buttons(self) -> None:
+        if hasattr(self, "_btn_undo"):
+            self._btn_undo.setEnabled(bool(self._undo_stack))
+        if hasattr(self, "_btn_redo"):
+            self._btn_redo.setEnabled(bool(self._redo_stack))
+
+    def _push_undo_snapshot(self) -> None:
+        snap = copy.deepcopy(self._layout_data)
+        if self._undo_stack and self._undo_stack[-1] == snap:
+            return
+        self._undo_stack.append(snap)
+        if len(self._undo_stack) > 30:
+            self._undo_stack.pop(0)
+        self._redo_stack.clear()
+        self._refresh_undo_buttons()
+
+    def _restore_layout_snapshot(self, snap: dict[str, Any]) -> None:
+        prev_ct_row = self._current_ct_idx
+        prev_win_key = self._cb_win_select.currentData() if hasattr(self, "_cb_win_select") else None
+        self._layout_data = snap
+        self._preview_cache.clear()
+        self._populate_all()
+        if hasattr(self, "_ct_list") and 0 <= prev_ct_row < self._ct_list.count():
+            self._ct_list.setCurrentRow(prev_ct_row)
+            self._on_ct_selected(prev_ct_row)
+        if prev_win_key and hasattr(self, "_cb_win_select"):
+            idx_w = self._cb_win_select.findData(prev_win_key)
+            if idx_w >= 0:
+                self._cb_win_select.setCurrentIndex(idx_w)
+        self._refresh_undo_buttons()
+
+    def _undo(self) -> None:
+        if not self._undo_stack:
+            return
+        self._redo_stack.append(copy.deepcopy(self._layout_data))
+        self._restore_layout_snapshot(self._undo_stack.pop())
+
+    def _redo(self) -> None:
+        if not self._redo_stack:
+            return
+        self._undo_stack.append(copy.deepcopy(self._layout_data))
+        self._restore_layout_snapshot(self._redo_stack.pop())
+
+    def _apply_alignment(self, fields: list[dict[str, Any]], indices: list[int], mode: str) -> bool:
+        valid = [i for i in indices if 0 <= i < len(fields)]
+        if len(valid) < 2:
+            return False
+        self._push_undo_snapshot()
+        sel_fields = [fields[i] for i in valid]
+        if mode == "left":
+            min_x = min(int(f.get("x", 0)) for f in sel_fields)
+            for f in sel_fields:
+                f["x"] = min_x
+        elif mode == "top":
+            min_y = min(int(f.get("y", 0)) for f in sel_fields)
+            for f in sel_fields:
+                f["y"] = min_y
+        elif mode == "same_w":
+            ref_w = int(sel_fields[0].get("w", 280))
+            for f in sel_fields:
+                f["w"] = ref_w
+        elif mode == "dist_v":
+            ordered = sorted(sel_fields, key=lambda f: int(f.get("y", 0)))
+            y_cur = int(ordered[0].get("y", 20))
+            for f in ordered:
+                f["y"] = y_cur
+                y_cur += max(28, int(f.get("h", 54))) + 12
+        return True
+
+    def _align_ct_fields(self, mode: str) -> None:
+        fields = self._current_tab_fields()
+        indices = self._canvas.selected_indices()
+        if self._apply_alignment(fields, indices, mode):
+            self._canvas.load_fields(
+                fields, self._on_canvas_field_moved, self._on_canvas_field_selected,
+                self._selected_field_idx, on_resized=self._on_canvas_field_resized,
+            )
+            self._load_field_inspector()
+
+    def _align_win_fields(self, mode: str) -> None:
+        key = self._cb_win_select.currentData()
+        if not key:
+            return
+        fields = self._active_win_fields if self._active_win_fields else self._get_or_init_window_fields(key)
+        indices = self._win_canvas.selected_indices()
+        if self._apply_alignment(fields, indices, mode):
+            self._win_canvas.load_fields(
+                fields, self._on_win_canvas_field_moved, self._on_win_canvas_field_selected,
+                self._selected_win_field_idx, on_resized=self._on_win_canvas_field_resized,
+            )
+            self._load_win_field_inspector()
+            self._refresh_win_live_preview()
+
+    def _toggle_hide_selected_win_field(self) -> None:
+        key = self._cb_win_select.currentData()
+        if not key:
+            return
+        fields = self._active_win_fields if self._active_win_fields else self._get_or_init_window_fields(key)
+        indices = self._win_canvas.selected_indices() or ([self._selected_win_field_idx] if self._selected_win_field_idx >= 0 else [])
+        valid = [i for i in indices if 0 <= i < len(fields)]
+        if not valid:
+            return
+        self._push_undo_snapshot()
+        for i in valid:
+            fields[i]["visible"] = not bool(fields[i].get("visible", True))
+        self._load_win_field_inspector()
+        self._refresh_win_live_preview()
+
+    def _on_canvas_field_resized(self, idx: int, w: int, h: int) -> None:
+        fields = self._current_tab_fields()
+        if 0 <= idx < len(fields):
+            fields[idx]["w"] = w
+            fields[idx]["h"] = h
+            if idx == self._selected_field_idx:
+                self._loading_field = True
+                try:
+                    self._sp_f_w.setValue(w)
+                    self._sp_f_h.setValue(h)
+                finally:
+                    self._loading_field = False
+
+    def _on_win_canvas_field_resized(self, idx: int, w: int, h: int) -> None:
+        key = self._cb_win_select.currentData()
+        if not key:
+            return
+        fields = self._active_win_fields if self._active_win_fields else self._get_or_init_window_fields(key)
+        if 0 <= idx < len(fields):
+            fields[idx]["w"] = w
+            fields[idx]["h"] = h
+            self._win_moved_pending = True
+            if idx == self._selected_win_field_idx:
+                self._loading_win_field = True
+                try:
+                    self._sp_wf_w.setValue(w)
+                finally:
+                    self._loading_win_field = False
 
     def _on_main_tab_changed(self, idx: int) -> None:
         if idx == 2 and not self._tab3_loaded:
@@ -992,6 +1698,7 @@ class UiStudioDialogQt(QDialog):
     # ── Population & Synchronisation ─────────────────────────────────────────
     def _populate_all(self) -> None:
         self._populate_sidebar_table()
+        self._populate_profiles_theme()
         self._tab3_loaded = False
         self._tab4_loaded = False
         cur_t = self._tabs.currentIndex() if hasattr(self, "_tabs") else 0
@@ -1289,7 +1996,10 @@ class UiStudioDialogQt(QDialog):
             self._canvas.set_background_pixmap(None)
         fields = self._current_tab_fields()
         self._selected_field_idx = 0 if fields else -1
-        self._canvas.load_fields(fields, self._on_canvas_field_moved, self._on_canvas_field_selected, self._selected_field_idx)
+        self._canvas.load_fields(
+            fields, self._on_canvas_field_moved, self._on_canvas_field_selected,
+            self._selected_field_idx, on_resized=self._on_canvas_field_resized,
+        )
         self._load_field_inspector()
 
     def _sync_current_ct_meta(self, *_args) -> None:
@@ -1399,6 +2109,7 @@ class UiStudioDialogQt(QDialog):
             self._populate_ct_list()
 
     def _add_ct_field(self, ftype: str = "text") -> None:
+        self._push_undo_snapshot()
         if self._current_tab_entry() is None:
             self._add_custom_tab()
         fields = self._current_tab_fields()
@@ -1406,16 +2117,20 @@ class UiStudioDialogQt(QDialog):
         y_pos = 20 + (len(fields) * 65) % 360
         fields.append({
             "key": f"champ_{n}",
-            "label": f"Champ {n}",
+            "label": "Image / Logo" if ftype == "image" else ("Ouvrir lien" if ftype == "link" else ("Section" if ftype == "card" else f"Champ {n}")),
             "type": ftype,
             "default": "",
+            "options": "#EFF6FF" if ftype == "card" else ("https://tej.finances.gov.tn" if ftype == "link" else ""),
             "x": 20,
             "y": y_pos,
-            "w": 300,
-            "h": 90 if ftype == "multiline" else (36 if ftype in ("checkbox", "label") else 54),
+            "w": 220 if ftype == "image" else (340 if ftype == "card" else 300),
+            "h": 140 if ftype in ("image", "card") else (90 if ftype == "multiline" else (36 if ftype in ("checkbox", "label", "link", "section") else 54)),
         })
         self._selected_field_idx = len(fields) - 1
-        self._canvas.load_fields(fields, self._on_canvas_field_moved, self._on_canvas_field_selected, self._selected_field_idx)
+        self._canvas.load_fields(
+            fields, self._on_canvas_field_moved, self._on_canvas_field_selected,
+            self._selected_field_idx, on_resized=self._on_canvas_field_resized,
+        )
         self._load_field_inspector()
 
     def _dup_selected_field(self) -> None:
@@ -1423,6 +2138,7 @@ class UiStudioDialogQt(QDialog):
             return
         fields = self._current_tab_fields()
         if 0 <= self._selected_field_idx < len(fields):
+            self._push_undo_snapshot()
             dup = copy.deepcopy(fields[self._selected_field_idx])
             n = len(fields) + 1
             dup["key"] = f"{dup.get('key', 'champ')}_{n}"
@@ -1430,7 +2146,10 @@ class UiStudioDialogQt(QDialog):
             dup["y"] = int(dup.get("y", 20)) + 60
             fields.append(dup)
             self._selected_field_idx = len(fields) - 1
-            self._canvas.load_fields(fields, self._on_canvas_field_moved, self._on_canvas_field_selected, self._selected_field_idx)
+            self._canvas.load_fields(
+            fields, self._on_canvas_field_moved, self._on_canvas_field_selected,
+            self._selected_field_idx, on_resized=self._on_canvas_field_resized,
+        )
             self._load_field_inspector()
 
     def _auto_arrange_ct_fields(self) -> None:
@@ -1439,6 +2158,7 @@ class UiStudioDialogQt(QDialog):
         fields = self._current_tab_fields()
         if not fields:
             return
+        self._push_undo_snapshot()
         y_left, y_right = 20, 20
         for idx, f in enumerate(fields):
             h = max(36, int(f.get("h", 54)))
@@ -1452,17 +2172,82 @@ class UiStudioDialogQt(QDialog):
             else:
                 f["x"], f["y"], f["w"] = 360, y_right, 320
                 y_right += h + 14
-        self._canvas.load_fields(fields, self._on_canvas_field_moved, self._on_canvas_field_selected, self._selected_field_idx)
+        self._canvas.load_fields(
+            fields, self._on_canvas_field_moved, self._on_canvas_field_selected,
+            self._selected_field_idx, on_resized=self._on_canvas_field_resized,
+        )
         self._load_field_inspector()
+
+    def _browse_field_option_file(self) -> None:
+        if self._current_tab_entry() is None or self._selected_field_idx < 0:
+            return
+        ftype = self._cb_f_type.currentData() or "text"
+        filt = "Images (*.png *.jpg *.jpeg *.bmp *.svg *.webp);;Tous (*.*)" if ftype == "image" else "Tous (*.*)"
+        path, _ = QFileDialog.getOpenFileName(self, "Choisir une image ou un fichier", "", filt)
+        if not path:
+            return
+        final_path = path
+        if ftype == "image":
+            try:
+                import shutil
+                from config_manager import APP_DIR
+                assets_dir = APP_DIR / "studio_assets"
+                assets_dir.mkdir(parents=True, exist_ok=True)
+                dest = assets_dir / Path(path).name
+                if Path(path).resolve() != dest.resolve():
+                    shutil.copy2(path, dest)
+                final_path = str(dest)
+            except Exception:
+                final_path = path
+        self._push_undo_snapshot()
+        self._ed_f_options.setText(final_path)
+
+    def _move_selected_field_to_tab(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+        entry = self._current_tab_entry()
+        if entry is None or self._selected_field_idx < 0:
+            return
+        fields = self._current_tab_fields()
+        if not (0 <= self._selected_field_idx < len(fields)):
+            return
+        cts = self._layout_data.get("custom_tabs") or []
+        cur_kind, cur_idx = entry
+        choices: list[tuple[str, int]] = []
+        for ci, ct in enumerate(cts):
+            if cur_kind == "custom" and ci == cur_idx:
+                continue
+            choices.append((f"{ct.get('icon', '📌 ')}{ct.get('label', ct.get('id', ''))}", ci))
+        if not choices:
+            styled_info(self, "Aucun autre onglet", "Créez d'abord un autre onglet personnalisé (« ➕ Nouvel onglet ») pour y déplacer ce champ.")
+            return
+        labels = [c[0] for c in choices]
+        chosen, ok = QInputDialog.getItem(self, "Déplacer le champ vers un onglet", "Onglet de destination :", labels, 0, False)
+        if not ok or chosen not in labels:
+            return
+        dest_ci = choices[labels.index(chosen)][1]
+        self._push_undo_snapshot()
+        moved = fields.pop(self._selected_field_idx)
+        cts[dest_ci].setdefault("fields", []).append(moved)
+        self._selected_field_idx = min(self._selected_field_idx, len(fields) - 1)
+        self._canvas.load_fields(
+            fields, self._on_canvas_field_moved, self._on_canvas_field_selected,
+            self._selected_field_idx, on_resized=self._on_canvas_field_resized,
+        )
+        self._load_field_inspector()
+        styled_info(self, "Champ déplacé ✅", f"Le champ « {moved.get('label', moved.get('key'))} » a été transféré vers « {chosen} ».")
 
     def _del_selected_field(self) -> None:
         if self._current_tab_entry() is None or self._selected_field_idx < 0:
             return
         fields = self._current_tab_fields()
         if 0 <= self._selected_field_idx < len(fields):
+            self._push_undo_snapshot()
             fields.pop(self._selected_field_idx)
             self._selected_field_idx = min(self._selected_field_idx, len(fields) - 1)
-            self._canvas.load_fields(fields, self._on_canvas_field_moved, self._on_canvas_field_selected, self._selected_field_idx)
+            self._canvas.load_fields(
+            fields, self._on_canvas_field_moved, self._on_canvas_field_selected,
+            self._selected_field_idx, on_resized=self._on_canvas_field_resized,
+        )
             self._load_field_inspector()
 
     def _on_canvas_field_moved(self, idx: int, x: int, y: int) -> None:
@@ -1480,28 +2265,37 @@ class UiStudioDialogQt(QDialog):
                 finally:
                     self._loading_field = False
 
-    def _refresh_ct_field_combo(self) -> None:
+    def _refresh_ct_field_combo(self, *_args) -> None:
         if not hasattr(self, "_cb_ct_field_select"):
             return
         fields = self._current_tab_fields()
+        flt = self._ed_ct_field_search.text().strip().lower() if hasattr(self, "_ed_ct_field_search") else ""
         self._cb_ct_field_select.blockSignals(True)
         try:
             self._cb_ct_field_select.clear()
+            sel_combo_pos = -1
             for idx, f in enumerate(fields):
                 lbl = str(f.get("label") or f.get("key") or f"Champ {idx + 1}")
                 key = str(f.get("key") or "")
+                if flt and flt not in lbl.lower() and flt not in key.lower():
+                    continue
                 txt = f"{idx + 1}. {lbl}" + (f" ({key})" if key and key != lbl else "")
+                if idx == self._selected_field_idx:
+                    sel_combo_pos = self._cb_ct_field_select.count()
                 self._cb_ct_field_select.addItem(txt, userData=idx)
-            if 0 <= self._selected_field_idx < len(fields):
-                self._cb_ct_field_select.setCurrentIndex(self._selected_field_idx)
+            if sel_combo_pos >= 0:
+                self._cb_ct_field_select.setCurrentIndex(sel_combo_pos)
         finally:
             self._cb_ct_field_select.blockSignals(False)
 
-    def _on_ct_field_combo_changed(self, idx: int) -> None:
-        if self._loading_field or idx < 0:
+    def _on_ct_field_combo_changed(self, combo_idx: int) -> None:
+        if self._loading_field or combo_idx < 0:
             return
-        self._selected_field_idx = idx
-        self._canvas.select_field_index(idx)
+        real_idx = self._cb_ct_field_select.itemData(combo_idx)
+        if not isinstance(real_idx, int) or real_idx < 0:
+            return
+        self._selected_field_idx = real_idx
+        self._canvas.select_field_index(real_idx)
         self._load_field_inspector()
 
     def _on_canvas_field_selected(self, idx: int) -> None:
@@ -1534,6 +2328,9 @@ class UiStudioDialogQt(QDialog):
             self._sp_f_w.setValue(int(f.get("w", 300)))
             self._sp_f_h.setValue(int(f.get("h", 54)))
             self._ed_f_def.setText(str(f.get("default", "")))
+            self._ed_f_options.setText(str(f.get("options", "")))
+            self._ed_f_tooltip.setText(str(f.get("tooltip", "")))
+            self._chk_f_req.setChecked(bool(f.get("required", False)))
         finally:
             self._loading_field = False
 
@@ -1553,7 +2350,13 @@ class UiStudioDialogQt(QDialog):
         f["w"] = self._sp_f_w.value()
         f["h"] = self._sp_f_h.value()
         f["default"] = self._ed_f_def.text()
-        self._canvas.load_fields(fields, self._on_canvas_field_moved, self._on_canvas_field_selected, self._selected_field_idx)
+        f["options"] = self._ed_f_options.text().strip()
+        f["tooltip"] = self._ed_f_tooltip.text().strip()
+        f["required"] = self._chk_f_req.isChecked()
+        self._canvas.load_fields(
+            fields, self._on_canvas_field_moved, self._on_canvas_field_selected,
+            self._selected_field_idx, on_resized=self._on_canvas_field_resized,
+        )
 
     def _preview_current_ct(self) -> None:
         entry = self._current_tab_entry()
@@ -1727,7 +2530,8 @@ class UiStudioDialogQt(QDialog):
         self._active_win_fields = fields
         self._selected_win_field_idx = 0 if fields else -1
         self._win_canvas.load_fields(
-            fields, self._on_win_canvas_field_moved, self._on_win_canvas_field_selected, self._selected_win_field_idx
+            fields, self._on_win_canvas_field_moved, self._on_win_canvas_field_selected,
+            self._selected_win_field_idx, on_resized=self._on_win_canvas_field_resized,
         )
         self._load_win_field_inspector()
 
@@ -1766,23 +2570,55 @@ class UiStudioDialogQt(QDialog):
 
             while self._cols_layout.count():
                 item = self._cols_layout.takeAt(0)
-                w_old = item.widget() if item is not None else None
-                if w_old is not None:
-                    w_old.deleteLater()
+                if item is not None:
+                    w_old = item.widget()
+                    if w_old is not None:
+                        w_old.deleteLater()
             self._win_col_checks.clear()
+            self._win_col_rows.clear()
             cols = WINDOW_COLUMNS.get(key, [])
             hidden_set = set(cfg.get("hidden_columns") or [])
+            col_widths = cfg.get("column_widths") if isinstance(cfg.get("column_widths"), dict) else {}
+            saved_order = cfg.get("column_order") if isinstance(cfg.get("column_order"), list) else []
+            ordered_indices = [i for i in saved_order if isinstance(i, int) and 0 <= i < len(cols)]
+            for i in range(len(cols)):
+                if i not in ordered_indices:
+                    ordered_indices.append(i)
             if not cols:
                 lb = QLabel("Aucun tableau configurable pour cette fenêtre.")
                 lb.setStyleSheet("color:#64748B; font-style:italic; font-size:8.5pt;")
                 self._cols_layout.addWidget(lb)
             else:
-                for idx_c, cname in enumerate(cols):
-                    cb = QCheckBox(f"Colonne {idx_c} : {cname}")
+                for pos_i, idx_c in enumerate(ordered_indices):
+                    cname = cols[idx_c]
+                    row_w = QWidget()
+                    rh = QHBoxLayout(row_w)
+                    rh.setContentsMargins(0, 0, 0, 0)
+                    rh.setSpacing(4)
+                    cb = QCheckBox(f"{idx_c}: {cname}")
                     cb.setChecked(idx_c not in hidden_set)
                     cb.toggled.connect(self._store_selected_window_cfg)
-                    self._cols_layout.addWidget(cb)
+                    sp_cw = QSpinBox()
+                    sp_cw.setRange(0, 600)
+                    sp_cw.setSingleStep(10)
+                    sp_cw.setSpecialValueText("Auto")
+                    sp_cw.setSuffix(" px")
+                    sp_cw.setFixedWidth(78)
+                    sp_cw.setValue(int(col_widths.get(str(idx_c), 0) or 0))
+                    sp_cw.valueChanged.connect(self._store_selected_window_cfg)
+                    b_up = QPushButton("▲")
+                    b_up.setFixedWidth(24)
+                    b_up.clicked.connect(lambda _c=False, p=pos_i: self._move_win_col_row(p, -1))
+                    b_dn = QPushButton("▼")
+                    b_dn.setFixedWidth(24)
+                    b_dn.clicked.connect(lambda _c=False, p=pos_i: self._move_win_col_row(p, 1))
+                    rh.addWidget(cb, stretch=1)
+                    rh.addWidget(sp_cw)
+                    rh.addWidget(b_up)
+                    rh.addWidget(b_dn)
+                    self._cols_layout.addWidget(row_w)
                     self._win_col_checks.append(cb)
+                    self._win_col_rows.append({"idx": idx_c, "cb": cb, "sp": sp_cw})
 
             self._active_win_fields = fields
             self._selected_win_field_idx = 0 if fields else -1
@@ -1836,32 +2672,91 @@ class UiStudioDialogQt(QDialog):
                 f["x"], f["y"], f["w"], f["h"] = rf["x"], rf["y"], rf["w"], rf["h"]
         self._win_canvas.set_background_pixmap(pm)
         self._win_canvas.load_fields(
-            fields, self._on_win_canvas_field_moved, self._on_win_canvas_field_selected, self._selected_win_field_idx
+            fields, self._on_win_canvas_field_moved, self._on_win_canvas_field_selected,
+            self._selected_win_field_idx, on_resized=self._on_win_canvas_field_resized,
         )
         self._load_win_field_inspector()
+
+    def _preview_selected_window_live(self) -> None:
+        """Ouvre la vraie fenêtre cible avec la personnalisation en cours (sans quitter le Studio)."""
+        key = self._cb_win_select.currentData()
+        if not key or key == "MainWindow":
+            styled_info(self, "Aperçu réel", "Sélectionnez une boîte de dialogue (ex. Fiche Tiers, Société, Facture, TEJ…) pour la tester en direct.")
+            return
+        self._store_selected_window_cfg()
+        mw = self.parent()
+        db = getattr(mw, "db_manager", None) if mw is not None else None
+        soc_id = (getattr(mw, "current_societe_id", None) or getattr(mw, "_current_societe_id", None)) if mw is not None else None
+        decl_id = int((getattr(mw, "current_declaration_id", None) or getattr(mw, "_current_declaration_id", None) or 0) if mw is not None else 0)
+        import ui_studio_manager as _mgr
+        dlg: Optional[QDialog] = None
+        _mgr._SUPPRESS_AUTO_CUSTOMIZE = True
+        try:
+            if key == "SocieteDialog":
+                from tabs_qt.societes_tab_qt import SocieteDialog
+                dlg = SocieteDialog(self, db)
+            elif key == "TiersCreateDialogQt":
+                from tiers_dialogs_qt import TiersCreateDialogQt
+                dlg = TiersCreateDialogQt(self, db, societe_id=soc_id)
+            elif key == "AchatFactureDialogQt":
+                from achat_facture_dialog_qt import AchatFactureDialogQt
+                dlg = AchatFactureDialogQt(self, db, decl_id)
+            elif key == "VenteFactureDialogQt":
+                from vente_facture_dialog_qt import VenteFactureDialogQt
+                dlg = VenteFactureDialogQt(self, db, decl_id)
+            elif key == "TejExportDialog":
+                from export_tej import TejExportDialog
+                dlg = TejExportDialog(self, db, decl_id)
+            elif key == "PaieDialogQt":
+                from paie_dialog_qt import PaieDialogQt
+                dlg = PaieDialogQt(self, db, decl_id)
+            elif key == "IrppIsAcomptesDialogQt":
+                from irpp_is_acomptes_dialog_qt import IrppIsAcomptesDialogQt
+                dlg = IrppIsAcomptesDialogQt(self, db, societe_id=soc_id)
+            elif key == "EtatResultatDialogQt":
+                from etat_resultat_dialog_qt import EtatResultatDialogQt
+                dlg = EtatResultatDialogQt(self, db, societe_id=soc_id)
+        except Exception as e:
+            styled_critical(self, "Erreur Aperçu", f"Impossible d'ouvrir l'aperçu de {key} :\n{e}")
+            return
+        finally:
+            _mgr._SUPPRESS_AUTO_CUSTOMIZE = False
+        if dlg is not None:
+            apply_window_customization(dlg, key, layout=self._layout_data)
+            dlg.setWindowTitle(f"👁️ [APERÇU] {dlg.windowTitle()}")
+            dlg.exec()
 
     def _refresh_win_field_combo(self, fields: list[dict[str, Any]]) -> None:
         if not hasattr(self, "_cb_win_field_select"):
             return
+        flt = self._ed_win_field_search.text().strip().lower() if hasattr(self, "_ed_win_field_search") else ""
         self._cb_win_field_select.blockSignals(True)
         try:
             self._cb_win_field_select.clear()
+            sel_combo_pos = -1
             for idx, f in enumerate(fields):
                 lbl = str(f.get("label") or f.get("key") or f"Champ {idx + 1}")
                 key = str(f.get("key") or "")
+                if flt and flt not in lbl.lower() and flt not in key.lower():
+                    continue
                 prefix = "🚫 " if not bool(f.get("visible", True)) else ""
                 txt = f"{prefix}{idx + 1}. {lbl}" + (f" ({key})" if key and key != lbl else "")
+                if idx == self._selected_win_field_idx:
+                    sel_combo_pos = self._cb_win_field_select.count()
                 self._cb_win_field_select.addItem(txt, userData=idx)
-            if 0 <= self._selected_win_field_idx < len(fields):
-                self._cb_win_field_select.setCurrentIndex(self._selected_win_field_idx)
+            if sel_combo_pos >= 0:
+                self._cb_win_field_select.setCurrentIndex(sel_combo_pos)
         finally:
             self._cb_win_field_select.blockSignals(False)
 
-    def _on_win_field_combo_changed(self, idx: int) -> None:
-        if self._loading_win or self._loading_win_field or idx < 0:
+    def _on_win_field_combo_changed(self, combo_idx: int) -> None:
+        if self._loading_win or self._loading_win_field or combo_idx < 0:
             return
-        self._selected_win_field_idx = idx
-        self._win_canvas.select_field_index(idx)
+        real_idx = self._cb_win_field_select.itemData(combo_idx)
+        if not isinstance(real_idx, int) or real_idx < 0:
+            return
+        self._selected_win_field_idx = real_idx
+        self._win_canvas.select_field_index(real_idx)
         self._load_win_field_inspector()
 
     def _on_win_canvas_field_selected(self, idx: int) -> None:
@@ -1886,6 +2781,20 @@ class UiStudioDialogQt(QDialog):
             self._sp_wf_x.setValue(int(f.get("x", 20)))
             self._sp_wf_y.setValue(int(f.get("y", 20)))
             self._sp_wf_w.setValue(int(f.get("w", 280)))
+            tab_names = self._win_subtabs_cache.get(key, []) if key else []
+            self._cb_wf_target_tab.blockSignals(True)
+            self._cb_wf_target_tab.clear()
+            if len(tab_names) > 1:
+                self._cb_wf_target_tab.addItem("📑 Onglet d'origine", userData=None)
+                for ti, tnm in enumerate(tab_names):
+                    self._cb_wf_target_tab.addItem(f"→ {tnm}", userData=ti)
+                t_sub = f.get("target_subtab")
+                idx_tt = self._cb_wf_target_tab.findData(t_sub)
+                self._cb_wf_target_tab.setCurrentIndex(idx_tt if idx_tt >= 0 else 0)
+                self._cb_wf_target_tab.setVisible(True)
+            else:
+                self._cb_wf_target_tab.setVisible(False)
+            self._cb_wf_target_tab.blockSignals(False)
         finally:
             self._loading_win_field = False
 
@@ -1905,8 +2814,15 @@ class UiStudioDialogQt(QDialog):
         f["x"] = self._sp_wf_x.value()
         f["y"] = self._sp_wf_y.value()
         f["w"] = self._sp_wf_w.value()
+        if self._cb_wf_target_tab.isVisible():
+            t_sub = self._cb_wf_target_tab.currentData()
+            if t_sub is None:
+                f.pop("target_subtab", None)
+            else:
+                f["target_subtab"] = int(t_sub)
         self._win_canvas.load_fields(
-            fields, self._on_win_canvas_field_moved, self._on_win_canvas_field_selected, self._selected_win_field_idx
+            fields, self._on_win_canvas_field_moved, self._on_win_canvas_field_selected,
+            self._selected_win_field_idx, on_resized=self._on_win_canvas_field_resized,
         )
 
     def _reset_selected_window_fields(self) -> None:
@@ -1918,13 +2834,28 @@ class UiStudioDialogQt(QDialog):
         self._layout_data.setdefault("windows", {}).setdefault(key, {})["fields"] = []
         self._load_selected_window_cfg()
 
+    def _move_win_col_row(self, pos: int, delta: int) -> None:
+        key = self._cb_win_select.currentData()
+        if not key:
+            return
+        npos = pos + delta
+        if not (0 <= pos < len(self._win_col_rows) and 0 <= npos < len(self._win_col_rows)):
+            return
+        self._push_undo_snapshot()
+        order = [int(r["idx"]) for r in self._win_col_rows]
+        order[pos], order[npos] = order[npos], order[pos]
+        self._layout_data.setdefault("windows", {}).setdefault(key, {})["column_order"] = order
+        self._load_selected_window_cfg()
+
     def _store_selected_window_cfg(self, *_args) -> None:
         if self._loading_win:
             return
         key = self._cb_win_select.currentData()
         if not key:
             return
-        hcols = [i for i, cb in enumerate(self._win_col_checks) if not cb.isChecked()]
+        hcols = [int(r["idx"]) for r in self._win_col_rows if not r["cb"].isChecked()]
+        col_widths = {str(r["idx"]): int(r["sp"].value()) for r in self._win_col_rows if int(r["sp"].value()) > 0}
+        col_order = [int(r["idx"]) for r in self._win_col_rows]
         cur_fields = self._get_or_init_window_fields(key)
         prev_cfg = self._layout_data.get("windows", {}).get(key, {})
         self._layout_data.setdefault("windows", {})[key] = {
@@ -1933,6 +2864,8 @@ class UiStudioDialogQt(QDialog):
             "height": self._sp_win_h.value(),
             "font_size": self._sp_win_font.value(),
             "hidden_columns": hcols,
+            "column_widths": col_widths,
+            "column_order": col_order,
             "fields": cur_fields,
             "subtabs_meta": prev_cfg.get("subtabs_meta") or {},
             "custom_subtabs": prev_cfg.get("custom_subtabs") or [],
@@ -1959,6 +2892,9 @@ class UiStudioDialogQt(QDialog):
     def _save_and_apply(self) -> None:
         try:
             self._layout_data = save_ui_layout(self._collect_all(), path=self._layout_path)
+            mw = self.parent()
+            if isinstance(mw, QWidget):
+                apply_theme_customization(mw, layout=self._layout_data)
             self.layout_applied.emit()
             styled_info(self, "Interface appliquée ✅", "Vos personnalisations visuelles ont été enregistrées et appliquées.")
         except Exception as e:

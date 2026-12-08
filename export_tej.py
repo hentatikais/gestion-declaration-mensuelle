@@ -3862,12 +3862,21 @@ class TejDashboardDialog(QDialog):
     @staticmethod
     def _parse_accuse_pdf(pdf_path: str) -> Dict[str, Any]:
         """Extrait les métadonnées d'un Accusé de Dépôt officiel DGI TEJ (PDF)."""
-        import fitz
-        doc = fitz.open(pdf_path)
+        full_text = ""
         try:
-            full_text = "\n".join(page.get_text("text") for page in doc)
-        finally:
-            doc.close()
+            from pypdf import PdfReader
+            reader = PdfReader(pdf_path)
+            full_text = "\n".join((page.extract_text() or "") for page in reader.pages)
+        except Exception:
+            try:
+                import fitz  # type: ignore[import-not-found]
+                doc = fitz.open(pdf_path)
+                try:
+                    full_text = "\n".join(page.get_text("text") for page in doc)
+                finally:
+                    doc.close()
+            except Exception as exc:
+                raise RuntimeError(f"Aucune bibliothèque PDF disponible (pypdf/fitz) : {exc}") from exc
 
         res: Dict[str, Any] = {}
         m_ref = re.search(r"R[ée]f[ée]rence\s*:\s*([A-Za-z0-9_-]{8,64})", full_text, re.IGNORECASE)

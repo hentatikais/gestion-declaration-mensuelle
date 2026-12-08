@@ -8,15 +8,18 @@ Stockage JSON dans %APPDATA%/GestionDeclarations/ :
 """
 from __future__ import annotations
 
+import ast
 import copy
 import json
 import logging
+import operator
 from pathlib import Path
 from typing import Any, Callable, Optional
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, Qt, QUrl
+from PySide6.QtGui import QDesktopServices, QPixmap
 from PySide6.QtWidgets import (
-    QCheckBox, QDateEdit, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout,
+    QCheckBox, QComboBox, QDateEdit, QDoubleSpinBox, QFormLayout, QFrame, QHBoxLayout,
     QLabel, QLineEdit, QPushButton, QScrollArea, QTableWidget, QTextEdit,
     QVBoxLayout, QWidget,
 )
@@ -315,7 +318,7 @@ def _normalize_layout(raw: Any) -> dict[str, Any]:
                 fk = str(f.get("key", "")).strip()
                 fl = str(f.get("label", "")).strip()
                 ft = str(f.get("type", "text")).strip().lower()
-                if ft not in ("text", "multiline", "number", "date", "checkbox", "label"):
+                if ft not in ("text", "multiline", "number", "date", "combo", "formula", "checkbox", "section", "label", "image", "link", "card"):
                     ft = "text"
                 if fk and fl:
                     f_item: dict[str, Any] = {
@@ -324,6 +327,9 @@ def _normalize_layout(raw: Any) -> dict[str, Any]:
                         "type": ft,
                         "label_pos": str(f.get("label_pos", "top")) if f.get("label_pos") in ("top", "left", "right", "hidden") else "top",
                         "default": f.get("default", ""),
+                        "options": str(f.get("options", "")),
+                        "tooltip": str(f.get("tooltip", "")),
+                        "required": bool(f.get("required", False)),
                     }
                     if f.get("x") is not None and f.get("y") is not None:
                         f_item["x"] = int(f.get("x", 20))
@@ -362,7 +368,7 @@ def _normalize_layout(raw: Any) -> dict[str, Any]:
                     wk = str(wf.get("key", "")).strip()
                     if not wk:
                         continue
-                    wf_clean.append({
+                    wf_entry: dict[str, Any] = {
                         "key": wk,
                         "label": str(wf.get("label", wk)),
                         "type": str(wf.get("type", "text")),
@@ -372,7 +378,10 @@ def _normalize_layout(raw: Any) -> dict[str, Any]:
                         "w": max(24, int(wf.get("w", 280) or 280)),
                         "h": max(18, int(wf.get("h", 48) or 48)),
                         "visible": bool(wf.get("visible", True)),
-                    })
+                    }
+                    if isinstance(wf.get("target_subtab"), int):
+                        wf_entry["target_subtab"] = wf["target_subtab"]
+                    wf_clean.append(wf_entry)
             raw_st_meta = v.get("subtabs_meta")
             st_meta_clean: dict[str, dict[str, Any]] = {}
             if isinstance(raw_st_meta, dict):
@@ -399,17 +408,49 @@ def _normalize_layout(raw: Any) -> dict[str, Any]:
                         "title": str(st_it.get("title", "Nouvel onglet")).strip() or "Nouvel onglet",
                         "fields": st_flds,
                     })
+            raw_cw = v.get("column_widths")
+            cw_clean: dict[str, int] = {}
+            if isinstance(raw_cw, dict):
+                for ck_i, cv_i in raw_cw.items():
+                    if str(ck_i).isdigit() and isinstance(cv_i, (int, float)) and int(cv_i) > 0:
+                        cw_clean[str(ck_i)] = int(cv_i)
+            raw_co = v.get("column_order")
+            co_clean = [x for x in raw_co if isinstance(x, int) and x >= 0] if isinstance(raw_co, list) else []
             win_clean[str(k)] = {
                 "title": str(v.get("title", "")).strip(),
                 "width": max(0, int(v.get("width", 0) or 0)),
                 "height": max(0, int(v.get("height", 0) or 0)),
                 "font_size": max(0, int(v.get("font_size", 0) or 0)),
                 "hidden_columns": sorted(set(hc_clean)),
+                "column_widths": cw_clean,
+                "column_order": co_clean,
                 "fields": wf_clean,
                 "subtabs_meta": st_meta_clean,
                 "custom_subtabs": cst_clean,
             }
         base["windows"] = win_clean
+
+    # Thème & densité cabinet
+    raw_theme = raw.get("theme")
+    if isinstance(raw_theme, dict):
+        dens = str(raw_theme.get("density", "normal")).strip().lower()
+        if dens not in ("compact", "normal", "comfort"):
+            dens = "normal"
+        gfs = max(0, min(16, int(raw_theme.get("global_font_size", 0) or 0)))
+        acc = str(raw_theme.get("accent_color", "")).strip()
+        if acc and not (acc.startswith("#") and len(acc) == 7):
+            acc = ""
+        base["theme"] = {"density": dens, "global_font_size": gfs, "accent_color": acc}
+    else:
+        base.setdefault("theme", {"density": "normal", "global_font_size": 0, "accent_color": ""})
+
+    # Profils par rôle
+    base["active_profile"] = str(raw.get("active_profile", "default") or "default").strip()
+    raw_profs = raw.get("role_profiles")
+    if isinstance(raw_profs, dict):
+        base["role_profiles"] = {str(pk): pv for pk, pv in raw_profs.items() if isinstance(pv, dict)}
+    else:
+        base.setdefault("role_profiles", {})
 
     return base
 
@@ -436,6 +477,75 @@ def save_ui_layout(layout: dict[str, Any], path: Optional[Path] = None) -> dict[
 
 def reset_ui_layout(path: Optional[Path] = None) -> dict[str, Any]:
     return save_ui_layout(default_ui_layout(), path=path)
+
+
+def apply_theme_customization(widget: QWidget, layout: Optional[dict[str, Any]] = None) -> None:
+    """Applique la densité (compact/normal/comfort), la taille de police globale et la couleur d'accent."""
+    try:
+        th = (layout or get_ui_layout()).get("theme") or {}
+        dens = str(th.get("density", "normal"))
+        spacing_map = {"compact": 4, "normal": 8, "comfort": 13}
+        sp_val = spacing_map.get(dens, 8)
+        if dens != "normal":
+            for fl in widget.findChildren(QFormLayout):
+                fl.setVerticalSpacing(sp_val)
+        gfs = int(th.get("global_font_size", 0) or 0)
+        if 8 <= gfs <= 16:
+            f = widget.font()
+            f.setPointSize(gfs)
+            widget.setFont(f)
+        acc = str(th.get("accent_color", "")).strip()
+        if acc.startswith("#") and len(acc) == 7:
+            COLORS["primary"] = acc
+    except Exception as e:
+        logger.debug(f"apply_theme_customization: {e}")
+
+
+def sync_layout_to_db(db_manager: Any, layout: dict[str, Any], profile_name: str = "default") -> bool:
+    """Sauvegarde la configuration Studio Interface dans PostgreSQL/SQLite pour partage multi-postes."""
+    if db_manager is None or getattr(db_manager, "engine", None) is None:
+        return False
+    try:
+        from sqlalchemy import text
+        payload = json.dumps(_normalize_layout(layout), ensure_ascii=False)
+        with db_manager.engine.begin() as conn:
+            conn.execute(text(
+                "CREATE TABLE IF NOT EXISTS studio_ui_profiles ("
+                "profile_name VARCHAR(80) PRIMARY KEY, "
+                "layout_json TEXT NOT NULL, "
+                "updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)"
+            ))
+            res = conn.execute(
+                text("UPDATE studio_ui_profiles SET layout_json = :js, updated_at = CURRENT_TIMESTAMP WHERE profile_name = :pn"),
+                {"js": payload, "pn": profile_name},
+            )
+            if res.rowcount == 0:
+                conn.execute(
+                    text("INSERT INTO studio_ui_profiles (profile_name, layout_json) VALUES (:pn, :js)"),
+                    {"pn": profile_name, "js": payload},
+                )
+        return True
+    except Exception as e:
+        logger.warning(f"sync_layout_to_db: {e}")
+        return False
+
+
+def load_layout_from_db(db_manager: Any, profile_name: str = "default") -> Optional[dict[str, Any]]:
+    """Charge la configuration Studio Interface depuis PostgreSQL/SQLite."""
+    if db_manager is None or getattr(db_manager, "engine", None) is None:
+        return None
+    try:
+        from sqlalchemy import text
+        with db_manager.engine.connect() as conn:
+            row = conn.execute(
+                text("SELECT layout_json FROM studio_ui_profiles WHERE profile_name = :pn"),
+                {"pn": profile_name},
+            ).fetchone()
+            if row and row[0]:
+                return _normalize_layout(json.loads(str(row[0])))
+    except Exception as e:
+        logger.debug(f"load_layout_from_db: {e}")
+    return None
 
 
 def _load_custom_data_store(path: Optional[Path] = None) -> dict[str, Any]:
@@ -694,11 +804,24 @@ def apply_window_customization(widget: QWidget, window_key: str, layout: Optiona
             f.setPointSize(fs)
             widget.setFont(f)
         hidden_cols = set(cfg.get("hidden_columns") or [])
+        col_widths = cfg.get("column_widths") if isinstance(cfg.get("column_widths"), dict) else {}
+        col_order = cfg.get("column_order") if isinstance(cfg.get("column_order"), list) else []
         known_cols = WINDOW_COLUMNS.get(window_key) or []
-        if hidden_cols or known_cols:
+        if hidden_cols or known_cols or col_widths or col_order:
             for tbl in widget.findChildren(QTableWidget):
                 for col_i in range(tbl.columnCount()):
                     tbl.setColumnHidden(col_i, col_i in hidden_cols)
+                    cw_val = int(col_widths.get(str(col_i), 0) or 0)
+                    if cw_val >= 24:
+                        tbl.setColumnWidth(col_i, cw_val)
+                if col_order:
+                    hdr_h = tbl.horizontalHeader()
+                    if hdr_h is not None:
+                        for visual_pos, logical_idx in enumerate(col_order):
+                            if isinstance(logical_idx, int) and 0 <= logical_idx < tbl.columnCount():
+                                cur_vis = hdr_h.visualIndex(logical_idx)
+                                if cur_vis >= 0 and cur_vis != visual_pos:
+                                    hdr_h.moveSection(cur_vis, visual_pos)
         # Appliquer visibilité et libellé sur tous les champs résolus (_fields + SPECIAL_FIELD_ATTRS)
         for wf in (cfg.get("fields") or []):
             fk = str(wf.get("key") or "")
@@ -713,14 +836,26 @@ def apply_window_customization(widget: QWidget, window_key: str, layout: Optiona
                 ed.setVisible(is_vis)
             for fl in widget.findChildren(QFormLayout):
                 lbl_w = fl.labelForField(ed)
-                if lbl_w is None:
+                hit_row = -1
+                if lbl_w is not None:
+                    for r_i in range(fl.rowCount()):
+                        l_it0 = fl.itemAt(r_i, QFormLayout.ItemRole.LabelRole)
+                        if l_it0 is not None and l_it0.widget() is lbl_w:
+                            hit_row = r_i
+                            break
+                else:
                     # Rechercher aussi si `ed` est imbriqué dans un QHBoxLayout/QWidget de la ligne
                     for r_i in range(fl.rowCount()):
                         f_item = fl.itemAt(r_i, QFormLayout.ItemRole.FieldRole)
                         if _item_contains(f_item, ed):
                             l_item = fl.itemAt(r_i, QFormLayout.ItemRole.LabelRole)
                             lbl_w = l_item.widget() if l_item is not None else None
+                            hit_row = r_i
                             break
+                if lbl_w is None:
+                    det = ed.property("_studio_detached_label")
+                    if isinstance(det, QWidget):
+                        lbl_w = det
                 if lbl_w is not None:
                     if not is_vis or lbl_pos == "hidden":
                         lbl_w.setVisible(False)
@@ -729,6 +864,35 @@ def apply_window_customization(widget: QWidget, window_key: str, layout: Optiona
                         if isinstance(lbl_w, QLabel) and wf.get("label"):
                             txt_l = str(wf["label"]).strip()
                             lbl_w.setText(txt_l if txt_l.endswith(":") else f"{txt_l} :")
+                        # Déplacer physiquement le libellé au-dessus (top) ou à droite (right) dans le QFormLayout
+                        if hit_row >= 0 and lbl_pos in ("top", "right") and not ed.property("_studio_detached_label"):
+                            taken_l = fl.takeRow(hit_row)
+                            l_it_x: Any = taken_l.labelItem
+                            f_it_x: Any = taken_l.fieldItem
+                            lab_w = l_it_x.widget() if l_it_x is not None else None
+                            fld_o = (f_it_x.widget() or f_it_x.layout()) if f_it_x is not None else None
+                            if lab_w is not None and fld_o is not None:
+                                ed.setProperty("_studio_detached_label", lab_w)
+                                if lbl_pos == "top":
+                                    box_l: Any = QVBoxLayout()
+                                    box_l.setContentsMargins(0, 0, 0, 0)
+                                    box_l.setSpacing(2)
+                                    box_l.addWidget(lab_w)
+                                    if isinstance(fld_o, QWidget):
+                                        box_l.addWidget(fld_o)
+                                    else:
+                                        box_l.addLayout(fld_o)
+                                else:
+                                    box_l = QHBoxLayout()
+                                    box_l.setContentsMargins(0, 0, 0, 0)
+                                    box_l.setSpacing(6)
+                                    if isinstance(fld_o, QWidget):
+                                        box_l.addWidget(fld_o, stretch=1)
+                                    else:
+                                        box_l.addLayout(fld_o)
+                                    box_l.addWidget(lab_w)
+                                fl.insertRow(hit_row, box_l)
+                                break
         # Appliquer les personnalisations d'onglets internes (renommage, visibilité, sous-onglets personnalisés)
         from PySide6.QtWidgets import QTabWidget as _QTabWidget
         tw_win = widget.findChild(_QTabWidget)
@@ -776,9 +940,51 @@ def apply_window_customization(widget: QWidget, window_key: str, layout: Optiona
                     cw.setProperty("_studio_subtab_id", st_id)
                     tw_win.addTab(cw, str(st_def.get("title", "Onglet perso")))
                     existing_st_ids.add(st_id)
+            # Déplacer un champ vers un autre sous-onglet interne si `target_subtab` est défini
+            for wf in (cfg.get("fields") or []):
+                t_sub = wf.get("target_subtab")
+                if t_sub is None or not isinstance(t_sub, int) or not (0 <= t_sub < tw_win.count()):
+                    continue
+                fk = str(wf.get("key") or "")
+                ed = resolve_field_widget(widget, fk) if fk else None
+                dest_page = tw_win.widget(t_sub)
+                if ed is None or dest_page is None or dest_page.isAncestorOf(ed):
+                    continue
+                # Trouver le QFormLayout source contenant `ed`
+                src_fl: Optional[QFormLayout] = None
+                src_row = -1
+                for fl in widget.findChildren(QFormLayout):
+                    for r_i in range(fl.rowCount()):
+                        f_item = fl.itemAt(r_i, QFormLayout.ItemRole.FieldRole) or fl.itemAt(r_i, QFormLayout.ItemRole.SpanningRole)
+                        if _item_contains(f_item, ed):
+                            src_fl = fl
+                            src_row = r_i
+                            break
+                    if src_fl is not None:
+                        break
+                if src_fl is None or src_row < 0:
+                    continue
+                dest_fl = dest_page.findChild(QFormLayout)
+                if dest_fl is None:
+                    dest_lay = dest_page.layout()
+                    if isinstance(dest_lay, (QVBoxLayout, QHBoxLayout)):
+                        dest_fl = QFormLayout()
+                        dest_lay.addLayout(dest_fl)
+                if dest_fl is None:
+                    continue
+                taken_row = src_fl.takeRow(src_row)
+                l_item_t: Any = taken_row.labelItem
+                f_item_t: Any = taken_row.fieldItem
+                lab_o = (l_item_t.widget() or l_item_t.layout()) if l_item_t is not None else None
+                fld_o = (f_item_t.widget() or f_item_t.layout()) if f_item_t is not None else None
+                if lab_o is not None and fld_o is not None:
+                    dest_fl.addRow(lab_o, fld_o)
+                elif fld_o is not None:
+                    dest_fl.addRow(fld_o)
         # Appliquer l'ordre / la position verticale et fusion horizontale des champs déplacés dans le Studio
         if cfg.get("fields"):
             _reorder_form_rows(widget, cfg.get("fields") or [])
+        apply_theme_customization(widget, layout=layout)
         # Adaptation automatique si aucune taille manuelle n'a été forcée dans le Studio
         if not (w >= 400 and h >= 300):
             from theme_qt import auto_fit_dialog
@@ -786,8 +992,73 @@ def apply_window_customization(widget: QWidget, window_key: str, layout: Optiona
         else:
             from theme_qt import clamp_dialog_to_screen
             clamp_dialog_to_screen(widget)
+        install_studio_shortcut(widget, window_key)
     except Exception as e:
         logger.debug(f"apply_window_customization({window_key}): {e}")
+
+
+def install_studio_shortcut(widget: QWidget, window_key: str) -> None:
+    """Installe le raccourci Ctrl+Shift+E sur toute fenêtre personnalisable pour ouvrir le Studio dessus."""
+    if _SUPPRESS_AUTO_CUSTOMIZE or widget.property("_studio_shortcut_installed"):
+        return
+    try:
+        from PySide6.QtGui import QKeySequence, QShortcut
+        sc = QShortcut(QKeySequence("Ctrl+Shift+E"), widget)
+
+        def _open_studio_here() -> None:
+            try:
+                from ui_studio_dialog_qt import UiStudioDialogQt
+                dlg = UiStudioDialogQt(parent=widget, initial_tab=3, initial_window=window_key)
+                dlg.layout_applied.connect(lambda: apply_window_customization(widget, window_key))
+                dlg.exec()
+            except Exception as exc:
+                logger.debug(f"install_studio_shortcut({window_key}): {exc}")
+
+        sc.activated.connect(_open_studio_here)
+        widget.setProperty("_studio_shortcut_installed", True)
+        widget.setProperty("_studio_shortcut_ref", sc)
+    except Exception:
+        pass
+
+
+def _safe_eval_formula(expr: str, env: dict[str, float]) -> float:
+    """Évalue une formule arithmétique simple (+, -, *, /, parenthèses, variables) sans eval()."""
+    expr = (expr or "").strip().lstrip("=").strip()
+    if not expr:
+        return 0.0
+    ops_bin: dict[type[ast.operator], Callable[[float, float], float]] = {
+        ast.Add: operator.add,
+        ast.Sub: operator.sub,
+        ast.Mult: operator.mul,
+        ast.Div: lambda a, b: a / b if abs(b) > 1e-12 else 0.0,
+    }
+    ops_un: dict[type[ast.unaryop], Callable[[float], float]] = {
+        ast.UAdd: operator.pos,
+        ast.USub: operator.neg,
+    }
+
+    def _eval(node: ast.AST) -> float:
+        if isinstance(node, ast.Expression):
+            return _eval(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return float(node.value)
+        if isinstance(node, ast.Name):
+            return float(env.get(node.id, 0.0))
+        if isinstance(node, ast.BinOp):
+            fn_b = ops_bin.get(type(node.op))
+            if fn_b is not None:
+                return float(fn_b(_eval(node.left), _eval(node.right)))
+        if isinstance(node, ast.UnaryOp):
+            fn_u = ops_un.get(type(node.op))
+            if fn_u is not None:
+                return float(fn_u(_eval(node.operand)))
+        raise ValueError("Expression non supportée")
+
+    try:
+        tree = ast.parse(expr, mode="eval")
+        return round(_eval(tree), 3)
+    except Exception:
+        return 0.0
 
 
 class CustomTabWidgetQt(QWidget):
@@ -805,6 +1076,8 @@ class CustomTabWidgetQt(QWidget):
         self._get_context = get_context_cb
         self._data_path = data_path
         self._editors: dict[str, tuple[str, QWidget]] = {}
+        self._formulas: list[tuple[str, str, QLineEdit]] = []
+        self._required_keys: dict[str, str] = {}
         self._build_ui()
         self.load_data()
 
@@ -876,10 +1149,71 @@ class CustomTabWidgetQt(QWidget):
                     ed: QWidget = QLabel(f"<b>{lbl}</b>")
                     ed.setStyleSheet(f"color:{COLORS.get('primary_dark', '#1E3A8A')}; font-size:11pt;")
                     bv.addWidget(ed)
+                elif ftype == "section":
+                    bv = QVBoxLayout(box)
+                    bv.setContentsMargins(2, 2, 2, 2)
+                    bv.setSpacing(3)
+                    sec_lbl = QLabel(f"<b>{lbl}</b>")
+                    sec_lbl.setStyleSheet(f"color:{COLORS.get('primary', '#2563EB')}; font-size:10pt;")
+                    line = QFrame()
+                    line.setFrameShape(QFrame.Shape.HLine)
+                    line.setStyleSheet("color:#CBD5E1;")
+                    bv.addWidget(sec_lbl)
+                    bv.addWidget(line)
+                elif ftype == "image":
+                    bv = QVBoxLayout(box)
+                    bv.setContentsMargins(2, 2, 2, 2)
+                    img_lbl = QLabel()
+                    img_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                    img_path = str(f.get("options") or f.get("default") or "").strip()
+                    pm = QPixmap(img_path) if img_path and Path(img_path).exists() else QPixmap()
+                    if not pm.isNull():
+                        img_lbl.setPixmap(pm.scaled(max(24, fw - 8), max(24, fh - 8), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+                    else:
+                        img_lbl.setText(f"🖼️ {lbl}\n(Image introuvable)")
+                        img_lbl.setStyleSheet("border:1px dashed #94A3B8; border-radius:6px; color:#64748B; background:#F8FAFC;")
+                    if f.get("tooltip"):
+                        img_lbl.setToolTip(str(f["tooltip"]))
+                    bv.addWidget(img_lbl)
+                elif ftype == "link":
+                    bv = QVBoxLayout(box)
+                    bv.setContentsMargins(2, 2, 2, 2)
+                    target_url = str(f.get("options") or f.get("default") or "").strip()
+                    btn_lnk = QPushButton(f"🔗 {lbl}")
+                    btn_lnk.setCursor(Qt.CursorShape.PointingHandCursor)
+                    btn_lnk.setStyleSheet(
+                        f"QPushButton{{background:{COLORS.get('primary', '#2563EB')}; color:white; "
+                        f"border-radius:6px; padding:6px 12px; font-weight:600;}}"
+                    )
+                    if target_url:
+                        btn_lnk.setToolTip(str(f.get("tooltip") or target_url))
+                        def _open_lnk(_checked: bool = False, u: str = target_url) -> None:
+                            qurl = QUrl(u) if ("://" in u or u.startswith("mailto:")) else QUrl.fromLocalFile(u)
+                            QDesktopServices.openUrl(qurl)
+                        btn_lnk.clicked.connect(_open_lnk)
+                    bv.addWidget(btn_lnk)
+                elif ftype == "card":
+                    bv = QVBoxLayout(box)
+                    bv.setContentsMargins(0, 0, 0, 0)
+                    bg_c = str(f.get("options") or "").strip()
+                    if not (bg_c.startswith("#") and len(bg_c) == 7):
+                        bg_c = "#F8FAFC"
+                    card_fr = QFrame()
+                    card_fr.setStyleSheet(f"QFrame{{background:{bg_c}; border:1.5px solid #CBD5E1; border-radius:8px;}}")
+                    cv = QVBoxLayout(card_fr)
+                    cv.setContentsMargins(10, 8, 10, 8)
+                    c_hdr = QLabel(f"<b>{lbl}</b>")
+                    c_hdr.setStyleSheet(f"color:{COLORS.get('primary_dark', '#1E3A8A')}; border:none; background:transparent;")
+                    cv.addWidget(c_hdr)
+                    cv.addStretch()
+                    bv.addWidget(card_fr)
+                    box.lower()
                 elif ftype == "checkbox":
                     bv = QVBoxLayout(box)
                     bv.setContentsMargins(2, 2, 2, 2)
                     ed = QCheckBox(lbl)
+                    if f.get("tooltip"):
+                        ed.setToolTip(str(f["tooltip"]))
                     bv.addWidget(ed)
                     self._editors[key] = (ftype, ed)
                 else:
@@ -889,15 +1223,31 @@ class CustomTabWidgetQt(QWidget):
                         ed = QDoubleSpinBox()
                         ed.setRange(-999_999_999.0, 999_999_999.0)
                         ed.setDecimals(3)
+                        ed.valueChanged.connect(self._recalc_formulas)
                     elif ftype == "date":
                         ed = QDateEdit()
                         ed.setDisplayFormat("dd/MM/yyyy")
                         ed.setCalendarPopup(True)
                         ed.setDate(QDate.currentDate())
+                    elif ftype == "combo":
+                        ed = QComboBox()
+                        opts = [o.strip() for o in str(f.get("options") or "").split(";") if o.strip()]
+                        ed.addItems(opts or ["Option 1", "Option 2"])
+                    elif ftype == "formula":
+                        ed = QLineEdit()
+                        ed.setReadOnly(True)
+                        ed.setStyleSheet("background:#F1F5F9; font-weight:bold; color:#0F766E;")
+                        self._formulas.append((key, str(f.get("options") or f.get("default") or ""), ed))
                     else:
                         ed = QLineEdit()
 
-                    lb = QLabel(f"{lbl} :")
+                    if f.get("tooltip"):
+                        ed.setToolTip(str(f["tooltip"]))
+                    is_req = bool(f.get("required", False))
+                    if is_req and ftype != "formula":
+                        self._required_keys[key] = lbl
+                    lbl_txt = f"{lbl} <span style='color:#DC2626;'>*</span> :" if is_req else f"{lbl} :"
+                    lb = QLabel(lbl_txt)
                     lb.setStyleSheet("font-weight:600; font-size:9pt; color:#334155;")
                     if lbl_pos in ("left", "right"):
                         bh = QHBoxLayout(box)
@@ -970,6 +1320,18 @@ class CustomTabWidgetQt(QWidget):
         foot.addWidget(btn_save)
         vl.addLayout(foot)
 
+    def _recalc_formulas(self, *_args) -> None:
+        if not self._formulas:
+            return
+        env: dict[str, float] = {}
+        for k, (ft, ed) in self._editors.items():
+            if ft == "number" and isinstance(ed, QDoubleSpinBox):
+                env[k] = float(ed.value())
+        for _fk, expr, ed_f in self._formulas:
+            val = _safe_eval_formula(expr, env)
+            ed_f.setText(f"{val:.3f}")
+            env[_fk] = val
+
     def load_data(self) -> None:
         sk = self._scope_key()
         vals = get_custom_tab_values(self.tab_def["id"], sk, path=self._data_path)
@@ -988,22 +1350,42 @@ class CustomTabWidgetQt(QWidget):
                 ed.setDate(qd if qd.isValid() else QDate.currentDate())
             elif ftype == "checkbox" and isinstance(ed, QCheckBox):
                 ed.setChecked(v if isinstance(v, bool) else str(v).lower() in ("1", "true", "oui"))
+            elif ftype == "combo" and isinstance(ed, QComboBox):
+                idx_c = ed.findText(str(v or ""))
+                if idx_c >= 0:
+                    ed.setCurrentIndex(idx_c)
             elif isinstance(ed, QLineEdit):
                 ed.setText(str(v or ""))
+        self._recalc_formulas()
         self._lbl_status.setText("")
 
     def save_data(self) -> None:
+        self._recalc_formulas()
         vals: dict[str, Any] = {}
+        missing_req: list[str] = []
         for key, (ftype, ed) in self._editors.items():
             if ftype == "multiline" and isinstance(ed, QTextEdit):
-                vals[key] = ed.toPlainText()
+                txt = ed.toPlainText()
+                vals[key] = txt
+                if key in self._required_keys and not txt.strip():
+                    missing_req.append(self._required_keys[key])
             elif ftype == "number" and isinstance(ed, QDoubleSpinBox):
                 vals[key] = round(ed.value(), 3)
             elif ftype == "date" and isinstance(ed, QDateEdit):
                 vals[key] = ed.date().toString("yyyy-MM-dd")
             elif ftype == "checkbox" and isinstance(ed, QCheckBox):
                 vals[key] = ed.isChecked()
+            elif ftype == "combo" and isinstance(ed, QComboBox):
+                vals[key] = ed.currentText()
             elif isinstance(ed, QLineEdit):
-                vals[key] = ed.text()
+                txt = ed.text()
+                vals[key] = txt
+                if key in self._required_keys and not txt.strip():
+                    missing_req.append(self._required_keys[key])
+        if missing_req:
+            self._lbl_status.setStyleSheet("color:#DC2626; font-weight:600; font-size:9pt;")
+            self._lbl_status.setText(f"⚠️ Champs obligatoires manquants : {', '.join(missing_req)}")
+            return
         save_custom_tab_values(self.tab_def["id"], self._scope_key(), vals, path=self._data_path)
+        self._lbl_status.setStyleSheet("color:#0F766E; font-weight:600; font-size:9pt;")
         self._lbl_status.setText("✅ Données enregistrées.")

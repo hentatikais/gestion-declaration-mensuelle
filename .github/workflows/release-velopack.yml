@@ -78,6 +78,18 @@ jobs:
           python build_all_versions.py --check-only
           python -m py_compile startup_fix_qt.py app_qt.py updater_qt.py models.py database_pg.py pg_service_manager.py db_connection_dialog_qt.py
 
+      - name: Exclude build folders from Windows Defender (faster MSVC/Nuitka)
+        run: |
+          try {
+            Add-MpPreference -ExclusionPath "${{ github.workspace }}" -ErrorAction SilentlyContinue
+            Add-MpPreference -ExclusionPath "${{ runner.temp }}" -ErrorAction SilentlyContinue
+            $pyDir = Split-Path (Get-Command python).Source -Parent
+            Add-MpPreference -ExclusionPath $pyDir -ErrorAction SilentlyContinue
+            Write-Host "Windows Defender exclusions applied."
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
+
       - name: Cache Nuitka build & clcache artifacts
         uses: actions/cache@v4
         with:
