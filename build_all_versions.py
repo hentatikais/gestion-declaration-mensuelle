@@ -194,7 +194,6 @@ def build_version(
         "--msvc=latest",
         "--standalone",
         f"--lto={lto_mode}",
-        "--python-flag=no_docstrings",
         "--show-progress",
         "--show-scons",
         "--assume-yes-for-downloads",
