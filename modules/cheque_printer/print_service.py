@@ -119,7 +119,8 @@ def render_document(painter: QPainter, printer: QPrinter, champs, valeurs: dict,
         texte = valeurs.get(key, "")
         if not texte:
             continue
-        font = QFont("Arial", champ.get("size", 10))
+        font = QFont("Arial")
+        font.setPointSizeF(float(champ.get("size", 10)))
         font.setBold(bool(champ.get("bold", False)))
         painter.setFont(font)
         x = (champ["x"] + offset_x_mm) * px_per_mm

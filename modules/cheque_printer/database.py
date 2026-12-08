@@ -192,23 +192,26 @@ def champs_virement_amen() -> list[dict[str, Any]]:
     ]
     for i, y in enumerate((62, 72, 82, 92), start=1):
         champs += [
-            _champ_modele(f"LIGNE{i}_NOM", f"Bénéficiaire {i} - nom et prénom", 9.5, y, 9, False, 92),
-            _champ_modele(f"LIGNE{i}_BANQUE", f"Bénéficiaire {i} - banque", 107.5, y, 9, False, 27),
-            _champ_modele(f"LIGNE{i}_COMPTE", f"Bénéficiaire {i} - n° de compte", 136.5, y, 9, False, 31),
-            _champ_modele(f"LIGNE{i}_MONTANT", f"Bénéficiaire {i} - montant", 169, y, 9, False, 30),
+            _champ_modele(f"LIGNE{i}_NOM", f"Bénéficiaire {i} - nom et prénom", 9.5, y, 9, False, 89),
+            {**_champ_modele(f"LIGNE{i}_BANQUE", f"Bénéficiaire {i} - banque", 100.0, y, 9, False, 25.5), "align": "center"},
+            {**_champ_modele(f"LIGNE{i}_COMPTE", f"Bénéficiaire {i} - n° de compte", 127.0, y, 10, False, 40.0), "align": "center"},
+            _champ_modele(f"LIGNE{i}_MONTANT", f"Bénéficiaire {i} - montant", 169, y, 9, False, 28),
         ]
     champs += [
-        _champ_modele("TOTAL", "Total", 169, 101.5, 10, True, 30),
+        _champ_modele("TOTAL", "Total", 169, 101.5, 10, True, 28),
         _champ_modele("MOTIF", "Objet du virement", 35, 104.5, 9, False, 118),
-        _champ_modele("MONTANT_LETTRES", "Montant en toutes lettres", 44, 109.7, 9, False, 110),
-        _champ_modele("MONTANT_LETTRES_2", "Montant en toutes lettres (suite)", 44, 115.5, 9, False, 110),
+        _champ_modele("MONTANT_LETTRES", "Montant en toutes lettres", 44, 109.5, 8.5, False, 113),
+        _champ_modele("MONTANT_LETTRES_2", "Montant en toutes lettres (suite)", 44, 114.2, 8.5, False, 113),
     ]
     for c in champs:
         cle = str(c.get("key", ""))
         if cle == "DONNEUR_ORDRE_COMPTE":
             c["cases_x_mm"] = list(CASES_COMPTE_AMEN_MM)
             c["y"] = 35.8
-        elif re.fullmatch(r"LIGNE\d+_(BANQUE|COMPTE|MONTANT)", cle):
+        elif re.fullmatch(r"LIGNE\d+_COMPTE", cle):
+            c["reduire_pour_tenir"] = True
+            c["taille_min"] = 6.5
+        elif re.fullmatch(r"LIGNE\d+_(BANQUE|MONTANT)", cle):
             c["reduire_pour_tenir"] = True
             c["taille_min"] = 6
     return champs
@@ -286,7 +289,8 @@ def init_db() -> None:
                 par_defaut=False,
             ))
 
-        if s.query(CpModele).filter_by(type="virement", nom=NOM_VIREMENT_AMEN).count() == 0:
+        amen_row = s.query(CpModele).filter_by(type="virement", nom=NOM_VIREMENT_AMEN).first()
+        if amen_row is None:
             s.add(CpModele(
                 type="virement",
                 nom=NOM_VIREMENT_AMEN,
@@ -297,6 +301,29 @@ def init_db() -> None:
                 fond_image="fond_amen_rib_large.jpeg" if resoudre_fond("fond_amen_rib_large.jpeg") else None,
                 par_defaut=False,
             ))
+        else:
+            # Migration douce : agrandir la colonne RIB (x=127, largeur=40, police 10pt) et ajuster montant en lettres
+            try:
+                old_champs = json.loads(amen_row.champs_json or "[]")
+                needs_mig = any(
+                    c.get("key") == "LIGNE1_COMPTE" and float(c.get("largeur", 0) or 0) <= 32.0
+                    for c in old_champs if isinstance(c, dict)
+                )
+                if needs_mig:
+                    fresh_by_key = {c["key"]: c for c in champs_virement_amen()}
+                    updated = []
+                    for c in old_champs:
+                        k = c.get("key") if isinstance(c, dict) else None
+                        if k in fresh_by_key and (
+                            re.fullmatch(r"LIGNE\d+_(BANQUE|COMPTE)", str(k))
+                            or k in ("MONTANT_LETTRES", "MONTANT_LETTRES_2")
+                        ):
+                            updated.append(fresh_by_key[k])
+                        else:
+                            updated.append(c)
+                    amen_row.champs_json = json.dumps(updated, ensure_ascii=False)
+            except Exception:
+                pass
 
         if s.query(CpModele).filter_by(type="traite", nom=NOM_TRAITE_IORT).count() == 0:
             s.add(CpModele(
