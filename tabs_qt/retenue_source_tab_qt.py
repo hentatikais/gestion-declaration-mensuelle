@@ -606,6 +606,8 @@ class RetenueSourceTabQt(QWidget):
             from export_tej import TejDashboardDialog
             dlg = TejDashboardDialog(self, self.db_manager, societe_id=societe_id, declaration_id=declaration_id)
             dlg.exec()
+            if getattr(dlg, "_retenues_modified", False) and self.refresh_callback:
+                self.refresh_callback()
         except Exception as e:
             logger.error(f"_open_tej_dashboard error: {e}", exc_info=True)
             styled_critical(self, "Erreur Dashboard TEJ", f"Impossible d'ouvrir le dashboard TEJ :\n{e}")

@@ -514,9 +514,15 @@ class RecapTabQt(QWidget):
                     logger.warning(f"Déclaration {declaration.id} introuvable en base")
                     return
 
-                # ── Calculs Marge Brute et Nette ──
+                # ── Calculs Marge Brute et Nette (1 seule déclaration active par mois : évite doublons rectificatives) ──
                 from sqlalchemy import case
                 from models import ContratLocation, RetenueSource
+                from utils_fiscal import active_declarations_for_year
+
+                decl_id_to_mois = active_declarations_for_year(
+                    session, int(decl.societe_id), int(decl.annee), max_mois=int(decl.mois)
+                )
+                decl_ids_ytd = list(decl_id_to_mois.keys()) or [int(decl.id)]
 
                 ventes_annee = (session.query(
                     func.coalesce(func.sum(
@@ -526,10 +532,7 @@ class RecapTabQt(QWidget):
                         )
                     ), 0.0)
                 )
-                    .join(DeclarationMensuelle, FactureVente.declaration_id == DeclarationMensuelle.id)
-                    .filter(DeclarationMensuelle.societe_id == decl.societe_id,
-                            DeclarationMensuelle.annee == decl.annee,
-                            DeclarationMensuelle.mois <= decl.mois)
+                    .filter(FactureVente.declaration_id.in_(decl_ids_ytd))
                     .scalar() or 0.0)
                 _ta_lower = func.lower(func.coalesce(FactureAchat.type_achat, ''))
                 achats_annee = (session.query(
@@ -540,10 +543,7 @@ class RecapTabQt(QWidget):
                         )
                     ), 0.0)
                 )
-                    .join(DeclarationMensuelle, FactureAchat.declaration_id == DeclarationMensuelle.id)
-                    .filter(DeclarationMensuelle.societe_id == decl.societe_id,
-                            DeclarationMensuelle.annee == decl.annee,
-                            DeclarationMensuelle.mois <= decl.mois,
+                    .filter(FactureAchat.declaration_id.in_(decl_ids_ytd),
                             ~_ta_lower.like('%immob%'),
                             ~_ta_lower.like('%equip%'),
                             ~_ta_lower.like('%équip%'),
@@ -557,10 +557,7 @@ class RecapTabQt(QWidget):
                         )
                     ), 0.0)
                 )
-                    .join(DeclarationMensuelle, FactureAchat.declaration_id == DeclarationMensuelle.id)
-                    .filter(DeclarationMensuelle.societe_id == decl.societe_id,
-                            DeclarationMensuelle.annee == decl.annee,
-                            DeclarationMensuelle.mois <= decl.mois,
+                    .filter(FactureAchat.declaration_id.in_(decl_ids_ytd),
                             _ta_lower.like('%frais%'))
                     .scalar() or 0.0)
                 marge_annee = float(ventes_annee) - float(achats_annee)
@@ -579,23 +576,14 @@ class RecapTabQt(QWidget):
                         if str(r.code) in ("4", "5") or "loyer" in intitule or "location" in intitule:
                             loyer_mois += float(r.assiette or 0.0)
 
-                mois_decls = [row[0] for row in session.query(DeclarationMensuelle.mois).filter(
-                    DeclarationMensuelle.societe_id == decl.societe_id,
-                    DeclarationMensuelle.annee == decl.annee,
-                    DeclarationMensuelle.mois <= decl.mois
-                ).all()]
-                if not mois_decls:
-                    mois_decls = [decl.mois]
+                mois_decls = sorted(set(decl_id_to_mois.values())) or [decl.mois]
 
                 if contrats:
                     loyers_annee = float(sum(c.get_loyer_mois(decl.annee, m) for c in contrats for m in mois_decls))
                 else:
                     rs_loyers = (session.query(func.coalesce(func.sum(RetenueSource.assiette), 0.0))
-                        .join(DeclarationMensuelle, RetenueSource.declaration_id == DeclarationMensuelle.id)
                         .filter(
-                            DeclarationMensuelle.societe_id == decl.societe_id,
-                            DeclarationMensuelle.annee == decl.annee,
-                            DeclarationMensuelle.mois <= decl.mois,
+                            RetenueSource.declaration_id.in_(decl_ids_ytd),
                             (RetenueSource.code.in_(["4", "5"]) | RetenueSource.intitule.ilike("%loyer%"))
                         )
                         .scalar() or 0.0)
@@ -613,7 +601,7 @@ class RecapTabQt(QWidget):
                     b = float(p.salaire_brut or 0.0)
                     pat = getattr(p, "cnss_patronale", None)
                     if pat is None:
-                        t_pat = float(getattr(p, "taux_cnss_patronale", 16.57) or 16.57)
+                        t_pat = float(getattr(p, "taux_cnss_patronale", 17.07) or 17.07)
                         pat = round(b * (t_pat / 100.0), 3)
                     cout_p = b + float(pat or 0.0)
                     paie_annee += cout_p
@@ -621,6 +609,53 @@ class RecapTabQt(QWidget):
                         paie_mois += cout_p
                 paie_mois = round(paie_mois, 3)
                 paie_annee = round(paie_annee, 3)
+
+                # ── Impôts & Taxes d'exploitation (Classe 66 : TFP due + FOPROLOS + TCL + Autres taxes CA + Timbres achats) ──
+                from models import TFP, FOPROLOS, TaxesMunicipales, AutresTaxesCA
+                impots_taxes_mois = 0.0
+                impots_taxes_annee = 0.0
+                if decl_ids_ytd:
+                    for t_row in session.query(TFP).filter(TFP.declaration_id.in_(decl_ids_ytd)).all():
+                        val_t = float(t_row.taxe_due or 0.0)
+                        if val_t <= 0.0 and t_row.reste_a_payer is not None:
+                            val_t = float(t_row.reste_a_payer or 0.0)
+                        impots_taxes_annee += val_t
+                        if decl_id_to_mois.get(int(t_row.declaration_id)) == decl.mois:
+                            impots_taxes_mois += val_t
+                    for f_row in session.query(FOPROLOS).filter(FOPROLOS.declaration_id.in_(decl_ids_ytd)).all():
+                        val_f = float(f_row.contribution_due or 0.0)
+                        impots_taxes_annee += val_f
+                        if decl_id_to_mois.get(int(f_row.declaration_id)) == decl.mois:
+                            impots_taxes_mois += val_f
+                    for tm_row in session.query(TaxesMunicipales).filter(TaxesMunicipales.declaration_id.in_(decl_ids_ytd)).all():
+                        val_tm = float(getattr(tm_row, "total_municipal", 0.0) or 0.0)
+                        if val_tm <= 0.0:
+                            val_tm = float(getattr(tm_row, "tcl_restant_du", 0.0) or getattr(tm_row, "tcl_taxe_due", 0.0) or 0.0) + float(getattr(tm_row, "hotel_montant", 0.0) or 0.0) + float(getattr(tm_row, "licence_montant", 0.0) or 0.0)
+                        impots_taxes_annee += val_tm
+                        if decl_id_to_mois.get(int(tm_row.declaration_id)) == decl.mois:
+                            impots_taxes_mois += val_tm
+                    for ax_row in session.query(AutresTaxesCA).filter(AutresTaxesCA.declaration_id.in_(decl_ids_ytd)).all():
+                        if bool(getattr(ax_row, "charge_entreprise", False)):
+                            val_ax = float(ax_row.montant or 0.0)
+                            impots_taxes_annee += val_ax
+                            if decl_id_to_mois.get(int(ax_row.declaration_id)) == decl.mois:
+                                impots_taxes_mois += val_ax
+                    for fa_tb in session.query(FactureAchat).filter(FactureAchat.declaration_id.in_(decl_ids_ytd)).all():
+                        sign_tb = -1.0 if (getattr(fa_tb, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
+                        val_tb = round(sign_tb * float(getattr(fa_tb, "timbre", 0.0) or 0.0), 3)
+                        impots_taxes_annee += val_tb
+                        if decl_id_to_mois.get(int(fa_tb.declaration_id)) == decl.mois:
+                            impots_taxes_mois += val_tb
+                impots_taxes_mois = round(impots_taxes_mois, 3)
+                impots_taxes_annee = round(impots_taxes_annee, 3)
+
+                # ── Dotations aux amortissements (681) proratisées par mois ──
+                from immobilisations_dialog_qt import calculer_amortissements_mensuels
+                amort_by_m = calculer_amortissements_mensuels(
+                    session, int(decl.societe_id), int(decl.annee), max_mois=int(decl.mois)
+                )
+                amort_mois = round(amort_by_m.get(int(decl.mois), 0.0), 3)
+                amort_annee = round(sum(amort_by_m.values()), 3)
 
                 logger.info(f"RecapTabQt: déclaration {decl.id} chargée avec succès")
                 self._populate(
@@ -632,6 +667,10 @@ class RecapTabQt(QWidget):
                     frais_generaux_annee=float(frais_generaux_annee),
                     paie_mois=paie_mois,
                     paie_annee=paie_annee,
+                    impots_taxes_mois=impots_taxes_mois,
+                    impots_taxes_annee=impots_taxes_annee,
+                    amort_mois=amort_mois,
+                    amort_annee=amort_annee,
                 )
         except Exception as e:
             logger.error(f"RecapTabQt.load_data: {e}", exc_info=True)
@@ -643,7 +682,9 @@ class RecapTabQt(QWidget):
     def _populate(self, d, marge_annee: float = 0.0, loyer_mois: float = 0.0,
                   loyers_annee: float = 0.0, ventes_annee: float = 0.0,
                   frais_generaux_annee: float = 0.0,
-                  paie_mois: float = 0.0, paie_annee: float = 0.0):
+                  paie_mois: float = 0.0, paie_annee: float = 0.0,
+                  impots_taxes_mois: float = 0.0, impots_taxes_annee: float = 0.0,
+                  amort_mois: float = 0.0, amort_annee: float = 0.0):
         from theme_qt import COLORS
 
         fmt = _fmt_dt
@@ -962,8 +1003,8 @@ class RecapTabQt(QWidget):
             if is_achat_frais_generaux(getattr(f, 'type_achat', None))
         )
         marge_mois = ventes_ht_mois - achats_ht_mois
-        marge_nette_mois = marge_mois - loyer_mois - frais_generaux_mois - paie_mois
-        marge_nette_annee = marge_annee - loyers_annee - frais_generaux_annee - paie_annee
+        marge_nette_mois = marge_mois - loyer_mois - frais_generaux_mois - paie_mois - impots_taxes_mois - amort_mois
+        marge_nette_annee = marge_annee - loyers_annee - frais_generaux_annee - paie_annee - impots_taxes_annee - amort_annee
 
         # 1. Marge Brute Mois
         if ventes_ht_mois > 0:
@@ -1008,6 +1049,8 @@ class RecapTabQt(QWidget):
                 f"Loyers déduits : {fmt(loyer_mois)}\n"
                 f"Frais généraux déduits : {fmt(frais_generaux_mois)}\n"
                 f"Paie déduite (Brut + CNSS pat.) : {fmt(paie_mois)}\n"
+                f"Impôts & Taxes (TFP/FOPRO/TCL/CA/Timbres) : {fmt(impots_taxes_mois)}\n"
+                f"Amortissements proratisés (681) : {fmt(amort_mois)}\n"
                 f"Taux marge nette : {sub_mn_mois}\n"
                 f"(Cliquer pour le détail complet)"
             )
@@ -1027,6 +1070,8 @@ class RecapTabQt(QWidget):
                 f"Loyers annuels déduits : {fmt(loyers_annee)}\n"
                 f"Frais généraux annuels déduits : {fmt(frais_generaux_annee)}\n"
                 f"Paie annuelle déduite (Brut + CNSS pat.) : {fmt(paie_annee)}\n"
+                f"Impôts & Taxes annuels (TFP/FOPRO/TCL/CA/Timbres) : {fmt(impots_taxes_annee)}\n"
+                f"Amortissements annuels proratisés (681) : {fmt(amort_annee)}\n"
                 f"Taux marge nette annuelle : {sub_mn_annee}\n"
                 f"(Cliquer pour le détail complet)"
             )

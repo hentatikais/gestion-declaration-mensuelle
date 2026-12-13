@@ -490,6 +490,7 @@ class MainWindowQt(QMainWindow):
         # 3. Paie & Déclaration Employeur
         m_emp = add_submenu(m_decl, "💼 Paie & Déclaration Employeur", "💼")
         m_emp.addAction(rw_act("💼 Saisie de la Paie (RS · TFP · FOPROLOS)…", self._open_paie_mensuelle, icon="💼"))
+        m_emp.addAction(act("💿 Déclaration Trimestrielle CNSS (DS — Manuel & CD)…", self._open_cnss_trimestrielle, icon="💿"))
         m_emp.addAction(act("📋 Déclaration Employeur (template officiel)", self._generate_dec_employeur, icon="📋"))
 
         m_decl.addSeparator()
@@ -1711,6 +1712,32 @@ class MainWindowQt(QMainWindow):
             dlg.exec()
         except Exception as e:
             logger.error(f"_open_paie_mensuelle: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
+
+    def _open_cnss_trimestrielle(self):
+        """Ouvre le module Déclaration Trimestrielle CNSS (DS — Mode Manuel & Support CD)."""
+        from compat_bridge import require_feature
+        if not require_feature("paie", self):
+            return
+        soc_id = self._get_active_societe_id(allow_fallback=False)
+        if not soc_id:
+            styled_warning(self, "Attention", "Veuillez sélectionner un dossier société avant d'ouvrir la déclaration CNSS.")
+            return
+        try:
+            from cnss_trimestrielle_dialog_qt import CnssTrimestrielleDialogQt
+            annee_cur = getattr(self.current_declaration, "annee", None) if self.current_declaration else None
+            mois_cur = getattr(self.current_declaration, "mois", None) if self.current_declaration else None
+            trim_cur = ((mois_cur - 1) // 3 + 1) if mois_cur else None
+            dlg = CnssTrimestrielleDialogQt(
+                self,
+                self.db_manager,
+                societe_id=soc_id,
+                annee=annee_cur,
+                trimestre=trim_cur,
+            )
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_cnss_trimestrielle: {e}", exc_info=True)
             styled_critical(self, "Erreur", str(e))
 
     def _open_global_search(self):

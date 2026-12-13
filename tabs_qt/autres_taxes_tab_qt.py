@@ -18,7 +18,7 @@ from typing import Callable, Optional, Any
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QFrame, QPushButton, QDoubleSpinBox,
-    QLineEdit, QSpinBox, QComboBox, QDialog, QFormLayout,
+    QLineEdit, QSpinBox, QComboBox, QDialog, QFormLayout, QCheckBox,
     QTableWidget, QTableWidgetItem, QAbstractItemView, QMessageBox
 )
 from PySide6.QtCore import Qt, Signal, Slot
@@ -28,12 +28,13 @@ from compat_bridge import require_write
 logger = logging.getLogger(__name__)
 
 CA_COLS = [
-    ("Code",     60,  Qt.AlignmentFlag.AlignCenter),
-    ("Intitulé", 280, Qt.AlignmentFlag.AlignLeft),
-    ("Base",     110, Qt.AlignmentFlag.AlignRight),
-    ("Taux",      80, Qt.AlignmentFlag.AlignCenter),
-    ("Unité",     70, Qt.AlignmentFlag.AlignCenter),
-    ("Montant",  110, Qt.AlignmentFlag.AlignRight),
+    ("Code",      60,  Qt.AlignmentFlag.AlignCenter),
+    ("Intitulé", 260, Qt.AlignmentFlag.AlignLeft),
+    ("Base",     105, Qt.AlignmentFlag.AlignRight),
+    ("Taux",      75, Qt.AlignmentFlag.AlignCenter),
+    ("Unité",     65, Qt.AlignmentFlag.AlignCenter),
+    ("Montant",  105, Qt.AlignmentFlag.AlignRight),
+    ("À charge",  95, Qt.AlignmentFlag.AlignCenter),
 ]
 
 
@@ -187,6 +188,7 @@ class AutresTaxesTabQt(QWidget):
                 tx.taux or 0.0,
                 tx.unite or "%",
                 round(tx.montant or 0.0, 3),
+                "Entreprise" if bool(getattr(tx, "charge_entreprise", False)) else "Client",
             ]
             for c, (v, (_, _, align)) in enumerate(zip(vals, CA_COLS)):
                 item = self._item(v, align)
@@ -350,6 +352,13 @@ class AutreTaxeDialog(QDialog):
         self._montant_lbl.setFrameShape(QFrame.Shape.StyledPanel)
         fl.addRow("Montant (D) :", self._montant_lbl)
 
+        self._chk_charge_ent = QCheckBox("À la charge de l'entreprise (non payée par le client → déduite du résultat)")
+        self._chk_charge_ent.setToolTip(
+            "Cochez si cette taxe sur le CA est supportée par l'entreprise (non refacturée au client) "
+            "afin qu'elle soit déduite de l'État de Résultat et de la Marge Nette."
+        )
+        fl.addRow("", self._chk_charge_ent)
+
         vl.addLayout(fl)
 
         bar = QHBoxLayout()
@@ -377,6 +386,7 @@ class AutreTaxeDialog(QDialog):
         idx = self._unite_combo.findText(unite)
         if idx >= 0:
             self._unite_combo.setCurrentIndex(idx)
+        self._chk_charge_ent.setChecked(bool(getattr(tx, "charge_entreprise", False)))
         self._recalc()
 
     def _save(self):
@@ -404,6 +414,7 @@ class AutreTaxeDialog(QDialog):
                     tx_obj.taux = taux_val
                     tx_obj.unite = unite_val
                     tx_obj.montant = montant_val
+                    tx_obj.charge_entreprise = self._chk_charge_ent.isChecked()
                     session.commit()
             self.accept()
         except Exception as e:

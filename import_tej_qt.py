@@ -420,7 +420,119 @@ def read_tej_certificates(filepath: str) -> List[Dict[str, Any]]:
                     'code_attribue': code_att,
                 })
 
+    elif ext == '.xml':
+        certificates.extend(_read_tej_xml_certificates(filepath))
+
     return certificates
+
+
+def _read_tej_xml_certificates(filepath: str) -> List[Dict[str, Any]]:
+    """Lit un fichier XML officiel TEJ (<DeclarationsRS>) et extrait les certificats normalisés."""
+    with open(filepath, "r", encoding="utf-8", errors="replace") as f_xml:
+        return read_tej_xml_string(f_xml.read())
+
+
+def read_tej_xml_string(xml_str: str) -> List[Dict[str, Any]]:
+    """Parse une chaîne XML officielle TEJ (<DeclarationsRS>) et extrait les certificats normalisés."""
+    import xml.etree.ElementTree as ET
+
+    certs: List[Dict[str, Any]] = []
+    if not xml_str or not xml_str.strip():
+        return certs
+    root = ET.fromstring(xml_str.encode("utf-8"))
+    declarant = (root.findtext("./Declarant/Identifiant") or "").strip()
+    annee_txt = (root.findtext("./ReferenceDeclaration/AnneeDepot") or "").strip()
+    mois_txt = (root.findtext("./ReferenceDeclaration/MoisDepot") or "").strip()
+    def_annee = int(annee_txt) if annee_txt.isdigit() else datetime.now().year
+    def_mois = int(mois_txt) if mois_txt.isdigit() else datetime.now().month
+
+    op_to_dgi = {
+        "RS1_000002": 4,
+        "RS1_000001": 11,
+        "RS2_000001": 8,
+        "RS2_000002": 9,
+        "RS2_000003": 10,
+        "RS3_000001": 14,
+        "RS5_000001": 24,
+        "RS6_000001": 33,
+        "RS7_000001": 32,
+        "RS7_000002": 29,
+        "RS7_000003": 30,
+    }
+
+    row_idx = 0
+    for tag_name, statut_tej in (
+        ("AjouterCertificats", "Actif"),
+        ("ModifierCertificats", "Rectifié"),
+        ("SupprimerCertificats", "Annulé"),
+    ):
+        container = root.find(f"./{tag_name}")
+        if container is None:
+            continue
+        for c_el in container.findall("./Certificat"):
+            row_idx += 1
+            mf_el = c_el.find("./Beneficiaire/IdTaxpayer/MatriculeFiscal")
+            cin_el = c_el.find("./Beneficiaire/IdTaxpayer/CIN")
+            if mf_el is not None:
+                benef_id = (mf_el.findtext("./Identifiant") or "").strip()
+                type_id = (mf_el.findtext("./CategorieContribuable") or "PM").strip()
+            elif cin_el is not None:
+                benef_id = (cin_el.findtext("./Identifiant") or "").strip()
+                type_id = "CIN"
+            else:
+                benef_id = ""
+                type_id = ""
+            benef_nom = (c_el.findtext("./Beneficiaire/NometprenonOuRaisonsociale") or "").strip()
+            date_pay_raw = (c_el.findtext("./DatePayement") or "").strip()
+            mois_p, annee_p, date_p_str = parse_date_value(date_pay_raw) if date_pay_raw else (None, None, "")
+            ref_decl = (c_el.findtext("./Ref_certif_chez_declarant") or "").strip()
+
+            ht_mm = int(float((c_el.findtext("./TotalPayement/TotalMontantHT") or "0").strip() or 0))
+            tva_mm = int(float((c_el.findtext("./TotalPayement/TotalMontantTVA") or "0").strip() or 0))
+            ttc_mm = int(float((c_el.findtext("./TotalPayement/TotalMontantTTC") or "0").strip() or 0))
+            rs_mm = int(float((c_el.findtext("./TotalPayement/TotalMontantRS") or "0").strip() or 0))
+
+            ht = round(ht_mm / 1000.0, 3)
+            tva = round(tva_mm / 1000.0, 3)
+            ttc = round((ttc_mm if ttc_mm > 0 else (ht_mm + tva_mm)) / 1000.0, 3)
+            rs = round(rs_mm / 1000.0, 3)
+
+            first_op = c_el.find("./ListeOperations/Operation")
+            id_op = (first_op.attrib.get("IdTypeOperation") or "") if first_op is not None else ""
+            code_att, taux_att, base_corr = determine_code_retenue(ttc, rs)
+            if id_op in op_to_dgi:
+                code_att = op_to_dgi[id_op]
+                if code_att == 4 and type_id in ("PM", "1"):
+                    code_att = 5
+
+            certs.append({
+                'row_index': row_idx,
+                'declarant': declarant,
+                'num_cert': ref_decl,
+                'ref_cert': ref_decl,
+                'statut_tej': statut_tej,
+                'date_str': date_p_str or f"28/{def_mois:02d}/{def_annee}",
+                'date_creation_str': date_p_str or f"28/{def_mois:02d}/{def_annee}",
+                'date_paiement_str': date_p_str or f"28/{def_mois:02d}/{def_annee}",
+                'mois': mois_p if mois_p is not None else def_mois,
+                'annee': annee_p if annee_p is not None else def_annee,
+                'mois_creation': mois_p if mois_p is not None else def_mois,
+                'annee_creation': annee_p if annee_p is not None else def_annee,
+                'mois_paiement': mois_p,
+                'annee_paiement': annee_p,
+                'benef_nom': benef_nom,
+                'benef_id': benef_id,
+                'type_id': type_id,
+                'base_ht': ht,
+                'base_tva': tva,
+                'base_ttc': base_corr,
+                'montant_rs': rs,
+                'taux_calcule': (rs / base_corr) if base_corr > 0 else 0.0,
+                'taux_attribue': taux_att,
+                'code_attribue': code_att,
+            })
+
+    return certs
 
 
 class TejImportPreviewDialog(QDialog):

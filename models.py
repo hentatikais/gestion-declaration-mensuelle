@@ -1070,6 +1070,7 @@ class AutresTaxesCA(Base):
     taux = Column(Float, default=0)
     unite = Column(String(50), default='%')
     montant = Column(Float, default=0)
+    charge_entreprise = Column(Boolean, default=False)  # True = taxe non payée par le client (charge déductible du résultat)
     
     declaration = relationship("DeclarationMensuelle", back_populates="autres_taxes_ca")
 
@@ -1303,18 +1304,20 @@ class Tiers(Base):
         """Enregistre le N° de compte tiers spécifiquement pour le dossier `societe_id`."""
         import json as _json
         val = str(valeur or "").strip()
+        own_soc_id = getattr(self, "societe_id", None)
         if societe_id is not None:
+            sid_int = int(societe_id)
             cmap = self.get_compte_tiers_map()
             # Préserver l'ancien compte sur son dossier d'origine si la map était encore vide
             legacy = str(getattr(self, "compte_tiers", None) or "").strip()
-            if not cmap and legacy and self.societe_id is not None and int(self.societe_id) != int(societe_id):
-                cmap[str(int(self.societe_id))] = legacy
-            cmap[str(int(societe_id))] = val
-            self.comptes_tiers_par_societe = _json.dumps(cmap, ensure_ascii=False)
-            if self.societe_id is None or int(self.societe_id) == int(societe_id):
-                self.compte_tiers = val or None
+            if not cmap and legacy and own_soc_id is not None and int(own_soc_id) != sid_int:
+                cmap[str(int(own_soc_id))] = legacy
+            cmap[str(sid_int)] = val
+            setattr(self, "comptes_tiers_par_societe", _json.dumps(cmap, ensure_ascii=False))
+            if own_soc_id is None or int(own_soc_id) == sid_int:
+                setattr(self, "compte_tiers", val or None)
         else:
-            self.compte_tiers = val or None
+            setattr(self, "compte_tiers", val or None)
     telephone = Column(String(20))
     email = Column(String(100))
     adresse = Column(String(500))
@@ -1536,6 +1539,7 @@ class TejSubmissionLog(Base):
     nb_certificats = Column(Integer, default=0)
     total_rs = Column(Float, default=0.0)
     notes = Column(Text, nullable=True)
+    xml_content = Column(Text, nullable=True)       # Copie archivée du contenu XML complet en base
 
     declaration = relationship("DeclarationMensuelle", back_populates="tej_submissions")
 
@@ -1699,16 +1703,23 @@ class EtatResultatAnnuel(Base):
     stock_initial = Column(Float, default=0.0)
     stock_final = Column(Float, default=0.0)
 
-    # Charges & produits hors factures TVA (Classes 61/62/65/68/75)
+    # Charges & produits hors factures TVA (Classes 61/62/65/68/75/78)
     autres_charges_exploitation = Column(Float, default=0.0)
     charges_financieres = Column(Float, default=0.0)
+    produits_financiers = Column(Float, default=0.0)
     dotations_amortissements = Column(Float, default=0.0)
+    dotations_provisions = Column(Float, default=0.0)
+    reprises_provisions = Column(Float, default=0.0)
     autres_produits = Column(Float, default=0.0)
+    plus_values_cession = Column(Float, default=0.0)
+    impot_societes_manuel = Column(Float, default=0.0)
+    reintegrer_especes_5000 = Column(Boolean, default=True)
 
     # Passage Résultat Comptable -> Résultat Fiscal
     reintegrations_fiscales = Column(Float, default=0.0)
     deductions_fiscales = Column(Float, default=0.0)
     deficits_reportables = Column(Float, default=0.0)
+    ard_reportables = Column(Float, default=0.0)  # Amortissements Réputés Différés (report illimité, Art. 48)
 
     notes = Column(Text, nullable=True)
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
@@ -1731,6 +1742,7 @@ class Immobilisation(Base):
     compte_sce = Column(String(20), default='223')
     date_acquisition = Column(String(20), nullable=False)       # YYYY-MM-DD
     date_cession = Column(String(20), nullable=True)            # YYYY-MM-DD (optionnel)
+    prix_cession = Column(Float, default=0.0, nullable=True)    # Prix de cession HT (calcul plus/moins-value)
 
     valeur_origine = Column(Float, default=0.0)                 # Valeur HT d'acquisition
     taux_amortissement = Column(Float, default=15.0)            # En % (ex: 33.33, 20, 15, 10, 5)

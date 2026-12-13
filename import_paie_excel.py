@@ -72,12 +72,24 @@ def _clean_cin(val: Any) -> Optional[str]:
     return digits[:8]
 
 
+def _cnss_digits(val: Any) -> str:
+    digits = "".join(ch for ch in str(val or "") if ch.isdigit())
+    return "" if (not digits or set(digits) == {"0"}) else digits
+
+
 def _clean_cnss(val: Any) -> Optional[str]:
     s = str(val or "").strip()
-    digits = "".join(ch for ch in s if ch.isdigit())
-    if not digits or set(digits) == {"0"}:
+    digits = _cnss_digits(s)
+    if not digits:
         return None
+    if len(digits) == 10:
+        return f"{digits[:8]}-{digits[8:]}"
     return s[:30]
+
+
+def _norm_nom(val: Any) -> str:
+    s = _norm_hdr(val)
+    return " ".join(s.split())
 
 
 def _find_header_row(ws, required_tokens: tuple[str, ...], max_scan: int = 12) -> tuple[int, dict[str, int]]:
@@ -134,6 +146,7 @@ def _find_or_create_salarie(
             ),
         ).first()
     if existing is None and mat_cnss:
+        mat_dig = _cnss_digits(mat_cnss)
         existing = session.query(Tiers).filter(
             Tiers.matricule_cnss == mat_cnss,
             or_(
@@ -141,6 +154,18 @@ def _find_or_create_salarie(
                 and_(Tiers.salarie_societe_id.is_(None), Tiers.societe_id == societe_id),
             ),
         ).first()
+        if existing is None and mat_dig:
+            cands_cnss = session.query(Tiers).filter(
+                Tiers.matricule_cnss.isnot(None),
+                or_(
+                    Tiers.salarie_societe_id == societe_id,
+                    and_(Tiers.salarie_societe_id.is_(None), Tiers.societe_id == societe_id),
+                ),
+            ).all()
+            for cand in cands_cnss:
+                if _cnss_digits(cand.matricule_cnss) == mat_dig:
+                    existing = cand
+                    break
     if existing is None and nom_clean:
         existing = session.query(Tiers).filter(
             tiers_role_filter(TypeTiers.SALARIE),
@@ -163,6 +188,23 @@ def _find_or_create_salarie(
         if len(cands) == 1:
             existing = cands[0]
 
+    # Recherche inter-sociétés par CIN ou N° CNSS (cas d'un salarié qui change de société : évite tout doublon)
+    from_other_soc = False
+    if existing is None and cin:
+        existing = session.query(Tiers).filter(Tiers.cin == cin).first()
+        if existing is not None:
+            from_other_soc = True
+    if existing is None and mat_cnss:
+        mat_dig = _cnss_digits(mat_cnss)
+        existing = session.query(Tiers).filter(Tiers.matricule_cnss == mat_cnss).first()
+        if existing is None and mat_dig:
+            for cand in session.query(Tiers).filter(Tiers.matricule_cnss.isnot(None)).all():
+                if _cnss_digits(cand.matricule_cnss) == mat_dig:
+                    existing = cand
+                    break
+        if existing is not None:
+            from_other_soc = True
+
     created = False
     if existing is None:
         existing = Tiers(
@@ -184,6 +226,18 @@ def _find_or_create_salarie(
         existing.type_personne = "PP"
         if getattr(existing, "salarie_societe_id", None) is None:
             existing.salarie_societe_id = societe_id
+        elif from_other_soc:
+            # Salarié muté dans une autre société : conserver l'association aux deux dossiers
+            from models import Societe
+            if existing.societe_id is not None:
+                soc_new = session.get(Societe, societe_id)
+                if soc_new is not None and soc_new not in existing.societes_associees:
+                    existing.societes_associees.append(soc_new)
+                soc_old = session.get(Societe, existing.societe_id)
+                if soc_old is not None and soc_old not in existing.societes_associees:
+                    existing.societes_associees.append(soc_old)
+            if not extra or extra.get("salarie_actif", True) is not False:
+                existing.salarie_societe_id = societe_id
         if cin and not existing.cin:
             existing.cin = cin
         if mat_cnss and not existing.matricule_cnss:
@@ -294,6 +348,8 @@ def importer_journal_paie_excel(
     societe_id: int,
     filepath: str,
     sync_new_declarations: bool = True,
+    filtre_annee: Optional[int] = None,
+    filtre_mois: Optional[int] = None,
 ) -> dict[str, Any]:
     """Importe la feuille « Journal Détaillé » d'un fichier PolyPaye vers `PaieMensuelle`
     (et crée les `DeclarationMensuelle` / `Tiers` manquants si besoin)."""
@@ -336,8 +392,8 @@ def importer_journal_paie_excel(
         i_brut = _col_idx(hdrs, "salaire brut")
         i_cnss_s = _col_idx(hdrs, "cnss salarie")
         i_imp = _col_idx(hdrs, "salaire imposable")
-        i_irpp = _col_idx(hdrs, "irpp")
-        i_css = _col_idx(hdrs, "css")
+        i_irpp = _col_idx(hdrs, "irpp", "i.r.p.p", "retenue irpp", "rs irpp", "r.s", "retenue a la source", "impot")
+        i_css = _col_idx(hdrs, "css", "c.s.s", "contrib. sociale", "contribution sociale", "solidarite")
         i_arr_p = _col_idx(hdrs, "arrondi prec.")
         i_arr_n = _col_idx(hdrs, "arrondi nouv.")
         i_net = _col_idx(hdrs, "net a payer")
@@ -349,10 +405,24 @@ def importer_journal_paie_excel(
         for d in session.query(DeclarationMensuelle).filter_by(societe_id=societe_id).all():
             decl_cache[(int(d.annee), int(d.mois))] = (int(d.id), False)
 
+        # Identifier les mois déjà clôturés afin de ne jamais les modifier lors de l'import
+        closed_decl_ids: set[int] = {
+            int(did)
+            for (did,) in session.query(PaieMensuelle.declaration_id)
+            .filter(
+                PaieMensuelle.societe_id == societe_id,
+                PaieMensuelle.est_cloturee == True,  # noqa: E712
+            )
+            .distinct()
+            .all()
+            if did is not None
+        }
+
         # Cache des salariés existants en mémoire pour éviter les requêtes répétées sur 2000 lignes
         sal_cache: dict[str, Any] = {}
         salaries_crees = 0
         bulletins_importes = 0
+        mois_clotures_ignores: set[tuple[int, int]] = set()
         decls_to_sync: set[int] = set()
         mois_touches: set[tuple[int, int]] = set()
 
@@ -362,6 +432,10 @@ def importer_journal_paie_excel(
             an = _to_int(_cell(row, i_an), 0)
             mo = _to_int(_cell(row, i_mo), 0)
             if an < 2000 or an > 2100 or mo < 1 or mo > 12:
+                continue
+            if filtre_annee is not None and an != filtre_annee:
+                continue
+            if filtre_mois is not None and mo != filtre_mois:
                 continue
 
             nom = str(_cell(row, i_nom) or "").strip()
@@ -406,6 +480,9 @@ def importer_journal_paie_excel(
                 new_d_id: Any = getattr(new_d, "id")
                 decl_cache[(an, mo)] = (int(new_d_id), True)
             decl_id, was_new = decl_cache[(an, mo)]
+            if decl_id in closed_decl_ids:
+                mois_clotures_ignores.add((an, mo))
+                continue
             mois_touches.add((an, mo))
 
             # Pointage
@@ -426,7 +503,11 @@ def importer_journal_paie_excel(
             if s_sans_pr < 0.0:
                 s_sans_pr = round(r_trav + r_fer + r_cong + r_acc, 3)
                 if s_sans_pr == 0.0 and s_base > 0.0:
-                    s_sans_pr = s_base
+                    # Si s_base est un taux horaire (pointage en heures > 31), multiplier par les heures
+                    if j_trav_raw > 31.0 and s_base < 100.0:
+                        s_sans_pr = round(s_base * j_trav_raw, 3)
+                    else:
+                        s_sans_pr = s_base
 
             p_pres = round(_to_float(_cell(row, i_ppres), 0.0), 3)
             p_trans = round(_to_float(_cell(row, i_ptrans), 0.0), 3)
@@ -442,16 +523,35 @@ def importer_journal_paie_excel(
                 3,
             )
 
-            brut_val = _to_float(_cell(row, i_brut), -1.0)
-            if brut_val < 0.0:
+            brut_raw = _to_float(_cell(row, i_brut), -1.0)
+            brut_from_fallback = brut_raw < 0.0
+            if brut_from_fallback:
                 brut_val = round(s_sans_pr + p_pres + p_trans + p_autres, 3)
             else:
-                brut_val = round(brut_val, 3)
+                brut_val = round(brut_raw, 3)
 
             cnss_s = round(_to_float(_cell(row, i_cnss_s), 0.0), 3)
             cnss_p = round(_to_float(_cell(row, i_cnss_p), 0.0), 3)
+
+            # Garde-fou formules Excel non cachées : si brut_val est absent ou incohérent
+            # avec la CNSS salarié, reconstituer le brut depuis CNSS.
+            brut_reconstruit = False
+            if cnss_s > 0.0:
+                ref_rate = 0.0968
+                if cnss_p > 0.0:
+                    ratio_cnss = cnss_p / cnss_s
+                    if abs(ratio_cnss - (16.57 / 9.18)) < 0.03:
+                        ref_rate = 0.0918
+                    elif abs(ratio_cnss - (17.07 / 9.68)) < 0.03:
+                        ref_rate = 0.0968
+                incoherent_extreme = (brut_val <= 0.0 or (cnss_s / brut_val) > 0.15 or (cnss_s / brut_val) < 0.05)
+                incoherent_fallback = (brut_from_fallback and brut_val > 0.0 and abs((cnss_s / brut_val) - ref_rate) > 0.003)
+                if incoherent_extreme or incoherent_fallback:
+                    brut_val = round(cnss_s / ref_rate, 3)
+                    brut_reconstruit = True
+
             imp_val = _to_float(_cell(row, i_imp), -1.0)
-            if imp_val < 0.0:
+            if imp_val < 0.0 or (brut_reconstruit and imp_val <= 0.0):
                 imp_val = round(max(0.0, brut_val - cnss_s), 3)
             else:
                 imp_val = round(imp_val, 3)
@@ -461,7 +561,7 @@ def importer_journal_paie_excel(
             arr_p = _to_float(_cell(row, i_arr_p), 0.0)
             arr_n = _to_float(_cell(row, i_arr_n), 0.0)
             net_val = _to_float(_cell(row, i_net), -1.0)
-            if net_val < 0.0:
+            if net_val < 0.0 or (brut_reconstruit and net_val <= 0.0):
                 net_val = round(max(0.0, imp_val - irpp_v - css_v - arr_p + arr_n), 3)
             else:
                 net_val = round(net_val, 3)
@@ -469,17 +569,50 @@ def importer_journal_paie_excel(
             taux_s = round((cnss_s / brut_val) * 100.0, 2) if brut_val > 0 and cnss_s > 0 else 9.68
             taux_p = round((cnss_p / brut_val) * 100.0, 2) if brut_val > 0 and cnss_p > 0 else 17.07
 
-            # Upsert idempotent par (declaration_id, tiers_id / salarie_nom)
-            existing_p = session.query(PaieMensuelle).filter(
+            # Upsert idempotent et anti-doublon par (declaration_id, tiers_id / CIN / CNSS / nom ou préfixe)
+            tiers_cin = _clean_cin(getattr(tiers_obj, "cin", None))
+            tiers_cnss = _clean_cnss(mat_cnss or getattr(tiers_obj, "matricule_cnss", None))
+            tiers_cnss_dig = _cnss_digits(tiers_cnss)
+            nom_norm = _norm_nom(nom_complet)
+            tiers_nom_norm = _norm_nom(getattr(tiers_obj, "nom", None))
+
+            all_decl_rows = session.query(PaieMensuelle).filter(
                 PaieMensuelle.declaration_id == decl_id,
-                (PaieMensuelle.tiers_id == tiers_obj.id) | (PaieMensuelle.salarie_nom.ilike(nom_complet)),
-            ).first()
+            ).order_by(PaieMensuelle.id.asc()).all()
+
+            matched_rows = []
+            for p_cand in all_decl_rows:
+                if (getattr(p_cand, "type_paie", None) or "MENSUEL") != "MENSUEL":
+                    continue
+                same = False
+                if tiers_obj.id is not None and p_cand.tiers_id == tiers_obj.id:
+                    same = True
+                elif tiers_cin and _clean_cin(p_cand.cin) == tiers_cin:
+                    same = True
+                elif tiers_cnss_dig and _cnss_digits(p_cand.matricule_cnss) == tiers_cnss_dig:
+                    same = True
+                else:
+                    cand_nom_norm = _norm_nom(p_cand.salarie_nom)
+                    if cand_nom_norm and (
+                        cand_nom_norm == nom_norm
+                        or (tiers_nom_norm and cand_nom_norm == tiers_nom_norm)
+                        or (len(nom_norm) >= 8 and cand_nom_norm.startswith(nom_norm + " "))
+                        or (len(cand_nom_norm) >= 8 and nom_norm.startswith(cand_nom_norm + " "))
+                    ):
+                        same = True
+                if same:
+                    matched_rows.append(p_cand)
+
+            existing_p = matched_rows[0] if matched_rows else None
+            # Supprimer les éventuels doublons déjà présents pour ce salarié sur ce mois
+            for dup_p in matched_rows[1:]:
+                session.delete(dup_p)
 
             fields = {
                 "tiers_id": tiers_obj.id,
-                "salarie_nom": nom_complet,
-                "cin": getattr(tiers_obj, "cin", None),
-                "matricule_cnss": mat_cnss or getattr(tiers_obj, "matricule_cnss", None),
+                "salarie_nom": getattr(tiers_obj, "nom", None) or nom_complet,
+                "cin": tiers_cin,
+                "matricule_cnss": tiers_cnss,
                 "salaire_base": s_base if s_base > 0 else s_sans_pr,
                 "base_jours": 26.0,
                 "jours_travailles": j_trav,
@@ -515,16 +648,11 @@ def importer_journal_paie_excel(
             else:
                 for k, v in fields.items():
                     setattr(existing_p, k, v)
+            session.flush()
 
             bulletins_importes += 1
-            if sync_new_declarations:
-                if was_new:
-                    decls_to_sync.add(decl_id)
-                else:
-                    # Synchroniser aussi si la déclaration n'a pas encore de RS Code 1
-                    has_rs1 = session.query(RetenueSource.id).filter_by(declaration_id=decl_id, code=1).first()
-                    if not has_rs1:
-                        decls_to_sync.add(decl_id)
+            if sync_new_declarations and decl_id not in closed_decl_ids:
+                decls_to_sync.add(decl_id)
 
         session.flush()
         for did in sorted(decls_to_sync):
@@ -537,14 +665,22 @@ def importer_journal_paie_excel(
             "salaries_maj": 0,
             "bulletins_importes": bulletins_importes,
             "mois_touches": len(mois_touches),
+            "mois_clotures_ignores": len(mois_clotures_ignores),
             "declarations_sync": len(decls_to_sync),
         }
     finally:
         wb.close()
 
 
-def importer_fichier_paie_excel(session, societe_id: int, filepath: str) -> dict[str, Any]:
-    """Détecte automatiquement le type de fichier PolyPaye (Liste Salariés ou Journal Détaillé) et l'importe."""
+def importer_fichier_paie_excel(
+    session,
+    societe_id: int,
+    filepath: str,
+    filtre_annee: Optional[int] = None,
+    filtre_mois: Optional[int] = None,
+) -> dict[str, Any]:
+    """Détecte automatiquement le type de fichier PolyPaye (Liste Salariés ou Journal Détaillé) et l'importe.
+    Si `filtre_annee` / `filtre_mois` sont fournis, seules les lignes du mois demandé sont importées."""
     import openpyxl
 
     wb = openpyxl.load_workbook(filepath, read_only=True)
@@ -554,8 +690,101 @@ def importer_fichier_paie_excel(session, societe_id: int, filepath: str) -> dict
     if "Liste des Salariés" in sheets:
         return importer_liste_salaries_excel(session, societe_id, filepath)
     if "Journal Détaillé" in sheets:
-        return importer_journal_paie_excel(session, societe_id, filepath)
+        return importer_journal_paie_excel(
+            session,
+            societe_id,
+            filepath,
+            filtre_annee=filtre_annee,
+            filtre_mois=filtre_mois,
+        )
     raise ValueError(
         f"Format Excel non reconnu ({os.path.basename(filepath)}) : "
         f"feuilles trouvées = {sheets}. Attendu : « Liste des Salariés » ou « Journal Détaillé »."
     )
+def dedupliquer_paies_declaration(session, declaration_id: int) -> dict[str, int]:
+    """Détecte et supprime les doublons de `PaieMensuelle` sur une déclaration non clôturée
+    (ex. suite à une ancienne importation + une nouvelle importation).
+    Conserve la ligne la plus récente / complète et resynchronise la déclaration."""
+    from models import PaieMensuelle
+    from paie_dialog_qt import synchroniser_paie_vers_declaration
+
+    rows = (
+        session.query(PaieMensuelle)
+        .filter_by(declaration_id=declaration_id)
+        .order_by(PaieMensuelle.id.asc())
+        .all()
+    )
+    if not rows:
+        return {"supprimes": 0, "restants": 0}
+    if any(bool(getattr(r, "est_cloturee", False)) for r in rows):
+        return {"supprimes": 0, "restants": len(rows)}
+
+    # Grouper les lignes qui représentent le même salarié (même type_paie)
+    groups: list[list[Any]] = []
+    for r in rows:
+        tp = getattr(r, "type_paie", None) or "MENSUEL"
+        r_tid = getattr(r, "tiers_id", None)
+        r_cin = _clean_cin(getattr(r, "cin", None))
+        r_cnss = _cnss_digits(getattr(r, "matricule_cnss", None))
+        r_nom = _norm_nom(getattr(r, "salarie_nom", None))
+
+        placed = False
+        for grp in groups:
+            ref = grp[0]
+            if (getattr(ref, "type_paie", None) or "MENSUEL") != tp:
+                continue
+            g_tid = getattr(ref, "tiers_id", None)
+            g_cin = _clean_cin(getattr(ref, "cin", None))
+            g_cnss = _cnss_digits(getattr(ref, "matricule_cnss", None))
+            g_nom = _norm_nom(getattr(ref, "salarie_nom", None))
+
+            same = False
+            if r_tid is not None and g_tid is not None and r_tid == g_tid:
+                same = True
+            elif r_cin and g_cin and r_cin == g_cin:
+                same = True
+            elif r_cnss and g_cnss and r_cnss == g_cnss:
+                same = True
+            elif r_nom and g_nom and (
+                r_nom == g_nom
+                or (len(r_nom) >= 8 and g_nom.startswith(r_nom + " "))
+                or (len(g_nom) >= 8 and r_nom.startswith(g_nom + " "))
+            ):
+                same = True
+            if same:
+                grp.append(r)
+                placed = True
+                break
+        if not placed:
+            groups.append([r])
+
+    def _score_row(r: Any) -> tuple:
+        has_irpp_css = 1 if (float(r.rs_irpp or 0.0) > 0.0 or float(r.css_salarie or 0.0) > 0.0) else 0
+        has_brut = 1 if float(r.salaire_brut or 0.0) > 0.0 else 0
+        has_cin = 1 if _clean_cin(getattr(r, "cin", None)) else 0
+        has_cnss = 1 if _cnss_digits(getattr(r, "matricule_cnss", None)) else 0
+        return (has_brut, has_irpp_css, has_cin + has_cnss, int(r.id or 0))
+
+    supprimes = 0
+    for grp in groups:
+        if len(grp) <= 1:
+            continue
+        # Garder la ligne la plus complète / la plus récente (dernier import)
+        grp_sorted = sorted(grp, key=_score_row, reverse=True)
+        keep = grp_sorted[0]
+        # Compléter CIN / N° CNSS / tiers_id sur la ligne conservée si manquant
+        for dup in grp_sorted[1:]:
+            if not keep.tiers_id and dup.tiers_id:
+                keep.tiers_id = dup.tiers_id
+            if not keep.cin and dup.cin:
+                keep.cin = dup.cin
+            if not keep.matricule_cnss and dup.matricule_cnss:
+                keep.matricule_cnss = dup.matricule_cnss
+            session.delete(dup)
+            supprimes += 1
+
+    if supprimes > 0:
+        session.flush()
+        synchroniser_paie_vers_declaration(session, declaration_id)
+
+    return {"supprimes": supprimes, "restants": len(rows) - supprimes}

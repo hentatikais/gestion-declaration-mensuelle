@@ -380,6 +380,599 @@ class _TiersSortItem(QTableWidgetItem):
         return super().__lt__(other)
 
 
+def detecter_doublons_salaries_clusters(
+    session,
+    societe_id: Optional[int] = None,
+) -> list[dict[str, Any]]:
+    """Détecte de façon fiable les doublons de salariés (dans un dossier ou inter-sociétés)
+    selon :
+      1. Même CIN (normalisé 8 chiffres)
+      2. Même N° CNSS (chiffres bruts, avec ou sans tiret : 16481594-06 == 1648159406)
+      3. Même nom normalisé, préfixe tronqué PolyPaye (>= 10 car.), mots inversés ou
+         faute de frappe mineure (similarité >= 0,90) — uniquement si CIN et CNSS ne
+         sont pas en conflit.
+
+    Retourne une liste de dicts : `{"keep": Tiers, "duplicates": [Tiers, ...], "reason": str}`.
+    """
+    import difflib
+    import re
+    import unicodedata
+    from sqlalchemy import and_, or_
+    from sqlalchemy.orm import selectinload
+    from models import Tiers, TypeTiers, tiers_role_filter
+
+    def _norm_cin(v: Any) -> str:
+        d = re.sub(r"\D", "", str(v or ""))
+        if not d or set(d) == {"0"}:
+            return ""
+        return d.zfill(8) if len(d) < 8 else d[:8]
+
+    def _norm_cnss(v: Any) -> str:
+        d = re.sub(r"\D", "", str(v or ""))
+        if not d or set(d) == {"0"} or len(d) < 6:
+            return ""
+        # Excel supprime souvent le 0 initial d'un N° CNSS à 10 chiffres (ex: 0712345601 -> 712345601)
+        if len(d) == 9:
+            d = d.zfill(10)
+        return d
+
+    def _same_cnss(c1: str, c2: str) -> bool:
+        if not c1 or not c2:
+            return False
+        if c1 == c2:
+            return True
+        # Même racine 8 chiffres (l'un sans clé 2 chiffres, l'autre complet 10 chiffres)
+        if len(c1) >= 8 and len(c2) >= 8 and c1[:8] == c2[:8]:
+            return True
+        return False
+
+    def _norm_name(v: Any) -> str:
+        s = unicodedata.normalize("NFKD", str(v or "")).encode("ascii", "ignore").decode("utf-8").lower()
+        s = re.sub(r"[^a-z0-9\s]", " ", s)
+        return " ".join(s.split())
+
+    q = (
+        session.query(Tiers)
+        .options(selectinload(Tiers.societe), selectinload(Tiers.societes_associees))
+        .filter(tiers_role_filter(TypeTiers.SALARIE))
+    )
+    if societe_id is not None:
+        q = q.filter(
+            or_(
+                Tiers.salarie_societe_id == societe_id,
+                and_(Tiers.salarie_societe_id.is_(None), Tiers.societe_id == societe_id),
+            )
+        )
+    salaries = q.order_by(Tiers.id.asc()).all()
+    if len(salaries) < 2:
+        return []
+
+    # Pré-calcul des clés normalisées
+    meta: list[dict[str, Any]] = []
+    for t in salaries:
+        n_str = _norm_name(t.nom)
+        toks = [tok for tok in n_str.split() if tok not in {"b", "bt", "ben", "bent", "el", "al"}]
+        meta.append({
+            "obj": t,
+            "cin": _norm_cin(t.cin),
+            "cnss": _norm_cnss(getattr(t, "matricule_cnss", None)),
+            "name": n_str,
+            "tokens": set(toks),
+        })
+
+    # Union-Find pour regrouper les doublons transitifs
+    n = len(meta)
+    parent = list(range(n))
+    reasons: dict[int, set[str]] = {i: set() for i in range(n)}
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(i: int, j: int, reason: str) -> None:
+        ri, rj = _find(i), _find(j)
+        if ri != rj:
+            parent[rj] = ri
+            reasons[ri].update(reasons[rj])
+        reasons[ri].add(reason)
+
+    for i in range(n):
+        mi = meta[i]
+        for j in range(i + 1, n):
+            mj = meta[j]
+
+            # 1. Même CIN
+            if mi["cin"] and mj["cin"] and mi["cin"] == mj["cin"]:
+                _union(i, j, "CIN identique")
+                continue
+
+            # 2. Même N° CNSS (complet 10 chiffres ou racine 8 chiffres, tolérant le 0 initial perdu)
+            if _same_cnss(mi["cnss"], mj["cnss"]):
+                _union(i, j, "N° CNSS identique")
+                continue
+
+            # Deux CIN valides explicitement différents -> personnes distinctes
+            if mi["cin"] and mj["cin"] and mi["cin"] != mj["cin"]:
+                continue
+
+            ni, nj = mi["name"], mj["name"]
+            if not ni or not nj:
+                continue
+
+            # 3. Nom complet exactement identique (même si un N° CNSS a une faute de saisie ou un format différent)
+            if ni == nj:
+                if mi["cnss"] and mj["cnss"] and not _same_cnss(mi["cnss"], mj["cnss"]):
+                    if len(ni) >= 12 and len(ni.split()) >= 3:
+                        _union(i, j, "Nom identique (CNSS différents)")
+                else:
+                    _union(i, j, "Nom identique")
+                continue
+
+            # Pour les rapprochements approximatifs (préfixe/similarité), ne pas fusionner si deux CNSS différents
+            if mi["cnss"] and mj["cnss"] and not _same_cnss(mi["cnss"], mj["cnss"]):
+                continue
+
+            # 4. Préfixe / troncature PolyPaye (ex: 'ben abdallah wassim ben ahm' vs '... ben ahmed ben salem')
+            short, long_ = (ni, nj) if len(ni) <= len(nj) else (nj, ni)
+            if len(short) >= 10 and (long_.startswith(short + " ") or (len(short) >= 16 and long_.startswith(short))):
+                _union(i, j, "Nom tronqué / préfixe")
+                continue
+
+            # 5. Mêmes mots dans un ordre différent (ex: Nom Prénom vs Prénom Nom)
+            if len(mi["tokens"]) >= 2 and mi["tokens"] == mj["tokens"]:
+                _union(i, j, "Nom/Prénom inversés")
+                continue
+
+            # 6. Faute de frappe mineure (ex: YAHIAQUI vs YAHIAOUI)
+            if len(short) >= 10 and difflib.SequenceMatcher(None, ni, nj).ratio() >= 0.90:
+                _union(i, j, "Nom similaire")
+
+    groups: dict[int, list[Any]] = {}
+    for idx in range(n):
+        root = _find(idx)
+        groups.setdefault(root, []).append(meta[idx]["obj"])
+
+    def _score_keep(t: Any) -> tuple:
+        actif = 1 if getattr(t, "salarie_actif", True) is not False else 0
+        has_cin = 1 if _norm_cin(t.cin) else 0
+        has_cnss = 1 if _norm_cnss(getattr(t, "matricule_cnss", None)) else 0
+        has_dn = 1 if getattr(t, "date_naissance", None) is not None else 0
+        has_sal = 1 if float(getattr(t, "salaire_base", 0.0) or 0.0) > 0.0 else 0
+        has_pr = 1 if (
+            float(getattr(t, "prime_transport", 0.0) or 0.0)
+            + float(getattr(t, "prime_presence", 0.0) or 0.0)
+            + float(getattr(t, "autres_primes", 0.0) or 0.0)
+        ) > 0.0 else 0
+        de = getattr(t, "date_entree", None)
+        de_ord = de.toordinal() if (de is not None and hasattr(de, "toordinal")) else 0
+        nom_len = len((t.nom or "").strip())
+        return (actif, has_cin + has_cnss + has_dn, has_sal + has_pr, de_ord, nom_len, -int(t.id or 0))
+
+    clusters: list[dict[str, Any]] = []
+    for root, objs in groups.items():
+        if len(objs) < 2:
+            continue
+        ordered = sorted(objs, key=_score_keep, reverse=True)
+        clusters.append({
+            "keep": ordered[0],
+            "duplicates": ordered[1:],
+            "reason": ", ".join(sorted(reasons.get(root, set()))),
+        })
+    return clusters
+
+
+def _clean_valid_cin(val: Any) -> Optional[str]:
+    """Retourne un CIN tunisien valide sur 8 chiffres, ou None si vide / zéros / tiret."""
+    import re
+    d = re.sub(r"\D", "", str(val or ""))
+    if not d or set(d) == {"0"} or len(d) > 8:
+        return None
+    return d.zfill(8)
+
+
+def _clean_valid_cnss(val: Any) -> Optional[str]:
+    """Retourne un N° CNSS valide (formaté 00000000-00 si 10 chiffres), ou None si vide / zéros / tiret."""
+    import re
+    s = str(val or "").strip()
+    d = re.sub(r"\D", "", s)
+    if not d or set(d) == {"0"} or len(d) < 6:
+        return None
+    if len(d) == 10:
+        return f"{d[:8]}-{d[8:]}"
+    return s[:30]
+
+
+def transferer_paies_avant_fusion_tiers(session, keep_id: int, delete_id: int) -> dict[str, Any]:
+    """Transfère les fiches de paie (`PaieMensuelle`) et les détails de retenues (`RetenueDetail`)
+    du tiers `delete_id` vers `keep_id` avant suppression du doublon (évite `paies_mensuelles_tiers_id_fkey`).
+
+    Garantit qu'aucun N° CIN, N° CNSS, date de naissance, salaire ou prime n'est perdu :
+      - Récupère les valeurs valides depuis `keep_t`, `del_t`, `PaieMensuelle` et `RetenueDetail`.
+      - Propage le CIN et le N° CNSS valides sur `keep_t` et sur TOUTES ses fiches de paie.
+      - Retourne un dictionnaire `preserved` à réappliquer après `db_manager.merge_tiers`.
+    """
+    from models import PaieMensuelle, RetenueDetail, Societe, Tiers, TypeTiers
+
+    keep_t = session.get(Tiers, int(keep_id))
+    del_t = session.get(Tiers, int(delete_id))
+    if keep_t is None or del_t is None:
+        return {
+            "paies_transferees": 0,
+            "paies_doublons_supprimees": 0,
+            "retenues_details": 0,
+            "preserved": {},
+        }
+
+    # Pré-charger les paies et retenues des deux fiches pour récupérer tout CIN/CNSS présent
+    keep_paies = session.query(PaieMensuelle).filter(PaieMensuelle.tiers_id == int(keep_id)).all()
+    del_paies = session.query(PaieMensuelle).filter(PaieMensuelle.tiers_id == int(delete_id)).all()
+    all_paies_both = list(keep_paies) + list(del_paies)
+
+    ret_details_both = (
+        session.query(RetenueDetail)
+        .filter(RetenueDetail.tiers_id.in_([int(keep_id), int(delete_id)]))
+        .all()
+    )
+
+    # 1. Déterminer le meilleur CIN et le meilleur N° CNSS valides parmi toutes les sources
+    best_cin = _clean_valid_cin(getattr(keep_t, "cin", None)) or _clean_valid_cin(getattr(del_t, "cin", None))
+    if not best_cin:
+        for p in all_paies_both:
+            best_cin = _clean_valid_cin(getattr(p, "cin", None))
+            if best_cin:
+                break
+    if not best_cin:
+        for rd in ret_details_both:
+            best_cin = _clean_valid_cin(getattr(rd, "cin_beneficiaire", None))
+            if best_cin:
+                break
+
+    best_cnss = (
+        _clean_valid_cnss(getattr(keep_t, "matricule_cnss", None))
+        or _clean_valid_cnss(getattr(del_t, "matricule_cnss", None))
+    )
+    if not best_cnss:
+        for p in all_paies_both:
+            best_cnss = _clean_valid_cnss(getattr(p, "matricule_cnss", None))
+            if best_cnss:
+                break
+    if not best_cnss:
+        for rd in ret_details_both:
+            cand_if = getattr(rd, "identifiant_fiscal_beneficiaire", None)
+            # Ne pas confondre un CIN (8 chiffres) avec un N° CNSS (10 chiffres)
+            if cand_if and "-" in str(cand_if):
+                best_cnss = _clean_valid_cnss(cand_if)
+                if best_cnss:
+                    break
+
+    # 2. Compléter les rôles et champs vides sur keep_t depuis del_t
+    if getattr(del_t, "is_salarie", False) or getattr(del_t, "type_tiers", None) == TypeTiers.SALARIE:
+        keep_t.is_salarie = True
+    if getattr(del_t, "is_client", False) or getattr(del_t, "type_tiers", None) == TypeTiers.CLIENT:
+        keep_t.is_client = True
+    if getattr(del_t, "is_fournisseur", False) or getattr(del_t, "type_tiers", None) == TypeTiers.FOURNISSEUR:
+        keep_t.is_fournisseur = True
+    if getattr(del_t, "is_bailleur", False) or getattr(del_t, "type_tiers", None) == TypeTiers.BAILLEUR:
+        keep_t.is_bailleur = True
+
+    if best_cin:
+        keep_t.cin = best_cin
+    if best_cnss:
+        keep_t.matricule_cnss = best_cnss
+
+    for attr in (
+        "date_naissance", "poste_salarie", "date_entree",
+        "telephone", "email", "adresse", "banque_beneficiaire", "rib", "identifiant_fiscal",
+    ):
+        cur_v = getattr(keep_t, attr, None)
+        del_v = getattr(del_t, attr, None)
+        if (cur_v is None or (isinstance(cur_v, str) and not cur_v.strip())) and del_v:
+            setattr(keep_t, attr, del_v)
+
+    for num_attr in (
+        "salaire_base", "prime_transport", "prime_presence",
+        "prime_rendement", "prime_anciennete", "autres_primes",
+    ):
+        if float(getattr(keep_t, num_attr, 0.0) or 0.0) <= 0.0:
+            dv = float(getattr(del_t, num_attr, 0.0) or 0.0)
+            if dv > 0.0:
+                setattr(keep_t, num_attr, dv)
+
+    if not getattr(keep_t, "chef_famille", False) and getattr(del_t, "chef_famille", False):
+        keep_t.chef_famille = True
+    if int(getattr(keep_t, "nb_enfants_charge", 0) or 0) == 0 and int(getattr(del_t, "nb_enfants_charge", 0) or 0) > 0:
+        keep_t.nb_enfants_charge = int(del_t.nb_enfants_charge)
+
+    if getattr(keep_t, "salarie_societe_id", None) is None and getattr(del_t, "salarie_societe_id", None) is not None:
+        keep_t.salarie_societe_id = del_t.salarie_societe_id
+
+    # Conserver l'association aux deux sociétés si le salarié a changé de société
+    if keep_t.societe_id is not None:
+        sids_to_link: set[int] = {int(keep_t.societe_id)}
+        if del_t.societe_id is not None:
+            sids_to_link.add(int(del_t.societe_id))
+        if getattr(del_t, "salarie_societe_id", None) is not None:
+            sids_to_link.add(int(del_t.salarie_societe_id))
+        for sa in getattr(del_t, "societes_associees", []) or []:
+            if getattr(sa, "id", None) is not None:
+                sids_to_link.add(int(sa.id))
+        existing_assoc = {int(sa.id) for sa in (getattr(keep_t, "societes_associees", []) or []) if getattr(sa, "id", None) is not None}
+        for sid in sorted(sids_to_link - existing_assoc):
+            soc_obj = session.get(Societe, sid)
+            if soc_obj is not None:
+                keep_t.societes_associees.append(soc_obj)
+
+    # Snapshot des champs critiques à préserver après db_manager.merge_tiers()
+    preserved: dict[str, Any] = {
+        "cin": best_cin,
+        "matricule_cnss": best_cnss,
+        "date_naissance": getattr(keep_t, "date_naissance", None),
+        "poste_salarie": getattr(keep_t, "poste_salarie", None),
+        "date_entree": getattr(keep_t, "date_entree", None),
+        "telephone": getattr(keep_t, "telephone", None),
+        "email": getattr(keep_t, "email", None),
+        "adresse": getattr(keep_t, "adresse", None),
+        "banque_beneficiaire": getattr(keep_t, "banque_beneficiaire", None),
+        "rib": getattr(keep_t, "rib", None),
+        "salaire_base": getattr(keep_t, "salaire_base", None),
+        "prime_transport": getattr(keep_t, "prime_transport", None),
+        "prime_presence": getattr(keep_t, "prime_presence", None),
+        "prime_rendement": getattr(keep_t, "prime_rendement", None),
+        "prime_anciennete": getattr(keep_t, "prime_anciennete", None),
+        "autres_primes": getattr(keep_t, "autres_primes", None),
+        "chef_famille": bool(getattr(keep_t, "chef_famille", False)),
+        "nb_enfants_charge": int(getattr(keep_t, "nb_enfants_charge", 0) or 0),
+        "salarie_societe_id": getattr(keep_t, "salarie_societe_id", None),
+        "is_salarie": bool(getattr(keep_t, "is_salarie", False)),
+    }
+
+    # 3. Transférer / dédoublonner les fiches de paie (PaieMensuelle)
+    keep_by_key: dict[tuple[int, str], Any] = {}
+    for kp in keep_paies:
+        if best_cin and not _clean_valid_cin(getattr(kp, "cin", None)):
+            kp.cin = best_cin
+        if best_cnss and not _clean_valid_cnss(getattr(kp, "matricule_cnss", None)):
+            kp.matricule_cnss = best_cnss
+        key = (int(kp.declaration_id), str(getattr(kp, "type_paie", None) or "MENSUEL").upper())
+        keep_by_key[key] = kp
+
+    paies_transferees = 0
+    paies_doublons_supprimees = 0
+    decls_to_resync: set[int] = set()
+
+    for dp in del_paies:
+        key = (int(dp.declaration_id), str(getattr(dp, "type_paie", None) or "MENSUEL").upper())
+        kp = keep_by_key.get(key)
+        if kp is None:
+            dp.tiers_id = int(keep_id)
+            if best_cin and not _clean_valid_cin(getattr(dp, "cin", None)):
+                dp.cin = best_cin
+            if best_cnss and not _clean_valid_cnss(getattr(dp, "matricule_cnss", None)):
+                dp.matricule_cnss = best_cnss
+            keep_by_key[key] = dp
+            paies_transferees += 1
+        else:
+            kp_closed = bool(getattr(kp, "est_cloturee", False))
+            dp_closed = bool(getattr(dp, "est_cloturee", False))
+            if dp_closed and not kp_closed:
+                session.delete(kp)
+                dp.tiers_id = int(keep_id)
+                if best_cin and not _clean_valid_cin(getattr(dp, "cin", None)):
+                    dp.cin = best_cin
+                if best_cnss and not _clean_valid_cnss(getattr(dp, "matricule_cnss", None)):
+                    dp.matricule_cnss = best_cnss
+                keep_by_key[key] = dp
+                paies_transferees += 1
+                paies_doublons_supprimees += 1
+            else:
+                if not kp_closed and float(dp.salaire_brut or 0.0) > float(kp.salaire_brut or 0.0):
+                    for fld in (
+                        "salaire_base", "jours_travailles", "jours_feries", "jours_conges",
+                        "heures_sup", "montant_heures_sup", "prime_transport", "prime_presence",
+                        "prime_rendement", "prime_anciennete", "autres_primes", "salaire_brut",
+                        "retenue_cnss", "cnss_patronale", "salaire_imposable", "rs_irpp",
+                        "css_salarie", "net_a_payer",
+                    ):
+                        setattr(kp, fld, getattr(dp, fld, None))
+                session.delete(dp)
+                paies_doublons_supprimees += 1
+                if not kp_closed:
+                    decls_to_resync.add(int(dp.declaration_id))
+
+    # 4. Réaffecter RetenueDetail (détails nominatifs IRPP / CSS / RS)
+    ret_det_updated = (
+        session.query(RetenueDetail)
+        .filter(RetenueDetail.tiers_id == int(delete_id))
+        .update({"tiers_id": int(keep_id)}, synchronize_session=False)
+    )
+
+    session.flush()
+
+    if decls_to_resync:
+        try:
+            from paie_dialog_qt import synchroniser_paie_vers_declaration
+            for did in sorted(decls_to_resync):
+                synchroniser_paie_vers_declaration(session, did)
+        except Exception as e:
+            logger.warning(f"transferer_paies_avant_fusion_tiers resync: {e}")
+
+    # 5. Transférer les primes personnalisées (paie_config.json) si absentes sur keep_id
+    try:
+        from config_manager import get_primes_salarie, save_primes_salarie
+        if not get_primes_salarie(int(keep_id)):
+            del_primes = get_primes_salarie(int(delete_id))
+            if del_primes:
+                save_primes_salarie(int(keep_id), del_primes)
+    except Exception:
+        pass
+
+    return {
+        "paies_transferees": paies_transferees,
+        "paies_doublons_supprimees": paies_doublons_supprimees,
+        "retenues_details": int(ret_det_updated or 0),
+        "preserved": preserved,
+    }
+
+
+def restaurer_champs_apres_fusion_tiers(session, keep_id: int, preserved: dict[str, Any]) -> None:
+    """Garantit après `db_manager.merge_tiers()` qu'aucun champ critique (CIN, CNSS, date de naissance,
+    salaire, primes) n'a été effacé sur `keep_id`."""
+    if not preserved:
+        return
+    from models import Tiers
+
+    keep_t = session.get(Tiers, int(keep_id))
+    if keep_t is None:
+        return
+
+    if preserved.get("cin") and not _clean_valid_cin(getattr(keep_t, "cin", None)):
+        keep_t.cin = preserved["cin"]
+    if preserved.get("matricule_cnss") and not _clean_valid_cnss(getattr(keep_t, "matricule_cnss", None)):
+        keep_t.matricule_cnss = preserved["matricule_cnss"]
+
+    for attr in (
+        "date_naissance", "poste_salarie", "date_entree",
+        "telephone", "email", "adresse", "banque_beneficiaire", "rib", "salarie_societe_id",
+    ):
+        val = preserved.get(attr)
+        cur = getattr(keep_t, attr, None)
+        if val and (cur is None or (isinstance(cur, str) and not cur.strip())):
+            setattr(keep_t, attr, val)
+
+    for num_attr in (
+        "salaire_base", "prime_transport", "prime_presence",
+        "prime_rendement", "prime_anciennete", "autres_primes",
+    ):
+        val = float(preserved.get(num_attr) or 0.0)
+        if val > 0.0 and float(getattr(keep_t, num_attr, 0.0) or 0.0) <= 0.0:
+            setattr(keep_t, num_attr, val)
+
+    if preserved.get("chef_famille") and not getattr(keep_t, "chef_famille", False):
+        keep_t.chef_famille = True
+    if int(preserved.get("nb_enfants_charge") or 0) > 0 and int(getattr(keep_t, "nb_enfants_charge", 0) or 0) == 0:
+        keep_t.nb_enfants_charge = int(preserved["nb_enfants_charge"])
+    if preserved.get("is_salarie"):
+        keep_t.is_salarie = True
+
+    session.flush()
+
+
+def reparer_cin_cnss_salaries(session, societe_id: Optional[int] = None) -> dict[str, int]:
+    """Récupère les N° CIN et N° CNSS manquants sur les fiches Tiers Salariés depuis
+    l'historique des fiches de paie (`PaieMensuelle`) et les détails de retenues (`RetenueDetail`),
+    puis resynchronise les CIN / N° CNSS vers les fiches de paie qui en seraient dépourvues."""
+    import re
+    import unicodedata
+    from sqlalchemy import and_, or_
+    from models import PaieMensuelle, RetenueDetail, Tiers, TypeTiers, tiers_role_filter
+
+    def _norm_nom(v: Any) -> str:
+        s = unicodedata.normalize("NFKD", str(v or "")).encode("ascii", "ignore").decode("utf-8").lower()
+        return " ".join(re.sub(r"[^a-z0-9\s]", " ", s).split())
+
+    q = session.query(Tiers).filter(tiers_role_filter(TypeTiers.SALARIE))
+    if societe_id is not None:
+        q = q.filter(
+            or_(
+                Tiers.salarie_societe_id == societe_id,
+                and_(Tiers.salarie_societe_id.is_(None), Tiers.societe_id == societe_id),
+            )
+        )
+    salaries = q.all()
+    if not salaries:
+        return {"cin_repares": 0, "cnss_repares": 0, "paies_maj": 0, "encore_incomplets": 0}
+
+    # Indexer tous les CIN / N° CNSS existants dans PaieMensuelle et RetenueDetail
+    cin_by_tid: dict[int, str] = {}
+    cnss_by_tid: dict[int, str] = {}
+    cin_by_nom: dict[str, str] = {}
+    cnss_by_nom: dict[str, str] = {}
+
+    for p in session.query(PaieMensuelle).order_by(PaieMensuelle.id.desc()).all():
+        c_v = _clean_valid_cin(getattr(p, "cin", None))
+        n_v = _clean_valid_cnss(getattr(p, "matricule_cnss", None))
+        nk = _norm_nom(getattr(p, "salarie_nom", None))
+        if p.tiers_id is not None:
+            tid = int(p.tiers_id)
+            if c_v and tid not in cin_by_tid:
+                cin_by_tid[tid] = c_v
+            if n_v and tid not in cnss_by_tid:
+                cnss_by_tid[tid] = n_v
+        if nk:
+            if c_v and nk not in cin_by_nom:
+                cin_by_nom[nk] = c_v
+            if n_v and nk not in cnss_by_nom:
+                cnss_by_nom[nk] = n_v
+
+    for rd in session.query(RetenueDetail).order_by(RetenueDetail.id.desc()).all():
+        c_v = _clean_valid_cin(getattr(rd, "cin_beneficiaire", None))
+        if_v = getattr(rd, "identifiant_fiscal_beneficiaire", None)
+        n_v = _clean_valid_cnss(if_v) if (if_v and "-" in str(if_v)) else None
+        nk = _norm_nom(getattr(rd, "nom_beneficiaire", None))
+        if rd.tiers_id is not None:
+            tid = int(rd.tiers_id)
+            if c_v and tid not in cin_by_tid:
+                cin_by_tid[tid] = c_v
+            if n_v and tid not in cnss_by_tid:
+                cnss_by_tid[tid] = n_v
+        if nk:
+            if c_v and nk not in cin_by_nom:
+                cin_by_nom[nk] = c_v
+            if n_v and nk not in cnss_by_nom:
+                cnss_by_nom[nk] = n_v
+
+    cin_repares = cnss_repares = paies_maj = encore_incomplets = 0
+    for t in salaries:
+        tid = int(t.id)
+        nk = _norm_nom(t.nom)
+        cur_cin = _clean_valid_cin(t.cin)
+        cur_cnss = _clean_valid_cnss(getattr(t, "matricule_cnss", None))
+
+        if not cur_cin:
+            found_cin = cin_by_tid.get(tid) or (cin_by_nom.get(nk) if nk else None)
+            if found_cin:
+                t.cin = found_cin
+                cur_cin = found_cin
+                cin_repares += 1
+        elif t.cin != cur_cin:
+            t.cin = cur_cin
+
+        if not cur_cnss:
+            found_cnss = cnss_by_tid.get(tid) or (cnss_by_nom.get(nk) if nk else None)
+            if found_cnss:
+                t.matricule_cnss = found_cnss
+                cur_cnss = found_cnss
+                cnss_repares += 1
+        elif getattr(t, "matricule_cnss", None) != cur_cnss:
+            t.matricule_cnss = cur_cnss
+
+        if not cur_cin or not cur_cnss:
+            encore_incomplets += 1
+
+        # Propager vers les fiches de paie du salarié si manquants
+        if cur_cin or cur_cnss:
+            for p in session.query(PaieMensuelle).filter(PaieMensuelle.tiers_id == tid).all():
+                changed = False
+                if cur_cin and not _clean_valid_cin(p.cin):
+                    p.cin = cur_cin
+                    changed = True
+                if cur_cnss and not _clean_valid_cnss(p.matricule_cnss):
+                    p.matricule_cnss = cur_cnss
+                    changed = True
+                if changed:
+                    paies_maj += 1
+
+    session.flush()
+    return {
+        "cin_repares": cin_repares,
+        "cnss_repares": cnss_repares,
+        "paies_maj": paies_maj,
+        "encore_incomplets": encore_incomplets,
+    }
+
+
 class TiersSearchDialogQt(QDialog):
     """
     Fenêtre de recherche et sélection d'un tiers.
@@ -539,6 +1132,12 @@ class TiersSearchDialogQt(QDialog):
         self._btn_auto_merge.setToolTip("Détecte et fusionne automatiquement tous les doublons de tiers")
         self._btn_auto_merge.clicked.connect(self._auto_merge_duplicates)
 
+        self._btn_repair_cin = QPushButton(tr("🔧 Réparer CIN/CNSS"))
+        self._btn_repair_cin.setToolTip(
+            "Restaure les N° CIN et N° CNSS manquants des salariés depuis les fiches de paie et retenues"
+        )
+        self._btn_repair_cin.clicked.connect(self._repair_salaries_cin_cnss)
+
         self._btn_factures = QPushButton(tr("📄 Factures"))
         self._btn_factures.setToolTip("Consulter la liste des factures associées au tiers sélectionné (Remarque 10)")
         self._btn_factures.clicked.connect(self._show_selected_tiers_factures)
@@ -571,6 +1170,7 @@ class TiersSearchDialogQt(QDialog):
         btn_bar_tools.addWidget(self._btn_factures)
         btn_bar_tools.addWidget(self._btn_merge)
         btn_bar_tools.addWidget(self._btn_auto_merge)
+        btn_bar_tools.addWidget(self._btn_repair_cin)
         btn_bar_tools.addWidget(self._btn_sans_tiers)
         btn_bar_tools.addWidget(self._btn_export)
         btn_bar_tools.addWidget(self._btn_import_tej)
@@ -750,7 +1350,7 @@ class TiersSearchDialogQt(QDialog):
             }}
         """
         for tb in (
-            "_btn_factures", "_btn_merge", "_btn_auto_merge",
+            "_btn_factures", "_btn_merge", "_btn_auto_merge", "_btn_repair_cin",
             "_btn_sans_tiers", "_btn_export", "_btn_import_tej", "_btn_reindex",
         ):
             btn_w = getattr(self, tb, None)
@@ -927,18 +1527,92 @@ class TiersSearchDialogQt(QDialog):
     @Slot()
     def _auto_merge_duplicates(self):
         try:
-            clusters = self.db_manager.find_duplicate_tiers_clusters(societe_id=self.societe_id)
-            if not clusters:
-                styled_info(self, "Doublons de tiers", "Aucun doublon de tiers détecté.")
+            from models import TypeTiers
+
+            selected_soc_id = (
+                self._dossier_combo.currentData()
+                if hasattr(self, "_dossier_combo")
+                else self.societe_id
+            )
+
+            # 1. Détection spécialisée Salariés (CIN, CNSS normalisé, nom tronqué PolyPaye, inter-sociétés)
+            sal_clusters: list[dict[str, Any]] = []
+            with self._db_session() as s_det:
+                sal_clusters = detecter_doublons_salaries_clusters(s_det, societe_id=selected_soc_id)
+                # Si un dossier précis est sélectionné et qu'aucun doublon interne n'est trouvé,
+                # vérifier aussi les doublons inter-sociétés (salariés mutés)
+                if not sal_clusters and selected_soc_id is not None and self.type_tiers == TypeTiers.SALARIE:
+                    all_sal_clusters = detecter_doublons_salaries_clusters(s_det, societe_id=None)
+                    sal_clusters = [
+                        c for c in all_sal_clusters
+                        if any(
+                            (getattr(x, "salarie_societe_id", None) == selected_soc_id or x.societe_id == selected_soc_id)
+                            for x in ([c["keep"]] + c["duplicates"])
+                        )
+                    ]
+                # Extraire des snapshots légers avant fermeture de session
+                sal_clusters_data = []
+                for c in sal_clusters:
+                    def _info_t(t_o):
+                        soc_o = getattr(t_o, "societe", None)
+                        return {
+                            "id": int(t_o.id),
+                            "nom": t_o.nom or "",
+                            "cin": t_o.cin or "",
+                            "cnss": getattr(t_o, "matricule_cnss", None) or "",
+                            "soc": soc_o.raison_sociale if soc_o else "Global",
+                        }
+                    sal_clusters_data.append({
+                        "keep": _info_t(c["keep"]),
+                        "duplicates": [_info_t(d) for d in c["duplicates"]],
+                        "reason": c.get("reason", ""),
+                    })
+
+            # 2. Combiner avec la détection standard pour les autres tiers (si filtre != Salariés seuls)
+            clusters_data: list[dict[str, Any]] = list(sal_clusters_data)
+            seen_ids: set[int] = {
+                x["id"]
+                for c in clusters_data
+                for x in ([c["keep"]] + c["duplicates"])
+            }
+            if self.type_tiers != TypeTiers.SALARIE:
+                std_clusters = self.db_manager.find_duplicate_tiers_clusters(societe_id=selected_soc_id) or []
+                for sc in std_clusters:
+                    k_o = sc["keep"]
+                    dups_o = [d for d in sc["duplicates"] if int(d.id) not in seen_ids]
+                    if int(k_o.id) in seen_ids or not dups_o:
+                        continue
+                    clusters_data.append({
+                        "keep": {"id": int(k_o.id), "nom": k_o.nom or "", "cin": k_o.cin or "", "cnss": "", "soc": ""},
+                        "duplicates": [{"id": int(d.id), "nom": d.nom or "", "cin": d.cin or "", "cnss": "", "soc": ""} for d in dups_o],
+                        "reason": "Doublon tiers",
+                    })
+                    seen_ids.add(int(k_o.id))
+                    for d in dups_o:
+                        seen_ids.add(int(d.id))
+
+            if not clusters_data:
+                styled_info(self, "Doublons de tiers", "Aucun doublon détecté.")
                 return
-            msg_lines = [f"⚠️ {len(clusters)} groupe(s) de doublons détecté(s) :\n"]
-            for c in clusters[:5]:
-                k = c['keep']
-                dups_nom = ", ".join(d.nom for d in c['duplicates'])
-                msg_lines.append(f"• Conserver : {k.nom} (ID {k.id})\n  Supprimer : {dups_nom}")
-            if len(clusters) > 5:
-                msg_lines.append(f"... et {len(clusters) - 5} autre(s) groupe(s).")
-            msg_lines.append("\nToutes les factures et retenues seront réassignées au tiers conservé.")
+
+            msg_lines = [f"⚠️ {len(clusters_data)} groupe(s) de doublons détecté(s) :\n"]
+            for c in clusters_data[:8]:
+                k = c["keep"]
+                k_meta = " · ".join(x for x in (k["soc"], k["cin"], k["cnss"]) if x)
+                dups_txt = ", ".join(
+                    f"{d['nom']} (ID {d['id']}" + (f" · {d['soc']}" if d["soc"] else "") + ")"
+                    for d in c["duplicates"]
+                )
+                reason_txt = f" [{c['reason']}]" if c.get("reason") else ""
+                msg_lines.append(
+                    f"• Conserver : {k['nom']} (ID {k['id']}" + (f" · {k_meta}" if k_meta else "") + f"){reason_txt}\n"
+                    f"  Supprimer : {dups_txt}"
+                )
+            if len(clusters_data) > 8:
+                msg_lines.append(f"... et {len(clusters_data) - 8} autre(s) groupe(s).")
+            msg_lines.append(
+                "\nToutes les fiches de paie, factures et retenues seront transférées au tiers conservé."
+            )
             msg_lines.append("Confirmer la fusion automatique ?")
             rep = QMessageBox.question(
                 self, "Fusion automatique",
@@ -948,19 +1622,68 @@ class TiersSearchDialogQt(QDialog):
             )
             if rep != QMessageBox.StandardButton.Yes:
                 return
-            res = self.db_manager.merge_all_duplicate_tiers(societe_id=self.societe_id)
+
+            tot_deleted = tot_fa = tot_fv = tot_ret = tot_paies = tot_paies_dup = 0
+            for c in clusters_data:
+                k_id = int(c["keep"]["id"])
+                for dup in c["duplicates"]:
+                    d_id = int(dup["id"])
+                    with self._db_session() as s_paie:
+                        p_res = transferer_paies_avant_fusion_tiers(s_paie, k_id, d_id)
+                    m_res = self.db_manager.merge_tiers(k_id, d_id)
+                    with self._db_session() as s_post:
+                        restaurer_champs_apres_fusion_tiers(s_post, k_id, p_res.get("preserved", {}))
+                    tot_deleted += 1
+                    tot_fa += int(m_res.get("factures_achat", 0))
+                    tot_fv += int(m_res.get("factures_vente", 0))
+                    tot_ret += int(m_res.get("retenues", 0))
+                    tot_paies += int(p_res.get("paies_transferees", 0))
+                    tot_paies_dup += int(p_res.get("paies_doublons_supprimees", 0))
             styled_info(
                 self, "Fusion terminée",
-                f"✔ {res['clusters_count']} groupe(s) fusionné(s) avec succès !\n"
-                f"Doublons supprimés : {res['deleted_count']}\n"
-                f"Factures d'achat réassignées : {res['factures_achat']}\n"
-                f"Factures de vente réassignées : {res['factures_vente']}\n"
-                f"Retenues réassignées : {res['retenues']}"
+                f"✔ {len(clusters_data)} groupe(s) fusionné(s) avec succès !\n"
+                f"Doublons supprimés : {tot_deleted}\n"
+                f"Factures d'achat réassignées : {tot_fa}\n"
+                f"Factures de vente réassignées : {tot_fv}\n"
+                f"Retenues réassignées : {tot_ret}\n"
+                f"Fiches de paie transférées : {tot_paies}\n"
+                f"Doublons paie fusionnés : {tot_paies_dup}"
             )
             self._search()
         except Exception as e:
             logger.error(f"_auto_merge_duplicates: {e}")
             styled_critical(self, "Erreur", str(e))
+
+    @Slot()
+    def _repair_salaries_cin_cnss(self):
+        """Restaure les N° CIN et N° CNSS manquants sur les salariés depuis les fiches de paie et retenues."""
+        try:
+            selected_soc_id = (
+                self._dossier_combo.currentData()
+                if hasattr(self, "_dossier_combo")
+                else self.societe_id
+            )
+            with self._db_session() as session:
+                res = reparer_cin_cnss_salaries(session, societe_id=selected_soc_id)
+            self._search()
+            extra = (
+                f"\n\nℹ️ {res['encore_incomplets']} salarié(s) restent encore sans CIN ou sans N° CNSS "
+                "(vous pouvez réimporter le fichier Excel « Liste des Salariés » PolyPaye pour les compléter automatiquement)."
+                if res["encore_incomplets"] > 0
+                else "\n\n✅ Tous les salariés disposent désormais de leur CIN et N° CNSS."
+            )
+            styled_info(
+                self,
+                "Réparation CIN / CNSS terminée",
+                f"🔧 Résultat de la récupération :\n\n"
+                f"• N° CIN récupérés sur Tiers     : {res['cin_repares']}\n"
+                f"• N° CNSS récupérés sur Tiers    : {res['cnss_repares']}\n"
+                f"• Fiches de paie complétées      : {res['paies_maj']}"
+                f"{extra}",
+            )
+        except Exception as e:
+            logger.error(f"_repair_salaries_cin_cnss: {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Impossible de réparer les CIN / CNSS :\n{e}")
 
     def _on_table_cell_double_clicked(self, row: int, col: int):
         if row < 0:
@@ -1385,13 +2108,19 @@ class TiersSearchDialogQt(QDialog):
         ) != QMessageBox.StandardButton.Yes:
             return
         try:
+            with self._db_session() as s_paie:
+                p_res = transferer_paies_avant_fusion_tiers(s_paie, keep_id, delete_id)
             result = self.db_manager.merge_tiers(keep_id, delete_id)
+            with self._db_session() as s_post:
+                restaurer_champs_apres_fusion_tiers(s_post, keep_id, p_res.get("preserved", {}))
             QMessageBox.information(
                 self, "Fusion réussie",
                 f"✔ Fusion effectuée avec succès !\n\n"
-                f"Factures achat réassignées : {result['factures_achat']}\n"
-                f"Factures vente réassignées : {result['factures_vente']}\n"
-                f"Retenues réassignées      : {result['retenues']}"
+                f"Factures achat réassignées : {result.get('factures_achat', 0)}\n"
+                f"Factures vente réassignées : {result.get('factures_vente', 0)}\n"
+                f"Retenues réassignées      : {result.get('retenues', 0)}\n"
+                f"Fiches de paie transférées : {p_res.get('paies_transferees', 0)}\n"
+                f"Doublons paie fusionnés    : {p_res.get('paies_doublons_supprimees', 0)}"
             )
             self._search()
         except Exception as e:
@@ -1973,7 +2702,23 @@ class TiersCreateDialogQt(QDialog):
             "Société employeur unique où ce tiers est salarié actif.\n"
             "Dans toutes les autres sociétés, il n'intervient que comme Client, Fournisseur ou Bailleur."
         )
-        fl_contrat.addRow("Employeur * :", self._cb_sal_societe)
+        row_emp_sal = QHBoxLayout()
+        row_emp_sal.setSpacing(6)
+        row_emp_sal.addWidget(self._cb_sal_societe, stretch=1)
+        self._btn_transfert_soc = QPushButton("🔄 Mutation")
+        self._btn_transfert_soc.setToolTip(
+            "Transférer ce salarié vers une autre société en conservant tout son historique de paie "
+            "dans l'ancienne société"
+        )
+        self._btn_transfert_soc.setStyleSheet(
+            f"QPushButton {{ background-color: {COLORS.get('info', '#0284C7')}; color: #ffffff; "
+            f"border: none; border-radius: 6px; padding: 5px 10px; font-weight: 600; }}"
+            f"QPushButton:hover {{ background-color: {COLORS['primary_dark']}; }}"
+        )
+        self._btn_transfert_soc.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_transfert_soc.clicked.connect(self._open_transfert_societe_dialog)
+        row_emp_sal.addWidget(self._btn_transfert_soc)
+        fl_contrat.addRow("Employeur * :", row_emp_sal)
 
         self._ed_mat_cnss = QLineEdit()
         self._ed_mat_cnss.setMaxLength(11)
@@ -2483,6 +3228,107 @@ class TiersCreateDialogQt(QDialog):
                 idx_fact = self._tabs.indexOf(self._tab_factures_widget)
                 if idx_fact >= 0:
                     self._tabs.setTabVisible(idx_fact, not is_sal_only)
+
+    def _open_transfert_societe_dialog(self):
+        """Transfère un salarié vers une autre société employeur sans perdre ses anciens bulletins de paie."""
+        if not hasattr(self, "_cb_sal_societe") or self._cb_sal_societe.count() <= 2:
+            styled_info(
+                self,
+                "Mutation impossible",
+                "Il faut au moins deux sociétés enregistrées pour transférer un salarié.",
+            )
+            return
+
+        cur_emp_id = self._cb_sal_societe.currentData()
+        cur_emp_lbl = self._cb_sal_societe.currentText().replace("🏢 ", "").strip()
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("🔄 Mutation de salarié — Changer de société")
+        dlg.setModal(True)
+        dlg.setMinimumWidth(460)
+        vl = QVBoxLayout(dlg)
+        vl.setSpacing(10)
+        vl.setContentsMargins(16, 16, 16, 16)
+
+        lbl_info = QLabel(
+            f"<b>Société employeur actuelle :</b> {cur_emp_lbl}<br><br>"
+            "La mutation rattache ce salarié à sa nouvelle société employeur tout en "
+            "<b>conservant intact</b> tout son historique de bulletins de paie dans l'ancienne société "
+            "(aucun doublon créé)."
+        )
+        lbl_info.setWordWrap(True)
+        vl.addWidget(lbl_info)
+
+        fl = QFormLayout()
+        fl.setSpacing(8)
+        cb_new_soc = QComboBox()
+        for i in range(self._cb_sal_societe.count()):
+            sid = self._cb_sal_societe.itemData(i)
+            if sid is not None and sid != cur_emp_id:
+                cb_new_soc.addItem(self._cb_sal_societe.itemText(i), userData=sid)
+        fl.addRow("Nouvelle société :", cb_new_soc)
+
+        de_new = QDateEdit()
+        de_new.setDisplayFormat("dd/MM/yyyy")
+        de_new.setCalendarPopup(True)
+        de_new.setDate(QDate.currentDate())
+        fl.addRow("Date d'entrée (nouvelle) :", de_new)
+
+        chk_trace = QCheckBox("Ajouter une mention de mutation dans le champ Notes")
+        chk_trace.setChecked(True)
+        fl.addRow(chk_trace)
+        vl.addLayout(fl)
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        b_ok = QPushButton("✅ Valider la mutation")
+        b_ok.setStyleSheet(
+            f"background:{COLORS['success']};color:white;border:none;border-radius:6px;padding:6px 14px;font-weight:600;"
+        )
+        b_ok.clicked.connect(dlg.accept)
+        b_ca = QPushButton("Annuler")
+        b_ca.setStyleSheet("background:#64748B;color:white;border:none;border-radius:6px;padding:6px 14px;font-weight:600;")
+        b_ca.clicked.connect(dlg.reject)
+        btns.addWidget(b_ok)
+        btns.addWidget(b_ca)
+        vl.addLayout(btns)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        new_sid = cb_new_soc.currentData()
+        new_lbl = cb_new_soc.currentText().replace("🏢 ", "").strip()
+        if new_sid is None:
+            return
+
+        # Mettre à jour l'employeur, la date d'entrée, le statut actif et l'association aux deux dossiers
+        idx_n = self._cb_sal_societe.findData(new_sid)
+        if idx_n >= 0:
+            self._cb_sal_societe.setCurrentIndex(idx_n)
+        self._chk_has_entree.setChecked(True)
+        self._date_entree_edit.setDate(de_new.date())
+        self._chk_sal_actif.setChecked(True)
+        self._on_salarie_actif_changed(True)
+
+        # Conserver l'ancienne et la nouvelle société cochées dans Disponibilité (si mode dossiers limités)
+        if hasattr(self, "_dossiers_list_widget") and not self._rb_dispo_global.isChecked():
+            for i in range(self._dossiers_list_widget.count()):
+                it = self._dossiers_list_widget.item(i)
+                if it is not None and it.data(Qt.ItemDataRole.UserRole) in (cur_emp_id, new_sid):
+                    it.setCheckState(Qt.CheckState.Checked)
+
+        if chk_trace.isChecked() and "notes" in self._fields:
+            trace_txt = f"Mutation : {cur_emp_lbl} → {new_lbl} ({de_new.date().toString('dd/MM/yyyy')})"
+            cur_notes = self._fields["notes"].text().strip()
+            self._fields["notes"].setText(f"{cur_notes} | {trace_txt}" if cur_notes else trace_txt)
+
+        styled_info(
+            self,
+            "Mutation préparée ✅",
+            f"Le salarié est maintenant affecté à « {new_lbl} » à compter du {de_new.date().toString('dd/MM/yyyy')}.\n\n"
+            "Cliquez sur « 💾 Enregistrer » pour confirmer la mutation (les anciens bulletins de "
+            f"« {cur_emp_lbl} » restent intacts).",
+        )
 
     def _on_salarie_actif_changed(self, checked: bool = True):
         """Affiche la date de sortie uniquement lorsque le salarié est marqué inactif."""
@@ -3153,6 +3999,11 @@ class TiersCreateDialogQt(QDialog):
             "mat_cnss": self._ed_mat_cnss.text().strip() if hasattr(self, "_ed_mat_cnss") else "",
             "poste_sal": self._ed_poste_sal.text().strip() if hasattr(self, "_ed_poste_sal") else "",
             "sal_base": round(self._sp_sal_base.value(), 3) if hasattr(self, "_sp_sal_base") else 0.0,
+            "prime_transport": round(self._sp_prime_transport.value(), 3) if hasattr(self, "_sp_prime_transport") else 0.0,
+            "prime_presence": round(self._sp_prime_presence.value(), 3) if hasattr(self, "_sp_prime_presence") else 0.0,
+            "prime_rendement": round(self._sp_prime_rendement.value(), 3) if hasattr(self, "_sp_prime_rendement") else 0.0,
+            "prime_anciennete": round(self._sp_prime_anciennete.value(), 3) if hasattr(self, "_sp_prime_anciennete") else 0.0,
+            "autres_primes": round(self._sp_autres_primes.value(), 3) if hasattr(self, "_sp_autres_primes") else 0.0,
             "has_entree": self._chk_has_entree.isChecked() if hasattr(self, "_chk_has_entree") else False,
             "date_entree": self._date_entree_edit.date().toString("yyyy-MM-dd") if hasattr(self, "_date_entree_edit") else "",
             "sal_actif": self._chk_sal_actif.isChecked() if hasattr(self, "_chk_sal_actif") else True,
@@ -3591,6 +4442,15 @@ class TiersCreateDialogQt(QDialog):
                     from utils_math import format_matricule_cnss
                     t.matricule_cnss = format_matricule_cnss(self._ed_mat_cnss.text()) or None
                     t.poste_salarie = self._ed_poste_sal.text().strip() or None
+                    for _sp_m in (
+                        self._sp_sal_base,
+                        self._sp_prime_transport,
+                        self._sp_prime_presence,
+                        self._sp_prime_rendement,
+                        self._sp_prime_anciennete,
+                        self._sp_autres_primes,
+                    ):
+                        _sp_m.interpretText()
                     t.salaire_base = round(float(self._sp_sal_base.value()), 3)
                     t.prime_transport = round(float(self._sp_prime_transport.value()), 3)
                     t.prime_presence = round(float(self._sp_prime_presence.value()), 3)

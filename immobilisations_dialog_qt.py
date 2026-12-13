@@ -119,6 +119,67 @@ def calculer_amortissement_exercice(immo: Any, annee: int) -> dict[str, float]:
     }
 
 
+def calculer_amortissements_mensuels(
+    session,
+    societe_id: int,
+    annee: int,
+    max_mois: int = 12,
+) -> dict[int, float]:
+    """Ventile les dotations aux amortissements (681) de l'exercice par mois (1..max_mois) au prorata des jours.
+
+    Garantit que la somme des 12 mois est strictement égale à `dotation_exercice` (cohérence exacte
+    avec l'État de Résultat annuel).
+    """
+    import calendar
+    from models import Immobilisation
+
+    by_month: dict[int, float] = {m: 0.0 for m in range(1, max_mois + 1)}
+    immos = session.query(Immobilisation).filter_by(societe_id=societe_id, is_actif=True).all()
+    if not immos:
+        return by_month
+
+    deb_ex = date(annee, 1, 1)
+    fin_ex = date(annee, 12, 31)
+    for im in immos:
+        am = calculer_amortissement_exercice(im, annee)
+        dot = round(float(am.get("dotation_exercice", 0.0) or 0.0), 3)
+        if dot <= 0.0:
+            continue
+        d_acq = _parse_iso_date(getattr(im, "date_acquisition", None))
+        d_ces = _parse_iso_date(getattr(im, "date_cession", None))
+        if d_acq is None:
+            continue
+        ex_start = max(d_acq, deb_ex)
+        ex_end = min(d_ces, fin_ex) if d_ces else fin_ex
+        if ex_end < ex_start:
+            continue
+
+        active_days: list[tuple[int, int]] = []
+        for m in range(1, 13):
+            m_start = date(annee, m, 1)
+            m_end = date(annee, m, calendar.monthrange(annee, m)[1])
+            s_i = max(ex_start, m_start)
+            e_i = min(ex_end, m_end)
+            if e_i >= s_i:
+                active_days.append((m, (e_i - s_i).days + 1))
+
+        total_days = sum(d for _, d in active_days)
+        if total_days <= 0:
+            continue
+
+        allocated = 0.0
+        for idx, (m, j_m) in enumerate(active_days):
+            if idx == len(active_days) - 1:
+                part = round(dot - allocated, 3)
+            else:
+                part = round(dot * (j_m / total_days), 3)
+                allocated = round(allocated + part, 3)
+            if m <= max_mois:
+                by_month[m] = round(by_month[m] + part, 3)
+
+    return by_month
+
+
 class _ImmobilisationEditDialog(QDialog):
     def __init__(self, parent, immo: Any = None):
         super().__init__(parent)
@@ -153,6 +214,12 @@ class _ImmobilisationEditDialog(QDialog):
         self._sp_taux = QDoubleSpinBox()
         self._sp_taux.setRange(0.0, 100.0); self._sp_taux.setDecimals(2); self._sp_taux.setValue(33.33); self._sp_taux.setSuffix(" %")
 
+        self._sp_px_ces = QDoubleSpinBox()
+        self._sp_px_ces.setRange(0.0, 999_999_999.0)
+        self._sp_px_ces.setDecimals(3)
+        self._sp_px_ces.setSuffix(" D")
+        self._sp_px_ces.setToolTip("Prix de cession HT (utilisé pour le calcul automatique des plus/moins-values)")
+
         self._chk_9cv = QCheckBox("Voiture de tourisme > 9 CV (amortissement non déductible fiscalement)")
         self._ed_notes = QLineEdit()
 
@@ -161,6 +228,7 @@ class _ImmobilisationEditDialog(QDialog):
         fl.addRow("Compte SCE :", self._ed_cpt)
         fl.addRow("Date d'acquisition * :", self._ed_dt_acq)
         fl.addRow("Date de cession :", self._ed_dt_ces)
+        fl.addRow("Prix de cession HT :", self._sp_px_ces)
         fl.addRow("Valeur d'origine HT * :", self._sp_vo)
         fl.addRow("Taux amortissement annuel :", self._sp_taux)
         fl.addRow("", self._chk_9cv)
@@ -199,6 +267,7 @@ class _ImmobilisationEditDialog(QDialog):
         self._ed_cpt.setText(im.compte_sce or "")
         self._ed_dt_acq.setText(im.date_acquisition or "")
         self._ed_dt_ces.setText(im.date_cession or "")
+        self._sp_px_ces.setValue(float(getattr(im, "prix_cession", 0.0) or 0.0))
         self._sp_vo.setValue(float(im.valeur_origine or 0.0))
         self._sp_taux.setValue(float(im.taux_amortissement if im.taux_amortissement is not None else 15.0))
         self._chk_9cv.setChecked(bool(im.est_voiture_sup_9cv))
@@ -218,6 +287,7 @@ class _ImmobilisationEditDialog(QDialog):
             "date_acquisition": _parse_iso_date(dt_acq).strftime("%Y-%m-%d"),  # type: ignore[union-attr]
             "date_cession": (_parse_iso_date(self._ed_dt_ces.text().strip()).strftime("%Y-%m-%d")  # type: ignore[union-attr]
                              if _parse_iso_date(self._ed_dt_ces.text().strip()) else None),
+            "prix_cession": self._sp_px_ces.value(),
             "valeur_origine": self._sp_vo.value(),
             "taux_amortissement": self._sp_taux.value(),
             "est_voiture_sup_9cv": self._chk_9cv.isChecked(),

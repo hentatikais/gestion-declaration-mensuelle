@@ -248,12 +248,10 @@ class BeneficiairesSearchDialog(QDialog):
             self._status_lbl.setText(f"Erreur : {e}")
 
     def _get_declaration_ids(self, session) -> list[int]:
-        """Retourne les IDs de déclarations de la société pour l'année."""
+        """Retourne les IDs des déclarations actives (1/mois) de la société pour l'année."""
         try:
-            from models import DeclarationMensuelle
-            decls = session.query(DeclarationMensuelle.id).filter_by(
-                societe_id=self.societe_id, annee=self.annee).all()
-            return [d.id for d in decls]
+            from utils_fiscal import active_declarations_for_year
+            return list(active_declarations_for_year(session, self.societe_id, self.annee).keys())
         except Exception as e:
             logger.warning(f"_fetch_declaration_ids: {e}")
             return []

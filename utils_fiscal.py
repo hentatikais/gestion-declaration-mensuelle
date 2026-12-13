@@ -135,3 +135,38 @@ def formater_matricule_fiscal(num_7: str, cle: str, tva: str = "A", cat: str = "
     elif n:
         return n
     return ""
+
+
+def active_declarations_for_year(
+    session,
+    societe_id: int,
+    annee: int,
+    max_mois: int = 12,
+) -> dict[int, int]:
+    """Retourne `{declaration_id: mois}` pour la seule déclaration active par mois (1..max_mois).
+
+    Lorsqu'un mois possède à la fois une déclaration spontanée et une (ou plusieurs)
+    rectificative(s), seule la rectificative de plus haut rang est retenue, évitant
+    tout double comptage dans les cumuls annuels (Résultat, Marge, Dashboard, IS/IRPP).
+    """
+    from models import DeclarationMensuelle, TypeDeclaration
+
+    decls = (
+        session.query(DeclarationMensuelle)
+        .filter(
+            DeclarationMensuelle.societe_id == societe_id,
+            DeclarationMensuelle.annee == annee,
+            DeclarationMensuelle.mois <= max_mois,
+        )
+        .all()
+    )
+    by_month: dict[int, tuple[tuple[int, int, int], int]] = {}
+    for d in decls:
+        m = int(d.mois or 0)
+        is_rect = 1 if d.type_declaration == TypeDeclaration.RECTIFICATIVE else 0
+        num_rect = int(d.numero_rectification or 0)
+        rank = (is_rect, num_rect, int(d.id or 0))
+        prev = by_month.get(m)
+        if prev is None or rank > prev[0]:
+            by_month[m] = (rank, int(d.id))
+    return {pair[1]: m for m, pair in sorted(by_month.items())}

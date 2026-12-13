@@ -116,10 +116,29 @@ DEFAULT_JOURS_FERIES_TUNISIE = [
 #   'calendaire' : Jours calendaires réels du mois (28/29/30/31)
 DEFAULT_CALENDRIER_PAIE = {
     "regime_horaire": "48h",  # '48h' (208h/mois, H.Sup +75%) ou '40h' (173.333h/mois, H.Sup +25% <= 34.667h puis +50%)
-    "mode": "forfait_26",
+    "mode": "ouvrables",
     "repos_hebdo": [6],  # 0=Lun .. 5=Sam, 6=Dim
     "jours_feries": [dict(f) for f in DEFAULT_JOURS_FERIES_TUNISIE],
 }
+
+
+# ── Catalogue des primes de paie & attribution par salarié ────────────────────
+RUBRIQUES_PRIMES: list[tuple[str, str]] = [
+    ("prime_transport",  "Prime de Transport"),
+    ("prime_presence",   "Prime de Présence"),
+    ("prime_rendement",  "Prime de Rendement"),
+    ("prime_anciennete", "Prime d'Ancienneté"),
+    ("autres_primes",    "Autres Primes / Indemnités"),
+]
+
+DEFAULT_PRIMES_CATALOGUE: list[dict[str, Any]] = [
+    {"code": "prime_transport",  "libelle": "Prime de Transport",       "rubrique": "prime_transport",  "montant": 0.0, "par_defaut": True},
+    {"code": "prime_presence",   "libelle": "Prime de Présence",        "rubrique": "prime_presence",   "montant": 0.0, "par_defaut": True},
+    {"code": "prime_rendement",  "libelle": "Prime de Rendement",       "rubrique": "prime_rendement",  "montant": 0.0, "par_defaut": False},
+    {"code": "prime_anciennete", "libelle": "Prime d'Ancienneté",       "rubrique": "prime_anciennete", "montant": 0.0, "par_defaut": False},
+    {"code": "prime_caisse",     "libelle": "Prime de Caisse",          "rubrique": "autres_primes",    "montant": 0.0, "par_defaut": False},
+    {"code": "autres_primes",    "libelle": "Autres Primes / Indemnités", "rubrique": "autres_primes",  "montant": 0.0, "par_defaut": True},
+]
 
 DEFAULT_BAREME_IRPP = [
     {"plafond": 5000.0,  "taux": 0.0},
@@ -148,6 +167,8 @@ def get_paie_config() -> dict[str, Any]:
             "jours_feries": [dict(f) for f in DEFAULT_JOURS_FERIES_TUNISIE],
         },
         "bareme_irpp": [dict(r) for r in DEFAULT_BAREME_IRPP],
+        "primes_catalogue": [dict(p) for p in DEFAULT_PRIMES_CATALOGUE],
+        "primes_salaries": {},
     }
     if not os.path.exists(PAIE_CONFIG_FILE):
         return defaults
@@ -164,12 +185,16 @@ def get_paie_config() -> dict[str, Any]:
             if isinstance(cal, dict):
                 defaults["calendrier_paie"] = {
                     "regime_horaire": str(cal.get("regime_horaire", "48h")),
-                    "mode": str(cal.get("mode", "forfait_26")),
+                    "mode": str(cal.get("mode", "ouvrables")),
                     "repos_hebdo": [int(x) for x in cal.get("repos_hebdo", [6]) if 0 <= int(x) <= 6],
                     "jours_feries": cal.get("jours_feries") if isinstance(cal.get("jours_feries"), list) else [dict(f) for f in DEFAULT_JOURS_FERIES_TUNISIE],
                 }
             if isinstance(data.get("bareme_irpp"), list) and data["bareme_irpp"]:
                 defaults["bareme_irpp"] = data["bareme_irpp"]
+            if isinstance(data.get("primes_catalogue"), list):
+                defaults["primes_catalogue"] = data["primes_catalogue"]
+            if isinstance(data.get("primes_salaries"), dict):
+                defaults["primes_salaries"] = data["primes_salaries"]
     except (json.JSONDecodeError, OSError, ValueError, TypeError):
         pass
     return defaults
@@ -182,7 +207,7 @@ def calculer_calendrier_mois(annee: int, mois: int, cal_cfg: Optional[dict[str, 
 
     if cal_cfg is None:
         cal_cfg = get_paie_config().get("calendrier_paie", DEFAULT_CALENDRIER_PAIE)
-    mode = str(cal_cfg.get("mode", "forfait_26"))
+    mode = str(cal_cfg.get("mode", "ouvrables"))
     repos = set(int(x) for x in cal_cfg.get("repos_hebdo", [6]))
     if mode in ("forfait_22", "ouvres"):
         repos_effectif = {5, 6}
@@ -300,13 +325,112 @@ def calculer_heures_sup(
 
 
 def save_paie_config(cfg: dict[str, Any]) -> None:
-    """Enregistre les paramètres globaux CNSS & barème IRPP dans paie_config.json."""
+    """Enregistre les paramètres globaux CNSS, barème IRPP & primes dans paie_config.json
+    (préserve les clés existantes non fournies dans `cfg`)."""
+    merged = get_paie_config()
+    if isinstance(cfg, dict):
+        for k, v in cfg.items():
+            if v is not None:
+                merged[k] = v
     try:
         with open(PAIE_CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
+            json.dump(merged, f, ensure_ascii=False, indent=2)
     except OSError as e:
         import logging
         logging.getLogger(__name__).warning(f"save_paie_config: {e}")
+
+
+def slugify_prime_code(libelle: str) -> str:
+    """Génère un identifiant technique stable à partir du libellé d'une prime."""
+    import re
+    import unicodedata
+    s = unicodedata.normalize("NFKD", str(libelle or "").strip().lower())
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = re.sub(r"[^a-z0-9]+", "_", s).strip("_")
+    return s or "prime"
+
+
+def get_primes_catalogue() -> list[dict[str, Any]]:
+    """Retourne la liste des primes configurées dans Paramétrage Paie & CNSS."""
+    raw = get_paie_config().get("primes_catalogue")
+    if not isinstance(raw, list):
+        return [dict(p) for p in DEFAULT_PRIMES_CATALOGUE]
+    valid_rubs = {k for k, _ in RUBRIQUES_PRIMES}
+    out: list[dict[str, Any]] = []
+    seen_codes: set[str] = set()
+    for idx, item in enumerate(raw):
+        if not isinstance(item, dict):
+            continue
+        lib = str(item.get("libelle", "")).strip()
+        if not lib:
+            continue
+        rub = str(item.get("rubrique", "autres_primes")).strip()
+        if rub not in valid_rubs:
+            rub = "autres_primes"
+        code = str(item.get("code", "")).strip() or slugify_prime_code(lib)
+        base_code = code
+        n = 2
+        while code in seen_codes:
+            code = f"{base_code}_{n}"
+            n += 1
+        seen_codes.add(code)
+        try:
+            mnt = round(max(0.0, float(item.get("montant", 0.0) or 0.0)), 3)
+        except (TypeError, ValueError):
+            mnt = 0.0
+        out.append({
+            "code": code,
+            "libelle": lib,
+            "rubrique": rub,
+            "montant": mnt,
+            "par_defaut": bool(item.get("par_defaut", False)),
+        })
+    return out
+
+
+def save_primes_catalogue(catalogue: list[dict[str, Any]]) -> None:
+    """Enregistre le catalogue global des primes dans paie_config.json."""
+    cfg = get_paie_config()
+    cfg["primes_catalogue"] = catalogue
+    save_paie_config(cfg)
+
+
+def get_primes_salarie(tiers_id: int) -> list[dict[str, Any]]:
+    """Retourne les primes spécifiquement attribuées à un salarié (liste de dicts)."""
+    all_map = get_paie_config().get("primes_salaries")
+    if not isinstance(all_map, dict):
+        return []
+    lst = all_map.get(str(tiers_id))
+    return [dict(x) for x in lst if isinstance(x, dict)] if isinstance(lst, list) else []
+
+
+def save_primes_salarie(tiers_id: int, primes_list: list[dict[str, Any]]) -> None:
+    """Enregistre les primes attribuées (et leurs montants personnalisés) pour un salarié."""
+    cfg = get_paie_config()
+    all_map = cfg.get("primes_salaries")
+    if not isinstance(all_map, dict):
+        all_map = {}
+    all_map[str(tiers_id)] = [dict(x) for x in primes_list if isinstance(x, dict)]
+    cfg["primes_salaries"] = all_map
+    save_paie_config(cfg)
+
+
+def agreger_primes_par_rubrique(primes_list: list[dict[str, Any]]) -> dict[str, float]:
+    """Agrège une liste de primes attribuées dans les 5 rubriques paie (Transport, Présence, Rendement, Ancienneté, Autres)."""
+    tot: dict[str, float] = {k: 0.0 for k, _ in RUBRIQUES_PRIMES}
+    for p in primes_list or []:
+        if not isinstance(p, dict):
+            continue
+        rub = str(p.get("rubrique", "autres_primes")).strip()
+        if rub not in tot:
+            rub = "autres_primes"
+        try:
+            mnt = max(0.0, float(p.get("montant", 0.0) or 0.0))
+        except (TypeError, ValueError):
+            mnt = 0.0
+        tot[rub] = round(tot[rub] + mnt, 3)
+    tot["total"] = round(sum(tot[k] for k, _ in RUBRIQUES_PRIMES), 3)
+    return tot
 
 # ── Sécurité réseau PostgreSQL (mode serveur) ─────────────────────────────────
 import secrets as _secrets

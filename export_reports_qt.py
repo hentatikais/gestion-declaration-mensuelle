@@ -342,13 +342,15 @@ class ExportReportsWidget(QWidget):
                 MOIS_NOMS = {}
 
             with self._db_session() as session:
+                from utils_fiscal import active_declarations_for_year
+                active_ids = list(active_declarations_for_year(session, int(decl.societe_id), int(annee)).keys())
                 decls = (session.query(DeclarationMensuelle)
                          .options(joinedload(DeclarationMensuelle.tva),
                                   joinedload(DeclarationMensuelle.tfp),
                                   joinedload(DeclarationMensuelle.foprolos),
                                   selectinload(DeclarationMensuelle.retenue_source))
-                         .filter_by(societe_id=decl.societe_id, annee=annee)
-                         .order_by(DeclarationMensuelle.mois).all())
+                         .filter(DeclarationMensuelle.id.in_(active_ids))
+                         .order_by(DeclarationMensuelle.mois).all()) if active_ids else []
 
                 rows = []
                 for d in decls:

@@ -637,10 +637,19 @@ class TVATabQt(QWidget):
                 fodec_total = 0.0
 
                 if is_industrie:
-                    fodec_base = sum(
-                        _sign_v(f) * (abs(f.base_7 or 0) + abs(f.base_13 or 0) + abs(f.base_19 or 0) +
-                                      abs(f.base_7_5 or 0) + abs(f.base_15 or 0) + abs(f.base_22_5 or 0))
-                        for f in factures_v)
+                    def _base_fodec_v(f):
+                        bf = abs(f.base_fodec or 0.0)
+                        if bf > 0.0:
+                            return bf
+                        if abs(f.fodec or 0.0) > 0.0:
+                            ht = abs(f.total_ht or 0.0)
+                            if ht > 0.0:
+                                return ht
+                            b_tva = (abs(f.base_7 or 0) + abs(f.base_13 or 0) + abs(f.base_19 or 0) +
+                                     abs(f.base_7_5 or 0) + abs(f.base_15 or 0) + abs(f.base_22_5 or 0))
+                            return max(0.0, b_tva - abs(f.fodec or 0.0))
+                        return 0.0
+                    fodec_base = sum(_sign_v(f) * _base_fodec_v(f) for f in factures_v)
                     fodec_total = sum(_sign_v(f) * abs(f.fodec or 0) for f in factures_v)
 
                 fodec_tax = session.query(AutresTaxesCA).filter_by(

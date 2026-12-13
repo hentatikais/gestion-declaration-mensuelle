@@ -173,10 +173,10 @@ def compute_annual_dashboard_data(db_manager, societe_id: Optional[int], annee: 
         soc = session.get(Societe, societe_id)
         res["societe_nom"] = soc.raison_sociale if soc else f"Société #{societe_id}"
 
-        decls = session.query(DeclarationMensuelle).filter_by(societe_id=societe_id, annee=annee).all()
-        decls_map = {d.id: d.mois for d in decls}
+        from utils_fiscal import active_declarations_for_year
+        decls_map = active_declarations_for_year(session, societe_id, annee)
         decl_ids = list(decls_map.keys())
-        declared_months = {d.mois for d in decls}
+        declared_months = set(decls_map.values())
 
         if decl_ids:
             from utils_math import ratio_exercice_n, is_achat_hors_marge_brute
@@ -212,9 +212,8 @@ def compute_annual_dashboard_data(db_manager, societe_id: Optional[int], annee: 
             res["achats_total"] += row["achats"]
         res["marge_total"] = round(res["ca_total"] - res["achats_total"], 3)
 
-        # CA N-1 pour comparaison
-        decls_n1 = session.query(DeclarationMensuelle).filter_by(societe_id=societe_id, annee=annee - 1).all()
-        n1_ids = [d.id for d in decls_n1]
+        # CA N-1 pour comparaison (1 seule déclaration active par mois)
+        n1_ids = list(active_declarations_for_year(session, societe_id, annee - 1).keys())
         if n1_ids:
             for fv in session.query(FactureVente).filter(FactureVente.declaration_id.in_(n1_ids)).all():
                 mult = -1.0 if getattr(fv, "type_facture", "Normal") == "Avoir" else 1.0

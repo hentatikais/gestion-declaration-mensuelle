@@ -8,7 +8,7 @@ Dialog Paramètres — PySide6
   - Backup / Restore société JSON
 """
 from __future__ import annotations
-from msgbox_qt import styled_critical, styled_warning, styled_info
+from msgbox_qt import styled_critical, styled_warning, styled_info, styled_question
 from contextlib import contextmanager
 import json
 import logging
@@ -412,8 +412,12 @@ class SettingsDialog(QDialog):
         vlc.addLayout(fbar)
         self._populate_feries_table(DEFAULT_JOURS_FERIES_TUNISIE)
 
+        # ── Sous-onglet 3 : Catalogue des Primes & Attribution par salarié ──
+        w_pr = self._build_paie_primes_subtab()
+
         root_tabs.addTab(w, "💼  Cotisations && IRPP")
         root_tabs.addTab(w_cal, "📅  Calendrier && Jours fériés")
+        root_tabs.addTab(w_pr, "🎁  Primes && Attribution")
         return root_tabs
 
     def _populate_feries_table(self, feries: list[dict]):
@@ -525,6 +529,575 @@ class SettingsDialog(QDialog):
                 rate_v = 0.0
             rows.append({"plafond": cap_v, "taux": rate_v})
         return rows
+
+    # ── Sous-onglet Primes : Catalogue + Attribution par salarié ─────────────
+    def _build_paie_primes_subtab(self) -> QWidget:
+        from config_manager import DEFAULT_PRIMES_CATALOGUE
+
+        w = QWidget()
+        vl = QVBoxLayout(w)
+        vl.setContentsMargins(12, 8, 12, 8)
+        vl.setSpacing(8)
+
+        info = QLabel(
+            "🎁 Définissez ici le catalogue des primes (Transport, Présence, Caisse, Panier…), puis "
+            "cochez les primes à attribuer à chaque salarié en personnalisant librement leurs montants."
+        )
+        info.setWordWrap(True)
+        info.setStyleSheet(f"color:{COLORS['info']}; font-style:italic;")
+        vl.addWidget(info)
+
+        # ── 1. Catalogue global des primes ──
+        grp_cat = QGroupBox("📋 Catalogue des primes (Paramétrage)")
+        vc = QVBoxLayout(grp_cat)
+        vc.setSpacing(6)
+
+        self._updating_primes_cat = False
+        self._primes_cat_table = QTableWidget(0, 4)
+        self._primes_cat_table.setHorizontalHeaderLabels([
+            "Libellé de la prime", "Rubrique paie (Bulletin)", "Montant défaut (DT)", "Par défaut"
+        ])
+        self._primes_cat_table.setAlternatingRowColors(True)
+        self._primes_cat_table.verticalHeader().setVisible(False)
+        hdr_c = self._primes_cat_table.horizontalHeader()
+        hdr_c.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self._primes_cat_table.setColumnWidth(1, 175)
+        self._primes_cat_table.setColumnWidth(2, 120)
+        self._primes_cat_table.setColumnWidth(3, 75)
+        self._primes_cat_table.setMinimumHeight(145)
+        self._primes_cat_table.itemChanged.connect(self._on_primes_cat_changed)
+        vc.addWidget(self._primes_cat_table)
+
+        cbar = QHBoxLayout()
+        cbar.addWidget(self._small_btn("➕ Ajouter une prime", COLORS['success'], self._add_prime_cat_row))
+        cbar.addWidget(self._small_btn("🗑 Supprimer", COLORS['error'], self._del_prime_cat_row))
+        cbar.addStretch()
+        cbar.addWidget(self._small_btn("↺ Primes standard", COLORS['primary'], self._reset_primes_cat_default))
+        vc.addLayout(cbar)
+        vl.addWidget(grp_cat, stretch=5)
+
+        # ── 2. Attribution par salarié ──
+        grp_ass = QGroupBox("👤 Attribution des primes par salarié (modifiable individuellement)")
+        va = QVBoxLayout(grp_ass)
+        va.setSpacing(6)
+
+        sal_row = QHBoxLayout()
+        sal_row.addWidget(QLabel("Salarié :"))
+        self._cb_prime_sal = QComboBox()
+        self._cb_prime_sal.setMinimumWidth(260)
+        self._cb_prime_sal.currentIndexChanged.connect(self._on_prime_salarie_selected)
+        sal_row.addWidget(self._cb_prime_sal, stretch=1)
+        sal_row.addWidget(self._small_btn("🔄 Actualiser", COLORS['info'], self._load_salaries_for_primes))
+        va.addLayout(sal_row)
+
+        self._updating_sal_primes = False
+        self._sal_primes_table = QTableWidget(0, 4)
+        self._sal_primes_table.setHorizontalHeaderLabels([
+            "Attribuer", "Prime", "Rubrique paie", "Montant salarié (DT)"
+        ])
+        self._sal_primes_table.setAlternatingRowColors(True)
+        self._sal_primes_table.verticalHeader().setVisible(False)
+        hdr_s = self._sal_primes_table.horizontalHeader()
+        hdr_s.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self._sal_primes_table.setColumnWidth(0, 72)
+        self._sal_primes_table.setColumnWidth(2, 165)
+        self._sal_primes_table.setColumnWidth(3, 130)
+        self._sal_primes_table.setMinimumHeight(145)
+        self._sal_primes_table.itemChanged.connect(self._on_sal_prime_item_changed)
+        va.addWidget(self._sal_primes_table)
+
+        self._lbl_sal_primes_tot = QLabel("Total primes attribuées : 0.000 DT")
+        self._lbl_sal_primes_tot.setStyleSheet(f"color:{COLORS['primary_dark']}; font-weight:700;")
+        va.addWidget(self._lbl_sal_primes_tot)
+
+        abar = QHBoxLayout()
+        abar.addWidget(self._small_btn("💾 Appliquer à ce salarié", COLORS['success'], self._apply_primes_to_current_salarie))
+        abar.addWidget(self._small_btn("👥 Appliquer « Par défaut » à tous", COLORS['primary'], self._apply_default_primes_to_all))
+        abar.addStretch()
+        va.addLayout(abar)
+        vl.addWidget(grp_ass, stretch=6)
+
+        self._populate_primes_cat_table(DEFAULT_PRIMES_CATALOGUE)
+        return w
+
+    def _make_rubrique_combo(self, selected_key: str) -> QComboBox:
+        from config_manager import RUBRIQUES_PRIMES
+        cb = QComboBox()
+        for k, lbl in RUBRIQUES_PRIMES:
+            cb.addItem(lbl, userData=k)
+        idx = cb.findData(selected_key)
+        cb.setCurrentIndex(idx if idx >= 0 else cb.count() - 1)
+        cb.currentIndexChanged.connect(self._on_primes_cat_combo_changed)
+        return cb
+
+    def _populate_primes_cat_table(self, catalogue: list[dict]):
+        self._updating_primes_cat = True
+        try:
+            t = self._primes_cat_table
+            t.setRowCount(0)
+            for item in catalogue:
+                r = t.rowCount()
+                t.insertRow(r)
+                lib = str(item.get("libelle", "")).strip()
+                code = str(item.get("code", "")).strip()
+                rub = str(item.get("rubrique", "autres_primes")).strip()
+                mnt = float(item.get("montant", 0.0) or 0.0)
+                par_def = bool(item.get("par_defaut", False))
+
+                it_lib = QTableWidgetItem(lib)
+                it_lib.setData(Qt.ItemDataRole.UserRole, code)
+                t.setItem(r, 0, it_lib)
+
+                t.setCellWidget(r, 1, self._make_rubrique_combo(rub))
+
+                it_mnt = QTableWidgetItem(f"{mnt:.3f}")
+                it_mnt.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                t.setItem(r, 2, it_mnt)
+
+                it_def = QTableWidgetItem("")
+                it_def.setFlags(
+                    Qt.ItemFlag.ItemIsSelectable
+                    | Qt.ItemFlag.ItemIsEnabled
+                    | Qt.ItemFlag.ItemIsUserCheckable
+                )
+                it_def.setCheckState(Qt.CheckState.Checked if par_def else Qt.CheckState.Unchecked)
+                it_def.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                t.setItem(r, 3, it_def)
+        finally:
+            self._updating_primes_cat = False
+
+    def _collect_primes_catalogue(self) -> list[dict]:
+        from config_manager import slugify_prime_code
+        if not hasattr(self, "_primes_cat_table"):
+            return []
+        t = self._primes_cat_table
+        out: list[dict] = []
+        seen: set[str] = set()
+        for r in range(t.rowCount()):
+            it_lib = t.item(r, 0)
+            lib = (it_lib.text() if it_lib else "").strip()
+            if not lib:
+                continue
+            code = str(it_lib.data(Qt.ItemDataRole.UserRole) or "").strip() if it_lib else ""
+            if not code:
+                code = slugify_prime_code(lib)
+            base_code = code
+            n = 2
+            while code in seen:
+                code = f"{base_code}_{n}"
+                n += 1
+            seen.add(code)
+
+            cb = t.cellWidget(r, 1)
+            rub = str(cb.currentData() or "autres_primes") if isinstance(cb, QComboBox) else "autres_primes"
+
+            it_mnt = t.item(r, 2)
+            raw_m = (it_mnt.text() if it_mnt else "0").replace(" ", "").replace("DT", "").replace("D", "").replace(",", ".")
+            try:
+                mnt = round(max(0.0, float(raw_m or 0.0)), 3)
+            except ValueError:
+                mnt = 0.0
+
+            it_def = t.item(r, 3)
+            par_def = (it_def.checkState() == Qt.CheckState.Checked) if it_def is not None else False
+            out.append({
+                "code": code,
+                "libelle": lib,
+                "rubrique": rub,
+                "montant": mnt,
+                "par_defaut": par_def,
+            })
+        return out
+
+    def _add_prime_cat_row(self):
+        self._updating_primes_cat = True
+        try:
+            t = self._primes_cat_table
+            r = t.rowCount()
+            t.insertRow(r)
+            it_lib = QTableWidgetItem("Nouvelle prime")
+            it_lib.setData(Qt.ItemDataRole.UserRole, "")
+            t.setItem(r, 0, it_lib)
+            t.setCellWidget(r, 1, self._make_rubrique_combo("autres_primes"))
+            it_mnt = QTableWidgetItem("0.000")
+            it_mnt.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            t.setItem(r, 2, it_mnt)
+            it_def = QTableWidgetItem("")
+            it_def.setFlags(
+                Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable
+            )
+            it_def.setCheckState(Qt.CheckState.Unchecked)
+            it_def.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            t.setItem(r, 3, it_def)
+        finally:
+            self._updating_primes_cat = False
+        self._primes_cat_table.setCurrentCell(r, 0)
+        self._primes_cat_table.editItem(self._primes_cat_table.item(r, 0))
+        self._refresh_sal_primes_table()
+        if hasattr(self, "_dirty_tracker"):
+            self._dirty_tracker.mark_dirty()
+
+    def _del_prime_cat_row(self):
+        r = self._primes_cat_table.currentRow()
+        if r >= 0:
+            self._primes_cat_table.removeRow(r)
+            self._refresh_sal_primes_table()
+            if hasattr(self, "_dirty_tracker"):
+                self._dirty_tracker.mark_dirty()
+
+    def _reset_primes_cat_default(self):
+        from config_manager import DEFAULT_PRIMES_CATALOGUE
+        self._populate_primes_cat_table(DEFAULT_PRIMES_CATALOGUE)
+        self._refresh_sal_primes_table()
+        if hasattr(self, "_dirty_tracker"):
+            self._dirty_tracker.mark_dirty()
+
+    def _on_primes_cat_combo_changed(self):
+        if getattr(self, "_updating_primes_cat", False):
+            return
+        self._refresh_sal_primes_table()
+        if hasattr(self, "_dirty_tracker"):
+            self._dirty_tracker.mark_dirty()
+
+    def _on_primes_cat_changed(self, item: QTableWidgetItem):
+        if getattr(self, "_updating_primes_cat", False):
+            return
+        if item.column() == 2:
+            raw = item.text().replace(" ", "").replace("DT", "").replace("D", "").replace(",", ".")
+            try:
+                val = round(max(0.0, float(raw or 0.0)), 3)
+            except ValueError:
+                val = 0.0
+            self._updating_primes_cat = True
+            try:
+                item.setText(f"{val:.3f}")
+            finally:
+                self._updating_primes_cat = False
+        self._refresh_sal_primes_table()
+        if hasattr(self, "_dirty_tracker"):
+            self._dirty_tracker.mark_dirty()
+
+    def _load_salaries_for_primes(self):
+        if not hasattr(self, "_cb_prime_sal") or not self.db_manager:
+            return
+        prev_tid = self._cb_prime_sal.currentData()
+        if isinstance(prev_tid, dict):
+            prev_tid = prev_tid.get("id")
+        self._cb_prime_sal.blockSignals(True)
+        self._cb_prime_sal.clear()
+        try:
+            from sqlalchemy import and_, or_
+            from models import Tiers, TypeTiers, tiers_role_filter
+            with self._db_session() as s:
+                q = s.query(Tiers).filter(tiers_role_filter(TypeTiers.SALARIE))
+                if self.current_societe is not None and getattr(self.current_societe, "id", None) is not None:
+                    sid = int(self.current_societe.id)
+                    q = q.filter(
+                        or_(
+                            Tiers.salarie_societe_id == sid,
+                            and_(Tiers.salarie_societe_id.is_(None), Tiers.societe_id == sid),
+                        )
+                    )
+                salaries = q.order_by(Tiers.nom).all()
+                restore_idx = 0
+                for idx, t in enumerate(salaries):
+                    p_tr = float(getattr(t, "prime_transport", 0.0) or 0.0)
+                    p_pr = float(getattr(t, "prime_presence", 0.0) or 0.0)
+                    p_rd = float(getattr(t, "prime_rendement", 0.0) or 0.0)
+                    p_an = float(getattr(t, "prime_anciennete", 0.0) or 0.0)
+                    p_au = float(getattr(t, "autres_primes", 0.0) or 0.0)
+                    tot_p = round(p_tr + p_pr + p_rd + p_an + p_au, 3)
+                    poste = str(getattr(t, "poste_salarie", "") or "").strip()
+                    tag_inactif = " [Sorti]" if getattr(t, "salarie_actif", True) is False else ""
+                    meta = f"{poste} · " if poste else ""
+                    self._cb_prime_sal.addItem(
+                        f"{t.nom}{tag_inactif} ({meta}Primes : {tot_p:,.3f} DT)",
+                        userData={
+                            "id": int(t.id),
+                            "nom": t.nom or "",
+                            "prime_transport": p_tr,
+                            "prime_presence": p_pr,
+                            "prime_rendement": p_rd,
+                            "prime_anciennete": p_an,
+                            "autres_primes": p_au,
+                        },
+                    )
+                    if prev_tid is not None and int(t.id) == int(prev_tid):
+                        restore_idx = idx
+                if self._cb_prime_sal.count() > 0:
+                    self._cb_prime_sal.setCurrentIndex(restore_idx)
+        except Exception as e:
+            logger.warning(f"_load_salaries_for_primes: {e}")
+        finally:
+            self._cb_prime_sal.blockSignals(False)
+        self._refresh_sal_primes_table()
+
+    def _on_prime_salarie_selected(self):
+        self._refresh_sal_primes_table()
+
+    def _refresh_sal_primes_table(self):
+        if not hasattr(self, "_sal_primes_table") or not hasattr(self, "_cb_prime_sal"):
+            return
+        from config_manager import RUBRIQUES_PRIMES, get_primes_salarie
+
+        rub_labels = dict(RUBRIQUES_PRIMES)
+        cat = self._collect_primes_catalogue()
+        sdata = self._cb_prime_sal.currentData()
+
+        assigned_by_code: dict[str, dict] = {}
+        has_saved_assignment = False
+        if isinstance(sdata, dict) and sdata.get("id") is not None:
+            saved_list = get_primes_salarie(int(sdata["id"]))
+            if saved_list:
+                has_saved_assignment = True
+                for sp in saved_list:
+                    c_k = str(sp.get("code", "")).strip()
+                    if c_k:
+                        assigned_by_code[c_k] = sp
+
+        self._updating_sal_primes = True
+        try:
+            t = self._sal_primes_table
+            t.setRowCount(0)
+            used_rub_fallback: set[str] = set()
+            for item in cat:
+                r = t.rowCount()
+                t.insertRow(r)
+                code = item["code"]
+                lib = item["libelle"]
+                rub = item["rubrique"]
+                def_mnt = float(item["montant"] or 0.0)
+
+                if has_saved_assignment:
+                    if code in assigned_by_code:
+                        checked = True
+                        mnt_val = float(assigned_by_code[code].get("montant", def_mnt) or 0.0)
+                    else:
+                        checked = False
+                        mnt_val = def_mnt
+                elif isinstance(sdata, dict):
+                    # Première ouverture pour ce salarié : reprendre les primes existantes de sa fiche Tiers
+                    tiers_rub_val = float(sdata.get(rub, 0.0) or 0.0)
+                    if tiers_rub_val > 0.0 and rub not in used_rub_fallback and (code == rub or item["par_defaut"]):
+                        checked = True
+                        mnt_val = tiers_rub_val
+                        used_rub_fallback.add(rub)
+                    else:
+                        checked = False
+                        mnt_val = def_mnt
+                else:
+                    checked = bool(item["par_defaut"])
+                    mnt_val = def_mnt
+
+                it_chk = QTableWidgetItem("")
+                it_chk.setFlags(
+                    Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable
+                )
+                it_chk.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+                it_chk.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                it_chk.setData(Qt.ItemDataRole.UserRole, {"code": code, "libelle": lib, "rubrique": rub})
+                t.setItem(r, 0, it_chk)
+
+                it_lib = QTableWidgetItem(lib)
+                it_lib.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+                t.setItem(r, 1, it_lib)
+
+                it_rub = QTableWidgetItem(rub_labels.get(rub, rub))
+                it_rub.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+                t.setItem(r, 2, it_rub)
+
+                it_mnt = QTableWidgetItem(f"{mnt_val:.3f}")
+                it_mnt.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                t.setItem(r, 3, it_mnt)
+        finally:
+            self._updating_sal_primes = False
+        self._update_sal_primes_total_label()
+
+    def _collect_current_sal_primes(self) -> list[dict]:
+        out: list[dict] = []
+        if not hasattr(self, "_sal_primes_table"):
+            return out
+        t = self._sal_primes_table
+        for r in range(t.rowCount()):
+            it_chk = t.item(r, 0)
+            if it_chk is None or it_chk.checkState() != Qt.CheckState.Checked:
+                continue
+            meta = it_chk.data(Qt.ItemDataRole.UserRole)
+            if not isinstance(meta, dict):
+                continue
+            it_mnt = t.item(r, 3)
+            raw = (it_mnt.text() if it_mnt else "0").replace(" ", "").replace("DT", "").replace("D", "").replace(",", ".")
+            try:
+                mnt = round(max(0.0, float(raw or 0.0)), 3)
+            except ValueError:
+                mnt = 0.0
+            out.append({
+                "code": meta["code"],
+                "libelle": meta["libelle"],
+                "rubrique": meta["rubrique"],
+                "montant": mnt,
+            })
+        return out
+
+    def _update_sal_primes_total_label(self):
+        if not hasattr(self, "_lbl_sal_primes_tot"):
+            return
+        from config_manager import agreger_primes_par_rubrique
+        agg = agreger_primes_par_rubrique(self._collect_current_sal_primes())
+        parts = []
+        for k, short in (
+            ("prime_transport", "Transport"),
+            ("prime_presence", "Présence"),
+            ("prime_rendement", "Rendement"),
+            ("prime_anciennete", "Ancienneté"),
+            ("autres_primes", "Autres"),
+        ):
+            if agg[k] > 0.0:
+                parts.append(f"{short} : {agg[k]:,.3f}")
+        detail = f"  ({' · '.join(parts)})" if parts else ""
+        self._lbl_sal_primes_tot.setText(f"Total primes attribuées : {agg['total']:,.3f} DT{detail}")
+
+    def _on_sal_prime_item_changed(self, item: QTableWidgetItem):
+        if getattr(self, "_updating_sal_primes", False):
+            return
+        if item.column() == 3:
+            raw = item.text().replace(" ", "").replace("DT", "").replace("D", "").replace(",", ".")
+            try:
+                val = round(max(0.0, float(raw or 0.0)), 3)
+            except ValueError:
+                val = 0.0
+            self._updating_sal_primes = True
+            try:
+                item.setText(f"{val:.3f}")
+                # Cocher automatiquement la prime si l'utilisateur saisit un montant > 0
+                if val > 0.0:
+                    it_chk = self._sal_primes_table.item(item.row(), 0)
+                    if it_chk is not None and it_chk.checkState() != Qt.CheckState.Checked:
+                        it_chk.setCheckState(Qt.CheckState.Checked)
+            finally:
+                self._updating_sal_primes = False
+        self._update_sal_primes_total_label()
+
+    def _apply_primes_to_current_salarie(self):
+        from config_manager import save_primes_catalogue, save_primes_salarie, agreger_primes_par_rubrique
+        sdata = self._cb_prime_sal.currentData() if hasattr(self, "_cb_prime_sal") else None
+        if not isinstance(sdata, dict) or sdata.get("id") is None:
+            styled_warning(self, "Aucun salarié", "Sélectionnez d'abord un salarié.")
+            return
+        tid = int(sdata["id"])
+        nom = sdata.get("nom", "")
+        cat = self._collect_primes_catalogue()
+        chosen = self._collect_current_sal_primes()
+        agg = agreger_primes_par_rubrique(chosen)
+        try:
+            save_primes_catalogue(cat)
+            save_primes_salarie(tid, chosen)
+            if self.db_manager:
+                from models import Tiers
+                with self._db_session() as s:
+                    t_obj = s.get(Tiers, tid)
+                    if t_obj is not None:
+                        t_obj.prime_transport = agg["prime_transport"]
+                        t_obj.prime_presence = agg["prime_presence"]
+                        t_obj.prime_rendement = agg["prime_rendement"]
+                        t_obj.prime_anciennete = agg["prime_anciennete"]
+                        t_obj.autres_primes = agg["autres_primes"]
+            self._load_salaries_for_primes()
+            styled_info(
+                self,
+                "Primes attribuées ✅",
+                f"Les primes de <b>{nom}</b> ont été enregistrées et reportées sur sa fiche Tiers :\n\n"
+                f"• Transport : {agg['prime_transport']:,.3f} DT\n"
+                f"• Présence : {agg['prime_presence']:,.3f} DT\n"
+                f"• Rendement : {agg['prime_rendement']:,.3f} DT\n"
+                f"• Ancienneté : {agg['prime_anciennete']:,.3f} DT\n"
+                f"• Autres Primes : {agg['autres_primes']:,.3f} DT\n"
+                f"• Total : {agg['total']:,.3f} DT\n\n"
+                "Dans le Journal de Paie, cliquez sur « 🔄 Recalculer la paie » pour mettre à jour le mois ouvert.",
+            )
+        except Exception as e:
+            styled_critical(self, "Erreur", f"Impossible d'enregistrer les primes du salarié :\n{e}")
+
+    def _apply_default_primes_to_all(self):
+        from config_manager import save_primes_catalogue, save_primes_salarie, agreger_primes_par_rubrique
+        if not self.db_manager:
+            return
+        cat = self._collect_primes_catalogue()
+        def_primes = [
+            {"code": p["code"], "libelle": p["libelle"], "rubrique": p["rubrique"], "montant": p["montant"]}
+            for p in cat if p.get("par_defaut") and float(p.get("montant", 0.0) or 0.0) > 0.0
+        ]
+        if not def_primes:
+            styled_warning(
+                self,
+                "Aucune prime par défaut",
+                "Cochez « Par défaut » et saisissez un montant > 0 sur au moins une prime du catalogue.",
+            )
+            return
+        agg = agreger_primes_par_rubrique(def_primes)
+        soc_lbl = getattr(self.current_societe, "raison_sociale", None) or "toutes les sociétés"
+        if not styled_question(
+            self,
+            "Appliquer les primes par défaut ?",
+            f"Appliquer les <b>{len(def_primes)} prime(s) par défaut</b> (Total : <b>{agg['total']:,.3f} DT</b>) "
+            f"aux salariés actifs de <b>{soc_lbl}</b> ?\n\n"
+            "• Les salariés qui n'ont pas encore de primes renseignées (0 DT) recevront ces montants.\n"
+            "• Cliquez sur « Oui » pour continuer.",
+        ):
+            return
+        overwrite = styled_question(
+            self,
+            "Écraser les primes existantes ?",
+            "Voulez-vous aussi <b>remplacer</b> les primes des salariés qui en ont déjà ?\n\n"
+            "• <b>Oui</b> : applique ces primes par défaut à <b>tous</b> les salariés actifs.\n"
+            "• <b>Non</b> : complète <b>uniquement</b> les salariés qui sont actuellement à 0,000 DT de primes.",
+        )
+        try:
+            save_primes_catalogue(cat)
+            from sqlalchemy import and_, or_
+            from models import Tiers, TypeTiers, tiers_role_filter
+            updated = 0
+            with self._db_session() as s:
+                q = s.query(Tiers).filter(tiers_role_filter(TypeTiers.SALARIE))
+                if self.current_societe is not None and getattr(self.current_societe, "id", None) is not None:
+                    sid = int(self.current_societe.id)
+                    q = q.filter(
+                        or_(
+                            Tiers.salarie_societe_id == sid,
+                            and_(Tiers.salarie_societe_id.is_(None), Tiers.societe_id == sid),
+                        )
+                    )
+                for t_obj in q.all():
+                    if getattr(t_obj, "salarie_actif", True) is False:
+                        continue
+                    cur_tot = round(
+                        float(getattr(t_obj, "prime_transport", 0.0) or 0.0)
+                        + float(getattr(t_obj, "prime_presence", 0.0) or 0.0)
+                        + float(getattr(t_obj, "prime_rendement", 0.0) or 0.0)
+                        + float(getattr(t_obj, "prime_anciennete", 0.0) or 0.0)
+                        + float(getattr(t_obj, "autres_primes", 0.0) or 0.0),
+                        3,
+                    )
+                    if not overwrite and cur_tot > 0.0:
+                        continue
+                    t_obj.prime_transport = agg["prime_transport"]
+                    t_obj.prime_presence = agg["prime_presence"]
+                    t_obj.prime_rendement = agg["prime_rendement"]
+                    t_obj.prime_anciennete = agg["prime_anciennete"]
+                    t_obj.autres_primes = agg["autres_primes"]
+                    save_primes_salarie(int(t_obj.id), def_primes)
+                    updated += 1
+            self._load_salaries_for_primes()
+            styled_info(
+                self,
+                "Primes appliquées ✅",
+                f"✅ {updated} salarié(s) mis à jour avec les primes par défaut ({agg['total']:,.3f} DT).\n"
+                "Vous pouvez maintenant ajuster individuellement n'importe quel salarié ci-dessus, "
+                "puis cliquer sur « 🔄 Recalculer la paie » dans le Journal de Paie.",
+            )
+        except Exception as e:
+            styled_critical(self, "Erreur", f"Impossible d'appliquer les primes :\n{e}")
+
 
     # ── Onglet Retenues ───────────────────────────────────────────────────────
     def _build_retenues_tab(self) -> QWidget:
@@ -1063,6 +1636,10 @@ class SettingsDialog(QDialog):
                     if isinstance(cal_cfg.get("jours_feries"), list):
                         self._populate_feries_table(cal_cfg["jours_feries"])
                 self._populate_bareme_table(pcfg["bareme_irpp"])
+                if hasattr(self, "_primes_cat_table"):
+                    from config_manager import get_primes_catalogue
+                    self._populate_primes_cat_table(get_primes_catalogue())
+                    self._load_salaries_for_primes()
             except Exception as e:
                 logger.warning(f"_load_config paie: {e}")
 
@@ -1184,6 +1761,7 @@ class SettingsDialog(QDialog):
                     "irpp_cumulatif": self._chk_irpp_cumul.isChecked() if hasattr(self, "_chk_irpp_cumul") else False,
                     "calendrier_paie": self._collect_calendrier_config() if hasattr(self, "_cb_cal_mode") else None,
                     "bareme_irpp": self._collect_bareme_rows(),
+                    "primes_catalogue": self._collect_primes_catalogue() if hasattr(self, "_primes_cat_table") else None,
                 })
 
             if hasattr(self, "_dirty_tracker"):

@@ -268,13 +268,9 @@ class ChargesDiversesDialogQt(QDialog):
                 societe_id=self.societe_id, annee=self.annee
             ).order_by(ChargeDiverse.date_operation).all()
 
-            # Factures d'achat typées "Frais généraux" sur l'exercice (alimentent automatiquement le tableau)
-            decls_map = {
-                d.id: d.mois
-                for d in session.query(DeclarationMensuelle.id, DeclarationMensuelle.mois).filter_by(
-                    societe_id=self.societe_id, annee=self.annee
-                ).all()
-            }
+            # Factures d'achat typées "Frais généraux" sur l'exercice (1 déclaration active/mois : évite doublons rectificatives)
+            from utils_fiscal import active_declarations_for_year
+            decls_map = active_declarations_for_year(session, self.societe_id, self.annee)
             fg_factures = []
             if decls_map:
                 for fa in session.query(FactureAchat).filter(

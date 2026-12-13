@@ -40,7 +40,8 @@ class DetailMargeDialogQt(BaseDialogQt):
         initial_mode: str = "mois" # "mois", "annee", "nette_mois", "nette_annee"
     ):
         super().__init__(parent, db_manager, "Détail de la Marge Brute et Nette", modal=True)
-        self.resize(960, 680)
+        self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
+        self.resize(1060, 680)
         self.declaration_id = declaration_id
         self.initial_mode = initial_mode
         self._decl_mois = 1
@@ -158,7 +159,7 @@ class DetailMargeDialogQt(BaseDialogQt):
         # Onglet 2: Détail Loyers
         self._tab_loyers = QWidget()
         self._init_loyers_tab()
-        self._tabs.addTab(self._tab_loyers, "🏢 Loyers & Déductions")
+        self._tabs.addTab(self._tab_loyers, "🏢 Loyers && Déductions")
 
         # Onglet 3: Détail Factures
         self._tab_factures = QWidget()
@@ -172,8 +173,32 @@ class DetailMargeDialogQt(BaseDialogQt):
 
         root.addWidget(self._tabs, stretch=1)
 
-        # ── Bouton Fermer ─────────────────────────────────────────────────────
+        # ── Barre de pied : Exports Excel / PDF + Fermer ──────────────────────
         btn_lay = QHBoxLayout()
+        btn_lay.setSpacing(8)
+
+        btn_excel = QPushButton("📊 Exporter Excel")
+        btn_excel.setFixedHeight(34)
+        btn_excel.setStyleSheet(
+            "QPushButton { background-color: #059669; color: white; font-weight: 600; "
+            "border-radius: 6px; padding: 6px 14px; }"
+            "QPushButton:hover { background-color: #047857; }"
+        )
+        btn_excel.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_excel.clicked.connect(self._export_excel)
+        btn_lay.addWidget(btn_excel)
+
+        btn_pdf = QPushButton("🖨️ Exporter PDF")
+        btn_pdf.setFixedHeight(34)
+        btn_pdf.setStyleSheet(
+            "QPushButton { background-color: #0369A1; color: white; font-weight: 600; "
+            "border-radius: 6px; padding: 6px 14px; }"
+            "QPushButton:hover { background-color: #075985; }"
+        )
+        btn_pdf.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_pdf.clicked.connect(self._export_pdf)
+        btn_lay.addWidget(btn_pdf)
+
         btn_lay.addStretch()
         btn_close = QPushButton("Fermer")
         btn_close.setFixedHeight(34)
@@ -229,8 +254,8 @@ class DetailMargeDialogQt(BaseDialogQt):
         cols = [
             "Mois", "Ventes HT (D)", "Achats HT (D)",
             "Marge Brute (D)", "% Marge B.", "Loyers (D)",
-            "Frais Gén. (D)", "Paie (D)",
-            "Marge Nette (D)", "% Marge N."
+            "Frais Gén. (D)", "Paie (D)", "Impôts & Taxes (D)",
+            "Amort. (D)", "Marge Nette (D)", "% Marge N."
         ]
         self._table_synth = QTableWidget()
         self._table_synth.setColumnCount(len(cols))
@@ -357,14 +382,9 @@ class DetailMargeDialogQt(BaseDialogQt):
                 ContratLocation.is_actif.is_(True)
             ).all()
 
-            # Récupérer les déclarations de l'année jusqu'au mois courant (Remarque 7)
-            decls_annee = session.query(DeclarationMensuelle).filter(
-                DeclarationMensuelle.societe_id == decl.societe_id,
-                DeclarationMensuelle.annee == decl.annee,
-                DeclarationMensuelle.mois <= decl.mois
-            ).order_by(DeclarationMensuelle.mois.asc()).all()
-
-            decls_dict = {d.id: d.mois for d in decls_annee}
+            # Récupérer la seule déclaration active par mois jusqu'au mois courant (évite doublons rectificatives)
+            from utils_fiscal import active_declarations_for_year
+            decls_dict = active_declarations_for_year(session, int(decl.societe_id), int(decl.annee), max_mois=int(decl.mois))
             decl_ids = list(decls_dict.keys())
 
             # Récupérer toutes les factures de ces déclarations
@@ -377,9 +397,48 @@ class DetailMargeDialogQt(BaseDialogQt):
 
             # Organiser par mois 1..decl.mois
             monthly_data: Dict[int, Dict[str, float]] = {
-                m: {"ventes": 0.0, "achats": 0.0, "loyer": 0.0, "frais_generaux": 0.0, "paie": 0.0}
+                m: {"ventes": 0.0, "achats": 0.0, "loyer": 0.0, "frais_generaux": 0.0, "paie": 0.0, "impots_taxes": 0.0, "amort": 0.0}
                 for m in range(1, decl.mois + 1)
             }
+            from immobilisations_dialog_qt import calculer_amortissements_mensuels
+            amort_by_m = calculer_amortissements_mensuels(
+                session, int(decl.societe_id), int(decl.annee), max_mois=int(decl.mois)
+            )
+            for m_am, v_am in amort_by_m.items():
+                if m_am in monthly_data:
+                    monthly_data[m_am]["amort"] = v_am
+
+            # Remplir les impôts & taxes d'exploitation (TFP + FOPROLOS + TCL + Autres taxes CA à charge) par mois
+            if decl_ids:
+                from models import TFP, FOPROLOS, TaxesMunicipales, AutresTaxesCA
+                for t_row in session.query(TFP).filter(TFP.declaration_id.in_(decl_ids)).all():
+                    m_t = decls_dict.get(t_row.declaration_id)
+                    if m_t in monthly_data:
+                        t_val = float(t_row.taxe_due or 0.0)
+                        if t_val <= 0.0 and t_row.reste_a_payer is not None:
+                            t_val = float(t_row.reste_a_payer or 0.0)
+                        monthly_data[m_t]["impots_taxes"] += t_val
+                for f_row in session.query(FOPROLOS).filter(FOPROLOS.declaration_id.in_(decl_ids)).all():
+                    m_f = decls_dict.get(f_row.declaration_id)
+                    if m_f in monthly_data:
+                        monthly_data[m_f]["impots_taxes"] += float(f_row.contribution_due or 0.0)
+                for tm_row in session.query(TaxesMunicipales).filter(TaxesMunicipales.declaration_id.in_(decl_ids)).all():
+                    m_tm = decls_dict.get(tm_row.declaration_id)
+                    if m_tm in monthly_data:
+                        val_tm = float(getattr(tm_row, "total_municipal", 0.0) or 0.0)
+                        if val_tm <= 0.0:
+                            val_tm = float(getattr(tm_row, "tcl_restant_du", 0.0) or getattr(tm_row, "tcl_taxe_due", 0.0) or 0.0) + float(getattr(tm_row, "hotel_montant", 0.0) or 0.0) + float(getattr(tm_row, "licence_montant", 0.0) or 0.0)
+                        monthly_data[m_tm]["impots_taxes"] += val_tm
+                for ax_row in session.query(AutresTaxesCA).filter(AutresTaxesCA.declaration_id.in_(decl_ids)).all():
+                    if bool(getattr(ax_row, "charge_entreprise", False)):
+                        m_ax = decls_dict.get(ax_row.declaration_id)
+                        if m_ax in monthly_data:
+                            monthly_data[m_ax]["impots_taxes"] += float(ax_row.montant or 0.0)
+                for fa_tb in a_list:
+                    m_tb = decls_dict.get(fa_tb.declaration_id)
+                    if m_tb in monthly_data:
+                        sign_tb = -1.0 if (getattr(fa_tb, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
+                        monthly_data[m_tb]["impots_taxes"] += round(sign_tb * float(getattr(fa_tb, "timbre", 0.0) or 0.0), 3)
 
             # Remplir les charges de personnel (Paie : Salaires bruts + CNSS patronale) par mois
             paies_list = session.query(PaieMensuelle).filter(
@@ -392,7 +451,7 @@ class DetailMargeDialogQt(BaseDialogQt):
                     b = float(p.salaire_brut or 0.0)
                     pat = getattr(p, "cnss_patronale", None)
                     if pat is None:
-                        t_pat = float(getattr(p, "taux_cnss_patronale", 16.57) or 16.57)
+                        t_pat = float(getattr(p, "taux_cnss_patronale", 17.07) or 17.07)
                         pat = round(b * (t_pat / 100.0), 3)
                     monthly_data[p.mois]["paie"] = round(
                         monthly_data[p.mois]["paie"] + b + float(pat or 0.0), 3
@@ -492,7 +551,9 @@ class DetailMargeDialogQt(BaseDialogQt):
             cur_loy = monthly_data[m_cur]["loyer"]
             cur_fg = monthly_data[m_cur]["frais_generaux"]
             cur_paie = monthly_data[m_cur]["paie"]
-            cur_mn = cur_mb - cur_loy - cur_fg - cur_paie
+            cur_imp = monthly_data[m_cur]["impots_taxes"]
+            cur_am = monthly_data[m_cur]["amort"]
+            cur_mn = cur_mb - cur_loy - cur_fg - cur_paie - cur_imp - cur_am
 
             tot_v = sum(d["ventes"] for d in monthly_data.values())
             tot_a = sum(d["achats"] for d in monthly_data.values())
@@ -500,7 +561,9 @@ class DetailMargeDialogQt(BaseDialogQt):
             tot_loy = sum(d["loyer"] for d in monthly_data.values())
             tot_fg = sum(d["frais_generaux"] for d in monthly_data.values())
             tot_paie = sum(d["paie"] for d in monthly_data.values())
-            tot_mn = tot_mb - tot_loy - tot_fg - tot_paie
+            tot_imp = sum(d["impots_taxes"] for d in monthly_data.values())
+            tot_am = sum(d["amort"] for d in monthly_data.values())
+            tot_mn = tot_mb - tot_loy - tot_fg - tot_paie - tot_imp - tot_am
 
             # KPI Cards
             def pct_str(val, base):
@@ -529,7 +592,9 @@ class DetailMargeDialogQt(BaseDialogQt):
                 loy = d["loyer"]
                 fg = d["frais_generaux"]
                 paie_m = d["paie"]
-                mn = mb - loy - fg - paie_m
+                imp_m = d["impots_taxes"]
+                am_m = d["amort"]
+                mn = mb - loy - fg - paie_m - imp_m - am_m
                 pct_n = f"{(mn / v)*100.0:+.1f}%" if v > 0 else "0.0%"
 
                 row = self._table_synth.rowCount()
@@ -548,6 +613,8 @@ class DetailMargeDialogQt(BaseDialogQt):
                     QTableWidgetItem(f"{loy:,.3f}".replace(",", " ")),
                     QTableWidgetItem(f"{fg:,.3f}".replace(",", " ")),
                     QTableWidgetItem(f"{paie_m:,.3f}".replace(",", " ")),
+                    QTableWidgetItem(f"{imp_m:,.3f}".replace(",", " ")),
+                    QTableWidgetItem(f"{am_m:,.3f}".replace(",", " ")),
                     QTableWidgetItem(f"{mn:,.3f}".replace(",", " ")),
                     QTableWidgetItem(pct_n)
                 ]
@@ -581,6 +648,8 @@ class DetailMargeDialogQt(BaseDialogQt):
                 QTableWidgetItem(f"{tot_loy:,.3f}".replace(",", " ")),
                 QTableWidgetItem(f"{tot_fg:,.3f}".replace(",", " ")),
                 QTableWidgetItem(f"{tot_paie:,.3f}".replace(",", " ")),
+                QTableWidgetItem(f"{tot_imp:,.3f}".replace(",", " ")),
+                QTableWidgetItem(f"{tot_am:,.3f}".replace(",", " ")),
                 QTableWidgetItem(f"{tot_mn:,.3f}".replace(",", " ")),
                 QTableWidgetItem(tot_pct_n)
             ]
@@ -671,12 +740,9 @@ class DetailMargeDialogQt(BaseDialogQt):
             f"Comparaison mensuelle : Exercice {annee_n} vs Exercice {annee_n1} (HT)"
         )
 
-        # Charger les factures de l'année N-1 pour la même société
-        decls_n1 = session.query(DeclarationMensuelle).filter(
-            DeclarationMensuelle.societe_id == decl.societe_id,
-            DeclarationMensuelle.annee == annee_n1
-        ).all()
-        decls_n1_map = {d.id: d.mois for d in decls_n1}
+        # Charger les factures de l'année N-1 pour la même société (1 déclaration active / mois)
+        from utils_fiscal import active_declarations_for_year
+        decls_n1_map = active_declarations_for_year(session, int(decl.societe_id), int(annee_n1))
         n1_ids = list(decls_n1_map.keys())
 
         data_n1 = {m: {"ventes": 0.0, "achats": 0.0} for m in range(1, 13)}
@@ -828,3 +894,233 @@ class DetailMargeDialogQt(BaseDialogQt):
             self._table_factures.setItem(row, 5, it_trs)
             self._table_factures.setItem(row, 6, it_ht)
             self._table_factures.setItem(row, 7, it_ttc)
+
+    @staticmethod
+    def _extract_table_data(tbl: QTableWidget) -> tuple[list[str], list[list[str]]]:
+        cols = tbl.columnCount()
+        headers = [
+            (it.text() if (it := tbl.horizontalHeaderItem(c)) is not None else "")
+            for c in range(cols)
+        ]
+        rows: list[list[str]] = []
+        for r in range(tbl.rowCount()):
+            rows.append([
+                (it.text() if (it := tbl.item(r, c)) is not None else "")
+                for c in range(cols)
+            ])
+        return headers, rows
+
+    def _export_excel(self):
+        from PySide6.QtWidgets import QFileDialog
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from msgbox_qt import styled_info, styled_critical
+
+        slug = "".join(c if c.isalnum() else "_" for c in (self._soc_nom or "Societe"))[:32]
+        default_name = f"Detail_Marge_{slug}_{self._decl_annee}_M{self._decl_mois:02d}.xlsx"
+        path, _ = QFileDialog.getSaveFileName(self, "Exporter Détail de la Marge (Excel)", default_name, "Excel (*.xlsx)")
+        if not path:
+            return
+        try:
+            import openpyxl
+            from openpyxl.styles import Alignment, Font, PatternFill
+            from openpyxl.utils import get_column_letter
+
+            wb = openpyxl.Workbook()
+            hdr_fill = PatternFill("solid", fgColor="1E3A8A")
+            hdr_font = Font(bold=True, color="FFFFFF", size=10)
+            bold_font = Font(bold=True)
+
+            sheets = [
+                ("Synthèse Mensuelle", self._table_synth),
+                ("Loyers & Déductions", self._table_loyers),
+                ("Détail Factures", self._table_factures),
+                ("Comparaison N vs N-1", self._table_comp),
+            ]
+            for idx_s, (title, tbl) in enumerate(sheets):
+                ws = wb.active if idx_s == 0 else wb.create_sheet(title)
+                if ws is None:
+                    ws = wb.create_sheet(title)
+                else:
+                    ws.title = title
+
+                if idx_s == 0:
+                    ws.append([f"DÉTAIL DE LA MARGE — {self._soc_nom}", self._lbl_subtitle.text()])
+                    ws["A1"].font = Font(bold=True, size=12, color="1E3A8A")
+                    ws.append([
+                        "Marge Brute (Mois)", self._card_mb_m["val"].text(),
+                        "Marge Brute (Année)", self._card_mb_a["val"].text(),
+                        "Marge Nette (Mois)", self._card_mn_m["val"].text(),
+                        "Marge Nette (Année)", self._card_mn_a["val"].text(),
+                    ])
+                    for col_i in (1, 3, 5, 7):
+                        ws.cell(row=2, column=col_i).font = bold_font
+                    ws.append([])
+
+                headers, rows = self._extract_table_data(tbl)
+                ws.append(headers)
+                hdr_row = ws.max_row
+                for c_i in range(1, len(headers) + 1):
+                    cell = ws.cell(row=hdr_row, column=c_i)
+                    cell.fill = hdr_fill
+                    cell.font = hdr_font
+                    cell.alignment = Alignment(horizontal="center")
+
+                for r_vals in rows:
+                    ws.append(r_vals)
+                    if r_vals and r_vals[0].strip().upper().startswith("TOTAL"):
+                        r_num = ws.max_row
+                        for c_i in range(1, len(r_vals) + 1):
+                            ws.cell(row=r_num, column=c_i).font = bold_font
+
+                for c_i in range(1, len(headers) + 1):
+                    col_letter = get_column_letter(c_i)
+                    max_len = max(
+                        [len(headers[c_i - 1])]
+                        + [len(rv[c_i - 1]) for rv in rows[:200] if c_i - 1 < len(rv)]
+                    )
+                    ws.column_dimensions[col_letter].width = min(40, max(12, max_len + 3))
+
+            wb.save(path)
+            styled_info(self, "Export Excel réussi", f"Détail de la Marge exporté :\n{path}")
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        except Exception as e:
+            logger.error(f"_export_excel DetailMarge: {e}", exc_info=True)
+            styled_critical(self, "Erreur Export Excel", str(e))
+
+    def _export_pdf(self):
+        from PySide6.QtWidgets import QFileDialog
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from msgbox_qt import styled_info, styled_critical
+
+        slug = "".join(c if c.isalnum() else "_" for c in (self._soc_nom or "Societe"))[:32]
+        default_name = f"Detail_Marge_{slug}_{self._decl_annee}_M{self._decl_mois:02d}.pdf"
+        path, _ = QFileDialog.getSaveFileName(self, "Exporter Détail de la Marge (PDF)", default_name, "PDF (*.pdf)")
+        if not path:
+            return
+        try:
+            from reportlab.lib import colors
+            from reportlab.lib.enums import TA_CENTER, TA_RIGHT
+            from reportlab.lib.pagesizes import A4, landscape
+            from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+            from reportlab.lib.units import mm
+            from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+            from paie_pdf_qt import _NumberedCanvas
+
+            styles = getSampleStyleSheet()
+            st_title = ParagraphStyle(
+                "MgTitle", parent=styles["Normal"], fontName="Helvetica-Bold",
+                fontSize=13, leading=16, alignment=TA_CENTER, textColor=colors.HexColor("#0F172A"),
+            )
+            st_sub = ParagraphStyle(
+                "MgSub", parent=styles["Normal"], fontName="Helvetica",
+                fontSize=9, leading=12, alignment=TA_CENTER, textColor=colors.HexColor("#475569"),
+            )
+            st_sec = ParagraphStyle(
+                "MgSec", parent=styles["Normal"], fontName="Helvetica-Bold",
+                fontSize=10, leading=13, textColor=colors.HexColor("#1E3A8A"), spaceBefore=5, spaceAfter=3,
+            )
+            st_c = ParagraphStyle("MgC", parent=styles["Normal"], fontName="Helvetica", fontSize=7.4, leading=9.5)
+            st_cb = ParagraphStyle("MgCB", parent=st_c, fontName="Helvetica-Bold")
+            st_cr = ParagraphStyle("MgCR", parent=st_c, alignment=TA_RIGHT)
+            st_crb = ParagraphStyle("MgCRB", parent=st_cb, alignment=TA_RIGHT)
+
+            doc = SimpleDocTemplate(
+                path,
+                pagesize=landscape(A4),
+                leftMargin=10 * mm,
+                rightMargin=10 * mm,
+                topMargin=11 * mm,
+                bottomMargin=13 * mm,
+                title=f"Détail de la Marge — {self._soc_nom}",
+            )
+
+            story: list[Any] = [
+                Paragraph(f"<b>DÉTAIL DE LA MARGE BRUTE & NETTE — {self._soc_nom}</b>", st_title),
+                Paragraph(
+                    f"{self._lbl_subtitle.text()}  |  Édité le {datetime.now().strftime('%d/%m/%Y %H:%M')}",
+                    st_sub,
+                ),
+                Spacer(1, 3.5 * mm),
+            ]
+
+            kpi_tbl = Table(
+                [
+                    [
+                        Paragraph("<b>Marge Brute (Mois)</b>", st_cb),
+                        Paragraph("<b>Marge Brute (Année)</b>", st_cb),
+                        Paragraph("<b>Marge Nette (Mois)</b>", st_cb),
+                        Paragraph("<b>Marge Nette (Année)</b>", st_cb),
+                    ],
+                    [
+                        Paragraph(f"<b>{self._card_mb_m['val'].text()}</b> ({self._card_mb_m['sub'].text()})", st_crb),
+                        Paragraph(f"<b>{self._card_mb_a['val'].text()}</b> ({self._card_mb_a['sub'].text()})", st_crb),
+                        Paragraph(f"<b>{self._card_mn_m['val'].text()}</b> ({self._card_mn_m['sub'].text()})", st_crb),
+                        Paragraph(f"<b>{self._card_mn_a['val'].text()}</b> ({self._card_mn_a['sub'].text()})", st_crb),
+                    ],
+                ],
+                colWidths=[69 * mm] * 4,
+            )
+            kpi_tbl.setStyle(TableStyle([
+                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#F1F5F9")),
+                ("BACKGROUND", (0, 1), (-1, 1), colors.HexColor("#EFF6FF")),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+            ]))
+            story.append(kpi_tbl)
+            story.append(Spacer(1, 3.5 * mm))
+
+            def _add_section_table(sec_title: str, tbl: QTableWidget, page_break: bool = False) -> None:
+                headers, rows = self._extract_table_data(tbl)
+                if not headers or not rows:
+                    return
+                if page_break:
+                    story.append(PageBreak())
+                story.append(Paragraph(sec_title, st_sec))
+                data: list[list[Any]] = [[Paragraph(f"<b>{h}</b>", st_cb) for h in headers]]
+                style_cmds: list[Any] = [
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
+                    ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+                    ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 3.5),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 3.5),
+                ]
+                for r_idx, rv in enumerate(rows, start=1):
+                    is_tot = bool(rv and rv[0].strip().upper().startswith("TOTAL"))
+                    row_cells = []
+                    for c_idx, cell_txt in enumerate(rv):
+                        st_use = (st_crb if c_idx > 0 else st_cb) if is_tot else (st_cr if c_idx > 0 else st_c)
+                        row_cells.append(Paragraph(f"<b>{cell_txt}</b>" if is_tot else cell_txt, st_use))
+                    data.append(row_cells)
+                    if is_tot:
+                        style_cmds.append(("BACKGROUND", (0, r_idx), (-1, r_idx), colors.HexColor("#EFF6FF")))
+                    elif r_idx % 2 == 0:
+                        style_cmds.append(("BACKGROUND", (0, r_idx), (-1, r_idx), colors.HexColor("#F8FAFC")))
+
+                usable_w = 277.0 * mm
+                col_w = usable_w / max(1, len(headers))
+                rl_tbl = Table(data, colWidths=[col_w] * len(headers), repeatRows=1)
+                rl_tbl.setStyle(TableStyle(style_cmds))
+                story.append(rl_tbl)
+                story.append(Spacer(1, 3 * mm))
+
+            _add_section_table("1. Synthèse Mensuelle (Année en cours)", self._table_synth, page_break=False)
+            _add_section_table("2. Loyers & Déductions", self._table_loyers, page_break=False)
+            _add_section_table("3. Comparaison N vs N-1", self._table_comp, page_break=True)
+
+            footer_txt = f"Détail de la Marge — {self._soc_nom} ({self._decl_annee})"
+
+            def _make_canvas(*args: Any, **kw: Any) -> Any:
+                kw.pop("draw_center_cut", None)
+                return _NumberedCanvas(*args, footer_left=footer_txt, draw_center_cut=False, **kw)
+
+            doc.build(story, canvasmaker=_make_canvas)
+            styled_info(self, "Export PDF réussi", f"Détail de la Marge enregistré :\n{path}")
+            QDesktopServices.openUrl(QUrl.fromLocalFile(path))
+        except Exception as e:
+            logger.error(f"_export_pdf DetailMarge: {e}", exc_info=True)
+            styled_critical(self, "Erreur Export PDF", str(e))

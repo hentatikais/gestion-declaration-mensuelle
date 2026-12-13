@@ -828,11 +828,9 @@ class IrppIsAcomptesDialogQt(QDialog):
         if not session:
             return
         try:
-            from models import FactureVente, DeclarationMensuelle
-            decls = session.query(DeclarationMensuelle.id).filter_by(
-                societe_id=self.societe_id, annee=self._spin_annee.value()
-            ).all()
-            decl_ids = [d[0] for d in decls]
+            from models import FactureVente
+            from utils_fiscal import active_declarations_for_year
+            decl_ids = list(active_declarations_for_year(session, self.societe_id, self._spin_annee.value()).keys())
             if not decl_ids:
                 styled_info(self, "Information", "Aucune déclaration mensuelle trouvée pour cet exercice.")
                 return
