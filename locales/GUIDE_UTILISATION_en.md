@@ -1,4 +1,4 @@
-# 📖 Complete User Guide & Reference Manual — GestionDéclarations v0.9.6 (Qt Edition)
+# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-alpha.1 (Qt Edition)
 
 > **Target Audience:** Accountants, financial managers, accounting firms, and business owners in Tunisia.  
 > **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Multi-role Third-Party Directory, Payroll (CNSS · IRPP · CSS), IRPP / Corporate Tax & Provisional Installments, Annual Dashboard, and Accounting Exports.
@@ -24,6 +24,7 @@
 15. [Keyboard Shortcuts & Settings](#15-keyboard-shortcuts--settings)
 16. [FAQ & Advanced Troubleshooting](#16-faq--advanced-troubleshooting)
 17. [What's New in Version 0.9.6](#17-whats-new-in-version-096)
+18. [What's New in Version 1.0.0-alpha.1](#18-whats-new-in-version-100-alpha1)
 
 ---
 
@@ -51,7 +52,7 @@ At each startup, `DatabaseManager.create_tables()` automatically checks the data
 ## 2. Interface, Navigation, Themes & Multilingual (FR / AR / EN)
 
 ### 2.1 Main Window Layout
-1. **Top Menu Bar**: *File*, *Declaration* *(grouped into 4 sub-menus by nature: **📄 Monthly Declaration**, **🏛️ IRPP / Corporate Tax & Installments**, **💼 Payroll & Employer Declaration**, **📊 Dashboard & Tracking**)*, *📁 Contacts & Beneficiaries*, *Settings*, *Users*, *Tools*, *Help*.
+1. **Top Menu Bar**: *File*, *Declaration* *(grouped by nature: **📄 Monthly Declaration**, **🏛️ IRPP / Corporate Tax & Installments**, **💼 Payroll & Employer Declaration**, **🏠 Lease Contracts & Rents**, **📊 Dashboard & Tracking**, **💳 Cheques · Bills · Transfers**)*, *📁 Contacts & Beneficiaries*, *Settings*, *Users*, *Tools*, *Help*.
 2. **Collapsible Left Sidebar**: direct access to the 9 modules (*Companies*, *Withholding Tax*, *TFP / FOPROLOS*, *Excise Duty*, *VAT*, *Other Turnover Taxes*, *Invoices*, *Municipal Taxes*, *Summary*). Only taxes enabled on the current declaration are displayed. *Lease Contracts are no longer in the sidebar: they remain available from the **🏢 Companies** tab (**🏢 Lease contracts** button), see §8.*
 3. **Header Banner**: displays the active company name, period (`MM/YYYY`), **◀ / ▶** buttons (previous / next month), and the **🌙 / ☀️** button (dark / light theme toggle).
 4. **Bottom Status Bar**: displays the declaration **status**, live recalculated **Total Net Payable (D)**, and active database engine.
@@ -239,21 +240,25 @@ The duplicate detector groups matching profiles using 4 prioritized criteria:
 
 ---
 
-## 8. Lease Contracts & Rent Increase History
+## 8. Lease Contracts (Expense & Income), Schedule & Rent Increases
 
-### 8.1 Creating a Contract
-1. Open the **🏢 Companies** tab (**🏢 Lease contracts** button) or the **👤 Withholding Tax** tab (**🏢 Lease Contracts** button) → **➕ New Contract** *(the "Lease Contracts" entry was removed from the sidebar; rent synchronization stays automatic)*.
-2. Click **Choose from contacts**: a dialog with **instant search** (by name, CIN, Tax ID, type) and **sorting** lets you select the landlord and auto-fill their details and WHT settings.
-3. Enter the premises description, start/end dates, **Initial Excl. VAT Rent**, **Current Monthly Rent**, **WHT Rate** (`15%`, `10%`, or custom), and **DGI Code**.
+### 8.1 Creating a Contract (Expense or Income)
+1. Open **Declaration → 🏠 Lease Contracts & Rents → 🏠 Lease Contracts (Expenses & Income)…** (or from *Companies* / *Withholding Tax*) → **➕ New Contract**.
+2. Choose the **Contract Type**:
+   * **📤 Rent Paid — Expense (Tenant, Acct 613)**: generates outgoing Withholding Tax (Code 4/5) and TEJ XML certificates; deducted as an expense in Margin and Income Statement.
+   * **📥 Rent Received — Income (Landlord, Acct 732)**: excluded from outgoing WHT and TEJ; added as rental income in Income Statement, Margin, and auto-filled into **Corporate Tax (`is_produits_fonciers`)** or **IRPP (`rev_fonciers_brut`)**.
+3. Click **Choose from contacts** to select the landlord or tenant, then enter premises details, dates, **Monthly Rent Excl. VAT**, **Rent VAT** (0% or 19%), **WHT Rate**, and **DGI Code**.
+4. **Switching to Inactive / Terminated**: unchecking *Active contract* automatically requires an **End Date**. Rent continues to be computed up to and including the end-date month, then drops to `0.000 DT` for subsequent months (preserving full annual history).
 
-### 8.2 Rent Increase Clause & History
+### 8.2 Rent Increase Clause, History & Alerts
 * **Frequency**: Annual, Semi-annual (6 months), Biennial (2 years), Triennial (3 years), Quinquennial (5 years), or No increase.
-* **🔄 Recalculate due date**: recomputes `Next increase date = Increase start date + Frequency`.
-* **Retroactive legacy contract**: checking auto-generation creates all past increase entries between the start date and today.
-* **Monthly calculation rule**: for any month `(M, Y)`, the software always applies the rent matching the **effective date** in force during that period.
+* **🔄 Recalculate due date** and retroactive auto-generation of past increase tiers.
+* **Alert banner**: automatically flags overdue rent increases and contracts expiring within 30 days.
 
-### 8.3 Synchronizing with Withholding Tax
-* One click on **Sync rents** (or automatically via *Prepare Next Month*) generates/updates the rent withholding lines in the monthly declaration.
+### 8.3 WHT Sync, Auto-Invoicing Income Rents & Payment Schedule
+* **⚡ Sync Rent WHT**: synchronizes withholding taxes for **EXPENSE** contracts into the active monthly declaration (TEJ-ready).
+* **🧾 Invoice Income Rents**: 1-click generation of monthly **sales invoices** (Excl. VAT + VAT + 1 DT Stamp Duty, idempotent with zero duplicates) for all active **INCOME** contracts.
+* **📅 Schedule & Payments** (*or menu Declaration → Lease Contracts & Rents → Schedule*): monthly tracking of payments (`Paid`) and collections (`Collected` / `Unpaid`) with date, payment mode, reference, and **🖨️ Print Cheque / Transfer** button linked directly to `ChequePrinterDialog`.
 
 ---
 
@@ -473,3 +478,26 @@ Accessible from the **Declaration** menu:
 ### 17.5 User Feedback & Automatic Updates (Velopack)
 * **Help → 💡 Send feedback / suggestion…**: built-in dialog to submit suggestions or bug reports directly by email.
 * **Unified Inno Setup + Velopack installer**: automatic delta updates from GitHub Releases (`Help → 🔄 Check for updates…`).
+
+---
+
+## 18. What's New in Version 1.0.0-alpha.1
+
+### 18.1 Lease Contracts (Expenses & Income) + Payment Schedule
+* **Dual direction `EXPENSE` (613) / `INCOME` (732)** with filters, visual badges, dual KPI bar (Expenses, Income, Net Balance), and dedicated menu *Declaration → 🏠 Lease Contracts & Rents*.
+* **End date tied to Inactive status**: terminated contracts retain rent calculations up to their end-date month inclusive, then stop at `0.000 DT`.
+* **1-Click Sales Invoicing for Income Rents**: generates monthly sales invoices (Excl. VAT + VAT + 1 DT stamp) without duplicates.
+* **Payment Schedule (`EcheancierLoyersDialogQt`)**: monthly tracking (*Paid / Collected / Unpaid*), direct cheque/transfer printing via `ChequePrinterDialog`, and automatic alert banner (overdue increases, expiring contracts ≤ 30 days).
+
+### 18.2 Property & Financial Income for Corporate Tax (IS)
+* New **🏛️ Property & Financial Income (IS)** section in *Declaration → IRPP / IS & Installments*:
+  * **Property / rental income** (100% taxable under IS, 10% estimated WHT).
+  * **Financial income / interest** (100% taxable under IS, 20% estimated WHT).
+  * **Dividends from Tunisian companies** (100% tax-exempt — Art. 48-III).
+  * *"Already included in taxable profit"* checkbox (auto-checked when importing from the Income Statement to prevent double counting) and **➕ Apply estimated WHT** button.
+
+### 18.3 Quarterly CNSS Declaration (DS), UI Studio & Calculation Hardening
+* **Quarterly CNSS Declaration (DS)** (*Declaration → Payroll & Employer Declaration*): quarterly calculation and official Manual & CD file generation.
+* **UI Studio (`Ctrl+Shift+E`)**: visual layout customization, profiles, resizing, and PDF coordinate editor.
+* **Payroll & FODEC Hardening**: PolyPaye Excel import safeguard for uncached formulas and hourly workers (automatic gross reconstruction from CNSS); FODEC base (Code 1) fixed to **Excl. VAT & Excl. FODEC**.
+* **Maximized Foreground Startup**: main window automatically opens maximized and in the foreground right after login.
