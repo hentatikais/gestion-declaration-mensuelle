@@ -1261,6 +1261,9 @@ class DatabaseManager:  # noqa: SIM115
             ("societes",       "nature_dossier",             "VARCHAR(10) DEFAULT 'PM'"),
             ("societes",       "teledeclaration",            "BOOLEAN DEFAULT TRUE"),
             ("societes",       "affiliation_cnss",           "VARCHAR(50)"),
+            ("societes",       "representant_legal",         "VARCHAR(200)"),
+            ("societes",       "qualite_representant",       "VARCHAR(100)"),
+            ("tiers",          "cnss_immat_json",            "TEXT"),
             ("taxes_municipales", "tcl_ca_export",           "FLOAT DEFAULT 0"),
             ("taxes_municipales", "tcl_repartition",         "TEXT"),
             # Paramètres Paie & Imposition par dossier (CNSS, AT & Barème IRPP)

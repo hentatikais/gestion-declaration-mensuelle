@@ -256,6 +256,8 @@ class Societe(Base):
     code_categorie = Column(String(50))
     registre_commerce = Column(String(50))
     affiliation_cnss = Column(String(50), nullable=True)  # N° Affiliation employeur CNSS
+    representant_legal = Column(String(200), nullable=True)    # Nom & prénom du représentant légal (gérant, PDG…)
+    qualite_representant = Column(String(100), nullable=True)  # Qualité (Gérant, PDG, Directeur Général…)
     telephone = Column(String(20))
     email = Column(String(100))
     adresse = Column(String(500))
@@ -1403,6 +1405,7 @@ class Tiers(Base):
     # Champs spécifiques Paie & IRPP (uniquement pour TypeTiers.SALARIE)
     salarie_societe_id     = Column(Integer, ForeignKey('societes.id'), nullable=True)  # Société employeur unique (salarié actif)
     matricule_cnss         = Column(String(30), nullable=True)
+    cnss_immat_json        = Column(Text, nullable=True)  # Données enregistrées de la Demande d'Immatriculation CNSS (N45)
     poste_salarie          = Column(String(100), nullable=True)
     date_entree            = Column(Date, nullable=True)
     salarie_actif          = Column(Boolean, default=True, nullable=True)

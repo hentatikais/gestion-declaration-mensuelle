@@ -164,6 +164,8 @@ class SocietesTabQt(QWidget):
             ("Identifiant TVA :",      "identifiant_tva"),
             ("Code catégorie :",       "code_categorie"),
             ("Registre commerce :",    "registre_commerce"),
+            ("Représentant légal :",   "representant_legal"),
+            ("Qualité représentant :", "qualite_representant"),
             ("Téléphone :",            "telephone"),
             ("Email :",                "email"),
             ("Adresse :",              "adresse"),
@@ -913,6 +915,7 @@ class SocieteDialog(QDialog):
         self._fields["raison_sociale"] = QLineEdit()
         self._fields["raison_sociale"].setMaxLength(200)
         self._fields["raison_sociale"].setPlaceholderText("(obligatoire)")
+        self._fields["raison_sociale"].textChanged.connect(self._sync_pp_representant)
         fl.addRow("Raison sociale * :", self._fields["raison_sociale"])
 
         # ── Bloc Matricule Fiscal structuré sur une seule ligne (N° + Clé / TVA / Cat / Étab) ──
@@ -1017,6 +1020,26 @@ class SocieteDialog(QDialog):
         row_rc_cnss.addWidget(cnss_field)
         row_rc_cnss.addStretch()
         fl.addRow("Registre de commerce :", row_rc_cnss)
+
+        # ── Représentant légal & Qualité sur la même ligne ──
+        row_rep = QHBoxLayout()
+        row_rep.setSpacing(8)
+        rep_field = QLineEdit()
+        rep_field.setMaxLength(200)
+        rep_field.setPlaceholderText("Nom & prénom du gérant / PDG…")
+        self._fields["representant_legal"] = rep_field
+
+        qual_field = QLineEdit()
+        qual_field.setMaxLength(100)
+        qual_field.setFixedWidth(165)
+        qual_field.setPlaceholderText("Ex : Gérant, PDG, DG")
+        self._fields["qualite_representant"] = qual_field
+
+        row_rep.addWidget(rep_field, stretch=1)
+        row_rep.addSpacing(8)
+        row_rep.addWidget(QLabel("Qualité :"))
+        row_rep.addWidget(qual_field)
+        fl.addRow("Représentant légal :", row_rep)
 
         # ── Téléphone & Email sur la même ligne ──
         row_tel_email = QHBoxLayout()
@@ -1176,6 +1199,27 @@ class SocieteDialog(QDialog):
             self._combo_code_cat.setCurrentIndex(idx)
         self._combo_code_cat.blockSignals(False)
         self._on_mf_parts_changed()
+        self._sync_pp_representant()
+
+    def _sync_pp_representant(self):
+        """Pour une Personne Physique (PP), le représentant légal est automatiquement la personne elle-même."""
+        if "representant_legal" not in self._fields or "qualite_representant" not in self._fields:
+            return
+        rep_f = self._fields["representant_legal"]
+        qual_f = self._fields["qualite_representant"]
+        is_pp = self._rb_pp.isChecked()
+        if is_pp:
+            rs = self._fields["raison_sociale"].text().strip()
+            rep_f.setText(rs)
+            rep_f.setReadOnly(True)
+            rep_f.setToolTip("Personne Physique (PP) : le représentant légal est automatiquement identique au nom / raison sociale.")
+            rep_f.setStyleSheet("background-color: #F1F5F9; color: #334155;")
+            if not qual_f.text().strip():
+                qual_f.setText("Propriétaire")
+        else:
+            rep_f.setReadOnly(False)
+            rep_f.setToolTip("")
+            rep_f.setStyleSheet("")
 
     def _auto_calc_mf_cle(self):
         from utils_fiscal import calculer_cle_matricule_fiscal
@@ -1316,6 +1360,7 @@ class SocieteDialog(QDialog):
         self._spin_taux_at.setValue(float(t_at) if t_at is not None else 0.0)
         is_act = bool(s.is_active) if s.is_active is not None else True
         self._active_check.setChecked(is_act)
+        self._sync_pp_representant()
 
     def _save(self):
         rs = self._fields["raison_sociale"].text().strip()
@@ -1439,6 +1484,10 @@ class SocieteDialog(QDialog):
                 setattr(s, 'teledeclaration', self._teledecl_check.isChecked() if nat_val == "PM" else False)
                 for key, field in self._fields.items():
                     setattr(s, key, field.text().strip() or None)
+                if nat_val == "PP":
+                    setattr(s, 'representant_legal', rs)
+                    if not (self._fields["qualite_representant"].text().strip()):
+                        setattr(s, 'qualite_representant', "Propriétaire")
                 setattr(s, 'identifiant_tva', str(self._combo_code_tva.currentData() or self._fields["identifiant_tva"].text().strip() or "") or None)
                 setattr(s, 'code_categorie', str(self._combo_code_cat.currentData() or self._fields["code_categorie"].text().strip() or "") or None)
                 setattr(s, 'type_activite', self._type_combo.currentText() or "")

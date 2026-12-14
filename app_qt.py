@@ -35,7 +35,7 @@ _LANG_BADGE_COLORS: dict[str, tuple[str, str]] = {
 _LEADING_MENU_EMOJIS = (
     "📤", "📥", "⏭️", "🏛️", "📈", "🏗️", "🧾", "💼", "📋", "📅",
     "📊", "🔍", "⚡", "⚠️", "🗄️", "🎨", "📖", "🔄", "📄", "🌐",
-    "🏠", "💿", "💡", "💳", "📑", "🏥",
+    "🏠", "💿", "💡", "💳", "📑", "🏥", "✍️",
     "🇫🇷", "🇹🇳", "🇬🇧",
 )
 
@@ -503,6 +503,7 @@ class MainWindowQt(QMainWindow):
         m_emp_docs.addAction(act("🏥 Demande d'Immatriculation Travailleur Salarié (CNSS N45)…", lambda: self._open_documents_salaries(1), icon="🏥"))
         m_emp_docs.addAction(act("📋 Déclaration de Recrutement de Nouveaux Employés (CNSS AT 18)…", lambda: self._open_documents_salaries(2), icon="📋"))
         m_emp_docs.addAction(act("🧾 Attestation des Salaires Déclarés (CNSS P 02)…", lambda: self._open_documents_salaries(3), icon="🧾"))
+        m_emp_docs.addAction(act("✍️ Attestation de Travail (FR / شهادة عمل)…", lambda: self._open_documents_salaries(4), icon="✍️"))
 
         # 3b. Contrats de Location & Loyers (Charges & Produits)
         m_loyers = add_submenu(m_decl, "🏠 Contrats de Location & Loyers", "🏠")

@@ -105,7 +105,9 @@ def _ar(text: Any) -> str:
         return ""
     if _ARABIC_OK and any("\u0600" <= ch <= "\u06FF" for ch in s):
         try:
-            return str(get_display(arabic_reshaper.reshape(s)))
+            # Protéger les numéros avec tiret (ex. 686393-21, 12152454-06) contre l'inversion BiDi
+            s_prot = re.sub(r"(\d)-(\d)", "\\1\u200e-\u200e\\2", s)
+            return str(get_display(arabic_reshaper.reshape(s_prot))).replace("\u200e", "")
         except Exception:
             return s
     return s
@@ -172,13 +174,25 @@ def _split_mf_tunisie(mf_raw: Any) -> Tuple[str, str, str, str, str]:
 
 
 def _split_cnss_affiliation(cnss_raw: Any, main_len: int = 6) -> Tuple[str, str]:
-    """Découpe un N° d'affiliation CNSS (8 chiffres = 6 + clé 2 chiffres, ex: '123456-78') en (corps, clé)."""
+    """Découpe un N° d'affiliation CNSS (8 chiffres = 6 + clé 2 chiffres, ex: '686393-21') en (corps, clé)."""
     digits = re.sub(r"\D+", "", str(cnss_raw or ""))
     if not digits:
         return "", ""
     if len(digits) <= 2:
         return digits, ""
     return digits[:-2][-main_len:], digits[-2:]
+
+
+def _fmt_cnss_aff(cnss_raw: Any) -> str:
+    """Met en forme un N° d'affiliation CNSS employeur au format `686393-21` (6 chiffres + tiret + 2 chiffres)."""
+    digits = re.sub(r"\D+", "", str(cnss_raw or ""))
+    if not digits:
+        return ""
+    if len(digits) <= 6:
+        return digits
+    if len(digits) <= 8:
+        return f"{digits[:6]}-{digits[6:]}"
+    return f"{digits[:-2]}-{digits[-2:]}"
 
 
 def _split_nom_prenom(full_name: str) -> Tuple[str, str]:
@@ -545,7 +559,7 @@ def _build_certificat_irpp_story(
                 Paragraph(_esc(tva or "—"), st["val_cb"]),
                 Paragraph(_esc(cat or "—"), st["val_cb"]),
                 Paragraph(_esc(etab or "000"), st["val_cb"]),
-                Paragraph(_esc(_safe(data.get("employeur_cnss"), "—")), st["val_cb"]),
+                Paragraph(_esc(_fmt_cnss_aff(data.get("employeur_cnss")) or "—"), st["val_cb"]),
             ],
         ],
         colWidths=[
@@ -1143,8 +1157,8 @@ def _generer_n45_ar(pdf_path: str, data: Dict[str, Any]) -> str:
     aff_main, aff_key = _split_cnss_affiliation(data.get("employeur_cnss"), main_len=6)
     c.setFont(ar_bold, 8.2)
     c.drawRightString(box_x + box_w - 26 * mm, outer_top - 4.7 * mm, _ar("رقم الانخراط :"))
-    _draw_comb(c, box_x + box_w - 72 * mm, outer_top - 5.6 * mm, 6, aff_main, box_w=4.3 * mm, box_h=4.3 * mm)
-    _draw_comb(c, box_x + box_w - 82 * mm, outer_top - 5.6 * mm, 2, aff_key, box_w=4.3 * mm, box_h=4.3 * mm)
+    x_aff_next = _draw_comb(c, box_x + box_w - 82 * mm, outer_top - 5.6 * mm, 6, aff_main, box_w=4.3 * mm, box_h=4.3 * mm)
+    _draw_comb(c, x_aff_next + 1.4 * mm, outer_top - 5.6 * mm, 2, aff_key, box_w=4.3 * mm, box_h=4.3 * mm)
     c.setFont(ar_reg, 8.0)
     c.drawRightString(box_x + box_w - 85 * mm, outer_top - 4.7 * mm, _ar(f"تاريخ الفاعلية : {_fmt_date(data.get('date_entree'))}"))
     c.drawString(box_x + 3 * mm, outer_top - 4.7 * mm, _ar(f"الهاتف الجوال : {_safe(data.get('employeur_tel'))}"))
@@ -1412,7 +1426,43 @@ def _draw_at18_page(
     c.drawCentredString(x_sal + col_ws[8] + col_ws[9] / 2.0, tbl_top - hdr_h + 4.3 * mm, "Par")
     c.drawCentredString(x_sal + col_ws[8] + col_ws[9] / 2.0, tbl_top - hdr_h + 1.3 * mm, "(3)")
 
+    from reportlab.lib.utils import simpleSplit
+
+    def _draw_wrapped_cell(
+        x_cell: float,
+        y_cell_top: float,
+        cell_w: float,
+        cell_h: float,
+        text: str,
+        align: str = "left",
+        font_name: str = "Helvetica-Bold",
+        font_size: float = 7.8,
+        pad_x: float = 1.5 * mm,
+    ) -> None:
+        if not text:
+            return
+        max_w = max(4.0, cell_w - 2 * pad_x)
+        fsize = font_size
+        lines = simpleSplit(text, font_name, fsize, max_w)
+        if len(lines) > 2:
+            fsize = 6.6
+            lines = simpleSplit(text, font_name, fsize, max_w)
+        lines = lines[:3]
+        leading = fsize * 1.18
+        total_h = len(lines) * leading
+        y_start = y_cell_top - (cell_h - total_h) / 2.0 - fsize * 0.82
+        c.setFont(font_name, fsize)
+        for li, ln in enumerate(lines):
+            yl = y_start - li * leading
+            if align == "center":
+                c.drawCentredString(x_cell + cell_w / 2.0, yl, ln)
+            elif align == "right":
+                c.drawRightString(x_cell + cell_w - pad_x, yl, ln)
+            else:
+                c.drawString(x_cell + pad_x, yl, ln)
+
     for i in range(5):
+        y_row_top = tbl_top - hdr_h - i * row_h
         y_row_mid = tbl_top - hdr_h - (i + 0.62) * row_h
         c.setFont("Helvetica-Bold", 8.8)
         c.drawRightString(tbl_x - 1.5 * mm, y_row_mid, str(i + 1))
@@ -1423,27 +1473,30 @@ def _draw_at18_page(
             sexe_short = "F" if sexe_v.startswith("F") else "M"
             mt_v = _fmt_dt(emp.get("salaire_montant")) if emp.get("salaire_montant") else ""
             vals = [
-                _safe(emp.get("identite"))[:34],
+                _safe(emp.get("identite")),
                 sexe_short,
                 _fmt_date(emp.get("date_naissance")),
                 _safe(emp.get("cin")),
                 _safe(emp.get("matricule_cnss")),
-                _safe(emp.get("adresse"))[:28],
+                _safe(emp.get("adresse")),
                 _fmt_date(emp.get("date_recrutement")),
-                _safe(emp.get("statut_prof"))[:18],
+                _safe(emp.get("statut_prof")),
                 mt_v,
                 _safe(emp.get("salaire_par"), "Mois"),
             ]
-            c.setFont("Helvetica-Bold", 8.0)
             cx = tbl_x
             for col_i, val in enumerate(vals):
                 cw = col_ws[col_i]
-                if col_i in (1, 2, 3, 4, 6, 7, 9):
+                if col_i in (0, 5):
+                    _draw_wrapped_cell(cx, y_row_top, cw, row_h, val, align="left")
+                elif col_i == 7:
+                    _draw_wrapped_cell(cx, y_row_top, cw, row_h, val, align="center")
+                elif col_i in (1, 2, 3, 4, 6, 9):
+                    c.setFont("Helvetica-Bold", 8.0)
                     c.drawCentredString(cx + cw / 2.0, y_row_mid, val)
                 elif col_i == 8:
+                    c.setFont("Helvetica-Bold", 8.0)
                     c.drawRightString(cx + cw - 1.5 * mm, y_row_mid, val)
-                else:
-                    c.drawString(cx + 1.5 * mm, y_row_mid, val)
                 cx += cw
 
     # ── NOTES DE BAS DE TABLEAU + SIGNATURE ──────────────────────────────────
@@ -1527,8 +1580,8 @@ def generer_attestation_salaires_cnss_pdf(pdf_path: str, data: Dict[str, Any]) -
     yl -= 8.0 * mm
     c.drawRightString(xr, yl, _ar("المؤجر المنخرط بالصندوق الوطني تحت رقم :"))
     aff_main, aff_key = _split_cnss_affiliation(data.get("employeur_cnss"), main_len=6)
-    _draw_comb(c, xr - 102 * mm, yl - 1.2 * mm, 6, aff_main, box_w=5.0 * mm, box_h=4.8 * mm)
-    _draw_comb(c, xr - 114 * mm, yl - 1.2 * mm, 2, aff_key, box_w=5.0 * mm, box_h=4.8 * mm)
+    x_aff_p02 = _draw_comb(c, xr - 106 * mm, yl - 1.2 * mm, 6, aff_main, box_w=5.0 * mm, box_h=4.8 * mm)
+    _draw_comb(c, x_aff_p02 + 2.0 * mm, yl - 1.2 * mm, 2, aff_key, box_w=5.0 * mm, box_h=4.8 * mm)
 
     # Salarié + N° CNSS (8+2 cases)
     yl -= 8.5 * mm
@@ -1541,8 +1594,8 @@ def generer_attestation_salaires_cnss_pdf(pdf_path: str, data: Dict[str, Any]) -
     c.setFont(ar_bold, 9.2)
     c.drawRightString(xr, yl, _ar("المسجل(ة) بالصندوق الوطني تحت رقم :"))
     sal_main, sal_key = _split_cnss_affiliation(data.get("salarie_cnss"), main_len=8)
-    _draw_comb(c, xr - 110 * mm, yl - 1.2 * mm, 8, sal_main, box_w=4.8 * mm, box_h=4.8 * mm)
-    _draw_comb(c, xr - 122 * mm, yl - 1.2 * mm, 2, sal_key, box_w=4.8 * mm, box_h=4.8 * mm)
+    x_sal_p02 = _draw_comb(c, xr - 114 * mm, yl - 1.2 * mm, 8, sal_main, box_w=4.8 * mm, box_h=4.8 * mm)
+    _draw_comb(c, x_sal_p02 + 2.0 * mm, yl - 1.2 * mm, 2, sal_key, box_w=4.8 * mm, box_h=4.8 * mm)
 
     # Période d'emploi (من اليوم/الشهر/السنة إلى اليوم/الشهر/السنة)
     def _split_dmy(d_str: str) -> Tuple[str, str, str]:
@@ -1641,6 +1694,280 @@ def generer_attestation_salaires_cnss_pdf(pdf_path: str, data: Dict[str, Any]) -
     c.drawCentredString(margin_x + 48 * mm, y_sig - 6.0 * mm, _ar("إمضاء وختم المؤجر"))
 
     _draw_cnss_footer(c, page_w, margin_x)
+    c.showPage()
+    c.save()
+    return pdf_path
+
+
+# =============================================================================
+#  5. ATTESTATION DE TRAVAIL (FRANÇAIS & ARABE « شهادة عمل »)
+# =============================================================================
+
+def generer_attestation_travail_pdf(
+    pdf_path: str,
+    data: Dict[str, Any],
+    langue: str = "fr",
+) -> str:
+    """Génère une Attestation de Travail officielle (A4 Portrait, Français ou Arabe « شهادة عمل »)."""
+    if str(langue or data.get("langue") or "fr").lower().startswith("ar"):
+        return _generer_attestation_travail_ar(pdf_path, data)
+    return _generer_attestation_travail_fr(pdf_path, data)
+
+
+def _generer_attestation_travail_fr(pdf_path: str, data: Dict[str, Any]) -> str:
+    st = _build_official_styles()
+    margin = 18 * mm
+    doc = SimpleDocTemplate(
+        pdf_path,
+        pagesize=A4,
+        leftMargin=margin,
+        rightMargin=margin,
+        topMargin=16 * mm,
+        bottomMargin=16 * mm,
+        title="Attestation de Travail",
+    )
+    avail_w = A4[0] - 2 * margin
+    accent = "#1E3A8A"
+    border_c = colors.HexColor("#334155")
+    grid_c = colors.HexColor("#94A3B8")
+    tint_bg = colors.HexColor("#F8FAFC")
+
+    base = getSampleStyleSheet()
+    st_body = ParagraphStyle(
+        "att_body", parent=base["Normal"],
+        fontName="Helvetica", fontSize=10.5, leading=16.5,
+        alignment=TA_JUSTIFY, textColor=colors.HexColor("#0F172A"),
+    )
+    st_emp = ParagraphStyle(
+        "att_emp", parent=base["Normal"],
+        fontName="Helvetica-Bold", fontSize=11.5, leading=14.5,
+        alignment=TA_LEFT, textColor=colors.HexColor("#0F172A"),
+    )
+    st_emp_sub = ParagraphStyle(
+        "att_emp_s", parent=base["Normal"],
+        fontName="Helvetica", fontSize=8.5, leading=11.5,
+        alignment=TA_LEFT, textColor=colors.HexColor("#475569"),
+    )
+    st_big_title = ParagraphStyle(
+        "att_title", parent=base["Normal"],
+        fontName="Helvetica-Bold", fontSize=16.0, leading=20.0,
+        alignment=TA_CENTER, textColor=colors.HexColor(accent),
+    )
+
+    emp_nom = _safe(data.get("employeur_nom"), "—")
+    emp_mf = _safe(data.get("employeur_mf"), "—")
+    emp_cnss = _fmt_cnss_aff(data.get("employeur_cnss")) or "—"
+    emp_act = _safe(data.get("employeur_activite"))
+    emp_adr = _safe(data.get("employeur_adresse"), "—")
+    emp_tel = _safe(data.get("employeur_tel"))
+    emp_email = _safe(data.get("employeur_email"))
+    ref_att = _safe(data.get("reference"))
+
+    contact_parts = [p for p in [f"Tél. : {emp_tel}" if emp_tel else "", f"Email : {emp_email}" if emp_email else ""] if p]
+    sub_lines = [f"MF : {emp_mf}  |  N° Affiliation CNSS : {emp_cnss}"]
+    if emp_act:
+        sub_lines.append(f"Activité : {emp_act}")
+    sub_lines.append(f"Adresse : {emp_adr}")
+    if contact_parts:
+        sub_lines.append("  |  ".join(contact_parts))
+
+    story: List[Any] = [
+        Paragraph(_esc(emp_nom), st_emp),
+        Paragraph("<br/>".join(_esc(ln) for ln in sub_lines), st_emp_sub),
+        Spacer(1, 3 * mm),
+    ]
+
+    sep = Table([[""]], colWidths=[avail_w], rowHeights=[1.2])
+    sep.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), colors.HexColor(accent))]))
+    story.append(sep)
+    story.append(Spacer(1, 12 * mm))
+
+    # Titre encadré
+    t_rows = [[Paragraph("ATTESTATION DE TRAVAIL", st_big_title)]]
+    if ref_att:
+        t_rows.append([Paragraph(f"Réf. : {_esc(ref_att)}", st["form_subtitle"])])
+    t_box = Table(t_rows, colWidths=[avail_w])
+    t_box.setStyle(TableStyle([
+        ("BOX", (0, 0), (-1, -1), 1.3, colors.HexColor(accent)),
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#EFF6FF")),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+    ]))
+    story.append(t_box)
+    story.append(Spacer(1, 10 * mm))
+
+    rep = _safe(data.get("representant_legal"), "Le Représentant Légal")
+    qual = _safe(data.get("qualite_representant"), "Gérant")
+    civ = _safe(data.get("civilite"), "M. / Mme")
+    sal_nom = _safe(data.get("salarie_nom"), "—")
+    sal_cin = _safe(data.get("cin"), "—")
+    sal_cnss = _safe(data.get("matricule_cnss"), "—")
+    sal_dn = _fmt_date(data.get("date_naissance"), "—")
+    sal_adr = _safe(data.get("adresse"), "—")
+    poste = _safe(data.get("poste"), "—")
+    contrat = _safe(data.get("nature_contrat"), "CDI")
+    d_entree = _fmt_date(data.get("date_entree"), "—")
+    d_sortie = _fmt_date(data.get("date_sortie"), "")
+
+    story.append(Paragraph(
+        f"Je soussigné(e), <b>{_esc(rep)}</b>, agissant en qualité de <b>{_esc(qual)}</b> de la société "
+        f"<b>{_esc(emp_nom)}</b>, immatriculée au Matricule Fiscal <b>{_esc(emp_mf)}</b> et affiliée à la "
+        f"Caisse Nationale de Sécurité Sociale (C.N.S.S.) sous le numéro <b>{_esc(emp_cnss)}</b>, "
+        f"sise à {_esc(emp_adr)},",
+        st_body,
+    ))
+    story.append(Spacer(1, 5 * mm))
+    story.append(Paragraph("<b>ATTESTE PAR LA PRÉSENTE QUE :</b>", ParagraphStyle("at_c", parent=st_body, alignment=TA_CENTER)))
+    story.append(Spacer(1, 4 * mm))
+
+    # Fiche salarié encadrée
+    sal_tbl = Table(
+        [
+            [Paragraph("<b>Nom et Prénom :</b>", st["label"]), Paragraph(f"<b>{_esc(civ)} {_esc(sal_nom)}</b>", st["val_b"])],
+            [Paragraph("<b>N° C.I.N. :</b>", st["label"]), Paragraph(_esc(sal_cin), st["val_b"])],
+            [Paragraph("<b>N° Immatriculation CNSS :</b>", st["label"]), Paragraph(_esc(sal_cnss), st["val"])],
+            [Paragraph("<b>Date de naissance :</b>", st["label"]), Paragraph(_esc(sal_dn), st["val"])],
+            [Paragraph("<b>Adresse :</b>", st["label"]), Paragraph(_esc(sal_adr), st["val"])],
+            [Paragraph("<b>Poste / Fonction :</b>", st["label"]), Paragraph(_esc(poste), st["val_b"])],
+        ],
+        colWidths=[avail_w * 0.34, avail_w * 0.66],
+    )
+    sal_tbl.setStyle(TableStyle([
+        ("GRID", (0, 0), (-1, -1), 0.5, grid_c),
+        ("BOX", (0, 0), (-1, -1), 0.9, border_c),
+        ("BACKGROUND", (0, 0), (0, -1), tint_bg),
+        ("TOPPADDING", (0, 0), (-1, -1), 4.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4.5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 7),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+    ]))
+    story.append(sal_tbl)
+    story.append(Spacer(1, 7 * mm))
+
+    if d_sortie:
+        per_txt = (
+            f"a été employé(e) au sein de notre entreprise en qualité de <b>{_esc(poste)}</b> "
+            f"(contrat <b>{_esc(contrat)}</b>) du <b>{_esc(d_entree)}</b> au <b>{_esc(d_sortie)}</b>."
+        )
+    else:
+        per_txt = (
+            f"est employé(e) au sein de notre entreprise en qualité de <b>{_esc(poste)}</b> "
+            f"(contrat <b>{_esc(contrat)}</b>) depuis le <b>{_esc(d_entree)}</b> et continue "
+            f"d'exercer ses fonctions <b>à ce jour</b>."
+        )
+    story.append(Paragraph(f"{_esc(civ)} <b>{_esc(sal_nom)}</b> {per_txt}", st_body))
+
+    if data.get("inclure_salaire") and float(data.get("salaire_brut") or 0.0) > 0:
+        brut = float(data.get("salaire_brut") or 0.0)
+        story.append(Spacer(1, 4 * mm))
+        story.append(Paragraph(
+            f"L'intéressé(e) perçoit une rémunération mensuelle brute de <b>{_fmt_dt(brut)} DT</b> "
+            f"(<i>{_esc(montant_en_lettres(brut))}</i>).",
+            st_body,
+        ))
+
+    story.append(Spacer(1, 6 * mm))
+    story.append(Paragraph(
+        "La présente attestation est délivrée à l'intéressé(e), sur sa demande, pour servir et valoir ce que de droit.",
+        st_body,
+    ))
+    story.append(Spacer(1, 14 * mm))
+
+    ville = _safe(data.get("lieu_edition") or data.get("employeur_ville"), "Tunis")
+    date_ed = _fmt_date(data.get("date_edition"), date.today().strftime("%d/%m/%Y"))
+    story.append(Paragraph(
+        f"<b>Fait à {_esc(ville)}, le {_esc(date_ed)}</b><br/><br/>"
+        f"<b>{_esc(qual)} — {_esc(emp_nom)}</b><br/>"
+        "<i>(Cachet et signature)</i>",
+        ParagraphStyle("att_sig", parent=st_body, alignment=TA_RIGHT, leading=14.0),
+    ))
+
+    footer_txt = f"Attestation de Travail — {emp_nom} — MF : {emp_mf}"
+    doc.build(story, canvasmaker=_make_canvas_maker(footer_txt))
+    return pdf_path
+
+
+def _generer_attestation_travail_ar(pdf_path: str, data: Dict[str, Any]) -> str:
+    """Version arabe officielle : شهادة عمل (A4 Portrait)."""
+    page_w, page_h = A4
+    margin_x = 18 * mm
+    ar_reg, ar_bold = _ensure_arabic_fonts()
+    c = _rl_canvas.Canvas(pdf_path, pagesize=A4)
+    c.setTitle("شهادة عمل — Attestation de Travail")
+
+    emp_nom = _safe(data.get("employeur_nom"), "—")
+    emp_mf = _safe(data.get("employeur_mf"), "—")
+    emp_cnss = _fmt_cnss_aff(data.get("employeur_cnss")) or "—"
+    emp_adr = _safe(data.get("employeur_adresse"), "—")
+    xr = page_w - margin_x
+    y = page_h - 18 * mm
+
+    c.setFont(ar_bold, 12.0)
+    c.drawRightString(xr, y, _ar(emp_nom))
+    c.setFont(ar_reg, 9.0)
+    c.drawRightString(xr, y - 5.5 * mm, _ar(f"المعرف الجبائي : {emp_mf}  |  رقم الانخراط بالضمان الاجتماعي : {emp_cnss}"))
+    c.drawRightString(xr, y - 10.5 * mm, _ar(f"العنوان : {emp_adr}"))
+
+    c.setStrokeColor(colors.HexColor("#1E3A8A"))
+    c.setLineWidth(1.2)
+    c.line(margin_x, y - 14.5 * mm, xr, y - 14.5 * mm)
+
+    # Titre encadré
+    ty = y - 34 * mm
+    c.setFillColor(colors.HexColor("#EFF6FF"))
+    c.rect(margin_x + 25 * mm, ty, page_w - 2 * margin_x - 50 * mm, 13 * mm, stroke=1, fill=1)
+    c.setFillColor(colors.HexColor("#1E3A8A"))
+    c.setFont(ar_bold, 18.0)
+    c.drawCentredString(page_w / 2.0, ty + 3.8 * mm, _ar("شهادة عمل"))
+
+    rep = _safe(data.get("representant_legal"), "الممثل القانوني")
+    qual = _safe(data.get("qualite_representant"), "الوكيل")
+    sal_nom = _safe(data.get("salarie_nom"), "—")
+    sal_cin = _safe(data.get("cin"), "—")
+    sal_cnss = _safe(data.get("matricule_cnss"), "—")
+    poste = _safe(data.get("poste"), "—")
+    d_entree = _fmt_date(data.get("date_entree"), "—")
+    d_sortie = _fmt_date(data.get("date_sortie"), "")
+
+    c.setFillColor(colors.black)
+    yl = ty - 16 * mm
+    c.setFont(ar_reg, 11.0)
+    c.drawRightString(xr, yl, _ar(f"إني الممضي أسفله، {rep}، بصفتي {qual} لمؤسسة {emp_nom}،"))
+    yl -= 7.5 * mm
+    c.drawRightString(xr, yl, _ar(f"المنخرطة بالصندوق الوطني للضمان الاجتماعي تحت رقم {emp_cnss}،"))
+    yl -= 10 * mm
+    c.setFont(ar_bold, 12.0)
+    c.drawCentredString(page_w / 2.0, yl, _ar("أشهد بأن :"))
+
+    yl -= 12 * mm
+    c.setFont(ar_bold, 11.0)
+    c.drawRightString(xr, yl, _ar(f"السيد(ة) : {sal_nom}"))
+    yl -= 7.5 * mm
+    c.setFont(ar_reg, 11.0)
+    c.drawRightString(xr, yl, _ar(f"صاحب(ة) بطاقة التعريف الوطنية عدد : {sal_cin}"))
+    yl -= 7.5 * mm
+    c.drawRightString(xr, yl, _ar(f"المسجل(ة) بالصندوق الوطني للضمان الاجتماعي تحت رقم : {sal_cnss}"))
+    yl -= 7.5 * mm
+    if d_sortie:
+        c.drawRightString(xr, yl, _ar(f"قد اشتغل(ت) لدينا بخطة : {poste}، خلال الفترة الممتدة من {d_entree} إلى {d_sortie}."))
+    else:
+        c.drawRightString(xr, yl, _ar(f"يشتغل(تشتغل) لدينا بخطة : {poste}، منذ تاريخ {d_entree} ولا يزال(تزال) مباشرا(ة) لعمله(ها) إلى حد هذا اليوم."))
+
+    if data.get("inclure_salaire") and float(data.get("salaire_brut") or 0.0) > 0:
+        brut = float(data.get("salaire_brut") or 0.0)
+        yl -= 8.0 * mm
+        c.drawRightString(xr, yl, _ar(f"ويتقاضى(تتقاضى) أجرا شهريا خاما قدره : {_fmt_dt(brut)} دينار."))
+
+    yl -= 12 * mm
+    c.drawRightString(xr, yl, _ar("وقد سلمت له(ها) هذه الشهادة بطلب منه(ها) للإدلاء بها لدى من يهمه الأمر."))
+
+    ville = _safe(data.get("lieu_edition") or data.get("employeur_ville"), "تونس")
+    date_ed = _fmt_date(data.get("date_edition"), date.today().strftime("%d/%m/%Y"))
+    yl -= 20 * mm
+    c.setFont(ar_bold, 11.0)
+    c.drawCentredString(margin_x + 48 * mm, yl, _ar(f"حرر بـ {ville}   في   {date_ed}"))
+    c.drawCentredString(margin_x + 48 * mm, yl - 8.5 * mm, _ar("إمضاء وختم المؤجر"))
+
     c.showPage()
     c.save()
     return pdf_path
@@ -1802,6 +2129,7 @@ class DocumentsSalariesDialogQt:
         from PySide6.QtWidgets import (
             QCheckBox,
             QComboBox,
+            QCompleter,
             QDialog,
             QDoubleSpinBox,
             QFormLayout,
@@ -1838,11 +2166,12 @@ class DocumentsSalariesDialogQt:
                     1: "Demande d'Immatriculation d'un Travailleur Salarié (CNSS N45)",
                     2: "Déclaration de Recrutement de Nouveaux Employés (CNSS AT 18)",
                     3: "Attestation des Salaires Déclarés (CNSS P 02)",
+                    4: "Attestation de Travail (FR / شهادة عمل)",
                 }
                 if single_tab and initial_tab in tab_titles:
                     self.setWindowTitle(tab_titles[initial_tab])
                 else:
-                    self.setWindowTitle("Documents Officiels Salariés — Certificat IRPP · CNSS N45 · AT 18 · P 02")
+                    self.setWindowTitle("Documents Officiels Salariés — IRPP · CNSS N45 · AT 18 · P 02 · Attestation")
                 self.resize(920, 700)
                 self._load_societe_and_salaries()
                 self._build_ui()
@@ -1864,16 +2193,27 @@ class DocumentsSalariesDialogQt:
                     soc = session.query(Societe).filter_by(id=self.societe_id).first()
                     if soc:
                         adr_parts = [p for p in [soc.adresse, soc.code_postal, soc.ville] if p]
+                        nat_s = (getattr(soc, "nature_dossier", None) or "").strip().upper()
+                        cat_s = (getattr(soc, "code_categorie", None) or "").strip().upper()
+                        is_pp = nat_s == "PP" or (nat_s not in ("PM", "PP") and cat_s in ("P", "C", "N"))
+                        rep_val = (getattr(soc, "representant_legal", None) or "").strip()
+                        if is_pp and not rep_val:
+                            rep_val = (soc.raison_sociale or "").strip()
+                        qual_val = (getattr(soc, "qualite_representant", None) or "").strip()
+                        if not qual_val:
+                            qual_val = "Propriétaire" if is_pp else "Gérant"
                         self._soc_info = {
                             "nom": soc.raison_sociale or "",
                             "mf": soc.identifiant_fiscal or "",
-                            "cnss": soc.affiliation_cnss or "",
+                            "cnss": _fmt_cnss_aff(soc.affiliation_cnss),
                             "activite": soc.activite or "",
                             "adresse": ", ".join(adr_parts),
                             "cp": soc.code_postal or "",
                             "ville": soc.ville or "Tunis",
                             "tel": soc.telephone or "",
                             "email": soc.email or "",
+                            "representant_legal": rep_val,
+                            "qualite_representant": qual_val,
                         }
 
                     tiers_rows = (
@@ -1886,8 +2226,20 @@ class DocumentsSalariesDialogQt:
                         .all()
                     )
                     seen_keys: set[str] = set()
+                    import json as _json
                     for t in tiers_rows:
                         brut_def = round(float(t.salaire_base or 0.0) + float(t.total_primes or 0.0), 3)
+                        immat_saved: Dict[str, Any] = {}
+                        raw_immat = getattr(t, "cnss_immat_json", None)
+                        if raw_immat:
+                            try:
+                                parsed_im = _json.loads(str(raw_immat))
+                                if isinstance(parsed_im, dict):
+                                    immat_saved = parsed_im
+                            except Exception:
+                                pass
+                        today_d = date.today()
+                        is_actif = (t.salarie_actif is not False) and (t.date_sortie is None or t.date_sortie > today_d)
                         rec = {
                             "tiers_id": int(t.id),
                             "nom_complet": t.nom or "",
@@ -1896,6 +2248,7 @@ class DocumentsSalariesDialogQt:
                             "date_naissance": t.date_naissance,
                             "date_entree": t.date_entree,
                             "date_sortie": t.date_sortie,
+                            "actif": is_actif,
                             "poste": t.poste_salarie or "",
                             "adresse": t.adresse or "",
                             "telephone": t.telephone or "",
@@ -1907,6 +2260,7 @@ class DocumentsSalariesDialogQt:
                             "nb_enfants_etudiants": int(t.nb_enfants_etudiants or 0),
                             "nb_enfants_handicapes": int(t.nb_enfants_handicapes or 0),
                             "parents_charge": int(t.parents_charge or 0),
+                            "cnss_immat": immat_saved,
                         }
                         self._salaries.append(rec)
                         if rec["cin"]:
@@ -1935,6 +2289,7 @@ class DocumentsSalariesDialogQt:
                             "date_naissance": None,
                             "date_entree": None,
                             "date_sortie": None,
+                            "actif": bool(p.annee and int(p.annee) >= date.today().year),
                             "poste": "",
                             "adresse": "",
                             "telephone": "",
@@ -1964,23 +2319,29 @@ class DocumentsSalariesDialogQt:
                 top_hl.addWidget(QLabel("<b>Salarié :</b>"))
                 self._cb_salarie = QComboBox()
                 self._cb_salarie.setMinimumWidth(330)
-                only_without_cnss = single_tab and initial_tab == 1
-                for idx, s in enumerate(self._salaries):
-                    if only_without_cnss and (s.get("matricule_cnss") or "").strip():
-                        continue
-                    lbl = s["nom_complet"]
-                    if s["cin"]:
-                        lbl += f" — CIN: {s['cin']}"
-                    if s["matricule_cnss"]:
-                        lbl += f" — CNSS: {s['matricule_cnss']}"
-                    self._cb_salarie.addItem(lbl, userData=idx)
-                if self._cb_salarie.count() == 0:
-                    if only_without_cnss:
-                        self._cb_salarie.addItem("(Aucun salarié sans matricule CNSS — saisie manuelle possible)", userData=-1)
-                    else:
-                        self._cb_salarie.addItem("(Saisie manuelle — aucun salarié enregistré)", userData=-1)
+                self._cb_salarie.setEditable(True)
+                self._cb_salarie.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+                le_sal = self._cb_salarie.lineEdit()
+                if le_sal is not None:
+                    le_sal.setPlaceholderText("🔍 Rechercher un salarié (nom, CIN, CNSS)…")
+                    le_sal.setClearButtonEnabled(True)
+                    le_sal.textEdited.connect(self._on_salarie_text_edited)
+                self._sal_completer = QCompleter(self._cb_salarie.model(), self._cb_salarie)
+                self._sal_completer.setFilterMode(Qt.MatchFlag.MatchContains)
+                self._sal_completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+                self._sal_completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+                self._sal_completer.activated.connect(self._on_completer_activated)
+                self._cb_salarie.setCompleter(self._sal_completer)
                 self._cb_salarie.currentIndexChanged.connect(self._on_salarie_changed)
                 top_hl.addWidget(self._cb_salarie, stretch=1)
+
+                self._chk_anciens_salaries = QCheckBox("Anciens salariés")
+                self._chk_anciens_salaries.setChecked(False)
+                self._chk_anciens_salaries.setToolTip("Afficher également les salariés inactifs / sortis dans la liste")
+                self._chk_anciens_salaries.toggled.connect(lambda _c: self._populate_salarie_combo(preserve_selection=True))
+                top_hl.addWidget(self._chk_anciens_salaries)
+
+                self._populate_salarie_combo(preserve_selection=False)
 
                 top_hl.addWidget(QLabel("Lieu :"))
                 self._ed_lieu = QLineEdit(self._soc_info.get("ville") or "Tunis")
@@ -1998,6 +2359,7 @@ class DocumentsSalariesDialogQt:
                 self._tabs.addTab(self._build_tab_immat_cnss(), "🏥 Immatriculation CNSS (N45)")
                 self._tabs.addTab(self._build_tab_recrutement_at18(), "📋 Déclaration Recrutement (AT 18)")
                 self._tabs.addTab(self._build_tab_salaires_p02(), "🧾 Salaires Déclarés (P 02)")
+                self._tabs.addTab(self._build_tab_attestation_travail(), "✍️ Attestation de Travail")
                 vl.addWidget(self._tabs, stretch=1)
 
                 foot = QHBoxLayout()
@@ -2094,8 +2456,9 @@ class DocumentsSalariesDialogQt:
                 for code, lbl in CNSS_N45_REGIMES_FR:
                     self._n45_regime.addItem(lbl, userData=code)
 
-                self._n45_rep = QLineEdit(); self._n45_rep.setPlaceholderText("Nom & prénom du gérant / représentant")
-                self._n45_qual = QLineEdit("Gérant")
+                self._n45_rep = QLineEdit(self._soc_info.get("representant_legal", ""))
+                self._n45_rep.setPlaceholderText("Nom & prénom du gérant / représentant")
+                self._n45_qual = QLineEdit(self._soc_info.get("qualite_representant") or "Gérant")
                 self._n45_nom = QLineEdit()
                 self._n45_prenom = QLineEdit()
                 self._n45_pere = QLineEdit()
@@ -2158,6 +2521,11 @@ class DocumentsSalariesDialogQt:
                 ovl.addWidget(scroll, stretch=1)
 
                 act_hl = QHBoxLayout()
+                self._btn_save_n45 = QPushButton("💾 Enregistrer la demande")
+                self._btn_save_n45.setStyleSheet("background:#1E3A8A;color:white;font-weight:bold;padding:7px 14px;border-radius:5px;")
+                self._btn_save_n45.clicked.connect(lambda: self._save_immat_cnss_to_db(silent=False))
+                act_hl.addWidget(self._btn_save_n45)
+
                 self._btn_cnss_n45 = QPushButton("🖨️ Aperçu & Imprimer Formulaire Officiel CNSS N45")
                 self._btn_cnss_n45.setStyleSheet("background:#1E8449;color:white;font-weight:bold;padding:7px 14px;border-radius:5px;")
                 self._btn_cnss_n45.clicked.connect(self._print_immat_cnss)
@@ -2182,10 +2550,11 @@ class DocumentsSalariesDialogQt:
 
                 hdr_fl = QHBoxLayout()
                 hdr_fl.addWidget(QLabel("Je soussigné :"))
-                self._at18_rep = QLineEdit(); self._at18_rep.setPlaceholderText("Nom & prénom du gérant")
+                self._at18_rep = QLineEdit(self._soc_info.get("representant_legal", ""))
+                self._at18_rep.setPlaceholderText("Nom & prénom du gérant")
                 hdr_fl.addWidget(self._at18_rep, stretch=1)
                 hdr_fl.addWidget(QLabel("En ma qualité de :"))
-                self._at18_qual = QLineEdit("Gérant")
+                self._at18_qual = QLineEdit(self._soc_info.get("qualite_representant") or "Gérant")
                 self._at18_qual.setMaximumWidth(160)
                 hdr_fl.addWidget(self._at18_qual)
                 vl.addLayout(hdr_fl)
@@ -2270,6 +2639,52 @@ class DocumentsSalariesDialogQt:
                 vl.addLayout(act_hl)
                 return w
 
+            # ── ONGLET 5 : ATTESTATION DE TRAVAIL (FR / AR) ─────────────────
+            def _build_tab_attestation_travail(self) -> QWidget:
+                w = QWidget()
+                vl = QVBoxLayout(w)
+                vl.setSpacing(8)
+                fl = QFormLayout()
+                fl.setSpacing(6)
+
+                self._att_lang = QComboBox()
+                self._att_lang.addItem("Français — ATTESTATION DE TRAVAIL", userData="fr")
+                self._att_lang.addItem("العربية — شهادة عمل", userData="ar")
+                self._att_ref = QLineEdit(); self._att_ref.setPlaceholderText("ex: ATT-2026-001 (optionnel)")
+                self._att_rep = QLineEdit(self._soc_info.get("representant_legal", ""))
+                self._att_rep.setPlaceholderText("Nom & prénom du gérant / représentant légal")
+                self._att_qual = QLineEdit(self._soc_info.get("qualite_representant") or "Gérant")
+                self._att_civ = QComboBox(); self._att_civ.addItems(["M.", "Mme", "Mlle", "M. / Mme"])
+                self._att_poste = QLineEdit()
+                self._att_contrat = QComboBox(); self._att_contrat.addItems(["CDI", "CDD", "CIVP", "Karama", "Stage", "Autre"])
+                self._att_d1 = QLineEdit(); self._att_d1.setPlaceholderText("JJ/MM/AAAA")
+                self._att_d2 = QLineEdit(); self._att_d2.setPlaceholderText("Laisser vide si toujours en poste")
+                self._att_chk_sal = QCheckBox("Mentionner le salaire mensuel brut sur l'attestation")
+                self._att_brut = self._make_money_spin()
+
+                fl.addRow("<b>Langue :</b>", self._att_lang)
+                fl.addRow("Référence :", self._att_ref)
+                fl.addRow("Signataire (Employeur) :", self._att_rep)
+                fl.addRow("Qualité du signataire :", self._att_qual)
+                fl.addRow("Civilité salarié :", self._att_civ)
+                fl.addRow("Poste / Fonction :", self._att_poste)
+                fl.addRow("Nature du contrat :", self._att_contrat)
+                fl.addRow("Date d'entrée :", self._att_d1)
+                fl.addRow("Date de sortie (si parti) :", self._att_d2)
+                fl.addRow("", self._att_chk_sal)
+                fl.addRow("Salaire mensuel brut (DT) :", self._att_brut)
+                vl.addLayout(fl)
+                vl.addStretch()
+
+                act_hl = QHBoxLayout()
+                btn_att = QPushButton("🖨️ Aperçu & Imprimer Attestation de Travail")
+                btn_att.setStyleSheet("background:#1E3A8A;color:white;font-weight:bold;padding:7px 14px;border-radius:5px;")
+                btn_att.clicked.connect(self._print_attestation_travail)
+                act_hl.addWidget(btn_att)
+                act_hl.addStretch()
+                vl.addLayout(act_hl)
+                return w
+
             @staticmethod
             def _make_money_spin() -> QDoubleSpinBox:
                 sp = QDoubleSpinBox()
@@ -2279,22 +2694,87 @@ class DocumentsSalariesDialogQt:
                 sp.wheelEvent = lambda e: e.ignore()  # type: ignore[method-assign]
                 return sp
 
-            def _select_initial_salarie(self) -> None:
-                target_cb = 0
-                for cb_i in range(self._cb_salarie.count()):
-                    s_idx = self._cb_salarie.itemData(cb_i)
-                    if not isinstance(s_idx, int) or not (0 <= s_idx < len(self._salaries)):
+            def _populate_salarie_combo(self, preserve_selection: bool = False) -> None:
+                prev_s_idx = self._cb_salarie.currentData() if preserve_selection else None
+                only_without_cnss = single_tab and initial_tab == 1
+                include_anciens = self._chk_anciens_salaries.isChecked()
+
+                self._cb_salarie.blockSignals(True)
+                self._cb_salarie.clear()
+                new_cb_idx = -1
+                for idx, s in enumerate(self._salaries):
+                    if only_without_cnss and (s.get("matricule_cnss") or "").strip():
                         continue
-                    s = self._salaries[s_idx]
-                    if self._initial_tiers_id is not None and s.get("tiers_id") == self._initial_tiers_id:
-                        target_cb = cb_i
-                        break
-                    if self._initial_salarie_nom and s.get("nom_complet", "").strip().upper() == self._initial_salarie_nom.strip().upper():
-                        target_cb = cb_i
-                        break
-                if self._cb_salarie.count() > 0:
+                    is_act = bool(s.get("actif", True))
+                    if not include_anciens and not is_act:
+                        continue
+                    lbl = s["nom_complet"]
+                    if s["cin"]:
+                        lbl += f" — CIN: {s['cin']}"
+                    if s["matricule_cnss"]:
+                        lbl += f" — CNSS: {s['matricule_cnss']}"
+                    if not is_act:
+                        lbl += " [Ancien]"
+                    self._cb_salarie.addItem(lbl, userData=idx)
+                    if prev_s_idx is not None and idx == prev_s_idx:
+                        new_cb_idx = self._cb_salarie.count() - 1
+
+                self._cb_salarie.setCurrentIndex(new_cb_idx)
+                le_sal = self._cb_salarie.lineEdit()
+                if new_cb_idx < 0 and le_sal is not None:
+                    le_sal.clear()
+                self._cb_salarie.blockSignals(False)
+                if preserve_selection:
+                    self._on_salarie_changed(new_cb_idx)
+
+            def _on_completer_activated(self, text: str) -> None:
+                idx = self._cb_salarie.findText(text, Qt.MatchFlag.MatchExactly)
+                if idx >= 0:
+                    self._cb_salarie.setCurrentIndex(idx)
+
+            def _on_salarie_text_edited(self, text: str) -> None:
+                if not text.strip():
+                    self._cb_salarie.blockSignals(True)
+                    self._cb_salarie.setCurrentIndex(-1)
+                    self._cb_salarie.blockSignals(False)
+                    self._on_salarie_changed(-1)
+
+            def _select_initial_salarie(self) -> None:
+                if self._initial_tiers_id is None and not self._initial_salarie_nom:
+                    # Champ vide au départ : l'utilisateur recherche ou choisit un salarié
+                    self._cb_salarie.setCurrentIndex(-1)
+                    le_sal = self._cb_salarie.lineEdit()
+                    if le_sal is not None:
+                        le_sal.clear()
+                    self._on_salarie_changed(-1)
+                    return
+
+                def _find_in_combo() -> int:
+                    for cb_i in range(self._cb_salarie.count()):
+                        s_idx = self._cb_salarie.itemData(cb_i)
+                        if not isinstance(s_idx, int) or not (0 <= s_idx < len(self._salaries)):
+                            continue
+                        s = self._salaries[s_idx]
+                        if self._initial_tiers_id is not None and s.get("tiers_id") == self._initial_tiers_id:
+                            return cb_i
+                        if self._initial_salarie_nom and s.get("nom_complet", "").strip().upper() == self._initial_salarie_nom.strip().upper():
+                            return cb_i
+                    return -1
+
+                target_cb = _find_in_combo()
+                if target_cb < 0 and not self._chk_anciens_salaries.isChecked():
+                    # Si le salarié ciblé est un ancien salarié, activer automatiquement l'option
+                    self._chk_anciens_salaries.setChecked(True)
+                    target_cb = _find_in_combo()
+                if target_cb >= 0:
                     self._cb_salarie.setCurrentIndex(target_cb)
                     self._on_salarie_changed(target_cb)
+                else:
+                    self._cb_salarie.setCurrentIndex(-1)
+                    le_sal = self._cb_salarie.lineEdit()
+                    if le_sal is not None:
+                        le_sal.clear()
+                    self._on_salarie_changed(-1)
 
             def _current_salarie(self) -> Dict[str, Any]:
                 idx = self._cb_salarie.currentData()
@@ -2312,6 +2792,7 @@ class DocumentsSalariesDialogQt:
                 # Règle métier : la demande d'immatriculation CNSS N45 n'est accessible que si le matricule CNSS est vide
                 has_cnss = bool((s.get("matricule_cnss") or "").strip())
                 self._btn_cnss_n45.setEnabled(not has_cnss)
+                self._btn_save_n45.setEnabled(not has_cnss)
                 if has_cnss:
                     self._lbl_n45_blocked.setText(
                         f"⚠️ Ce salarié dispose déjà d'un matricule CNSS ({s.get('matricule_cnss')}). "
@@ -2327,21 +2808,53 @@ class DocumentsSalariesDialogQt:
                     if not single_tab:
                         self._tabs.setTabEnabled(1, True)
 
-                # Pré-remplir N45
-                self._n45_nom.setText(nom)
-                self._n45_prenom.setText(prenom)
-                self._n45_dn.setText(dn_str)
-                self._n45_cin.setText(s.get("cin", ""))
-                self._n45_ec.setCurrentIndex(ec_idx)
-                self._n45_adr.setText(s.get("adresse", ""))
-                self._n45_tel.setText(s.get("telephone", ""))
-                self._n45_email.setText(s.get("email", ""))
-                self._n45_date_entree.setText(de_str)
-                self._n45_poste.setText(s.get("poste", ""))
+                # Pré-remplir N45 (reprend les données enregistrées dans cnss_immat_json si présentes)
+                im = s.get("cnss_immat") or {}
+                idx_reg = self._n45_regime.findData(im.get("regime_cnss") or "non_agricole")
+                if idx_reg >= 0:
+                    self._n45_regime.setCurrentIndex(idx_reg)
+                self._n45_rep.setText(im.get("representant_legal") or self._soc_info.get("representant_legal", ""))
+                self._n45_qual.setText(im.get("qualite_representant") or self._soc_info.get("qualite_representant") or "Gérant")
+                self._n45_nom.setText(im.get("nom") or nom)
+                self._n45_prenom.setText(im.get("prenom") or prenom)
+                self._n45_pere.setText(im.get("nom_pere", ""))
+                self._n45_gpere.setText(im.get("prenom_grand_pere", ""))
+                self._n45_nom_mere.setText(im.get("nom_mere", ""))
+                self._n45_prenom_mere.setText(im.get("prenom_mere", ""))
+                if im.get("sexe"):
+                    self._n45_sexe.setCurrentText(str(im["sexe"]))
+                self._n45_nat.setText(im.get("nationalite") or "Tunisienne")
+                self._n45_dn.setText(im.get("date_naissance") or dn_str)
+                self._n45_ln.setText(im.get("lieu_naissance", ""))
+                if im.get("etat_civil"):
+                    self._n45_ec.setCurrentText(str(im["etat_civil"]))
+                else:
+                    self._n45_ec.setCurrentIndex(ec_idx)
+                self._n45_cin.setText(im.get("cin") or s.get("cin", ""))
+                self._n45_type_p.setText(im.get("type_piece") or "C.I.N.")
+                self._n45_cin_del.setText(im.get("cin_delivrance", ""))
+                self._n45_acte_gouv.setText(im.get("acte_gouvernorat", ""))
+                self._n45_acte_mun.setText(im.get("acte_municipalite", ""))
+                self._n45_acte_arr.setText(im.get("acte_arrondissement", ""))
+                self._n45_acte_an.setText(im.get("acte_annee", ""))
+                self._n45_acte_num.setText(im.get("acte_numero", ""))
+                self._n45_adr.setText(im.get("adresse") or s.get("adresse", ""))
+                self._n45_loc.setText(im.get("localite", ""))
+                self._n45_cp.setText(im.get("code_postal", ""))
+                self._n45_tel.setText(im.get("telephone") or s.get("telephone", ""))
+                self._n45_email.setText(im.get("email") or s.get("email", ""))
+                self._n45_date_entree.setText(im.get("date_entree") or de_str)
+                self._n45_poste.setText(im.get("poste") or s.get("poste", ""))
 
                 # Pré-remplir AT 18 uniquement si le tableau est encore vide (ne jamais écraser une liste multi-salariés)
                 if self._at18_table.rowCount() == 0 and s:
                     self._at18_append_salarie(s)
+
+                # Pré-remplir Attestation de Travail
+                self._att_poste.setText(s.get("poste", ""))
+                self._att_d1.setText(de_str)
+                self._att_d2.setText(_fmt_date(s.get("date_sortie"), ""))
+                self._att_brut.setValue(float(s.get("salaire_brut") or 0.0))
 
                 # Pré-remplir P 02
                 self._p02_d1.setText(de_str)
@@ -2397,9 +2910,15 @@ class DocumentsSalariesDialogQt:
                 dlg.resize(520, 440)
                 dvl = QVBoxLayout(dlg)
 
+                hl_top = QHBoxLayout()
                 ed_filter = QLineEdit()
                 ed_filter.setPlaceholderText("🔍 Filtrer par nom, CIN ou date d'entrée…")
-                dvl.addWidget(ed_filter)
+                ed_filter.setClearButtonEnabled(True)
+                chk_anc = QCheckBox("Anciens salariés")
+                chk_anc.setChecked(self._chk_anciens_salaries.isChecked())
+                hl_top.addWidget(ed_filter, stretch=1)
+                hl_top.addWidget(chk_anc)
+                dvl.addLayout(hl_top)
 
                 lst = QListWidget()
                 existing_noms: set[str] = set()
@@ -2409,7 +2928,10 @@ class DocumentsSalariesDialogQt:
                         existing_noms.add(it_r.text().strip().upper())
                 for idx, s in enumerate(self._salaries):
                     de = _fmt_date(s.get("date_entree"), "—")
+                    is_act = bool(s.get("actif", True))
                     lbl = f"{s['nom_complet']}  |  CIN: {s.get('cin') or '—'}  |  Entrée: {de}"
+                    if not is_act:
+                        lbl += "  [Ancien]"
                     it = QListWidgetItem(lbl)
                     it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                     it.setCheckState(
@@ -2419,14 +2941,21 @@ class DocumentsSalariesDialogQt:
                     lst.addItem(it)
                 dvl.addWidget(lst, stretch=1)
 
-                def _apply_filter(txt: str) -> None:
-                    q = txt.strip().lower()
+                def _apply_filter(_txt: str = "") -> None:
+                    q = ed_filter.text().strip().lower()
+                    inc_anc = chk_anc.isChecked()
                     for i in range(lst.count()):
                         it_i = lst.item(i)
                         if it_i is not None:
-                            it_i.setHidden(bool(q) and q not in it_i.text().lower())
+                            s_idx = it_i.data(Qt.ItemDataRole.UserRole)
+                            is_act_i = bool(self._salaries[s_idx].get("actif", True)) if isinstance(s_idx, int) else True
+                            hide_anc = (not inc_anc) and (not is_act_i)
+                            hide_txt = bool(q) and q not in it_i.text().lower()
+                            it_i.setHidden(hide_anc or hide_txt)
 
                 ed_filter.textChanged.connect(_apply_filter)
+                chk_anc.toggled.connect(lambda _c: _apply_filter())
+                _apply_filter()
 
                 def _set_all_visible(state: Qt.CheckState) -> None:
                     for i in range(lst.count()):
@@ -2609,12 +3138,9 @@ class DocumentsSalariesDialogQt:
                     logger.error(f"_print_certificat_irpp_all: {e}", exc_info=True)
                     styled_critical(self, "Erreur PDF", f"Impossible de générer le lot de certificats :\n{e}")
 
-            def _print_immat_cnss(self) -> None:
-                if not self._n45_nom.text().strip():
-                    styled_warning(self, "Champ requis", "Saisissez au moins le nom de famille du travailleur.")
-                    return
+            def _collect_n45_payload(self) -> Dict[str, Any]:
                 lang = str(self._n45_lang.currentData() or "fr")
-                payload = {
+                return {
                     "langue": lang,
                     "regime_cnss": str(self._n45_regime.currentData() or "non_agricole"),
                     "employeur_nom": self._soc_info.get("nom", ""),
@@ -2654,6 +3180,119 @@ class DocumentsSalariesDialogQt:
                     "lieu_edition": self._ed_lieu.text().strip() or "Tunis",
                     "date_edition": self._ed_date_ed.text().strip() or date.today().strftime("%d/%m/%Y"),
                 }
+
+            def _save_immat_cnss_to_db(self, silent: bool = False) -> bool:
+                """Enregistre les données de la Demande d'Immatriculation CNSS (N45) sur la fiche salarié (Tiers)."""
+                import json as _json
+                from msgbox_qt import styled_info
+                from models import Tiers, TypeTiers
+
+                payload = self._collect_n45_payload()
+                if not payload["nom"]:
+                    if not silent:
+                        styled_warning(self, "Champ requis", "Saisissez au moins le nom de famille du travailleur.")
+                    return False
+
+                def _parse_d(txt: str) -> Optional[date]:
+                    t = (txt or "").strip()
+                    for fmt in ("%d/%m/%Y", "%Y-%m-%d"):
+                        try:
+                            return datetime.strptime(t[:10], fmt).date()
+                        except ValueError:
+                            pass
+                    return None
+
+                s = self._current_salarie()
+                tiers_id = s.get("tiers_id") if s else None
+                session = self.db_manager.get_session()
+                if not session:
+                    return False
+                try:
+                    t_row = session.query(Tiers).filter_by(id=tiers_id).first() if tiers_id is not None else None
+                    if t_row is None and payload["cin"]:
+                        t_row = (
+                            session.query(Tiers)
+                            .filter(Tiers.cin == payload["cin"], Tiers.salarie_societe_id == self.societe_id)
+                            .first()
+                        )
+                    if t_row is None:
+                        t_row = Tiers(
+                            societe_id=self.societe_id,
+                            salarie_societe_id=self.societe_id,
+                            type_tiers=TypeTiers.SALARIE,
+                            is_salarie=True,
+                            salarie_actif=True,
+                            nom=f"{payload['nom']} {payload['prenom']}".strip(),
+                        )
+                        session.add(t_row)
+
+                    t_obj: Any = t_row
+                    full_nom = f"{payload['nom']} {payload['prenom']}".strip()
+                    if full_nom:
+                        t_obj.nom = full_nom
+                    if payload["cin"]:
+                        t_obj.cin = payload["cin"]
+                    dn_parsed = _parse_d(payload["date_naissance"])
+                    if dn_parsed:
+                        t_obj.date_naissance = dn_parsed
+                    de_parsed = _parse_d(payload["date_entree"])
+                    if de_parsed:
+                        t_obj.date_entree = de_parsed
+                    if payload["adresse"]:
+                        t_obj.adresse = payload["adresse"]
+                    if payload["telephone"]:
+                        t_obj.telephone = payload["telephone"]
+                    if payload["email"]:
+                        t_obj.email = payload["email"]
+                    if payload["poste"]:
+                        t_obj.poste_salarie = payload["poste"]
+                    t_obj.cnss_immat_json = _json.dumps(payload, ensure_ascii=False)
+                    session.commit()
+                    saved_tid = int(t_obj.id)
+                except Exception as e:
+                    session.rollback()
+                    logger.error(f"_save_immat_cnss_to_db: {e}", exc_info=True)
+                    if not silent:
+                        styled_critical(self, "Erreur d'enregistrement", f"Impossible d'enregistrer la demande :\n{e}")
+                    return False
+                finally:
+                    session.close()
+
+                # Mettre à jour le cache mémoire du salarié sélectionné
+                if s:
+                    s["tiers_id"] = saved_tid
+                    s["cnss_immat"] = payload
+                    if full_nom:
+                        s["nom_complet"] = full_nom
+                    if payload["cin"]:
+                        s["cin"] = payload["cin"]
+                    if payload["poste"]:
+                        s["poste"] = payload["poste"]
+                    if payload["adresse"]:
+                        s["adresse"] = payload["adresse"]
+                    if payload["telephone"]:
+                        s["telephone"] = payload["telephone"]
+                    if payload["email"]:
+                        s["email"] = payload["email"]
+                    if dn_parsed:
+                        s["date_naissance"] = dn_parsed
+                    if de_parsed:
+                        s["date_entree"] = de_parsed
+                if not silent:
+                    styled_info(
+                        self,
+                        "Demande enregistrée ✅",
+                        f"Les données de la demande d'immatriculation CNSS (N45) de {payload['nom']} {payload['prenom']} ont été enregistrées.",
+                    )
+                return True
+
+            def _print_immat_cnss(self) -> None:
+                if not self._n45_nom.text().strip():
+                    styled_warning(self, "Champ requis", "Saisissez au moins le nom de famille du travailleur.")
+                    return
+                self._save_immat_cnss_to_db(silent=True)
+                payload = self._collect_n45_payload()
+                lang = payload["langue"]
                 try:
                     tmp = os.path.join(tempfile.gettempdir(), f"cnss_N45_{lang}.pdf")
                     generer_demande_immatriculation_cnss_pdf(tmp, payload, langue=lang)
@@ -2769,5 +3408,52 @@ class DocumentsSalariesDialogQt:
                 except Exception as e:
                     logger.error(f"_print_salaires_p02: {e}", exc_info=True)
                     styled_critical(self, "Erreur PDF", f"Impossible de générer le formulaire P 02 :\n{e}")
+
+            def _print_attestation_travail(self) -> None:
+                s = self._current_salarie()
+                if not s:
+                    styled_warning(self, "Salarié manquant", "Sélectionnez un salarié.")
+                    return
+                lang = str(self._att_lang.currentData() or "fr")
+                payload = {
+                    "langue": lang,
+                    "reference": self._att_ref.text().strip(),
+                    "employeur_nom": self._soc_info.get("nom", ""),
+                    "employeur_mf": self._soc_info.get("mf", ""),
+                    "employeur_cnss": self._soc_info.get("cnss", ""),
+                    "employeur_activite": self._soc_info.get("activite", ""),
+                    "employeur_adresse": self._soc_info.get("adresse", ""),
+                    "employeur_ville": self._soc_info.get("ville", "Tunis"),
+                    "employeur_tel": self._soc_info.get("tel", ""),
+                    "employeur_email": self._soc_info.get("email", ""),
+                    "representant_legal": self._att_rep.text().strip(),
+                    "qualite_representant": self._att_qual.text().strip(),
+                    "civilite": self._att_civ.currentText(),
+                    "salarie_nom": s.get("nom_complet", ""),
+                    "cin": s.get("cin", ""),
+                    "matricule_cnss": s.get("matricule_cnss", ""),
+                    "date_naissance": s.get("date_naissance"),
+                    "adresse": s.get("adresse", ""),
+                    "poste": self._att_poste.text().strip() or s.get("poste", ""),
+                    "nature_contrat": self._att_contrat.currentText(),
+                    "date_entree": self._att_d1.text().strip(),
+                    "date_sortie": self._att_d2.text().strip(),
+                    "inclure_salaire": self._att_chk_sal.isChecked(),
+                    "salaire_brut": self._att_brut.value(),
+                    "lieu_edition": self._ed_lieu.text().strip() or "Tunis",
+                    "date_edition": self._ed_date_ed.text().strip() or date.today().strftime("%d/%m/%Y"),
+                }
+                try:
+                    tmp = os.path.join(tempfile.gettempdir(), f"attestation_travail_{lang}.pdf")
+                    generer_attestation_travail_pdf(tmp, payload, langue=lang)
+                    slug = re.sub(r"[^A-Za-z0-9_-]+", "_", s.get("nom_complet", "salarie")).strip("_") or "salarie"
+                    afficher_apercu_pdf(
+                        self, tmp,
+                        default_filename=f"Attestation_Travail_{slug}.pdf",
+                        title=f"Attestation de Travail ({lang.upper()}) — {s.get('nom_complet', '')}",
+                    )
+                except Exception as e:
+                    logger.error(f"_print_attestation_travail: {e}", exc_info=True)
+                    styled_critical(self, "Erreur PDF", f"Impossible de générer l'attestation de travail :\n{e}")
 
         return _Dialog()

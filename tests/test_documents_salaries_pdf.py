@@ -14,6 +14,7 @@ from documents_salaries_pdf import (
     _split_cnss_affiliation,
     _split_mf_tunisie,
     generer_attestation_salaires_cnss_pdf,
+    generer_attestation_travail_pdf,
     generer_certificat_retenue_irpp_pdf,
     generer_declaration_recrutement_pdf,
     generer_demande_immatriculation_cnss_pdf,
@@ -213,3 +214,96 @@ def test_cnss_p02_attestation_salaires(tmp_path):
     assert "P 02" in txt
     assert "T1 / 2026" in txt
     assert "6 000.000 DT" in txt
+
+
+def test_attestation_travail_fr_and_ar(tmp_path):
+    data = {
+        "employeur_nom": "STE VICTORIA",
+        "employeur_mf": "1064983H/B/M/000",
+        "employeur_cnss": "686393-21",
+        "employeur_adresse": "ROUTE DE BIZERTE GP8 CHORFECH",
+        "employeur_ville": "Ariana",
+        "representant_legal": "M. Le Gérant",
+        "qualite_representant": "Gérant",
+        "civilite": "M.",
+        "salarie_nom": "AKKARI NABIL B FERJANI",
+        "cin": "07276697",
+        "matricule_cnss": "12152454-06",
+        "date_naissance": "04/09/1979",
+        "adresse": "PONT DE BIZERTE KALAAT ANDALOUS",
+        "poste": "Chef Cuisinier",
+        "nature_contrat": "CDI",
+        "date_entree": "01/06/2025",
+        "inclure_salaire": True,
+        "salaire_brut": 1200.0,
+    }
+    pdf_fr = str(tmp_path / "att_fr.pdf")
+    generer_attestation_travail_pdf(pdf_fr, data, langue="fr")
+    p_fr, w, h, txt_fr = _inspect_pdf(pdf_fr)
+    assert p_fr == 1 and h > w
+    assert "ATTESTATION DE TRAVAIL" in txt_fr
+    assert "AKKARI NABIL B FERJANI" in txt_fr
+    assert "1 200.000 DT" in txt_fr
+
+    pdf_ar = str(tmp_path / "att_ar.pdf")
+    generer_attestation_travail_pdf(pdf_ar, data, langue="ar")
+    p_ar, _, _, txt_ar = _inspect_pdf(pdf_ar)
+    assert p_ar == 1
+    assert "AKKARI NABIL B FERJANI" in txt_ar
+
+
+def test_cnss_n45_persistence_tiers():
+    import json
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from models import Base, Societe, Tiers, TypeTiers
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    session = Session()
+    try:
+        soc = Societe(
+            raison_sociale="STE TEST",
+            identifiant_fiscal="1234567A",
+            representant_legal="Hedi Ben Ali",
+            qualite_representant="Gérant",
+        )
+        session.add(soc)
+        session.flush()
+
+        payload = {
+            "langue": "fr",
+            "regime_cnss": "non_agricole",
+            "nom": "TRABELSI",
+            "prenom": "Mohamed",
+            "nom_pere": "Ali",
+            "prenom_grand_pere": "Salah",
+            "nom_mere": "Ben Salem",
+            "prenom_mere": "Fatma",
+            "acte_gouvernorat": "Ariana",
+            "acte_numero": "1234",
+            "code_postal": "2080",
+        }
+        sal = Tiers(
+            societe_id=soc.id,
+            salarie_societe_id=soc.id,
+            type_tiers=TypeTiers.SALARIE,
+            is_salarie=True,
+            salarie_actif=True,
+            nom="TRABELSI Mohamed",
+            cin="08765432",
+            cnss_immat_json=json.dumps(payload, ensure_ascii=False),
+        )
+        session.add(sal)
+        session.commit()
+
+        reloaded = session.query(Tiers).filter_by(id=sal.id).first()
+        assert reloaded is not None
+        assert reloaded.cnss_immat_json is not None
+        loaded_data = json.loads(str(reloaded.cnss_immat_json))
+        assert loaded_data["nom_pere"] == "Ali"
+        assert loaded_data["acte_gouvernorat"] == "Ariana"
+        assert loaded_data["code_postal"] == "2080"
+    finally:
+        session.close()

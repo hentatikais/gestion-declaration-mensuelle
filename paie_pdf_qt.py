@@ -212,8 +212,9 @@ def generer_journal_paie_pdf(
 
     mois_nom = MOIS_NOMS.get(mois, f"Mois {mois}")
     soc_nom = _safe(getattr(societe, "raison_sociale", ""), "Société")
+    from utils_math import format_affiliation_cnss
     soc_mf = _safe(getattr(societe, "identifiant_fiscal", ""))
-    soc_cnss = _safe(getattr(societe, "affiliation_cnss", ""))
+    soc_cnss = format_affiliation_cnss(_safe(getattr(societe, "affiliation_cnss", "")))
     soc_adr = " — ".join(
         p for p in [
             str(getattr(societe, "adresse", "") or "").strip(),
@@ -505,8 +506,9 @@ def generer_fiches_paie_pdf(
     mois_nom = MOIS_NOMS.get(mois, f"Mois {mois}")
     soc_nom = _safe(getattr(societe, "raison_sociale", ""), "Société")
     soc_act = str(getattr(societe, "activite", "") or "").strip()
+    from utils_math import format_affiliation_cnss
     soc_mf = _safe(getattr(societe, "identifiant_fiscal", ""))
-    soc_cnss = _safe(getattr(societe, "affiliation_cnss", ""))
+    soc_cnss = format_affiliation_cnss(_safe(getattr(societe, "affiliation_cnss", "")))
     soc_adr = " — ".join(
         p for p in [
             str(getattr(societe, "adresse", "") or "").strip(),
