@@ -895,6 +895,9 @@ class ContratLocation(Base):
 
     taux_retenue = Column(Float, default=0.15)           # 15% par défaut (Tunisie), ou 10%, 5%
     code_retenue = Column(Integer, default=4)            # Code DGI (4: Loyers PP, 5: Loyers PM, 1)
+    sens_contrat = Column(String(20), default="CHARGE", nullable=True)  # 'CHARGE' (Locataire, 613) | 'PRODUIT' (Bailleur, 732)
+    soumis_tva = Column(Boolean, default=False, nullable=True)          # True si loyer soumis à TVA
+    taux_tva = Column(Float, default=19.0, nullable=True)               # Taux TVA en % (19% local commercial, 0% habitation)
 
     is_actif = Column(Boolean, default=True)
     notes = Column(Text, nullable=True)
@@ -910,6 +913,22 @@ class ContratLocation(Base):
         cascade="all, delete-orphan",
         order_by="AugmentationLoyer.date_effet"
     )
+    echeances = relationship(
+        "EcheanceLoyer",
+        back_populates="contrat",
+        cascade="all, delete-orphan",
+        order_by="EcheanceLoyer.annee, EcheanceLoyer.mois"
+    )
+
+    @property
+    def is_produit(self) -> bool:
+        """True si le contrat correspond à un loyer perçu (Bailleur / Produit Cpt 732)."""
+        return str(self.sens_contrat or "CHARGE").strip().upper() == "PRODUIT"
+
+    @property
+    def is_charge(self) -> bool:
+        """True si le contrat correspond à un loyer payé (Locataire / Charge Cpt 613)."""
+        return not self.is_produit
 
     def get_loyer_au(self, date_str: str) -> float:
         """Calcule le loyer applicable à une date de référence (format YYYY-MM-DD)."""
@@ -927,18 +946,23 @@ class ContratLocation(Base):
     def get_loyer_mois(self, annee: int, mois: int) -> float:
         """
         Calcule le loyer dû pour un mois donné.
-        Renvoie 0.0 si le contrat n'est pas actif ou hors période de validité.
+        - Si le contrat est inactif sans date de fin, renvoie 0.0.
+        - Si une date de fin est renseignée (contrat actif ou inactif/résilié),
+          le loyer est calculé jusqu'au mois de la date de fin inclus, puis 0.0 au-delà.
+        - Renvoie 0.0 avant la date de début.
         """
-        if not self.is_actif:
-            return 0.0
         mois_str = f"{annee:04d}-{mois:02d}"
-        date_deb = str(self.date_debut or "")
-        date_fin = str(self.date_fin or "")
+        date_deb = str(self.date_debut or "").strip()
+        date_fin = str(self.date_fin or "").strip()
+        if not self.is_actif and not date_fin:
+            return 0.0
         if date_deb and date_deb[:7] > mois_str:
             return 0.0
         if date_fin and date_fin[:7] < mois_str:
             return 0.0
         date_ref = f"{annee:04d}-{mois:02d}-28"
+        if date_fin and date_fin[:7] == mois_str and len(date_fin) >= 10:
+            date_ref = min(date_ref, date_fin[:10])
         return self.get_loyer_au(date_ref)
 
     def calculer_retenue_mois(self, annee: int, mois: int) -> tuple[float, float, float]:
@@ -964,6 +988,41 @@ class AugmentationLoyer(Base):
     created_at = Column(DateTime, default=datetime.now)
 
     contrat = relationship("ContratLocation", back_populates="augmentations")
+
+
+class EcheanceLoyer(Base):
+    """Échéance mensuelle d'un contrat de location (suivi paiement CHARGE / encaissement PRODUIT)."""
+    __tablename__ = 'echeances_loyers'
+    __table_args__ = (
+        UniqueConstraint('contrat_id', 'annee', 'mois', name='uq_echeance_contrat_periode'),
+    )
+
+    id = Column(Integer, primary_key=True)
+    contrat_id = Column(Integer, ForeignKey('contrats_location.id', ondelete='CASCADE'), nullable=False, index=True)
+    societe_id = Column(Integer, ForeignKey('societes.id'), nullable=False, index=True)
+    annee = Column(Integer, nullable=False)
+    mois = Column(Integer, nullable=False)
+    sens_contrat = Column(String(20), default="CHARGE", nullable=False)  # 'CHARGE' | 'PRODUIT'
+
+    montant_ht = Column(Float, default=0.0)
+    taux_tva = Column(Float, default=0.0)
+    montant_tva = Column(Float, default=0.0)
+    montant_ttc = Column(Float, default=0.0)
+    taux_rs = Column(Float, default=0.0)
+    montant_rs = Column(Float, default=0.0)
+    net_a_regler = Column(Float, default=0.0)
+
+    statut = Column(String(30), default="En attente")  # 'En attente' | 'Payé' | 'Encaissé' | 'Impayé'
+    date_reglement = Column(String(20), nullable=True)  # YYYY-MM-DD
+    mode_reglement = Column(String(30), nullable=True)  # 'Chèque' | 'Virement' | 'Espèces' | 'Traite'
+    reference_reglement = Column(String(100), nullable=True)
+    facture_vente_id = Column(Integer, ForeignKey('factures_vente.id'), nullable=True)
+    notes = Column(String(300), nullable=True)
+
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    contrat = relationship("ContratLocation", back_populates="echeances")
 
 
 class TFP(Base):
@@ -1566,6 +1625,10 @@ class DeclarationIrppIs(Base):
     benefice_fiscal = Column(Float, default=0.0)
     ca_ttc_local = Column(Float, default=0.0)
     ca_ttc_export = Column(Float, default=0.0)
+    is_produits_fonciers = Column(Float, default=0.0, nullable=True)       # Loyers & revenus fonciers perçus (100% IS)
+    is_produits_financiers = Column(Float, default=0.0, nullable=True)     # Intérêts & produits financiers (100% IS, RS 20%)
+    is_dividendes_exoneres = Column(Float, default=0.0, nullable=True)     # Dividendes sociétés tunisiennes (Art. 48-III)
+    is_produits_inclus_benefice = Column(Boolean, default=False, nullable=True)  # True si déjà dans benefice_fiscal
     taux_is = Column(Float, default=20.0)          # En % : 10, 15, 20, 25, 35...
     is_brut = Column(Float, default=0.0)
     minimum_impot = Column(Float, default=0.0)

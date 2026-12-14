@@ -801,9 +801,44 @@ def main():
     # Barre d'actions du workflow
     _setup_workflow_bar(main_win, legacy_db, current_user)
 
-    main_win.show()
+    # Afficher la fenêtre principale maximisée et au premier plan après fermeture du login
+    main_win.setWindowState(
+        (main_win.windowState() & ~Qt.WindowState.WindowMinimized)
+        | Qt.WindowState.WindowMaximized
+        | Qt.WindowState.WindowActive
+    )
+    main_win.showMaximized()
     main_win.raise_()
     main_win.activateWindow()
+
+    def _force_foreground():
+        try:
+            if not main_win.isMaximized():
+                main_win.showMaximized()
+            main_win.raise_()
+            main_win.activateWindow()
+            if sys.platform == "win32":
+                import ctypes
+                hwnd = main_win.winId()
+                user32 = ctypes.windll.user32
+                SW_SHOWMAXIMIZED = 3
+                user32.ShowWindow(hwnd, SW_SHOWMAXIMIZED)
+                # Contourner le verrou de premier plan Windows après fermeture du dialogue de login
+                if not main_win.isActiveWindow():
+                    fg_hwnd = user32.GetForegroundWindow()
+                    cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+                    fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+                    if fg_tid and fg_tid != cur_tid:
+                        user32.AttachThreadInput(fg_tid, cur_tid, True)
+                        user32.SetForegroundWindow(hwnd)
+                        user32.BringWindowToTop(hwnd)
+                        user32.AttachThreadInput(fg_tid, cur_tid, False)
+                    else:
+                        user32.SetForegroundWindow(hwnd)
+        except Exception:
+            pass
+
+    QTimer.singleShot(0, _force_foreground)
     main_win.show_status(f"Bienvenue {getattr(current_user, 'username', 'visiteur')}", 3000)
 
     # Vérification silencieuse des mises à jour Velopack en arrière-plan (si activée et installée)

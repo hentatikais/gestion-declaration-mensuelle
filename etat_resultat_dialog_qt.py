@@ -209,8 +209,9 @@ def calculer_etat_resultat_annuel(
     achats_consommes = round(achats_ht + var_stocks + tva_non_ded, 3)
     marge_brute = round(ventes_ht - achats_consommes, 3)
 
-    # 3. Loyers bruts annuels (contrats actifs sur les 12 mois) + détection risque double comptage avec Factures Achat
+    # 3. Loyers bruts annuels (Charges Cpt 613 vs Produits Cpt 732) + détection doublon Factures Achat
     loyers_annuels = 0.0
+    loyers_produits_annuels = 0.0
     active_bailleur_tids: set[int] = set()
     active_bailleur_noms: set[str] = set()
     for c in session.query(ContratLocation).filter_by(societe_id=societe_id).all():
@@ -218,13 +219,17 @@ def calculer_etat_resultat_annuel(
         for m in range(1, 13):
             c_tot += float(c.get_loyer_mois(annee, m) or 0.0)
         if c_tot > 0.0:
-            loyers_annuels += c_tot
-            if getattr(c, "bailleur_tiers_id", None):
-                active_bailleur_tids.add(int(c.bailleur_tiers_id))
-            bn = str(getattr(c, "bailleur_nom", "") or "").strip().lower()
-            if len(bn) >= 3:
-                active_bailleur_noms.add(bn)
+            if getattr(c, "is_produit", False):
+                loyers_produits_annuels += c_tot
+            else:
+                loyers_annuels += c_tot
+                if getattr(c, "bailleur_tiers_id", None):
+                    active_bailleur_tids.add(int(c.bailleur_tiers_id))
+                bn = str(getattr(c, "bailleur_nom", "") or "").strip().lower()
+                if len(bn) >= 3:
+                    active_bailleur_noms.add(bn)
     loyers_annuels = round(loyers_annuels, 3)
+    loyers_produits_annuels = round(loyers_produits_annuels, 3)
 
     loyers_doublon_suspect = 0.0
     nb_loyers_doublon_suspect = 0
@@ -349,7 +354,7 @@ def calculer_etat_resultat_annuel(
     ch_fin = round(frais_fin_auto + ch_fin_man, 3)
     prod_fin = round(produits_fin_auto + prod_fin_man, 3)
     dot_amort = round(amort_auto + amort_man, 3)
-    autres_prod = round(produits_exp_auto + autres_prod_man, 3)
+    autres_prod = round(produits_exp_auto + loyers_produits_annuels + autres_prod_man, 3)
     plus_values_nettes = round(cessions_auto + cessions_man, 3)
 
     resultat_exploitation = round(
@@ -398,6 +403,7 @@ def calculer_etat_resultat_annuel(
         "achats_consommes": achats_consommes,
         "marge_brute": marge_brute,
         "loyers_annuels": loyers_annuels,
+        "loyers_produits_annuels": loyers_produits_annuels,
         "loyers_doublon_suspect": loyers_doublon_suspect,
         "nb_loyers_doublon_suspect": float(nb_loyers_doublon_suspect),
         "salaires_bruts": salaires_bruts,

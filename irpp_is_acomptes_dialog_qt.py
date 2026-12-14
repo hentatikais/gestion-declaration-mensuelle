@@ -158,15 +158,67 @@ def calculer_revenus_hors_activite(
     }
 
 
+def calculer_produits_fonciers_financiers_is(
+    benefice_fiscal: float = 0.0,
+    produits_fonciers: float = 0.0,
+    produits_financiers: float = 0.0,
+    dividendes_exoneres: float = 0.0,
+    inclus_dans_benefice: bool = False,
+) -> dict[str, float]:
+    """Calcule l'impact fiscal des produits fonciers et financiers sur l'assiette IS (Tunisie — PM) :
+      - Produits fonciers (loyers perçus) : imposables à 100 % à l'IS (pas d'abattement 20 % PP ; RS 10 % imputable)
+      - Produits financiers (intérêts, obligations…) : imposables à 100 % à l'IS (RS 20 % imputable)
+      - Dividendes reçus de sociétés résidentes en Tunisie : déductibles à 100 % (exonérés IS — Art. 48-III)
+    Si `inclus_dans_benefice` est True (ex. import depuis l'État de résultat), les produits fonciers/financiers
+    sont déjà compris dans `benefice_fiscal` et seuls les dividendes exonérés en sont déduits.
+    """
+    ben = max(0.0, float(benefice_fiscal or 0.0))
+    fonc = max(0.0, float(produits_fonciers or 0.0))
+    fin = max(0.0, float(produits_financiers or 0.0))
+    div = max(0.0, float(dividendes_exoneres or 0.0))
+
+    if inclus_dans_benefice:
+        ajustement = round(-div, 3)
+    else:
+        ajustement = round(fonc + fin, 3)
+
+    assiette_nette = round(max(0.0, ben + ajustement), 3)
+    rs_fonc = round(fonc * 0.10, 3)
+    rs_fin = round(fin * 0.20, 3)
+    rs_tot = round(rs_fonc + rs_fin, 3)
+
+    return {
+        "produits_fonciers": round(fonc, 3),
+        "produits_financiers": round(fin, 3),
+        "dividendes_exoneres": round(div, 3),
+        "ajustement_assiette": ajustement,
+        "assiette_is_nette": assiette_nette,
+        "rs_estimee_fonciers": rs_fonc,
+        "rs_estimee_financiers": rs_fin,
+        "rs_estimee_totale": rs_tot,
+    }
+
+
 def calculer_is_annuel(
     benefice_fiscal: float,
     taux_is_pct: float = 20.0,
     ca_ttc_local: float = 0.0,
     ca_ttc_export: float = 0.0,
     css_taux_pct: float = 3.0,
-) -> dict[str, float]:
+    produits_fonciers: float = 0.0,
+    produits_financiers: float = 0.0,
+    dividendes_exoneres: float = 0.0,
+    produits_inclus_benefice: bool = False,
+) -> dict[str, Any]:
     """Calcule l'IS annuel, le minimum d'impôt sur CA TTC et la CSS (Tunisie)."""
-    ben = max(0.0, float(benefice_fiscal or 0.0))
+    ff = calculer_produits_fonciers_financiers_is(
+        benefice_fiscal=benefice_fiscal,
+        produits_fonciers=produits_fonciers,
+        produits_financiers=produits_financiers,
+        dividendes_exoneres=dividendes_exoneres,
+        inclus_dans_benefice=produits_inclus_benefice,
+    )
+    ben = ff["assiette_is_nette"]
     taux = max(0.0, float(taux_is_pct or 0.0))
     ca_loc = max(0.0, float(ca_ttc_local or 0.0))
     ca_exp = max(0.0, float(ca_ttc_export or 0.0))
@@ -185,6 +237,8 @@ def calculer_is_annuel(
     css = max(css_min, round(ben * (max(0.0, css_taux_pct) / 100.0), 3)) if css_taux_pct > 0 else 0.0
 
     return {
+        "assiette_is_nette": ben,
+        "produits_ff": ff,
         "is_brut": is_brut,
         "minimum_impot": round(min_impot, 3),
         "is_retenu": round(is_retenu, 3),
@@ -497,6 +551,41 @@ class IrppIsAcomptesDialogQt(QDialog):
         g_is.addWidget(self._lbl_is_css, 4, 3)
         cl.addWidget(self._grp_is)
 
+        # Bloc Produits Fonciers & Financiers côté IS (visible en régime IS)
+        self._grp_is_ff = QGroupBox("🏛️ Produits Fonciers & Financiers (IS — Personne Morale)")
+        g_is_ff = QGridLayout(self._grp_is_ff)
+        g_is_ff.setSpacing(8)
+        self._chk_is_ff_inclus = QCheckBox("Déjà inclus dans le bénéfice fiscal ci-dessus (ex. import État de résultat)")
+        self._chk_is_ff_inclus.setToolTip(
+            "Si coché : les loyers et intérêts sont déjà dans le bénéfice fiscal ; "
+            "seuls les dividendes exonérés (Art. 48-III) en sont déduits.\n"
+            "Si décoché : les produits fonciers et financiers imposables s'ajoutent à l'assiette IS."
+        )
+        self._sp_is_fonciers = self._dspin(min_w=135)
+        self._sp_is_financiers = self._dspin(min_w=135)
+        self._sp_is_dividendes = self._dspin(min_w=135)
+        self._lbl_is_ff_total = QLabel("Assiette IS nette : 0.000 D  |  RS subies estimées (10% / 20%) : 0.000 D")
+        self._lbl_is_ff_total.setWordWrap(True)
+        self._lbl_is_ff_total.setStyleSheet(
+            "color:#1E40AF; font-weight:bold; font-size:9pt; background:#EFF6FF; "
+            "border:1px solid #BFDBFE; border-radius:6px; padding:6px;"
+        )
+        btn_apply_rs_ff = QPushButton("➕ Imputer RS estimées")
+        btn_apply_rs_ff.setStyleSheet(_btn_style("#0F766E", "#FFFFFF"))
+        btn_apply_rs_ff.setToolTip("Ajoute la RS estimée (10% loyers + 20% intérêts) au champ RS subies (onglet Liquidation).")
+        btn_apply_rs_ff.clicked.connect(self._apply_is_ff_rs)
+
+        g_is_ff.addWidget(self._chk_is_ff_inclus, 0, 0, 1, 4)
+        g_is_ff.addWidget(QLabel("Produits fonciers / Loyers perçus (100% IS) :"), 1, 0)
+        g_is_ff.addWidget(self._sp_is_fonciers, 1, 1)
+        g_is_ff.addWidget(QLabel("Produits financiers / Intérêts (100% IS, RS 20%) :"), 1, 2)
+        g_is_ff.addWidget(self._sp_is_financiers, 1, 3)
+        g_is_ff.addWidget(QLabel("Dividendes sociétés tunisiennes (Exonérés Art. 48-III) :"), 2, 0)
+        g_is_ff.addWidget(self._sp_is_dividendes, 2, 1)
+        g_is_ff.addWidget(btn_apply_rs_ff, 2, 2, 1, 2)
+        g_is_ff.addWidget(self._lbl_is_ff_total, 3, 0, 1, 4)
+        cl.addWidget(self._grp_is_ff)
+
         # Bloc IRPP
         self._grp_irpp = QGroupBox("👤 Calcul de l'IRPP (Barème progressif Tunisien — Paramètres Application)")
         g_ir = QGridLayout(self._grp_irpp)
@@ -731,12 +820,14 @@ class IrppIsAcomptesDialogQt(QDialog):
         # Connexions recalcul temps réel
         for sp in (
             self._sp_ben_is, self._sp_ca_loc, self._sp_ca_exp, self._sp_css_is,
+            self._sp_is_fonciers, self._sp_is_financiers, self._sp_is_dividendes,
             self._sp_rev_irpp, self._sp_autres_ded, self._sp_css_irpp,
             self._sp_rev_sal, self._sp_rev_fon, self._sp_rev_pen, self._sp_rev_cap, self._sp_rev_aut,
             self._sp_impot_n1, self._sp_rs_subies, self._sp_credit_rep,
         ):
             sp.valueChanged.connect(self._recalc)
         self._cb_taux_is.currentIndexChanged.connect(self._recalc)
+        self._chk_is_ff_inclus.toggled.connect(self._recalc)
         self._chk_chef.toggled.connect(self._recalc)
         self._chk_frais_pro.toggled.connect(self._recalc)
         self._chk_dispense_1ere.toggled.connect(self._recalc)
@@ -775,9 +866,31 @@ class IrppIsAcomptesDialogQt(QDialog):
     def _on_regime_changed(self):
         reg = self._combo_regime.currentData() or "IS"
         self._grp_is.setVisible(reg == "IS")
+        self._grp_is_ff.setVisible(reg == "IS")
         self._grp_irpp.setVisible(reg == "IRPP")
         self._grp_hors_act.setVisible(reg == "IRPP")
         self._recalc()
+
+    def _apply_is_ff_rs(self):
+        ff = calculer_produits_fonciers_financiers_is(
+            benefice_fiscal=self._sp_ben_is.value(),
+            produits_fonciers=self._sp_is_fonciers.value(),
+            produits_financiers=self._sp_is_financiers.value(),
+            dividendes_exoneres=self._sp_is_dividendes.value(),
+            inclus_dans_benefice=self._chk_is_ff_inclus.isChecked(),
+        )
+        rs_est = ff["rs_estimee_totale"]
+        if rs_est <= 0.0:
+            styled_info(self, "Information", "Aucune RS estimée (saisissez des produits fonciers ou financiers).")
+            return
+        self._sp_rs_subies.setValue(round(self._sp_rs_subies.value() + rs_est, 3))
+        self._recalc()
+        styled_info(
+            self, "RS subies imputées",
+            f"RS estimée ajoutée aux RS subies : +{rs_est:,.3f} D\n"
+            f"• Loyers (10%) : {ff['rs_estimee_fonciers']:,.3f} D\n"
+            f"• Intérêts / Capitaux (20%) : {ff['rs_estimee_financiers']:,.3f} D"
+        )
 
     def _fill_acomptes_30pct(self):
         if self._chk_dispense_1ere.isChecked():
@@ -804,10 +917,22 @@ class IrppIsAcomptesDialogQt(QDialog):
             er = calculer_etat_resultat_annuel(session, self.societe_id, self._spin_annee.value())
             res_av_imp = max(0.0, round(float(er.get("resultat_avant_impot", 0.0) or 0.0), 3))
             reg = self._combo_regime.currentData() or "IS"
+            loyers_prod_er = round(float(er.get("loyers_produits_annuels", 0.0) or 0.0), 3)
             if reg == "IS":
                 self._sp_ben_is.setValue(res_av_imp)
+                prod_fin_er = round(float(er.get("produits_financiers", 0.0) or 0.0), 3)
+                if loyers_prod_er > 0.0:
+                    self._sp_is_fonciers.setValue(loyers_prod_er)
+                if prod_fin_er > 0.0:
+                    self._sp_is_financiers.setValue(prod_fin_er)
+                self._chk_is_ff_inclus.setChecked(True)
             else:
-                self._sp_rev_irpp.setValue(res_av_imp)
+                # En IRPP, les loyers perçus (contrats PRODUIT) relèvent des revenus fonciers (abatt. 20%)
+                if loyers_prod_er > 0.0:
+                    self._sp_rev_irpp.setValue(max(0.0, round(res_av_imp - loyers_prod_er, 3)))
+                    self._sp_rev_fon.setValue(loyers_prod_er)
+                else:
+                    self._sp_rev_irpp.setValue(res_av_imp)
             self._recalc()
             styled_info(
                 self, "Import Résultat Comptable",
@@ -863,6 +988,17 @@ class IrppIsAcomptesDialogQt(QDialog):
                 ca_ttc_local=self._sp_ca_loc.value(),
                 ca_ttc_export=self._sp_ca_exp.value(),
                 css_taux_pct=self._sp_css_is.value(),
+                produits_fonciers=self._sp_is_fonciers.value(),
+                produits_financiers=self._sp_is_financiers.value(),
+                dividendes_exoneres=self._sp_is_dividendes.value(),
+                produits_inclus_benefice=self._chk_is_ff_inclus.isChecked(),
+            )
+            ff = res["produits_ff"]
+            self._lbl_is_ff_total.setText(
+                f"Assiette IS nette : {ff['assiette_is_nette']:,.3f} D  "
+                f"(Ajust. {ff['ajustement_assiette']:+,.3f} D)  |  "
+                f"RS subies estimées : {ff['rs_estimee_totale']:,.3f} D "
+                f"(10% fonc. {ff['rs_estimee_fonciers']:,.3f} + 20% fin. {ff['rs_estimee_financiers']:,.3f})"
             )
             self._lbl_is_brut.setText(f"{res['is_brut']:,.3f} D")
             self._lbl_is_min.setText(f"{res['minimum_impot']:,.3f} D")
@@ -1035,6 +1171,10 @@ class IrppIsAcomptesDialogQt(QDialog):
                     self._sp_rev_pen.setValue(float(getattr(rec, "rev_pensions_brut", 0.0) or 0.0))
                     self._sp_rev_cap.setValue(float(getattr(rec, "rev_capitaux_mob", 0.0) or 0.0))
                     self._sp_rev_aut.setValue(float(getattr(rec, "rev_autres_hors_act", 0.0) or 0.0))
+                    self._sp_is_fonciers.setValue(float(getattr(rec, "is_produits_fonciers", 0.0) or 0.0))
+                    self._sp_is_financiers.setValue(float(getattr(rec, "is_produits_financiers", 0.0) or 0.0))
+                    self._sp_is_dividendes.setValue(float(getattr(rec, "is_dividendes_exoneres", 0.0) or 0.0))
+                    self._chk_is_ff_inclus.setChecked(bool(getattr(rec, "is_produits_inclus_benefice", False)))
                     self._chk_dispense_1ere.setChecked(bool(getattr(rec, "dispense_1ere_annee", False)))
                     self._sp_impot_n1.setValue(float(rec.impot_n_minus_1 or 0.0))
                     vals_ac = [
@@ -1081,6 +1221,10 @@ class IrppIsAcomptesDialogQt(QDialog):
                     self._sp_rev_pen.setValue(0.0)
                     self._sp_rev_cap.setValue(0.0)
                     self._sp_rev_aut.setValue(0.0)
+                    self._sp_is_fonciers.setValue(0.0)
+                    self._sp_is_financiers.setValue(0.0)
+                    self._sp_is_dividendes.setValue(0.0)
+                    self._chk_is_ff_inclus.setChecked(False)
                     self._chk_dispense_1ere.setChecked(False)
                     self._sp_impot_n1.setValue(round(base_n1, 3))
                     self._sp_credit_rep.setValue(float(prev.credit_a_reporter or 0.0) if prev else 0.0)
@@ -1137,6 +1281,10 @@ class IrppIsAcomptesDialogQt(QDialog):
             rec.rev_pensions_brut = self._sp_rev_pen.value()
             rec.rev_capitaux_mob = self._sp_rev_cap.value()
             rec.rev_autres_hors_act = self._sp_rev_aut.value()
+            rec.is_produits_fonciers = self._sp_is_fonciers.value()
+            rec.is_produits_financiers = self._sp_is_financiers.value()
+            rec.is_dividendes_exoneres = self._sp_is_dividendes.value()
+            rec.is_produits_inclus_benefice = self._chk_is_ff_inclus.isChecked()
             rec.revenu_imposable = float(res.get("revenu_imposable", 0.0))
             rec.irpp_brut = float(res.get("irpp_brut", 0.0))
             rec.dispense_1ere_annee = self._chk_dispense_1ere.isChecked()

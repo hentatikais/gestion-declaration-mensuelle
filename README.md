@@ -1,4 +1,4 @@
-# 📋 GestionDéclarations v0.9.6 (Édition Qt)
+# 📋 GestionDéclarations v1.0.0-alpha.1 (Édition Qt)
 
 > **Solution complète de gestion des déclarations fiscales mensuelles, facturation, paie, TEJ et impression des moyens de paiement pour les entreprises et cabinets comptables en Tunisie.**
 
@@ -17,14 +17,15 @@
 ### 🧾 Facturation, Tiers & Pilotage
 - **Factures Achats / Ventes / Avoirs / N-1** : type d'achat par défaut par fournisseur (dont **Frais généraux** exclus de la marge brute et repris dans l'État de Résultat et les Charges diverses), imports Excel, export **Sage 100**.
 - **Fichier Tiers multi-rôles** : fiches complètes, détection/fusion de doublons, synchronisation TEJ, suivi des soldes.
-- **Contrats de location** : suivi des loyers et historique des augmentations.
-- **IRPP / IS, Acomptes provisionnels, État de Résultat & Tableau de bord annuel**.
+- **Contrats de location (Charges & Produits)** : gestion unifiée des loyers payés (*Charge Cpt 613*, RS sortante & TEJ) et loyers perçus (*Produit Cpt 732*, facturation de vente en 1 clic, TVA locative), date de fin obligatoire au passage à l'état inactif (arrêt exact du calcul du loyer), **Échéancier & Règlements mensuels** avec impression directe de chèque/virement et alertes automatiques (augmentations échues & fins de contrat). Menu dédié *Déclaration → 🏠 Contrats de Location & Loyers*.
+- **IRPP / IS, Acomptes provisionnels, État de Résultat & Tableau de bord annuel** : gestion complète des **produits fonciers et financiers côté IS** (loyers perçus 100 % IS, intérêts 100 % IS + RS 20 %, dividendes tunisiens exonérés Art. 48-III, imputation RS estimées) et côté IRPP (revenus hors activité).
 
 ### 💼 Module Paie (CNSS · IRPP · CSS)
 - **Pointage mensuel & calcul automatique** : jours travaillés, jours fériés, congés, heures supplémentaires et rectification.
 - **Régimes de travail 48h et 40h (Art. 90 Code du Travail)** : configurable par dossier (48h : base 208h, +75 % ; 40h : base 173,333h, +25 % puis +50 %).
 - **Calendrier, jours fériés, mois supplémentaires (13ᵉ/14ᵉ mois)**, taux **CSS** configurable et **IRPP cumulatif annuel**.
-- **Import Excel PolyPaye** multi-mois avec création automatique des salariés et synchronisation des déclarations mensuelles.
+- **Import Excel PolyPaye** multi-mois avec création automatique des salariés, gestion des ouvriers horaires et garde-fou contre les formules Excel non cachées (reconstitution automatique du brut depuis la CNSS) + synchronisation des déclarations mensuelles.
+- **Déclaration Trimestrielle CNSS (DS)** : génération manuelle et export fichier CD conforme CNSS Tunisie (*Déclaration → Paie & Déclaration Employeur*).
 
 ### 💳 Impression Chèques, Traites (IORT) & Ordres de Virement
 - **Banques & Comptes** : comptes bancaires isolés par dossier et catalogue de banques partagé (`Sociétés → Banques & Comptes`).
@@ -40,7 +41,8 @@
 - **Multilingue** : Français, العربية (RTL automatique), English — thème clair / sombre.
 - **Base de données** : PostgreSQL embarqué (`pgserver`, mode monoposte ou client/serveur réseau) ou SQLite local.
 - **Mises à jour automatiques Velopack** via GitHub Releases (`Aide → 🔄 Vérifier les mises à jour…`).
-- **Retours utilisateurs intégrés** : `Aide → 💡 Envoyer une remarque / proposition…` (envoi direct par email via Web3Forms / Formspree ou messagerie locale `mailto:`).
+- **Studio Interface & Coordonnées PDF** (`Ctrl+Shift+E`) : personnalisation visuelle des formulaires et calibrage des modèles PDF.
+- **Ouverture plein écran au premier plan** : fenêtre principale automatiquement maximisée et ramenée au premier plan après connexion.
 
 ---
 
@@ -70,8 +72,8 @@ python build_all_versions.py --full-only
 ### Publication automatique sur GitHub Actions
 Pousser un tag SemVer `vX.Y.Z` déclenche automatiquement le workflow [release-velopack.yml](.github/workflows/release-velopack.yml) :
 ```powershell
-git tag -a v0.9.6 -m "GestionDeclarations v0.9.6"
-git push origin main v0.9.6
+git tag -a v1.0.0-alpha.1 -m "GestionDeclarations v1.0.0-alpha.1"
+git push origin main v1.0.0-alpha.1
 ```
 
 ---

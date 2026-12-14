@@ -33,7 +33,8 @@ import zipfile
 
 from constants import APP_ID, APP_ORG, APP_VERSION
 
-APP_VERSION_4 = f"{APP_VERSION}.0" if APP_VERSION.count(".") == 2 else APP_VERSION
+_ver_base = APP_VERSION.split("-", 1)[0]
+APP_VERSION_4 = f"{_ver_base}.0" if _ver_base.count(".") == 2 else _ver_base
 STARTUP_FILE = "startup_fix_qt.py"
 INNO_SCRIPT = "installer.iss"
 ISCC_CANDIDATES = [

@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v0.9.6 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-alpha.1 (Édition Qt)
 
 > **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
 > **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
@@ -24,6 +24,7 @@
 15. [Raccourcis Clavier & Paramètres](#15-raccourcis-clavier--paramètres)
 16. [FAQ & Dépannage Avancé](#16-faq--dépannage-avancé)
 17. [Nouveautés de la Version 0.9.6](#17-nouveautés-de-la-version-096)
+18. [Nouveautés de la Version 1.0.0-alpha.1](#18-nouveautés-de-la-version-100-alpha1)
 
 ---
 
@@ -51,7 +52,7 @@ L'application supporte deux moteurs de base de données de façon transparente :
 ## 2. Interface, Navigation, Thèmes & Multilingue (FR / AR / EN)
 
 ### 2.1 Découpage de la fenêtre principale
-1. **Barre de menus supérieure** : *Fichier*, *Déclaration* *(regroupé en 4 sous-menus par nature : **📄 Déclaration Mensuelle**, **🏛️ IRPP / IS & Acomptes**, **💼 Paie & Déclaration Employeur**, **📊 Pilotage & Suivi**)*, *📁 Tiers & Bénéficiaires*, *Paramètres*, *Utilisateurs*, *Outils*, *Aide*.
+1. **Barre de menus supérieure** : *Fichier*, *Déclaration* *(regroupé par nature : **📄 Déclaration Mensuelle**, **🏛️ IRPP / IS & Acomptes**, **💼 Paie & Déclaration Employeur**, **🏠 Contrats de Location & Loyers**, **📊 Pilotage & Suivi**, **💳 Impression Chèques · Traites · Virements**)*, *📁 Tiers & Bénéficiaires*, *Paramètres*, *Utilisateurs*, *Outils*, *Aide*.
 2. **Barre latérale gauche (repliable)** : accès direct aux 9 modules (*Sociétés*, *Retenues*, *TFP / FOPROLOS*, *Droit Conso.*, *TVA*, *Autres taxes CA*, *Factures*, *Taxes Munic.*, *Récapitulatif*). Seules les taxes activées sur la déclaration courante s'affichent. *Les Contrats de location ne figurent plus dans la barre latérale : ils restent accessibles depuis l'onglet **🏢 Sociétés** (bouton **🏢 Contrats de location**), voir §8.*
 3. **Bandeau d'en-tête** : affiche le nom de la société active, la période (`MM/AAAA`), les boutons **◀ / ▶** (mois précédent / suivant) et le bouton **🌙 / ☀️** (bascule thème sombre / clair).
 4. **Barre d'état inférieure** : affiche le **statut** de la déclaration, le **Net à payer total (D)** recalculé en direct, et le moteur DB actif.
@@ -241,21 +242,25 @@ Le détecteur de doublons (`find_duplicate_tiers_clusters`) regroupe les fiches 
 
 ---
 
-## 8. Contrats de Location & Augmentations de Loyer
+## 8. Contrats de Location (Charges & Produits), Échéancier & Augmentations
 
-### 8.1 Création d'un contrat
-1. Ouvrez l'onglet **🏢 Sociétés** (bouton **🏢 Contrats de location**) ou l'onglet **👤 Retenues** (bouton **🏢 Contrats Location**) → **➕ Nouveau contrat** *(l'entrée « Contrats Location » a été retirée de la barre latérale ; la synchronisation des loyers reste automatique)*.
-2. Cliquez sur **Choisir parmi les tiers** : une fenêtre avec **recherche instantanée** (par nom, CIN, MF, type) et **tri** permet de sélectionner le bailleur et de pré-remplir automatiquement ses coordonnées et sa RS.
-3. Renseignez la désignation du local, les dates de début/fin, le **Loyer initial HT**, le **Loyer mensuel en vigueur**, le **Taux RS** (`15%` ou `10%` ou personnalisé) et le **Code DGI**.
+### 8.1 Création d'un contrat (Charge ou Produit)
+1. Ouvrez **Déclaration → 🏠 Contrats de Location & Loyers → 🏠 Contrats de Location (Charges & Produits)…** (ou depuis *Sociétés* / *Retenues*) → **➕ Nouveau Contrat**.
+2. Choisissez la **Nature du contrat** :
+   * **📤 Loyer Payé — Charge (Locataire, Cpt 613)** : génère la retenue à la source sortante (Code 4/5) et les certificats TEJ ; déduit en charge dans la Marge et l'État de Résultat.
+   * **📥 Loyer Perçu — Produit (Bailleur, Cpt 732)** : exclu de la RS sortante et du TEJ ; ajouté en produit foncier dans l'État de Résultat, la Marge et pré-rempli automatiquement dans **IS (`is_produits_fonciers`)** ou **IRPP (`rev_fonciers_brut`)**.
+3. Cliquez sur **Choisir parmi les Tiers** pour sélectionner le bailleur ou le locataire, puis renseignez la désignation du local, les dates, le **Loyer HT**, le régime **TVA sur loyer** (0 % ou 19 %), le **Taux RS** et le **Code DGI**.
+4. **Passage à l'état Inactif / Résilié** : décocher *Contrat actif* impose automatiquement une **Date de fin**. Le calcul du loyer reste actif jusqu'au mois de la date de fin inclus, puis passe à `0.000 DT` les mois suivants (préservant tout l'historique annuel).
 
-### 8.2 Clause d'augmentation et historique
+### 8.2 Clause d'augmentation, historique & alertes
 * **Périodicité** : Annuelle, Semestrielle (6 mois), Biennale (2 ans), Triennale (3 ans), Quinquennale (5 ans) ou Sans augmentation.
-* **Bouton 🔄 Recalculer échéance** : recalcule `Date prochaine augmentation = Date début augmentation + Périodicité`.
-* **Ancien contrat saisi rétroactivement** : cocher l'option de génération automatique crée toutes les lignes d'augmentation échues entre la date de début et aujourd'hui.
-* **Règle de calcul mensuel** : pour un mois `(M, A)` donné, le logiciel applique toujours le loyer correspondant à la **date d'effet** en vigueur à cette période (et non forcément le dernier loyer actuel).
+* **Bouton 🔄 Recalculer échéance** et génération automatique des paliers échus pour les anciens contrats.
+* **Bannière d'alertes** : signale automatiquement les augmentations contractuelles échues et les contrats arrivant à expiration sous 30 jours.
 
-### 8.3 Synchronisation avec les retenues à la source
-* Un clic sur **Synchroniser loyers** (ou automatiquement via *Préparer mois suivant*) génère/met à jour les lignes de retenue à la source sur loyers dans la déclaration mensuelle du mois.
+### 8.3 Synchronisation RS, Facturation Produits & Échéancier des Règlements
+* **⚡ Sync RS Loyers** : synchronise les retenues à la source des contrats **CHARGE** dans la déclaration mensuelle active (prêt pour TEJ).
+* **🧾 Facturer Loyers Produits** : génère en 1 clic les **factures de vente mensuelles** (HT + TVA + Timbre 1 DT, idempotent sans doublon) pour tous les contrats **PRODUIT** actifs.
+* **📅 Échéancier & Règlements** (*ou menu Déclaration → Contrats de Location & Loyers → Échéancier*) : suivi mensuel des paiements (`Payé`) et encaissements (`Encaissé` / `Impayé`) avec date, mode, référence et bouton **🖨️ Imprimer Chèque / Virement** directement relié au module d'impression.
 
 ---
 
@@ -510,3 +515,28 @@ Accessibles depuis le menu **Déclaration** :
 ### 17.5 Retours Utilisateurs & Mises à Jour Automatiques (Velopack)
 * **Menu Aide → 💡 Envoyer une remarque / proposition…** : dialogue intégré permettant d'envoyer des suggestions ou anomalies directement par email (envoi direct via Web3Forms / Formspree ou messagerie locale `mailto:`).
 * **Installeur unifié Inno Setup + Velopack** : mises à jour différentielles automatiques depuis GitHub Releases (`Aide → 🔄 Vérifier les mises à jour…`).
+
+---
+
+## 18. Nouveautés de la Version 1.0.0-alpha.1
+
+### 18.1 Contrats de Location Charges & Produits + Échéancier
+* **Double sens `CHARGE` (613) / `PRODUIT` (732)** avec filtres, badges visuels, double barre KPI (Charges, Produits, Solde net) et menu dédié *Déclaration → 🏠 Contrats de Location & Loyers*.
+* **Date de fin liée au passage à l'état inactif** : un contrat résilié conserve le calcul de ses loyers jusqu'au mois de sa date de fin inclus, puis s'arrête à `0.000 DT` les mois suivants.
+* **Facturation automatique des loyers Produits** : bouton **🧾 Facturer Loyers Produits** générant en 1 clic les factures de vente mensuelles (HT + TVA locative + Timbre 1 DT) sans doublon.
+* **Échéancier & Règlements (`EcheancierLoyersDialogQt`)** : suivi mensuel *Payé / Encaissé / Impayé*, impression directe de chèque/virement via `ChequePrinterDialog`, et bannière d'alertes (augmentations échues, fins de contrat ≤ 30 jours).
+
+### 18.2 Produits Fonciers & Financiers côté IS (Personnes Morales)
+* Nouveau bloc **🏛️ Produits Fonciers & Financiers (IS)** dans *Déclaration → IRPP / IS & Acomptes* :
+  * **Produits fonciers / loyers perçus** (imposables 100 % IS, RS 10 % estimée).
+  * **Produits financiers / intérêts** (imposables 100 % IS, RS 20 % estimée).
+  * **Dividendes reçus de sociétés tunisiennes** (déductibles 100 % — Art. 48-III Code IRPP/IS).
+  * Case *« Déjà inclus dans le bénéfice fiscal »* (pré-cochée lors de l'import depuis l'État de Résultat pour éviter tout double comptage) et bouton **➕ Imputer RS estimées**.
+
+### 18.3 Déclaration Trimestrielle CNSS (DS), Studio Interface & Fiabilisation
+* **Déclaration Trimestrielle CNSS (DS)** (*Déclaration → Paie & Déclaration Employeur*) : calcul par trimestre et génération des supports officiels (Manuel & fichier CD).
+* **Studio Interface (`Ctrl+Shift+E`)** : personnalisation visuelle des onglets, profils, redimensionnement et éditeur de coordonnées PDF.
+* **Fiabilisation des calculs Paie & FODEC** :
+  * Garde-fou dans l'import Excel PolyPaye contre les formules non cachées et les salariés horaires (reconstitution automatique du brut depuis la CNSS si incohérent).
+  * Correction de la base FODEC (Code 1) en **HT hors FODEC** dans le calcul TVA et le recalcul FODEC.
+* **Ouverture plein écran au premier plan** : la fenêtre principale s'ouvre maximisée et au premier plan immédiatement après la connexion.

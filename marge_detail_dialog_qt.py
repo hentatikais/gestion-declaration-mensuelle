@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QSizePolicy
 )
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont, QColor
+from PySide6.QtGui import QFont, QColor, QBrush
 
 from base_dialog_qt import BaseDialogQt
 from theme_qt import COLORS, apply_table_theme
@@ -376,10 +376,9 @@ class DetailMargeDialogQt(BaseDialogQt):
             self._lbl_title.setText(f"Détail de la Marge — {self._soc_nom}")
             self._lbl_subtitle.setText(f"Mois : {nom_m} {decl.annee}   |   Cumul : Janvier à {nom_m} {decl.annee}")
 
-            # Récupérer les contrats de location actifs
+            # Récupérer les contrats de location de la société (get_loyer_mois gère is_actif et date_fin)
             contrats = session.query(ContratLocation).filter(
                 ContratLocation.societe_id == decl.societe_id,
-                ContratLocation.is_actif.is_(True)
             ).all()
 
             # Récupérer la seule déclaration active par mois jusqu'au mois courant (évite doublons rectificatives)
@@ -457,10 +456,12 @@ class DetailMargeDialogQt(BaseDialogQt):
                         monthly_data[p.mois]["paie"] + b + float(pat or 0.0), 3
                     )
 
-            # Remplir les loyers contractuels par mois
+            # Remplir les loyers contractuels par mois (Charges - Produits locatifs)
             for m in range(1, decl.mois + 1):
                 if contrats:
-                    l_val = sum(c.get_loyer_mois(decl.annee, m) for c in contrats)
+                    l_ch = sum(c.get_loyer_mois(decl.annee, m) for c in contrats if not getattr(c, "is_produit", False))
+                    l_pr = sum(c.get_loyer_mois(decl.annee, m) for c in contrats if getattr(c, "is_produit", False))
+                    l_val = round(l_ch - l_pr, 3)
                 else:
                     # Fallback retenues à la source
                     rs_q = session.query(RetenueSource).join(
@@ -666,21 +667,35 @@ class DetailMargeDialogQt(BaseDialogQt):
 
             # ── Remplir Tableau Loyers ────────────────────────────────────────
             self._table_loyers.setRowCount(0)
+            contrats_affiches = 0
             if contrats:
                 for c in contrats:
-                    row = self._table_loyers.rowCount()
-                    self._table_loyers.insertRow(row)
-
                     loyer_m = c.get_loyer_mois(decl.annee, decl.mois)
                     _rs_base, _rs_taux, rs_m = c.calculer_retenue_mois(decl.annee, decl.mois)
                     loyer_cumul = sum(c.get_loyer_mois(decl.annee, m) for m in range(1, decl.mois + 1))
 
+                    if not c.is_actif and loyer_m <= 0 and loyer_cumul <= 0:
+                        continue
+
+                    row = self._table_loyers.rowCount()
+                    self._table_loyers.insertRow(row)
+                    contrats_affiches += 1
+
                     nom_local = getattr(c, 'designation_local', None) or getattr(c, 'nom_local', None) or f"Local #{c.id}"
+                    is_prod = getattr(c, "is_produit", False)
+                    nom_local = f"{'📥 [Produit] ' if is_prod else '📤 [Charge] '}{nom_local}"
+                    if not c.is_actif and c.date_fin:
+                        nom_local = f"{nom_local} (fin {c.date_fin})"
                     it_nom = QTableWidgetItem(nom_local)
                     it_bail = QTableWidgetItem(c.bailleur_nom or "-")
-                    it_lm = QTableWidgetItem(f"{loyer_m:,.3f} D".replace(",", " "))
+                    sign_prefix = "+" if is_prod else ""
+                    it_lm = QTableWidgetItem(f"{sign_prefix}{loyer_m:,.3f} D".replace(",", " "))
                     it_rs = QTableWidgetItem(f"{rs_m:,.3f} D".replace(",", " "))
-                    it_lc = QTableWidgetItem(f"{loyer_cumul:,.3f} D".replace(",", " "))
+                    it_lc = QTableWidgetItem(f"{sign_prefix}{loyer_cumul:,.3f} D".replace(",", " "))
+                    if is_prod:
+                        it_nom.setForeground(QBrush(QColor("#0F766E")))
+                        it_lm.setForeground(QBrush(QColor("#0F766E")))
+                        it_lc.setForeground(QBrush(QColor("#0F766E")))
 
                     it_lm.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                     it_rs.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
@@ -691,7 +706,7 @@ class DetailMargeDialogQt(BaseDialogQt):
                     self._table_loyers.setItem(row, 2, it_lm)
                     self._table_loyers.setItem(row, 3, it_rs)
                     self._table_loyers.setItem(row, 4, it_lc)
-            else:
+            if contrats_affiches == 0:
                 row = self._table_loyers.rowCount()
                 self._table_loyers.insertRow(row)
                 it_info = QTableWidgetItem("Aucun contrat de location enregistré. Déduction basée sur retenues à la source.")

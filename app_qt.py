@@ -493,6 +493,11 @@ class MainWindowQt(QMainWindow):
         m_emp.addAction(act("💿 Déclaration Trimestrielle CNSS (DS — Manuel & CD)…", self._open_cnss_trimestrielle, icon="💿"))
         m_emp.addAction(act("📋 Déclaration Employeur (template officiel)", self._generate_dec_employeur, icon="📋"))
 
+        # 3b. Contrats de Location & Loyers (Charges & Produits)
+        m_loyers = add_submenu(m_decl, "🏠 Contrats de Location & Loyers", "🏠")
+        m_loyers.addAction(rw_act("🏠 Contrats de Location (Charges & Produits)…", self._open_contrats_location, icon="🏠"))
+        m_loyers.addAction(act("📅 Échéancier & Règlements des Loyers…", self._open_echeancier_loyers, icon="📅"))
+
         m_decl.addSeparator()
 
         # 4. Pilotage & Suivi
@@ -1676,6 +1681,51 @@ class MainWindowQt(QMainWindow):
             ChargesDiversesDialogQt(self, self.db_manager, societe_id=soc_id, annee=annee).exec()
         except Exception as e:
             logger.error(f"_open_charges_diverses: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
+
+    def _open_contrats_location(self):
+        """Ouvre la gestion des Contrats de Location (Charges & Produits)."""
+        try:
+            soc_id = self._get_active_societe_id()
+            if not soc_id:
+                styled_warning(self, "Société requise", "Veuillez d'abord sélectionner une société.")
+                return
+            from contrats_location_dialog_qt import ContratsLocationDialogQt, safe_db_session
+            decl_id = self.current_declaration.id if self.current_declaration else None
+            dlg = ContratsLocationDialogQt(
+                self,
+                lambda: safe_db_session(self.db_manager),
+                soc_id,
+                current_declaration_id=decl_id,
+            )
+            dlg.contrats_updated.connect(lambda: self.bridge.data_refreshed.emit())
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_contrats_location: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
+
+    def _open_echeancier_loyers(self):
+        """Ouvre l'Échéancier & Règlements mensuels des Loyers (Charges & Produits)."""
+        try:
+            soc_id = self._get_active_societe_id()
+            if not soc_id:
+                styled_warning(self, "Société requise", "Veuillez d'abord sélectionner une société.")
+                return
+            from datetime import date
+            from contrats_location_dialog_qt import EcheancierLoyersDialogQt, safe_db_session
+            an = int(self.current_declaration.annee) if self.current_declaration else date.today().year
+            mo = int(self.current_declaration.mois) if self.current_declaration else date.today().month
+            dlg = EcheancierLoyersDialogQt(
+                self,
+                lambda: safe_db_session(self.db_manager),
+                soc_id,
+                annee=an,
+                mois=mo,
+                db_manager=self.db_manager,
+            )
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_echeancier_loyers: {e}", exc_info=True)
             styled_critical(self, "Erreur", str(e))
 
     def _open_irpp_is_acomptes(self):

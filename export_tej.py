@@ -691,11 +691,13 @@ class TejXmlExporter:
             idx_l = 1
             contrats = (
                 session.query(ContratLocation)
-                .filter_by(societe_id=decl.societe_id, is_actif=True)
+                .filter_by(societe_id=decl.societe_id)
                 .order_by(ContratLocation.id.asc())
                 .all()
             )
             for c in contrats:
+                if getattr(c, "is_produit", False):
+                    continue
                 loyer_ht = float(c.get_loyer_mois(annee, mois) or 0.0)
                 if loyer_ht <= 0.0:
                     continue
@@ -5173,11 +5175,13 @@ class TejLoyersExportDialog(QDialog):
             idx_l = 1
             contrats = (
                 session.query(ContratLocation)
-                .filter_by(societe_id=decl.societe_id, is_actif=True)
+                .filter_by(societe_id=decl.societe_id)
                 .order_by(ContratLocation.id.asc())
                 .all()
             )
             for c in contrats:
+                if getattr(c, "is_produit", False):
+                    continue
                 loyer_ht = float(c.get_loyer_mois(annee, mois) or 0.0)
                 if loyer_ht <= 0.0:
                     continue

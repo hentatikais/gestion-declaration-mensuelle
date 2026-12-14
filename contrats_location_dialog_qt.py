@@ -15,7 +15,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import logging
 import re
-from datetime import datetime, date
+from datetime import datetime, date, timedelta
 from typing import Optional, List, Dict, Any, Callable
 
 from PySide6.QtWidgets import (
@@ -30,7 +30,10 @@ from PySide6.QtGui import QColor, QFont, QBrush
 
 from theme_qt import COLORS
 from msgbox_qt import styled_critical, styled_info, styled_warning
-from models import ContratLocation, AugmentationLoyer, Societe, Tiers, TypeTiers, RetenueSource, RetenueDetail, DeclarationMensuelle
+from models import (
+    ContratLocation, AugmentationLoyer, EcheanceLoyer, FactureVente,
+    Societe, Tiers, TypeTiers, RetenueSource, RetenueDetail, DeclarationMensuelle
+)
 from constants import CODES_RETENUES
 
 logger = logging.getLogger(__name__)
@@ -128,10 +131,9 @@ def synchroniser_retenues_loyers(session, declaration_id: Any) -> dict:
     mois = decl.mois
     mois_str = f"{annee:04d}-{mois:02d}"
 
-    # Récupérer les contrats actifs de la société
+    # Récupérer les contrats de la société (get_loyer_mois gère is_actif et date_fin)
     contrats = session.query(ContratLocation).filter(
         ContratLocation.societe_id == decl.societe_id,
-        ContratLocation.is_actif == True
     ).all()
 
     contrats_traites = []
@@ -139,6 +141,8 @@ def synchroniser_retenues_loyers(session, declaration_id: Any) -> dict:
     total_rs = 0.0
 
     for contrat in contrats:
+        if getattr(contrat, "is_produit", False):
+            continue  # Les loyers perçus (Produit / Bailleur) ne génèrent pas de RS à reverser
         base, taux, montant = contrat.calculer_retenue_mois(annee, mois)
         if base <= 0:
             continue
@@ -235,6 +239,170 @@ def synchroniser_retenues_loyers(session, declaration_id: Any) -> dict:
         "total_rs": round(total_rs, 3),
         "contrats": contrats_traites
     }
+
+
+def generer_echeances_loyers_mois(
+    session,
+    societe_id: int,
+    annee: int,
+    mois: int,
+) -> list[EcheanceLoyer]:
+    """Génère (ou met à jour si 'En attente') les échéances mensuelles de loyers (CHARGE et PRODUIT)."""
+    contrats = session.query(ContratLocation).filter_by(societe_id=societe_id).all()
+    result: list[EcheanceLoyer] = []
+    for c in contrats:
+        loyer_ht = float(c.get_loyer_mois(annee, mois) or 0.0)
+        if loyer_ht <= 0.0:
+            continue
+        sens = "PRODUIT" if getattr(c, "is_produit", False) else "CHARGE"
+        soumis_tva = bool(getattr(c, "soumis_tva", False))
+        t_tva = float(getattr(c, "taux_tva", 19.0) or 19.0) if soumis_tva else 0.0
+        mt_tva = round(loyer_ht * (t_tva / 100.0), 3) if t_tva > 0.0 else 0.0
+        mt_ttc = round(loyer_ht + mt_tva, 3)
+        t_rs = float(c.taux_retenue or 0.0)
+        mt_rs = round(mt_ttc * t_rs, 3) if soumis_tva else round(loyer_ht * t_rs, 3)
+        net_val = round(max(0.0, mt_ttc - mt_rs), 3)
+
+        ech = session.query(EcheanceLoyer).filter_by(
+            contrat_id=c.id, annee=annee, mois=mois
+        ).first()
+        if ech is None:
+            ech = EcheanceLoyer(
+                contrat_id=c.id,
+                societe_id=societe_id,
+                annee=annee,
+                mois=mois,
+                sens_contrat=sens,
+                montant_ht=loyer_ht,
+                taux_tva=t_tva,
+                montant_tva=mt_tva,
+                montant_ttc=mt_ttc,
+                taux_rs=t_rs,
+                montant_rs=mt_rs,
+                net_a_regler=net_val,
+                statut="En attente",
+            )
+            session.add(ech)
+        elif (ech.statut or "En attente") == "En attente":
+            ech.sens_contrat = sens
+            ech.montant_ht = loyer_ht
+            ech.taux_tva = t_tva
+            ech.montant_tva = mt_tva
+            ech.montant_ttc = mt_ttc
+            ech.taux_rs = t_rs
+            ech.montant_rs = mt_rs
+            ech.net_a_regler = net_val
+        result.append(ech)
+
+    session.commit()
+    return result
+
+
+def generer_factures_vente_loyers(session, declaration_id: int) -> dict[str, Any]:
+    """Génère en 1 clic les factures de vente mensuelles pour les contrats de location PRODUIT (idempotent)."""
+    decl = session.query(DeclarationMensuelle).filter_by(id=declaration_id).first()
+    if not decl:
+        raise ValueError("Déclaration introuvable.")
+
+    annee = int(decl.annee)
+    mois = int(decl.mois)
+    echeances = generer_echeances_loyers_mois(session, int(decl.societe_id), annee, mois)
+
+    created = 0
+    skipped = 0
+    total_ht = 0.0
+    total_ttc = 0.0
+
+    for ech in echeances:
+        if (ech.sens_contrat or "").upper() != "PRODUIT":
+            continue
+        contrat = session.query(ContratLocation).filter_by(id=ech.contrat_id).first()
+        if not contrat:
+            continue
+
+        num_fac = f"LOYER-{annee:04d}{mois:02d}-{contrat.id}"
+        existing = None
+        if ech.facture_vente_id:
+            existing = session.query(FactureVente).filter_by(id=ech.facture_vente_id).first()
+        if existing is None:
+            existing = session.query(FactureVente).filter_by(
+                declaration_id=decl.id, facture_numero=num_fac
+            ).first()
+        if existing is not None:
+            ech.facture_vente_id = existing.id
+            skipped += 1
+            continue
+
+        ech_a: Any = ech
+        ht = round(float(ech_a.montant_ht or 0.0), 3)
+        t_tva = float(ech_a.taux_tva or 0.0)
+        mt_tva = round(float(ech_a.montant_tva or 0.0), 3)
+        timbre = 1.0
+        ttc = round(ht + mt_tva + timbre, 3)
+
+        b7 = t7 = b13 = t13 = b19 = t19 = 0.0
+        if mt_tva > 0.0:
+            if abs(t_tva - 7.0) < 0.1:
+                b7, t7 = ht, mt_tva
+            elif abs(t_tva - 13.0) < 0.1:
+                b13, t13 = ht, mt_tva
+            else:
+                b19, t19 = ht, mt_tva
+
+        fv = FactureVente(
+            declaration_id=decl.id,
+            societe_id=decl.societe_id,
+            client_tiers_id=contrat.bailleur_tiers_id,
+            client=contrat.bailleur_nom or "Locataire",
+            facture_numero=num_fac,
+            date_facture=datetime(annee, mois, 1),
+            type_facture="Normal",
+            type_vente="normale",
+            timbre=timbre,
+            base_7=b7, tva_7=t7,
+            base_13=b13, tva_13=t13,
+            base_19=b19, tva_19=t19,
+            total_ht=ht,
+            total_tva=mt_tva,
+            total_ttc=ttc,
+        )
+        session.add(fv)
+        session.flush()
+        ech.facture_vente_id = fv.id
+        created += 1
+        total_ht += ht
+        total_ttc += ttc
+
+    if created > 0:
+        decl.calculate_total()
+    session.commit()
+    return {
+        "created": created,
+        "skipped": skipped,
+        "total_ht": round(total_ht, 3),
+        "total_ttc": round(total_ttc, 3),
+    }
+
+
+def get_alertes_contrats(session, societe_id: int, date_ref: Optional[date] = None) -> list[str]:
+    """Retourne la liste des alertes sur les contrats actifs (augmentations échues, fins proches <= 30 j)."""
+    ref = date_ref or date.today()
+    ref_str = ref.strftime("%Y-%m-%d")
+    limit_str = (ref + timedelta(days=30)).strftime("%Y-%m-%d")
+    alertes: list[str] = []
+
+    contrats = session.query(ContratLocation).filter_by(societe_id=societe_id, is_actif=True).all()
+    for c in contrats:
+        p_aug = str(c.date_prochaine_augmentation or "").strip()
+        if p_aug and float(c.taux_augmentation or 0.0) > 0.0 and p_aug <= ref_str:
+            alertes.append(f"📈 Augmentation échue ({p_aug}) : {c.designation_local} ({c.bailleur_nom})")
+        d_fin = str(c.date_fin or "").strip()
+        if d_fin and d_fin <= limit_str:
+            if d_fin < ref_str:
+                alertes.append(f"⏰ Contrat expiré ({d_fin}) encore actif : {c.designation_local}")
+            else:
+                alertes.append(f"⏳ Fin de contrat proche ({d_fin}) : {c.designation_local}")
+    return alertes
 
 
 def add_contract_period(d: date, periodicity: str) -> date:
@@ -444,6 +612,12 @@ class ContratEditDialogQt(QDialog):
         fl_local.setLabelAlignment(Qt.AlignmentFlag.AlignRight)
         fl_local.setSpacing(10)
 
+        self._combo_sens = QComboBox()
+        self._combo_sens.addItem("📤 Loyer Payé — Charge (Société locataire, Cpt 613)", "CHARGE")
+        self._combo_sens.addItem("📥 Loyer Perçu — Produit (Société bailleur, Cpt 732)", "PRODUIT")
+        self._combo_sens.currentIndexChanged.connect(self._on_sens_changed)
+        fl_local.addRow("Nature du contrat * :", self._combo_sens)
+
         self._txt_designation = QLineEdit()
         self._txt_designation.setPlaceholderText("Ex: Siège social, Bureau N° 4, Dépôt Charguia...")
         fl_local.addRow("Désignation du local * :", self._txt_designation)
@@ -454,9 +628,9 @@ class ContratEditDialogQt(QDialog):
 
         vl_1.addWidget(gb_local)
 
-        # 1.2 Propriétaire (Bailleur)
-        gb_bailleur = QGroupBox("👤 Propriétaire (Bailleur)")
-        vl_bailleur = QVBoxLayout(gb_bailleur)
+        # 1.2 Propriétaire (Bailleur) ou Locataire (Client)
+        self._gb_bailleur = QGroupBox("👤 Propriétaire (Bailleur)")
+        vl_bailleur = QVBoxLayout(self._gb_bailleur)
         vl_bailleur.setSpacing(8)
 
         bar_tiers = QHBoxLayout()
@@ -465,11 +639,11 @@ class ContratEditDialogQt(QDialog):
         btn_pick_tiers.clicked.connect(self._pick_tiers)
         bar_tiers.addWidget(btn_pick_tiers)
 
-        btn_edit_tiers = QPushButton("✏️ Fiche Tiers Bailleur")
-        btn_edit_tiers.setToolTip("Ouvrir la fiche Tiers complète du propriétaire pour la consulter ou la modifier (Remarque 15)")
-        btn_edit_tiers.setStyleSheet(f"background:{COLORS.get('surface_alt', '#f1f5f9')}; color:{COLORS['text_primary']}; border:1px solid {COLORS['border']}; font-weight:600; padding:5px 12px; border-radius:4px;")
-        btn_edit_tiers.clicked.connect(self._edit_or_create_bailleur_tiers)
-        bar_tiers.addWidget(btn_edit_tiers)
+        self._btn_edit_tiers = QPushButton("✏️ Fiche Tiers Bailleur")
+        self._btn_edit_tiers.setToolTip("Ouvrir la fiche Tiers complète du cocontractant pour la consulter ou la modifier")
+        self._btn_edit_tiers.setStyleSheet(f"background:{COLORS.get('surface_alt', '#f1f5f9')}; color:{COLORS['text_primary']}; border:1px solid {COLORS['border']}; font-weight:600; padding:5px 12px; border-radius:4px;")
+        self._btn_edit_tiers.clicked.connect(self._edit_or_create_bailleur_tiers)
+        bar_tiers.addWidget(self._btn_edit_tiers)
 
         bar_tiers.addStretch()
         vl_bailleur.addLayout(bar_tiers)
@@ -526,7 +700,7 @@ class ContratEditDialogQt(QDialog):
         fl_bailleur.addRow("Retenue Source Loyer :", h_rs_info)
 
         vl_bailleur.addLayout(fl_bailleur)
-        vl_1.addWidget(gb_bailleur)
+        vl_1.addWidget(self._gb_bailleur)
         vl_1.addStretch()
 
         self._tabs.addTab(tab_1, "🏢 Local & Propriétaire")
@@ -591,6 +765,23 @@ class ContratEditDialogQt(QDialog):
         h_loyers.addWidget(self._spin_loyer_actuel)
         h_loyers.addStretch()
         fl_finance.addRow("Loyer mensuel HT * :", h_loyers)
+
+        # Régime TVA locative
+        h_tva = QHBoxLayout()
+        self._chk_soumis_tva = QCheckBox("Loyer soumis à TVA")
+        self._chk_soumis_tva.setChecked(False)
+        self._spin_taux_tva = QDoubleSpinBox()
+        self._spin_taux_tva.setRange(0.0, 30.0)
+        self._spin_taux_tva.setDecimals(2)
+        self._spin_taux_tva.setSuffix(" %")
+        self._spin_taux_tva.setValue(19.0)
+        self._spin_taux_tva.setEnabled(False)
+        self._chk_soumis_tva.toggled.connect(self._spin_taux_tva.setEnabled)
+        h_tva.addWidget(self._chk_soumis_tva)
+        h_tva.addWidget(QLabel("Taux TVA :"))
+        h_tva.addWidget(self._spin_taux_tva)
+        h_tva.addStretch()
+        fl_finance.addRow("TVA sur loyer :", h_tva)
 
         # Taux de Retenue & Code DGI
         h_ret = QHBoxLayout()
@@ -702,7 +893,13 @@ class ContratEditDialogQt(QDialog):
         h_statut_notes = QHBoxLayout()
         self._chk_actif = QCheckBox("Contrat actif (déclarations mensuelles & TEJ)")
         self._chk_actif.setChecked(True)
+        self._chk_actif.toggled.connect(self._on_actif_toggled)
         h_statut_notes.addWidget(self._chk_actif)
+        self._lbl_inactif_info = QLabel("⚠ Date de fin obligatoire (fin de calcul du loyer)")
+        self._lbl_inactif_info.setStyleSheet("color: #dc2626; font-weight: 600; font-size: 9pt;")
+        self._lbl_inactif_info.setVisible(False)
+        h_statut_notes.addWidget(self._lbl_inactif_info)
+        h_statut_notes.addStretch()
         fl_aug.addRow("Statut :", h_statut_notes)
 
         self._txt_notes = QLineEdit()
@@ -1005,6 +1202,14 @@ class ContratEditDialogQt(QDialog):
             c = session.query(ContratLocation).filter_by(id=self.contrat_id).first()
             if not c:
                 return
+            sens_val = str(getattr(c, "sens_contrat", None) or "CHARGE").strip().upper()
+            idx_sens = self._combo_sens.findData(sens_val)
+            self._combo_sens.setCurrentIndex(idx_sens if idx_sens >= 0 else 0)
+            self._on_sens_changed()
+
+            self._chk_soumis_tva.setChecked(bool(getattr(c, "soumis_tva", False)))
+            self._spin_taux_tva.setValue(float(getattr(c, "taux_tva", 19.0) or 19.0))
+
             self._txt_designation.setText(c.designation_local or "")
             self._txt_adresse_local.setText(c.adresse_local or "")
             self._txt_nom_bailleur.setText(c.bailleur_nom or "")
@@ -1072,9 +1277,45 @@ class ContratEditDialogQt(QDialog):
                 if qd_p.isValid():
                     self._date_prochaine_aug.setDate(qd_p)
 
+            self._chk_actif.blockSignals(True)
             self._chk_actif.setChecked(bool(c.is_actif))
+            self._chk_actif.blockSignals(False)
+            self._on_actif_toggled(bool(c.is_actif), loading=True)
             self._txt_notes.setText(c.notes or "")
             self._sync_bailleur_rs_info()
+
+    def _on_sens_changed(self):
+        """Adapte les libellés du formulaire selon le sens CHARGE (Locataire) ou PRODUIT (Bailleur)."""
+        is_prod = (self._combo_sens.currentData() == "PRODUIT")
+        if is_prod:
+            self._gb_bailleur.setTitle("👤 Locataire (Client / Preneur)")
+            self._btn_edit_tiers.setText("✏️ Fiche Tiers Locataire")
+            self._txt_nom_bailleur.setPlaceholderText("Nom complet ou Raison sociale du locataire")
+            self._chk_actif.setText("Contrat actif (État de résultat, Marge & IS/IRPP)")
+        else:
+            self._gb_bailleur.setTitle("👤 Propriétaire (Bailleur)")
+            self._btn_edit_tiers.setText("✏️ Fiche Tiers Bailleur")
+            self._txt_nom_bailleur.setPlaceholderText("Nom complet ou Raison sociale du propriétaire")
+            self._chk_actif.setText("Contrat actif (déclarations mensuelles & TEJ)")
+
+    def _on_actif_toggled(self, actif: bool, loading: bool = False):
+        """Lie le passage Actif -> Inactif à la date de fin du contrat (fin de calcul du loyer)."""
+        self._lbl_inactif_info.setVisible(not actif)
+        if not actif:
+            # Un contrat inactif doit avoir une date de fin explicite
+            was_indet = self._chk_duree_indeterminee.isChecked()
+            self._chk_duree_indeterminee.setChecked(False)
+            self._chk_duree_indeterminee.setEnabled(False)
+            self._date_fin.setEnabled(True)
+            if not loading and was_indet:
+                # Pré-remplir avec la date du jour (ou date_debut si ultérieure)
+                today = QDate.currentDate()
+                d_deb = self._date_debut.date()
+                self._date_fin.setDate(today if today >= d_deb else d_deb)
+                self._date_fin.setFocus()
+        else:
+            self._chk_duree_indeterminee.setEnabled(True)
+            self._date_fin.setEnabled(not self._chk_duree_indeterminee.isChecked())
 
     def _save_contrat(self):
         designation = self._txt_designation.text().strip()
@@ -1107,7 +1348,26 @@ class ContratEditDialogQt(QDialog):
         code_dgi = int(self._combo_code_dgi.currentData() or 4)
 
         d_deb = self._date_debut.date().toString("yyyy-MM-dd")
-        d_fin = None if self._chk_duree_indeterminee.isChecked() else self._date_fin.date().toString("yyyy-MM-dd")
+        is_actif = self._chk_actif.isChecked()
+        d_fin = None if (is_actif and self._chk_duree_indeterminee.isChecked()) else self._date_fin.date().toString("yyyy-MM-dd")
+        if not is_actif and not d_fin:
+            styled_warning(
+                self, "Validation",
+                "Un contrat inactif / résilié doit obligatoirement avoir une date de fin\n"
+                "(cette date correspond à la fin du calcul du loyer)."
+            )
+            self._tabs.setCurrentIndex(1)
+            self._date_fin.setEnabled(True)
+            self._date_fin.setFocus()
+            return
+        if d_fin and d_fin < d_deb:
+            styled_warning(
+                self, "Validation",
+                "La date de fin du contrat ne peut pas être antérieure à la date de début."
+            )
+            self._tabs.setCurrentIndex(1)
+            self._date_fin.setFocus()
+            return
         d_p_aug = self._date_prochaine_aug.date().toString("yyyy-MM-dd")
 
         try:
@@ -1136,6 +1396,9 @@ class ContratEditDialogQt(QDialog):
                 c.loyer_mensuel_ht = loyer_actuel
                 c.taux_retenue = taux_rs
                 c.code_retenue = code_dgi
+                c.sens_contrat = str(self._combo_sens.currentData() or "CHARGE")
+                c.soumis_tva = self._chk_soumis_tva.isChecked()
+                c.taux_tva = self._spin_taux_tva.value() if c.soumis_tva else 0.0
                 c.taux_augmentation = self._spin_taux_aug.value()
                 c.periodicite_augmentation = self._combo_periodicite_aug.currentText()
                 c.date_debut_augmentation = self._date_debut_aug.date().toString("yyyy-MM-dd")
@@ -1876,6 +2139,16 @@ class ContratsLocationDialogQt(QDialog):
         hl.addWidget(self._lbl_kpi)
         vl.addWidget(header_widget)
 
+        # Bannière d'alertes (augmentations échues / contrats arrivant à expiration)
+        self._lbl_alertes = QLabel("")
+        self._lbl_alertes.setWordWrap(True)
+        self._lbl_alertes.setStyleSheet(
+            "background-color: #FEF3C7; color: #92400E; border: 1px solid #F59E0B; "
+            "border-radius: 6px; padding: 6px 10px; font-weight: 600; font-size: 9pt;"
+        )
+        self._lbl_alertes.setVisible(False)
+        vl.addWidget(self._lbl_alertes)
+
         # ── 2. Barre d'outils ─────────────────────────────────────────
         bar = QHBoxLayout()
         self._btn_add = QPushButton("➕ Nouveau Contrat")
@@ -1898,28 +2171,51 @@ class ContratsLocationDialogQt(QDialog):
         self._btn_del.setStyleSheet(f"background:{COLORS.get('error', '#dc3545')};color:white;padding:6px 12px;border-radius:4px;")
         self._btn_del.clicked.connect(self._on_del_contrat)
 
-        self._btn_sync = QPushButton("⚡ Mettre à jour Retenue Loyer dans la Déclaration")
-        self._btn_sync.setStyleSheet("background:#0284c7;color:white;font-weight:bold;padding:6px 16px;border-radius:4px;")
+        self._btn_sync = QPushButton("⚡ Sync RS Loyers")
+        self._btn_sync.setStyleSheet("background:#0284c7;color:white;font-weight:bold;padding:6px 12px;border-radius:4px;")
         self._btn_sync.setToolTip(
-            "Génère et synchronise automatiquement les retenues à la source sur loyers (Code DGI 4/5/1)\n"
+            "Génère et synchronise automatiquement les retenues à la source sur loyers CHARGES (Code DGI 4/5/1)\n"
             "dans la déclaration mensuelle active pour l'export TEJ."
         )
         self._btn_sync.clicked.connect(self._on_sync_declaration)
+
+        self._btn_facturer_prod = QPushButton("🧾 Facturer Loyers Produits")
+        self._btn_facturer_prod.setStyleSheet("background:#0F766E;color:white;font-weight:bold;padding:6px 12px;border-radius:4px;")
+        self._btn_facturer_prod.setToolTip(
+            "Génère en 1 clic les factures de vente mensuelles pour tous les contrats PRODUIT actifs du mois."
+        )
+        self._btn_facturer_prod.clicked.connect(self._on_facturer_produits)
+
+        self._btn_echeancier = QPushButton("📅 Échéancier & Règlements")
+        self._btn_echeancier.setStyleSheet("background:#1D4ED8;color:white;font-weight:bold;padding:6px 12px;border-radius:4px;")
+        self._btn_echeancier.setToolTip(
+            "Ouvre le suivi mensuel des paiements (Charges) et encaissements (Produits) avec impression de chèque/virement."
+        )
+        self._btn_echeancier.clicked.connect(self._on_open_echeancier)
 
         bar.addWidget(self._btn_add)
         bar.addWidget(self._btn_edit)
         bar.addWidget(self._btn_aug)
         bar.addWidget(self._btn_hist)
         bar.addWidget(self._btn_del)
-        bar.addSpacing(15)
+        bar.addSpacing(10)
         bar.addWidget(self._btn_sync)
+        bar.addWidget(self._btn_facturer_prod)
+        bar.addWidget(self._btn_echeancier)
         bar.addStretch()
+        bar.addWidget(QLabel("Afficher :"))
+        self._combo_filtre_sens = QComboBox()
+        self._combo_filtre_sens.addItem("Tous les contrats", "ALL")
+        self._combo_filtre_sens.addItem("📤 Loyers Payés (Charges)", "CHARGE")
+        self._combo_filtre_sens.addItem("📥 Loyers Perçus (Produits)", "PRODUIT")
+        self._combo_filtre_sens.currentIndexChanged.connect(self._load_contrats)
+        bar.addWidget(self._combo_filtre_sens)
         vl.addLayout(bar)
 
         # ── 3. Tableau des Contrats ───────────────────────────────────
         self._table = QTableWidget(0, 11)
         headers = [
-            "Local / Désignation", "Bailleur (Propriétaire)", "Identifiant (CIN / MF)",
+            "Local / Désignation (Sens)", "Bailleur / Locataire", "Identifiant (CIN / MF)",
             "Date Début", "Date Fin", "Loyer Mensuel HT", "Taux RS", "Montant RS",
             "Prochaine Échéance Augm.", "Clause Augm.", "Statut"
         ]
@@ -1950,24 +2246,46 @@ class ContratsLocationDialogQt(QDialog):
             if soc:
                 self._lbl_soc_info.setText(f"Société : {soc.raison_sociale} (MF : {soc.identifiant_fiscal or '—'})")
 
-            contrats = session.query(ContratLocation).filter_by(societe_id=self.societe_id)\
-                              .order_by(ContratLocation.is_actif.desc(), ContratLocation.date_debut.desc()).all()
+            contrats_all = session.query(ContratLocation).filter_by(societe_id=self.societe_id)\
+                                  .order_by(ContratLocation.is_actif.desc(), ContratLocation.date_debut.desc()).all()
+
+            filtre_sens = self._combo_filtre_sens.currentData() if hasattr(self, "_combo_filtre_sens") else "ALL"
+            if filtre_sens == "CHARGE":
+                contrats = [c for c in contrats_all if not getattr(c, "is_produit", False)]
+            elif filtre_sens == "PRODUIT":
+                contrats = [c for c in contrats_all if getattr(c, "is_produit", False)]
+            else:
+                contrats = contrats_all
 
             self._table.setRowCount(len(contrats))
-            tot_loyers = 0.0
-            tot_rs = 0.0
+            tot_ch_loyers = 0.0
+            tot_ch_rs = 0.0
+            tot_pr_loyers = 0.0
+            tot_pr_rs = 0.0
+
+            for c in contrats_all:
+                if not c.is_actif:
+                    continue
+                l_c = float(c.loyer_mensuel_ht or c.loyer_initial_ht or 0.0)
+                r_c = round(l_c * float(c.taux_retenue or 0.15), 3)
+                if getattr(c, "is_produit", False):
+                    tot_pr_loyers += l_c
+                    tot_pr_rs += r_c
+                else:
+                    tot_ch_loyers += l_c
+                    tot_ch_rs += r_c
 
             for r, c in enumerate(contrats):
                 loyer = float(c.loyer_mensuel_ht or c.loyer_initial_ht or 0.0)
                 taux = float(c.taux_retenue or 0.15)
                 rs = round(loyer * taux, 3)
+                is_prod = getattr(c, "is_produit", False)
+                badge = "📥 [PRODUIT] " if is_prod else "📤 [CHARGE] "
 
-                if c.is_actif:
-                    tot_loyers += loyer
-                    tot_rs += rs
-
-                it_local = QTableWidgetItem(c.designation_local or "")
+                it_local = QTableWidgetItem(f"{badge}{c.designation_local or ''}")
                 it_local.setData(Qt.ItemDataRole.UserRole, c.id)
+                if is_prod:
+                    it_local.setForeground(QBrush(QColor("#0F766E")))
 
                 ident = c.bailleur_identifiant_fiscal or c.bailleur_cin or "—"
                 d_deb = c.date_debut or "—"
@@ -1981,7 +2299,12 @@ class ContratsLocationDialogQt(QDialog):
                         aug_info += f" dès {deb_aug}"
                 else:
                     aug_info = "Non définie"
-                statut_str = "Actif" if c.is_actif else "Inactif / Résilié"
+                if c.is_actif:
+                    statut_str = "Actif"
+                elif c.date_fin:
+                    statut_str = f"Inactif (fin {c.date_fin})"
+                else:
+                    statut_str = "Inactif / Résilié"
 
                 self._table.setItem(r, 0, it_local)
                 self._table.setItem(r, 1, QTableWidgetItem(c.bailleur_nom or ""))
@@ -2013,10 +2336,27 @@ class ContratsLocationDialogQt(QDialog):
                     it_st.setForeground(QBrush(QColor("#94a3b8")))
                 self._table.setItem(r, 10, it_st)
 
-            self._lbl_kpi.setText(
-                f"{len(contrats)} contrat(s) ({sum(1 for c in contrats if c.is_actif)} actif(s)) | "
-                f"Loyers mensuels : {tot_loyers:.3f} DT HT | Retenue mensuelle : {tot_rs:.3f} DT"
-            )
+            nb_actifs = sum(1 for c in contrats_all if c.is_actif)
+            if tot_pr_loyers > 0.0:
+                net_loc = tot_pr_loyers - tot_ch_loyers
+                self._lbl_kpi.setText(
+                    f"{len(contrats_all)} contrat(s) ({nb_actifs} actif(s)) | "
+                    f"📤 Charges : {tot_ch_loyers:.3f} DT (RS {tot_ch_rs:.3f}) | "
+                    f"📥 Produits : {tot_pr_loyers:.3f} DT (RS subie {tot_pr_rs:.3f}) | "
+                    f"Net : {net_loc:+.3f} DT/mois"
+                )
+            else:
+                self._lbl_kpi.setText(
+                    f"{len(contrats_all)} contrat(s) ({nb_actifs} actif(s)) | "
+                    f"Loyers mensuels : {tot_ch_loyers:.3f} DT HT | Retenue mensuelle : {tot_ch_rs:.3f} DT"
+                )
+
+            alertes = get_alertes_contrats(session, self.societe_id)
+            if alertes:
+                self._lbl_alertes.setText("  •  ".join(alertes[:4]) + (f"  (+{len(alertes) - 4} autre(s))" if len(alertes) > 4 else ""))
+                self._lbl_alertes.setVisible(True)
+            else:
+                self._lbl_alertes.setVisible(False)
 
     def _selected_contrat_id(self) -> Optional[int]:
         r = self._table.currentRow()
@@ -2102,3 +2442,255 @@ class ContratsLocationDialogQt(QDialog):
         except Exception as e:
             logger.error(f"Erreur synchronisation retenues loyers : {e}", exc_info=True)
             styled_critical(self, "Erreur", f"Échec de la mise à jour des retenues : {e}")
+
+    def _on_facturer_produits(self):
+        if not self.current_declaration_id:
+            styled_warning(self, "Déclaration requise", "Veuillez d'abord ouvrir ou charger une déclaration mensuelle.")
+            return
+        try:
+            with self.db_session() as session:
+                res = generer_factures_vente_loyers(session, self.current_declaration_id)
+            if res["created"] == 0 and res["skipped"] == 0:
+                styled_info(self, "Facturation Loyers", "Aucun contrat de location PRODUIT actif trouvé pour ce mois.")
+            else:
+                styled_info(
+                    self, "Factures de Vente Loyers Générées",
+                    f"✅ {res['created']} facture(s) de vente créée(s) ({res['skipped']} déjà existante(s)).\n\n"
+                    f"• Total HT : {res['total_ht']:.3f} DT\n"
+                    f"• Total TTC : {res['total_ttc']:.3f} DT"
+                )
+            self.contrats_updated.emit()
+        except Exception as e:
+            logger.error(f"Erreur facturation loyers produits : {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Échec de la génération des factures de vente : {e}")
+
+    def _on_open_echeancier(self):
+        an = date.today().year
+        mo = date.today().month
+        if self.current_declaration_id:
+            try:
+                with self.db_session() as session:
+                    d = session.query(DeclarationMensuelle).filter_by(id=self.current_declaration_id).first()
+                    if d:
+                        an, mo = int(d.annee), int(d.mois)
+            except Exception:
+                pass
+        dlg = EcheancierLoyersDialogQt(self, self.db_session, self.societe_id, annee=an, mois=mo, db_manager=self.db_manager)
+        dlg.exec()
+
+
+class EcheancierLoyersDialogQt(QDialog):
+    """Suivi mensuel des échéances de loyers (paiements Charges & encaissements Produits + impression chèque)."""
+
+    def __init__(self, parent, db_session_factory, societe_id: int, annee: int, mois: int, db_manager=None):
+        super().__init__(parent)
+        self.db_session = db_session_factory
+        self.societe_id = societe_id
+        self.db_manager = db_manager
+        self.setWindowTitle("📅 Échéancier & Règlements des Loyers")
+        self.resize(1120, 600)
+        self._build_ui(annee, mois)
+        self._refresh(generate=True)
+
+    def _build_ui(self, annee: int, mois: int):
+        vl = QVBoxLayout(self)
+        vl.setSpacing(10)
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("Mois :"))
+        self._sp_mois = QSpinBox()
+        self._sp_mois.setRange(1, 12)
+        self._sp_mois.setValue(mois)
+        top.addWidget(self._sp_mois)
+
+        top.addWidget(QLabel("Année :"))
+        self._sp_annee = QSpinBox()
+        self._sp_annee.setRange(2000, 2100)
+        self._sp_annee.setValue(annee)
+        top.addWidget(self._sp_annee)
+
+        self._cb_sens = QComboBox()
+        self._cb_sens.addItem("Tous", "ALL")
+        self._cb_sens.addItem("📤 Charges (Payés)", "CHARGE")
+        self._cb_sens.addItem("📥 Produits (Perçus)", "PRODUIT")
+        top.addWidget(self._cb_sens)
+
+        btn_gen = QPushButton("🔄 Générer / Actualiser")
+        btn_gen.setStyleSheet(f"background:{COLORS['primary']};color:white;font-weight:bold;padding:5px 12px;border-radius:4px;")
+        btn_gen.clicked.connect(lambda: self._refresh(generate=True))
+        top.addWidget(btn_gen)
+
+        top.addStretch()
+        self._lbl_tot = QLabel("")
+        self._lbl_tot.setStyleSheet("font-weight:600; color:#0369a1;")
+        top.addWidget(self._lbl_tot)
+        vl.addLayout(top)
+
+        self._sp_mois.valueChanged.connect(lambda: self._refresh(generate=True))
+        self._sp_annee.valueChanged.connect(lambda: self._refresh(generate=True))
+        self._cb_sens.currentIndexChanged.connect(lambda: self._refresh(generate=False))
+
+        self._table = QTableWidget(0, 10)
+        self._table.setHorizontalHeaderLabels([
+            "Sens", "Local", "Bailleur / Locataire", "HT", "TVA", "TTC", "RS",
+            "Net à régler", "Statut", "Règlement (Date / Mode / Réf)"
+        ])
+        self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._table.setAlternatingRowColors(True)
+        self._table.horizontalHeader().setStretchLastSection(True)
+        vl.addWidget(self._table, stretch=1)
+
+        bot = QHBoxLayout()
+        btn_pay = QPushButton("✅ Enregistrer Règlement / Encaissement")
+        btn_pay.setStyleSheet(f"background:{COLORS['success']};color:white;font-weight:bold;padding:6px 14px;border-radius:4px;")
+        btn_pay.clicked.connect(self._on_mark_regle)
+        bot.addWidget(btn_pay)
+
+        btn_print = QPushButton("🖨️ Imprimer Chèque / Virement")
+        btn_print.setStyleSheet("background:#7c3aed;color:white;font-weight:bold;padding:6px 14px;border-radius:4px;")
+        btn_print.clicked.connect(self._on_print_cheque)
+        bot.addWidget(btn_print)
+
+        bot.addStretch()
+        btn_close = QPushButton("Fermer")
+        btn_close.clicked.connect(self.accept)
+        bot.addWidget(btn_close)
+        vl.addLayout(bot)
+
+    def _selected_echeance_id(self) -> Optional[int]:
+        r = self._table.currentRow()
+        if r < 0:
+            return None
+        it = self._table.item(r, 0)
+        return it.data(Qt.ItemDataRole.UserRole) if it else None
+
+    def _refresh(self, generate: bool = False):
+        an = self._sp_annee.value()
+        mo = self._sp_mois.value()
+        filtre = self._cb_sens.currentData()
+        with self.db_session() as session:
+            if generate:
+                generer_echeances_loyers_mois(session, self.societe_id, an, mo)
+            q = session.query(EcheanceLoyer).filter_by(societe_id=self.societe_id, annee=an, mois=mo)
+            rows = q.order_by(EcheanceLoyer.sens_contrat.asc(), EcheanceLoyer.id.asc()).all()
+            if filtre in ("CHARGE", "PRODUIT"):
+                rows = [e for e in rows if (e.sens_contrat or "CHARGE").upper() == filtre]
+
+            self._table.setRowCount(len(rows))
+            tot_ch = tot_pr = 0.0
+            for idx, e in enumerate(rows):
+                c = session.query(ContratLocation).filter_by(id=e.contrat_id).first()
+                is_prod = (e.sens_contrat or "CHARGE").upper() == "PRODUIT"
+                if is_prod:
+                    tot_pr += float(e.net_a_regler or 0.0)
+                else:
+                    tot_ch += float(e.net_a_regler or 0.0)
+
+                it_s = QTableWidgetItem("📥 PRODUIT" if is_prod else "📤 CHARGE")
+                it_s.setData(Qt.ItemDataRole.UserRole, e.id)
+                if is_prod:
+                    it_s.setForeground(QBrush(QColor("#0F766E")))
+                self._table.setItem(idx, 0, it_s)
+                self._table.setItem(idx, 1, QTableWidgetItem(c.designation_local if c else f"#{e.contrat_id}"))
+                self._table.setItem(idx, 2, QTableWidgetItem(c.bailleur_nom if c else "—"))
+                for col_i, val in enumerate([e.montant_ht, e.montant_tva, e.montant_ttc, e.montant_rs, e.net_a_regler], start=3):
+                    it_v = QTableWidgetItem(f"{float(val or 0.0):.3f}")
+                    it_v.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                    self._table.setItem(idx, col_i, it_v)
+
+                st = e.statut or "En attente"
+                it_st = QTableWidgetItem(st)
+                it_st.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                if st in ("Payé", "Encaissé"):
+                    it_st.setForeground(QBrush(QColor("#166534")))
+                elif st == "Impayé":
+                    it_st.setForeground(QBrush(QColor("#dc2626")))
+                self._table.setItem(idx, 8, it_st)
+
+                reg_txt = " — ".join(x for x in [e.date_reglement, e.mode_reglement, e.reference_reglement] if x) or "—"
+                self._table.setItem(idx, 9, QTableWidgetItem(reg_txt))
+
+            self._lbl_tot.setText(f"Net Charges : {tot_ch:.3f} DT  |  Net Produits : {tot_pr:.3f} DT")
+
+    def _on_mark_regle(self):
+        eid = self._selected_echeance_id()
+        if not eid:
+            styled_warning(self, "Sélection", "Veuillez sélectionner une échéance.")
+            return
+        with self.db_session() as session:
+            ech = session.query(EcheanceLoyer).filter_by(id=eid).first()
+            if not ech:
+                return
+            is_prod = (ech.sens_contrat or "CHARGE").upper() == "PRODUIT"
+            dlg = QDialog(self)
+            dlg.setWindowTitle("Enregistrer Encaissement" if is_prod else "Enregistrer Règlement")
+            fl = QFormLayout(dlg)
+            cb_st = QComboBox()
+            cb_st.addItems(["Encaissé" if is_prod else "Payé", "En attente", "Impayé"])
+            if ech.statut in ("Payé", "Encaissé", "En attente", "Impayé"):
+                cb_st.setCurrentText(ech.statut)
+            ed_dt = QDateEdit(QDate.fromString(ech.date_reglement, "yyyy-MM-dd") if ech.date_reglement else QDate.currentDate())
+            ed_dt.setCalendarPopup(True)
+            ed_dt.setDisplayFormat("dd/MM/yyyy")
+            cb_mode = QComboBox()
+            cb_mode.addItems(["Chèque", "Virement", "Espèces", "Traite"])
+            if ech.mode_reglement:
+                cb_mode.setCurrentText(ech.mode_reglement)
+            ed_ref = QLineEdit(ech.reference_reglement or "")
+            ed_ref.setPlaceholderText("N° chèque / référence virement...")
+            fl.addRow("Statut :", cb_st)
+            fl.addRow("Date :", ed_dt)
+            fl.addRow("Mode :", cb_mode)
+            fl.addRow("Référence :", ed_ref)
+            btns = QHBoxLayout()
+            b_ok = QPushButton("Valider")
+            b_ko = QPushButton("Annuler")
+            b_ok.clicked.connect(dlg.accept)
+            b_ko.clicked.connect(dlg.reject)
+            btns.addStretch(); btns.addWidget(b_ok); btns.addWidget(b_ko)
+            fl.addRow(btns)
+            if dlg.exec() == QDialog.DialogCode.Accepted:
+                ech.statut = cb_st.currentText()
+                ech.date_reglement = ed_dt.date().toString("yyyy-MM-dd") if ech.statut in ("Payé", "Encaissé") else None
+                ech.mode_reglement = cb_mode.currentText()
+                ech.reference_reglement = ed_ref.text().strip() or None
+                session.commit()
+        self._refresh(generate=False)
+
+    def _on_print_cheque(self):
+        eid = self._selected_echeance_id()
+        if not eid:
+            styled_warning(self, "Sélection", "Veuillez sélectionner une échéance de loyer à imprimer.")
+            return
+        try:
+            from modules.cheque_printer.ui.cheque_printer_dialog import ChequePrinterDialog, map_mode_to_print_type
+            with self.db_session() as session:
+                ech = session.query(EcheanceLoyer).filter_by(id=eid).first()
+                if not ech:
+                    return
+                if (ech.sens_contrat or "CHARGE").upper() == "PRODUIT":
+                    styled_warning(self, "Information", "L'impression de chèque/virement concerne les loyers payés (Charges).")
+                    return
+                c = session.query(ContratLocation).filter_by(id=ech.contrat_id).first()
+                soc = session.query(Societe).filter_by(id=self.societe_id).first()
+                mode_str = ech.mode_reglement or "Chèque"
+                ptype = map_mode_to_print_type(mode_str) or "cheque"
+                prefill = {
+                    "type": ptype,
+                    "tiers_id": c.bailleur_tiers_id if c else None,
+                    "tiers_nom": c.bailleur_nom if c else "",
+                    "montant": float(ech.net_a_regler or 0.0),
+                    "numero": ech.reference_reglement or "",
+                    "motif": f"Loyer {ech.mois:02d}/{ech.annee} — {c.designation_local if c else ''}",
+                    "date_emission": ech.date_reglement or date.today().strftime("%Y-%m-%d"),
+                }
+            dlg = ChequePrinterDialog(
+                self, self.db_manager, societe=soc,
+                initial_tab=ptype, prefill=prefill, payment_type_filter=ptype,
+            )
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"Erreur impression paiement loyer : {e}", exc_info=True)
+            styled_critical(self, "Erreur Impression", str(e))

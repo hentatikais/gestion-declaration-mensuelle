@@ -1337,6 +1337,13 @@ class DatabaseManager:  # noqa: SIM115
             ("declarations_irpp_is", "rev_pensions_brut",     "FLOAT DEFAULT 0"),
             ("declarations_irpp_is", "rev_capitaux_mob",      "FLOAT DEFAULT 0"),
             ("declarations_irpp_is", "rev_autres_hors_act",   "FLOAT DEFAULT 0"),
+            ("declarations_irpp_is", "is_produits_fonciers",  "FLOAT DEFAULT 0"),
+            ("declarations_irpp_is", "is_produits_financiers", "FLOAT DEFAULT 0"),
+            ("declarations_irpp_is", "is_dividendes_exoneres", "FLOAT DEFAULT 0"),
+            ("declarations_irpp_is", "is_produits_inclus_benefice", "BOOLEAN DEFAULT FALSE"),
+            ("contrats_location", "sens_contrat", "VARCHAR(20) DEFAULT 'CHARGE'"),
+            ("contrats_location", "soumis_tva", "BOOLEAN DEFAULT FALSE"),
+            ("contrats_location", "taux_tva", "FLOAT DEFAULT 19.0"),
         ]
         # Cache des colonnes existantes par table pour ne migrer et ne logger en INFO
         # que les colonnes réellement ajoutées (supprime le bruit DDL à chaque démarrage)
