@@ -58,6 +58,26 @@ def normalize_header(s: Any) -> str:
     return re.sub(r'[^a-zA-Z0-9]', '', no_accent).lower()
 
 
+def _resolve_tej_ttc_and_tva(ht: float, tva: float, rs: float, ttc_direct: float) -> Tuple[float, float]:
+    """Calcule `(tva_corrigee, ttc_corrige)` à partir des colonnes TEJ.
+
+    Garde-fou contre un bug connu de certains exports Excel/CSV TEJ où une TVA < 1 DT
+    (ex. `0.457 DT`) est exportée en millimes (`457`) alors que HT et RS sont en dinars :
+    si `rs / ttc_brut` s'écarte de tous les taux légaux mais que `rs / (ht + tva/1000)`
+    correspond exactement à un taux légal (ex. 1.0%), on normalise `tva = tva / 1000`.
+    """
+    raw_ttc = ttc_direct if ttc_direct > 0 else ((ht + tva) if (ht + tva) > 0 else ht)
+    if ht > 0 and tva > 0 and rs > 0 and raw_ttc > 0:
+        std_rates = (0.005, 0.010, 0.015, 0.030, 0.050, 0.100, 0.150, 0.200, 0.250)
+        alt_tva = round(tva / 1000.0, 3)
+        alt_ttc = round(ht + alt_tva, 3)
+        raw_err = min(abs((rs / raw_ttc) - r) for r in std_rates)
+        alt_err = min(abs((rs / alt_ttc) - r) for r in std_rates)
+        if raw_err > 0.0008 and alt_err <= 0.0003:
+            return alt_tva, alt_ttc
+    return tva, round(raw_ttc, 3)
+
+
 def parse_clean_float(val: Any) -> float:
     """Nettoie et convertit une valeur en float (gère espaces insécables, virgules, etc.)."""
     if val is None:
@@ -235,12 +255,7 @@ def read_tej_certificates(filepath: str) -> List[Dict[str, Any]]:
                 tva = parse_clean_float(get_val('totalmontanttva', 'montanttva', 'tva'))
                 ttc_direct = parse_clean_float(get_val('totalmontantttc', 'montantttc', 'ttc', 'montantbrut', 'totalbrut'))
 
-                if ttc_direct > 0:
-                    ttc = ttc_direct
-                elif (ht + tva) > 0:
-                    ttc = ht + tva
-                else:
-                    ttc = ht
+                tva, ttc = _resolve_tej_ttc_and_tva(ht, tva, rs, ttc_direct)
 
                 benef_nom = str(get_val(
                     'raisonsocialdubeneficiaire', 'raisonsocialedubeneficiaire',
@@ -358,67 +373,62 @@ def read_tej_certificates(filepath: str) -> List[Dict[str, Any]]:
             tva = parse_clean_float(get_c('totalmontanttva', 'montanttva', 'tva'))
             ttc_direct = parse_clean_float(get_c('totalmontantttc', 'montantttc', 'ttc', 'montantbrut', 'totalbrut'))
 
-            if ttc_direct > 0:
-                ttc = ttc_direct
-            elif (ht + tva) > 0:
-                ttc = ht + tva
+            tva, ttc = _resolve_tej_ttc_and_tva(ht, tva, rs, ttc_direct)
+
+            benef_nom = get_c('raisonsocialdubeneficiaire', 'raisonsocialedubeneficiaire',
+                'raisonsocialdubnficiaire', 'beneficiaire', 'nom')
+            benef_id = get_c('identifiantdubeneficiaire', 'identifiantdubnficiaire',
+                'matricule', 'cin')
+            type_id = get_c('typedidentifiantdubeneficiaire', 'typedidentifiantdubnficiaire',
+                'typeidentifiant')
+            num_cert = get_c('numerochezledeclarant', 'numrochezledclarant', 'numero')
+            ref_cert_csv = get_c('referencedecertificat', 'rfrencedecertificat',
+                'referencecertificat', 'uuid')
+
+            # Statut du certificat
+            statut_raw_csv = get_c(
+                'etatducertificat', 'etatcertificat', 'etat',
+                'statutducertificat', 'statut', 'status').strip()
+            statut_norm_csv = statut_raw_csv.lower()
+            if 'annul' in statut_norm_csv:
+                statut_tej_csv = 'Annulé'
+            elif 'rectif' in statut_norm_csv:
+                statut_tej_csv = 'Rectifié'
             else:
-                ttc = ht
+                statut_tej_csv = 'Actif'
 
-                benef_nom = get_c('raisonsocialdubeneficiaire', 'raisonsocialedubeneficiaire',
-                    'raisonsocialdubnficiaire', 'beneficiaire', 'nom')
-                benef_id = get_c('identifiantdubeneficiaire', 'identifiantdubnficiaire',
-                    'matricule', 'cin')
-                type_id = get_c('typedidentifiantdubeneficiaire', 'typedidentifiantdubnficiaire',
-                    'typeidentifiant')
-                num_cert = get_c('numerochezledeclarant', 'numrochezledclarant', 'numero')
-                ref_cert_csv = get_c('referencedecertificat', 'rfrencedecertificat',
-                    'referencecertificat', 'uuid')
+            # Note: les certificats Annulé sont conservés dans la liste brute
+            # afin de pouvoir être supprimés de la base de données via cancelled_certificates.
+            # Ils sont automatiquement exclus de l'affichage et de l'import par _filter_period.
 
-                # Statut du certificat
-                statut_raw_csv = get_c(
-                    'etatducertificat', 'etatcertificat', 'etat',
-                    'statutducertificat', 'statut', 'status').strip()
-                statut_norm_csv = statut_raw_csv.lower()
-                if 'annul' in statut_norm_csv:
-                    statut_tej_csv = 'Annulé'
-                elif 'rectif' in statut_norm_csv:
-                    statut_tej_csv = 'Rectifié'
-                else:
-                    statut_tej_csv = 'Actif'
+            code_att, taux_att, base_corr = determine_code_retenue(ttc, rs)
 
-                # Note: les certificats Annulé sont conservés dans la liste brute
-                # afin de pouvoir être supprimés de la base de données via cancelled_certificates.
-                # Ils sont automatiquement exclus de l'affichage et de l'import par _filter_period.
-
-                code_att, taux_att, base_corr = determine_code_retenue(ttc, rs)
-
-                certificates.append({
-                    'row_index': row_idx,
-                    'declarant': get_c('declarant', 'dclarant', 'matriculedeclarant'),
-                    'num_cert': num_cert,
-                    'ref_cert': ref_cert_csv or "",
-                    'statut_tej': statut_tej_csv,
-                    'date_str': date_str,
-                    'date_creation_str': date_c_str,
-                    'date_paiement_str': date_paiement_str,
-                    'mois': mois,
-                    'annee': annee,
-                    'mois_creation': mois_c,
-                    'annee_creation': annee_c,
-                    'mois_paiement': mois_p,
-                    'annee_paiement': annee_p,
-                    'benef_nom': benef_nom,
-                    'benef_id': benef_id,
-                    'type_id': type_id,
-                    'base_ht': ht,
-                    'base_tva': tva,
-                    'base_ttc': base_corr,
-                    'montant_rs': rs,
-                    'taux_calcule': (rs / base_corr) if base_corr > 0 else 0.0,
-                    'taux_attribue': taux_att,
-                    'code_attribue': code_att,
-                })
+            certificates.append({
+                'row_index': row_idx,
+                'declarant': get_c('declarant', 'dclarant', 'matriculedeclarant'),
+                'num_cert': num_cert,
+                'ref_cert': ref_cert_csv or "",
+                'statut_tej': statut_tej_csv,
+                'date_str': date_str,
+                'date_creation_str': date_c_str,
+                'date_paiement_str': date_paiement_str,
+                'mois': mois,
+                'annee': annee,
+                'mois_creation': mois_c,
+                'annee_creation': annee_c,
+                'mois_paiement': mois_p,
+                'annee_paiement': annee_p,
+                'benef_nom': benef_nom,
+                'benef_id': benef_id,
+                'type_id': type_id,
+                'base_ht': ht,
+                'base_tva': tva,
+                'base_ttc': base_corr,
+                'montant_rs': rs,
+                'taux_calcule': (rs / base_corr) if base_corr > 0 else 0.0,
+                'taux_attribue': taux_att,
+                'code_attribue': code_att,
+            })
 
     elif ext == '.xml':
         certificates.extend(_read_tej_xml_certificates(filepath))
@@ -546,7 +556,7 @@ class TejImportPreviewDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("📥 Prévisualisation de l'importation TEJ — Retenues à la source")
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowMinMaxButtonsHint)
-        self.resize(1000, 680)
+        self.resize(1160, 700)
         self.setModal(True)
 
         self.all_certificates = certificates
@@ -565,9 +575,57 @@ class TejImportPreviewDialog(QDialog):
 
         # ── En-tête informatif ────────────────────────────────────────────
         header_frame = QFrame()
-        header_frame.setStyleSheet("background:#2c3e50; border-radius:6px; padding:10px;")
+        header_frame.setObjectName("tej_preview_header")
+        header_frame.setStyleSheet("""
+            QFrame#tej_preview_header {
+                background: #2c3e50;
+                border-radius: 6px;
+                padding: 8px;
+            }
+            QFrame#tej_preview_header QLabel {
+                background: transparent;
+                color: #FFFFFF;
+            }
+            QFrame#tej_preview_header QComboBox {
+                background: #FFFFFF;
+                color: #0F172A;
+                border: 1px solid #94A3B8;
+                border-radius: 5px;
+                padding: 4px 10px;
+                font-weight: 600;
+                min-height: 24px;
+            }
+            QFrame#tej_preview_header QComboBox:disabled {
+                background: #CBD5E1;
+                color: #475569;
+            }
+            QFrame#tej_preview_header QComboBox QAbstractItemView {
+                background: #FFFFFF;
+                color: #0F172A;
+                selection-background-color: #2563EB;
+                selection-color: #FFFFFF;
+            }
+            QFrame#tej_preview_header QCheckBox {
+                background: transparent;
+                color: #FFFFFF;
+                font-weight: bold;
+                spacing: 6px;
+            }
+            QFrame#tej_preview_header QCheckBox::indicator {
+                width: 16px;
+                height: 16px;
+                border-radius: 3px;
+                border: 2px solid #E2E8F0;
+                background: #FFFFFF;
+            }
+            QFrame#tej_preview_header QCheckBox::indicator:checked {
+                background: #2563EB;
+                border-color: #93C5FD;
+            }
+        """)
         hl = QHBoxLayout(header_frame)
-        hl.setContentsMargins(8, 8, 8, 8)
+        hl.setContentsMargins(8, 6, 8, 6)
+        hl.setSpacing(8)
         
         info_txt = (
             f"<b style='color:#fff; font-size:12pt;'>Exportation TEJ : {len(self.all_certificates)} certificats trouvés</b><br/>"
@@ -624,7 +682,6 @@ class TejImportPreviewDialog(QDialog):
         hl.addWidget(self._combo_annee)
 
         self._chk_all_periods = QCheckBox("Tous les mois du fichier")
-        self._chk_all_periods.setStyleSheet("color:#fff; font-weight:bold;")
         self._chk_all_periods.toggled.connect(self._filter_period)
         hl.addWidget(self._chk_all_periods)
 
@@ -646,6 +703,10 @@ class TejImportPreviewDialog(QDialog):
         ])
         self._table_summary.horizontalHeader().setStretchLastSection(False)
         self._table_summary.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        self._table_summary.setColumnWidth(0, 95)
+        self._table_summary.setColumnWidth(2, 125)
+        self._table_summary.setColumnWidth(3, 150)
+        self._table_summary.setColumnWidth(4, 150)
         self._table_summary.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table_summary.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table_summary.verticalHeader().setVisible(False)
@@ -664,6 +725,13 @@ class TejImportPreviewDialog(QDialog):
             "N° Certif", "Date création", "Bénéficiaire", "Identifiant / CIN", "Base TTC (D)", "Retenue (D)", "Taux calc.", "Case attribuée"
         ])
         self._table_detail.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self._table_detail.setColumnWidth(0, 105)
+        self._table_detail.setColumnWidth(1, 105)
+        self._table_detail.setColumnWidth(3, 140)
+        self._table_detail.setColumnWidth(4, 115)
+        self._table_detail.setColumnWidth(5, 105)
+        self._table_detail.setColumnWidth(6, 85)
+        self._table_detail.setColumnWidth(7, 230)
         self._table_detail.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table_detail.verticalHeader().setVisible(False)
         self._table_detail.setAlternatingRowColors(True)

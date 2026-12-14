@@ -1773,6 +1773,16 @@ class PaieDialogQt(QDialog):
         btn_cnss_trim.clicked.connect(self._open_cnss_trimestrielle)
         foot.addWidget(btn_cnss_trim)
 
+        btn_docs_sal = QPushButton("📑 Documents Salarié")
+        btn_docs_sal.setToolTip(
+            "Imprimer / exporter en PDF les formulaires officiels : Certificat de Retenue IRPP, "
+            "Demande d'Immatriculation CNSS et Déclaration de Recrutement (ANETI)"
+        )
+        btn_docs_sal.setStyleSheet(_btn_style("#1E3A8A", "#FFFFFF"))
+        btn_docs_sal.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_docs_sal.clicked.connect(self._open_documents_salaries)
+        foot.addWidget(btn_docs_sal)
+
         foot.addStretch()
 
         btn_close = QPushButton("Fermer")
@@ -3895,3 +3905,35 @@ class PaieDialogQt(QDialog):
         except Exception as e:
             logger.error(f"_print_toutes_fiches_paie: {e}", exc_info=True)
             styled_critical(self, "Erreur PDF", f"Impossible de générer les fiches de paie :\n{e}")
+
+    def _open_documents_salaries(self) -> None:
+        """Ouvre le module d'impression des formulaires officiels salariés (Certificat IRPP, CNSS, Recrutement)."""
+        try:
+            from documents_salaries_pdf import DocumentsSalariesDialogQt
+
+            sel_nom: Optional[str] = None
+            sel_tiers_id: Optional[int] = None
+            r = self._table.currentRow()
+            if r >= 0:
+                it0 = self._table.item(r, 0)
+                if it0 is not None:
+                    sel_nom = it0.text().strip() or None
+                    uid = it0.data(Qt.ItemDataRole.UserRole + 1)
+                    if uid is not None:
+                        try:
+                            sel_tiers_id = int(uid)
+                        except (TypeError, ValueError):
+                            pass
+
+            dlg = DocumentsSalariesDialogQt.create(
+                self,
+                db_manager=self.db_manager,
+                societe_id=self._societe_id or 0,
+                annee=self._annee,
+                initial_tiers_id=sel_tiers_id,
+                initial_salarie_nom=sel_nom,
+            )
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_documents_salaries: {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Impossible d'ouvrir les documents salariés :\n{e}")

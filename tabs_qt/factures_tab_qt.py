@@ -495,22 +495,83 @@ class _Sage100ParamsDialog(QDialog):
 
 
 
+def _is_retenue_salaire(det) -> bool:
+    """Retourne True si un RetenueDetail correspond à une retenue sur salaires (IRPP / CSS Paie),
+    qui ne doit pas figurer dans le rapprochement TEJ des factures d'achat."""
+    if det is None:
+        return False
+    if getattr(det, "contrat_location_id", None):
+        return False
+    num_c = str(getattr(det, "num_cert", "") or "").strip().upper()
+    if num_c.startswith("PAIE-"):
+        return True
+    code = int(getattr(det, "code_retenue", 0) or 0)
+    intit = str(getattr(det, "intitule_retenue", "") or "").strip().lower()
+    if code in (1, 2, 3) and "loyer" not in intit:
+        return True
+    if any(k in intit for k in ("irpp salaire", "css salaire", "traitements, salaires")):
+        return True
+    return False
+
+
+def _same_fournisseur_item(item_a: dict, item_b: dict) -> bool:
+    """Détermine si une facture et un certificat TEJ appartiennent au même fournisseur."""
+    def _clean(s):
+        return "".join(ch for ch in str(s or "").upper() if ch.isalnum())
+
+    tid_a = item_a.get("tiers_id")
+    tid_b = item_b.get("tiers_id")
+    if tid_a is not None and tid_b is not None and int(tid_a) == int(tid_b):
+        return True
+
+    id_a = _clean(item_a.get("identifiant"))
+    id_b = _clean(item_b.get("identifiant"))
+    if id_a and id_b:
+        if id_a == id_b:
+            return True
+        if len(id_a) >= 7 and len(id_b) >= 7 and id_a[:8] == id_b[:8]:
+            return True
+
+    nom_a = _clean(item_a.get("tiers"))
+    nom_b = _clean(item_b.get("tiers"))
+    if nom_a and nom_b:
+        if nom_a == nom_b:
+            return True
+        if len(nom_a) >= 4 and len(nom_b) >= 4 and (nom_a in nom_b or nom_b in nom_a):
+            return True
+    return False
+
+
 class _SelectCertificatDialog(QDialog):
     """Dialogue de sélection d'un certificat TEJ pour liaison manuelle (Proposition 2)."""
     def __init__(self, parent, unlinked_certs: list, facture_item: dict):
         super().__init__(parent)
         self.setWindowTitle(f"🔗 Choisir un certificat TEJ pour : {facture_item.get('tiers')} ({facture_item.get('total_ttc', 0):.3f} DT)")
-        self.resize(800, 420)
+        self.resize(800, 440)
         self.selected_cert: Optional[dict] = None
         self.unlinked_certs = unlinked_certs
+        self._facture_item = facture_item
 
         vl = QVBoxLayout(self)
-        vl.addWidget(QLabel("Sélectionnez le certificat TEJ correspondant à cette facture d'achat :"))
+        vl.addWidget(QLabel(f"Sélectionnez le certificat TEJ correspondant à la facture ({facture_item.get('tiers') or 'Fournisseur'}) :"))
 
+        h_flt = QHBoxLayout()
         self._search = QLineEdit()
         self._search.setPlaceholderText("Filtrer par bénéficiaire, identifiant, montant...")
         self._search.textChanged.connect(self._populate)
-        vl.addWidget(self._search)
+        h_flt.addWidget(self._search, stretch=1)
+
+        nb_same = sum(1 for c in unlinked_certs if _same_fournisseur_item(facture_item, c))
+        lbl_all = (
+            "Afficher tous les fournisseurs"
+            if nb_same > 0
+            else "Afficher tous les fournisseurs (0 pour ce fournisseur)"
+        )
+        self._chk_all_fournisseurs = QCheckBox(lbl_all)
+        self._chk_all_fournisseurs.setChecked(False)
+        self._chk_all_fournisseurs.toggled.connect(self._populate)
+        h_flt.addWidget(self._chk_all_fournisseurs)
+        vl.addLayout(h_flt)
 
         self._table = QTableWidget(0, 5)
         self._table.setHorizontalHeaderLabels(["N° TEJ / Cert.", "Date", "Bénéficiaire", "Base TEJ (DT)", "Retenue (DT)"])
@@ -536,8 +597,11 @@ class _SelectCertificatDialog(QDialog):
 
     def _populate(self):
         q = self._search.text().strip().lower()
+        show_all = self._chk_all_fournisseurs.isChecked()
         self._filtered = []
         for c in self.unlinked_certs:
+            if not show_all and not _same_fournisseur_item(self._facture_item, c):
+                continue
             txt = f"{c.get('numero','')} {c.get('tiers','')} {c.get('identifiant','')} {c.get('base_tej',0)}".lower()
             if not q or q in txt:
                 self._filtered.append(c)
@@ -561,17 +625,31 @@ class _SelectFactureDialog(QDialog):
     def __init__(self, parent, unlinked_factures: list, cert_item: dict):
         super().__init__(parent)
         self.setWindowTitle(f"🔗 Choisir une facture pour le certificat : {cert_item.get('tiers')} ({cert_item.get('base_tej', 0):.3f} DT)")
-        self.resize(800, 420)
+        self.resize(800, 440)
         self.selected_facture: Optional[dict] = None
         self.unlinked_factures = unlinked_factures
+        self._cert_item = cert_item
 
         vl = QVBoxLayout(self)
-        vl.addWidget(QLabel("Sélectionnez la facture d'achat correspondante à ce certificat TEJ :"))
+        vl.addWidget(QLabel(f"Sélectionnez la facture d'achat correspondante ({cert_item.get('tiers') or 'Bénéficiaire'}) :"))
 
+        h_flt = QHBoxLayout()
         self._search = QLineEdit()
         self._search.setPlaceholderText("Filtrer par fournisseur, N° facture, identifiant, montant...")
         self._search.textChanged.connect(self._populate)
-        vl.addWidget(self._search)
+        h_flt.addWidget(self._search, stretch=1)
+
+        nb_same = sum(1 for f in unlinked_factures if _same_fournisseur_item(cert_item, f))
+        lbl_all = (
+            "Afficher tous les fournisseurs"
+            if nb_same > 0
+            else "Afficher tous les fournisseurs (0 pour ce fournisseur)"
+        )
+        self._chk_all_fournisseurs = QCheckBox(lbl_all)
+        self._chk_all_fournisseurs.setChecked(False)
+        self._chk_all_fournisseurs.toggled.connect(self._populate)
+        h_flt.addWidget(self._chk_all_fournisseurs)
+        vl.addLayout(h_flt)
 
         self._table = QTableWidget(0, 5)
         self._table.setHorizontalHeaderLabels(["N° Facture", "Date", "Fournisseur", "Total TTC (DT)", "Statut"])
@@ -597,8 +675,11 @@ class _SelectFactureDialog(QDialog):
 
     def _populate(self):
         q = self._search.text().strip().lower()
+        show_all = self._chk_all_fournisseurs.isChecked()
         self._filtered = []
         for f in self.unlinked_factures:
+            if not show_all and not _same_fournisseur_item(self._cert_item, f):
+                continue
             txt = f"{f.get('numero','')} {f.get('tiers','')} {f.get('identifiant','')} {f.get('total_ttc',0)}".lower()
             if not q or q in txt:
                 self._filtered.append(f)
@@ -668,7 +749,8 @@ class _RapprochementTejDialog(QDialog):
         self.decl = decl
         self.societe_nom = societe_nom or self._safe_societe_nom(decl)
         self.factures_achats = factures_achats
-        self.retenue_details = retenue_details
+        # Exclure les retenues sur salaires (IRPP / CSS Paie) du rapprochement TEJ achats
+        self.retenue_details = [d for d in (retenue_details or []) if not _is_retenue_salaire(d)]
         self._db_session_factory = db_session_factory  # callback() -> contextmanager session
         self._all_items = []
         self._displayed_items = []
@@ -678,129 +760,282 @@ class _RapprochementTejDialog(QDialog):
         self._populate_table()
 
     def _compute_rapprochement(self):
+        """Rapprochement automatique multi-passes haute précision :
+          Passe 0 : Liaisons déjà persistées en base (facture.retenue_detail_id / detail.facture_achat_id)
+          Passe 1 : N° Facture ↔ N° Certificat (exact, sans zéros en tête, ou partiel) avec priorité même fournisseur
+          Passe 2 : Même fournisseur + Montant TTC exact (±0.050 D ou hors timbre 1.000 D)
+          Passe 3 : Rapprochement groupé automatique (N factures du même fournisseur ↔ 1 certificat TEJ)
+        """
+        from itertools import combinations
+        import re as _re
+
         def clean(s):
             if not s:
                 return ""
             return "".join(c for c in str(s).upper() if c.isalnum())
 
-        used_detail_ids = set()
-        self._all_items = []
+        def num_core(s):
+            """Extrait la partie numérique sans zéros en tête (ex. 'FA-00452' -> '452')."""
+            c = clean(s)
+            if not c:
+                return ""
+            stripped = c.lstrip("0")
+            return stripped or "0"
 
-        # Achats >= 1000 DT TTC
+        def digits_core(s):
+            """Extrait uniquement les chiffres sans zéros en tête."""
+            d = "".join(ch for ch in str(s or "") if ch.isdigit()).lstrip("0")
+            return d
+
+        def _match_tiers(f_info: dict, d_info: dict) -> bool:
+            if f_info["tiers_id"] is not None and d_info["tiers_id"] is not None:
+                if int(f_info["tiers_id"]) == int(d_info["tiers_id"]):
+                    return True
+            if f_info["fid"] and d_info["fid"]:
+                if f_info["fid"] == d_info["fid"]:
+                    return True
+                if len(f_info["fid"]) >= 7 and len(d_info["fid"]) >= 7 and f_info["fid"][:8] == d_info["fid"][:8]:
+                    return True
+            if f_info["cin"] and d_info["cin"] and f_info["cin"] == d_info["cin"]:
+                return True
+            fn, dn = f_info["nom"], d_info["nom"]
+            if fn and dn:
+                generic_prefixes = {"STE", "STEG", "SOCIETE", "SARL", "SUARL", "ETS", "SA"}
+                if fn == dn:
+                    return True
+                if (len(fn) >= 4 and len(dn) >= 4
+                        and (fn in dn or dn in fn)
+                        and fn not in generic_prefixes
+                        and dn not in generic_prefixes):
+                    return True
+            return False
+
+        def _date_gap_days(f_obj, d_obj) -> int:
+            try:
+                f_dt = getattr(f_obj, "date_facture", None)
+                d_str = getattr(d_obj, "date_paiement", None) or getattr(d_obj, "date_creation", None) or ""
+                if not f_dt or not d_str:
+                    return 30
+                f_d = f_dt.date() if hasattr(f_dt, "date") else f_dt
+                m = _re.search(r"(\d{4})-(\d{2})-(\d{2})", str(d_str))
+                if m:
+                    from datetime import date as _date
+                    d_d = _date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+                    return abs((d_d - f_d).days)
+                m2 = _re.search(r"(\d{2})/(\d{2})/(\d{4})", str(d_str))
+                if m2:
+                    from datetime import date as _date
+                    d_d = _date(int(m2.group(3)), int(m2.group(2)), int(m2.group(1)))
+                    return abs((d_d - f_d).days)
+            except Exception:
+                pass
+            return 30
+
+        self._all_items = []
         factures_1000 = [f for f in self.factures_achats if float(f.total_ttc or 0) >= 1000.0]
 
+        # Pré-calcul des métadonnées factures et certificats
+        f_infos: list[dict] = []
         for f in factures_1000:
             f_nom = (f.fournisseur or "").strip()
             f_ttc = float(f.total_ttc or 0)
-
-            # ── Accès défensif à la relation tiers_fournisseur ──
             tiers = self._safe_tiers(f)
-            f_id = ""
-            f_cin = ""
-            f_tiers_id = getattr(f, "fournisseur_tiers_id", None)
-            if tiers is not None:
-                f_id = getattr(tiers, 'identifiant_fiscal', None) or ""
-                f_cin = getattr(tiers, 'cin', None) or ""
+            f_id = getattr(tiers, 'identifiant_fiscal', None) or "" if tiers is not None else ""
+            f_cin = getattr(tiers, 'cin', None) or "" if tiers is not None else ""
+            f_infos.append({
+                "obj": f,
+                "f_nom": f_nom,
+                "f_id": f_id,
+                "f_cin": f_cin,
+                "f_ttc": f_ttc,
+                "tiers_id": getattr(f, "fournisseur_tiers_id", None),
+                "fid": clean(f_id),
+                "cin": clean(f_cin),
+                "nom": clean(f_nom),
+                "num": clean(f.facture_numero),
+                "num_core": num_core(f.facture_numero),
+                "digits": digits_core(f.facture_numero),
+            })
 
-            clean_fid = clean(f_id)
-            clean_fcin = clean(f_cin)
-            clean_fnom = clean(f_nom)
-            clean_fnum = clean(f.facture_numero)
-            clean_fdate = clean(f.date_facture.strftime("%d/%m/%Y")) if f.date_facture else ""
-            clean_fdate_short = clean(f.date_facture.strftime("%d%m%Y")) if f.date_facture else ""
+        d_infos: list[dict] = []
+        d_by_id: dict[int, dict] = {}
+        for d in self.retenue_details:
+            num_raw = getattr(d, "num_cert", None) or ""
+            di = {
+                "obj": d,
+                "tiers_id": getattr(d, "tiers_id", None),
+                "fid": clean(getattr(d, "identifiant_fiscal_beneficiaire", None) or ""),
+                "cin": clean(getattr(d, "cin_beneficiaire", None) or ""),
+                "nom": clean(getattr(d, "nom_beneficiaire", None) or ""),
+                "num": clean(num_raw),
+                "num_core": num_core(num_raw),
+                "digits": digits_core(num_raw),
+                "base": float(d.base_retenue or 0),
+            }
+            d_infos.append(di)
+            d_by_id[d.id] = di
 
-            best_det = None
-            diff_final = 0.0
+        # Résultats d'appariement : fact_idx -> (det_obj, mode_label, ratio_part)
+        matched_f: dict[int, tuple[Any, str, float]] = {}
+        used_detail_ids: set[int] = set()
 
-            # 0. Priorité absolue : Facture déjà liée en base à un certificat précis
-            # (Autorise le partage d'un même certificat groupé entre plusieurs factures sans doublon)
-            f_rd_id = getattr(f, 'retenue_detail_id', None)
-            if f_rd_id:
-                for d in self.retenue_details:
-                    if d.id == f_rd_id:
-                        best_det = d
-                        diff_final = round(float(best_det.base_retenue or 0) - f_ttc, 3)
-                        used_detail_ids.add(best_det.id)
-                        break
+        # ── PASSE 0 : Liaisons déjà persistées en base (autorise N factures sur 1 certificat) ──
+        for idx, fi in enumerate(f_infos):
+            f = fi["obj"]
+            f_rd_id = getattr(f, "retenue_detail_id", None)
+            if f_rd_id and f_rd_id in d_by_id:
+                matched_f[idx] = (d_by_id[f_rd_id]["obj"], "db", 1.0)
+                used_detail_ids.add(f_rd_id)
+                continue
+            for di in d_infos:
+                if getattr(di["obj"], "facture_achat_id", None) == f.id:
+                    matched_f[idx] = (di["obj"], "db", 1.0)
+                    used_detail_ids.add(di["obj"].id)
+                    break
 
-            # 1. Recherche automatique des candidats si pas encore liée
-            # Règle stricte : le rapprochement automatique ne se fait QU'AVEC une
-            # correspondance entre le N° de facture et le N° chez le déclarant (num_cert).
-            if not best_det and clean_fnum:
-                candidates = []
-                for d in self.retenue_details:
-                    if d.id in used_detail_ids:
-                        continue
+        # Ajuster quote-part si plusieurs factures partagent le même certificat persisté en base
+        by_det_db: dict[int, list[int]] = {}
+        for idx, (d_obj, mode, _r) in matched_f.items():
+            by_det_db.setdefault(d_obj.id, []).append(idx)
+        for det_id, idxs in by_det_db.items():
+            if len(idxs) > 1:
+                tot_g = sum(f_infos[i]["f_ttc"] for i in idxs)
+                for i in idxs:
+                    ratio = (f_infos[i]["f_ttc"] / tot_g) if tot_g > 0 else (1.0 / len(idxs))
+                    matched_f[i] = (matched_f[i][0], f"groupe_db:{len(idxs)}", ratio)
 
-                    d_num = clean(getattr(d, "num_cert", None) or "")
-                    if not d_num:
-                        continue
+        # ── PASSE 1 : Correspondance N° Facture ↔ N° Certificat (tri global par score) ──
+        p1_pairs = []
+        for idx, fi in enumerate(f_infos):
+            if idx in matched_f or not fi["num"]:
+                continue
+            for di in d_infos:
+                d = di["obj"]
+                if d.id in used_detail_ids or not di["num"]:
+                    continue
+                tiers_ok = _match_tiers(fi, di)
+                exact_num = (fi["num"] == di["num"]) or (
+                    bool(fi["num_core"]) and fi["num_core"] == di["num_core"] and len(fi["num_core"]) >= 3
+                )
+                digits_eq = (
+                    not exact_num and tiers_ok
+                    and len(fi["digits"]) >= 3 and fi["digits"] == di["digits"]
+                )
+                partial_num = (
+                    not exact_num and not digits_eq and tiers_ok
+                    and len(fi["num"]) >= 4 and len(di["num"]) >= 4
+                    and (fi["num"] in di["num"] or di["num"] in fi["num"])
+                )
+                if not (exact_num or digits_eq or partial_num):
+                    continue
 
-                    # ── Match obligatoire par N° Facture ↔ N° chez le déclarant (num_cert) ──
-                    exact_num_match = (clean_fnum == d_num)
-                    partial_num_match = (
-                        not exact_num_match
-                        and len(clean_fnum) >= 4
-                        and len(d_num) >= 4
-                        and (clean_fnum in d_num or d_num in clean_fnum)
-                    )
-                    if not (exact_num_match or partial_num_match):
-                        continue
+                diff = round(di["base"] - fi["f_ttc"], 3)
+                dist = min(abs(diff), abs(diff + 1.0))
+                # Éviter tout faux positif si fournisseur différent et montant différent
+                if not tiers_ok and dist > 0.050:
+                    continue
 
-                    # ── Critère secondaire de tri : correspondance fournisseur (tiers_id, IF, CIN, Nom) ──
-                    d_tiers_id = getattr(d, "tiers_id", None)
-                    d_fid = clean(getattr(d, "identifiant_fiscal_beneficiaire", None) or "")
-                    d_cin = clean(getattr(d, "cin_beneficiaire", None) or "")
-                    d_nom = clean(getattr(d, "nom_beneficiaire", None) or "")
+                if exact_num and tiers_ok:
+                    prio = 0
+                elif digits_eq and tiers_ok:
+                    prio = 1
+                elif partial_num and tiers_ok:
+                    prio = 2
+                else:
+                    prio = 3  # exact_num + montant exact (tolérance si nom fournisseur différent)
+                p1_pairs.append((prio, dist, _date_gap_days(fi["obj"], d), idx, d))
 
-                    tiers_matched = False
-                    if f_tiers_id is not None and d_tiers_id is not None and f_tiers_id == d_tiers_id:
-                        tiers_matched = True
-                    elif clean_fid and d_fid and (
-                        clean_fid == d_fid or
-                        (len(clean_fid) >= 7 and len(d_fid) >= 7 and clean_fid[:8] == d_fid[:8])
-                    ):
-                        tiers_matched = True
-                    elif clean_fcin and d_cin and clean_fcin == d_cin:
-                        tiers_matched = True
-                    elif clean_fnom and d_nom:
-                        generic_prefixes = {"STE", "STEG", "SOCIETE", "SARL", "SUARL", "ETS"}
-                        if clean_fnom == d_nom:
-                            tiers_matched = True
-                        elif (len(clean_fnom) >= 4 and len(d_nom) >= 4
-                              and (clean_fnom in d_nom or d_nom in clean_fnom)
-                              and clean_fnom not in generic_prefixes
-                              and d_nom not in generic_prefixes):
-                            tiers_matched = True
+        p1_pairs.sort(key=lambda x: (x[0], x[1], x[2]))
+        for _prio, _dist, _gap, idx, d in p1_pairs:
+            if idx in matched_f or d.id in used_detail_ids:
+                continue
+            matched_f[idx] = (d, "num", 1.0)
+            used_detail_ids.add(d.id)
 
-                    d_base = float(d.base_retenue or 0)
-                    diff = round(d_base - f_ttc, 3)
-                    dist = min(abs(diff), abs(diff + 1.0))
+        # ── PASSE 2 : Même fournisseur + Montant TTC exact (±0.050 D ou hors timbre 1 DT) ──
+        p2_pairs = []
+        for idx, fi in enumerate(f_infos):
+            if idx in matched_f:
+                continue
+            for di in d_infos:
+                d = di["obj"]
+                if d.id in used_detail_ids:
+                    continue
+                if not _match_tiers(fi, di):
+                    continue
+                diff = round(di["base"] - fi["f_ttc"], 3)
+                dist = min(abs(diff), abs(diff + 1.0))
+                if dist <= 0.050:
+                    p2_pairs.append((dist, _date_gap_days(fi["obj"], d), idx, d))
 
-                    # Priorité : exact+tiers (0) > exact (1) > partiel+tiers (2) > partiel (3)
-                    if exact_num_match and tiers_matched:
-                        match_prio = 0
-                    elif exact_num_match:
-                        match_prio = 1
-                    elif partial_num_match and tiers_matched:
-                        match_prio = 2
-                    else:
-                        match_prio = 3
+        p2_pairs.sort(key=lambda x: (x[0], x[1]))
+        for _dist, _gap, idx, d in p2_pairs:
+            if idx in matched_f or d.id in used_detail_ids:
+                continue
+            matched_f[idx] = (d, "montant", 1.0)
+            used_detail_ids.add(d.id)
 
-                    candidates.append((match_prio, dist, diff, d))
+        # ── PASSE 3 : Groupement automatique N factures du même fournisseur ↔ 1 certificat ──
+        for di in d_infos:
+            d = di["obj"]
+            if d.id in used_detail_ids or di["base"] <= 0.0:
+                continue
+            unmatched_same = [
+                idx for idx, fi in enumerate(f_infos)
+                if idx not in matched_f and _match_tiers(fi, di) and fi["f_ttc"] < di["base"] + 1.0
+            ]
+            if len(unmatched_same) < 2:
+                continue
+            # Limiter la combinatoire à 8 factures max par fournisseur pour rester instantané
+            pool = unmatched_same[:8]
+            found_combo = None
+            for k in range(2, min(5, len(pool) + 1)):
+                hits = []
+                for comb in combinations(pool, k):
+                    s_ttc = round(sum(f_infos[i]["f_ttc"] for i in comb), 3)
+                    diff_g = round(di["base"] - s_ttc, 3)
+                    if (abs(diff_g) <= 0.050
+                            or abs(diff_g + 1.0) <= 0.050
+                            or abs(diff_g + k * 1.0) <= 0.050):
+                        hits.append(comb)
+                if len(hits) == 1:
+                    found_combo = hits[0]
+                    break
+            if found_combo is not None:
+                tot_g = round(sum(f_infos[i]["f_ttc"] for i in found_combo), 3)
+                for i in found_combo:
+                    ratio = (f_infos[i]["f_ttc"] / tot_g) if tot_g > 0 else (1.0 / len(found_combo))
+                    matched_f[i] = (d, f"groupe_auto:{len(found_combo)}", ratio)
+                used_detail_ids.add(d.id)
 
-                if candidates:
-                    candidates.sort(key=lambda x: (x[0], x[1]))
-                    best_det = candidates[0][3]
-                    diff_final = candidates[0][2]
-                    used_detail_ids.add(best_det.id)
-
+        # ── Construction des lignes factures ──
+        for idx, fi in enumerate(f_infos):
+            f = fi["obj"]
+            f_nom = fi["f_nom"]
+            f_id = fi["f_id"]
+            f_ttc = fi["f_ttc"]
+            f_tiers_id = fi["tiers_id"]
             is_prev = (getattr(f, 'declaration_id', None) != self.decl.id)
 
-            if best_det:
-                diff = diff_final
-                if abs(diff) <= 0.050:
-                    statut = "✅ Conforme"
+            if idx in matched_f:
+                best_det, mode, ratio = matched_f[idx]
+                base_part = round(float(best_det.base_retenue or 0) * ratio, 3)
+                rs_part = round(float(best_det.montant_retenue or 0) * ratio, 3)
+                diff = round(base_part - f_ttc, 3)
+
+                if mode.startswith("groupe_"):
+                    n_g = mode.split(":", 1)[1]
+                    if abs(diff) <= 0.050:
+                        statut = f"✅ Groupé auto ({n_g} fact.)"
+                        statut_key = "conforme"
+                    elif abs(diff + 1.0) <= 0.050:
+                        statut = f"✅ Groupé hors timbre ({n_g} fact.)"
+                        statut_key = "conforme"
+                    else:
+                        statut = f"⚠️ Écart groupé ({diff:+.3f} D)"
+                        statut_key = "ecart"
+                elif abs(diff) <= 0.050:
+                    statut = "✅ Conforme (Tiers+Montant)" if mode == "montant" else "✅ Conforme"
                     statut_key = "conforme"
                 elif abs(diff + 1.0) <= 0.050:
                     statut = "✅ Conforme (Hors timbre 1 DT)"
@@ -823,14 +1058,15 @@ class _RapprochementTejDialog(QDialog):
                     "date": f.date_facture.strftime("%d/%m/%Y") if f.date_facture else "",
                     "numero": num_display,
                     "num_cert": cert_num,
+                    "tiers_id": f_tiers_id,
                     "tiers": f_nom,
                     "identifiant": f_id or getattr(best_det, 'identifiant_fiscal_beneficiaire', '') or getattr(best_det, 'cin_beneficiaire', '') or "",
                     "total_ttc": f_ttc,
-                    "base_tej": float(best_det.base_retenue or 0),
+                    "base_tej": base_part,
                     "ecart": diff,
                     "code_rs": str(best_det.code_retenue or ""),
                     "taux_rs": float(best_det.taux_retenue or 0),
-                    "montant_rs": float(best_det.montant_retenue or 0),
+                    "montant_rs": rs_part,
                     "is_previous_month": is_prev,
                 })
             else:
@@ -851,6 +1087,7 @@ class _RapprochementTejDialog(QDialog):
                     "date": f.date_facture.strftime("%d/%m/%Y") if f.date_facture else "",
                     "numero": f.facture_numero or f"FA{f.ordre or ''}",
                     "num_cert": "",
+                    "tiers_id": f_tiers_id,
                     "tiers": f_nom,
                     "identifiant": f_id,
                     "total_ttc": f_ttc,
@@ -875,6 +1112,7 @@ class _RapprochementTejDialog(QDialog):
                     "numero": f"TEJ: {d_num}",
                     "num_cert": d.num_cert or "",
                     "retenue_detail_id": d.id,
+                    "tiers_id": getattr(d, "tiers_id", None),
                     "tiers": d.nom_beneficiaire or "",
                     "identifiant": d.identifiant_fiscal_beneficiaire or d.cin_beneficiaire or "",
                     "total_ttc": 0.0,
@@ -1107,7 +1345,9 @@ class _RapprochementTejDialog(QDialog):
                 # Synthèse virtuelle pour la boîte de choix
                 proxy_fact = {
                     "numero": f"{len(sel_facts)} factures sélectionnées",
+                    "tiers_id": sel_facts[0].get("tiers_id"),
                     "tiers": sel_facts[0].get("tiers", ""),
+                    "identifiant": sel_facts[0].get("identifiant", ""),
                     "total_ttc": round(sum(float(f.get("total_ttc", 0.0) or 0.0) for f in sel_facts), 3),
                 }
                 dlg = _SelectCertificatDialog(self, unlinked_certs, proxy_fact)
@@ -4776,15 +5016,25 @@ class FacturesTabQt(QWidget):
                                  .order_by(FactureAchat.date_facture.asc(),
                                            FactureAchat.id.asc())
                                  .all())
-                # Factures des mois précédents non encore rapprochées (Point 1)
+                # Factures des mois STRICTEMENT précédents non encore rapprochées (Point 1)
                 factures_precedentes = []
                 if getattr(decl, 'societe_id', None):
+                    from sqlalchemy import and_, or_
+                    from models import DeclarationMensuelle
+                    prev_period_cond = or_(
+                        DeclarationMensuelle.annee < decl.annee,
+                        and_(
+                            DeclarationMensuelle.annee == decl.annee,
+                            DeclarationMensuelle.mois < decl.mois,
+                        ),
+                    )
                     factures_precedentes = (
                         session.query(FactureAchat)
+                        .join(DeclarationMensuelle, FactureAchat.declaration_id == DeclarationMensuelle.id)
                         .options(joinedload(FactureAchat.tiers_fournisseur))
                         .filter(
                             FactureAchat.societe_id == decl.societe_id,
-                            FactureAchat.declaration_id != decl.id,
+                            prev_period_cond,
                             FactureAchat.total_ttc >= 1000.0,
                             (FactureAchat.is_rapproche_tej == False)  # noqa: E712
                             | (FactureAchat.is_rapproche_tej.is_(None)),
@@ -4802,16 +5052,24 @@ class FacturesTabQt(QWidget):
 
                 details_mois = (session.query(RetenueDetail)
                                 .filter_by(declaration_id=decl.id).all())
-                # Proposition 3 : Inclure aussi les retenues TEJ des mois précédents non encore rapprochées
+                # Proposition 3 : Inclure uniquement les retenues TEJ des mois STRICTEMENT précédents
                 details_precedents = []
                 if getattr(decl, 'societe_id', None):
+                    from sqlalchemy import and_, or_
                     from models import DeclarationMensuelle
+                    prev_period_cond_d = or_(
+                        DeclarationMensuelle.annee < decl.annee,
+                        and_(
+                            DeclarationMensuelle.annee == decl.annee,
+                            DeclarationMensuelle.mois < decl.mois,
+                        ),
+                    )
                     details_precedents = (
                         session.query(RetenueDetail)
                         .join(DeclarationMensuelle, RetenueDetail.declaration_id == DeclarationMensuelle.id)
                         .filter(
                             DeclarationMensuelle.societe_id == decl.societe_id,
-                            DeclarationMensuelle.id != decl.id,
+                            prev_period_cond_d,
                             RetenueDetail.facture_achat_id.is_(None),
                             (RetenueDetail.statut_tej != 'Annulé') | (RetenueDetail.statut_tej.is_(None))
                         )
@@ -4820,7 +5078,7 @@ class FacturesTabQt(QWidget):
                 seen_d_ids: set[int] = set()
                 details = []
                 for _det in (details_mois + details_precedents):
-                    if _det.id not in seen_d_ids:
+                    if _det.id not in seen_d_ids and not _is_retenue_salaire(_det):
                         seen_d_ids.add(_det.id)
                         details.append(_det)
                 from models import Societe

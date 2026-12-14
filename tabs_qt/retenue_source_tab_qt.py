@@ -51,23 +51,44 @@ RET_COLS = [
 ]
 
 DET_COLS = [
-    ("Bénéficiaire", 180, Qt.AlignmentFlag.AlignLeft),
-    ("CIN",          100, Qt.AlignmentFlag.AlignLeft),
-    ("IF",           110, Qt.AlignmentFlag.AlignLeft),
-    ("Base (D)",     110, Qt.AlignmentFlag.AlignRight),
-    ("Taux",          70, Qt.AlignmentFlag.AlignCenter),
-    ("Montant (D)",  110, Qt.AlignmentFlag.AlignRight),
+    ("Bénéficiaire",  180, Qt.AlignmentFlag.AlignLeft),
+    ("CIN",           100, Qt.AlignmentFlag.AlignLeft),
+    ("IF",            110, Qt.AlignmentFlag.AlignLeft),
+    ("Date paiement", 105, Qt.AlignmentFlag.AlignCenter),
+    ("Date saisie",   105, Qt.AlignmentFlag.AlignCenter),
+    ("Base (D)",      110, Qt.AlignmentFlag.AlignRight),
+    ("Taux",           70, Qt.AlignmentFlag.AlignCenter),
+    ("Montant (D)",   110, Qt.AlignmentFlag.AlignRight),
 ]
 
+def _fmt_date_fr(val) -> str:
+    """Formate une date (YYYY-MM-DD, JJ/MM/AAAA ou date/datetime) en JJ/MM/AAAA."""
+    if not val:
+        return ""
+    s = str(val).strip()
+    if len(s) >= 10 and s[4] == "-" and s[7] == "-":
+        return f"{s[8:10]}/{s[5:7]}/{s[0:4]}"
+    return s
+
 class NumericItem(QTableWidgetItem):
-    """Permet de trier numériquement les colonnes qui ressemblent à des nombres."""
+    """Permet de trier numériquement les nombres et chronologiquement les dates JJ/MM/AAAA."""
     def __lt__(self, other):
+        t1 = self.text().strip()
+        t2 = other.text().strip()
+        # Tri chronologique pour les dates JJ/MM/AAAA
+        if len(t1) == 10 and t1[2] == "/" and t1[5] == "/" and len(t2) == 10 and t2[2] == "/" and t2[5] == "/":
+            try:
+                k1 = (int(t1[6:10]), int(t1[3:5]), int(t1[0:2]))
+                k2 = (int(t2[6:10]), int(t2[3:5]), int(t2[0:2]))
+                return k1 < k2
+            except ValueError:
+                pass
         try:
-            v1_str = self.text().replace('D', '').replace('%', '').strip()
-            v2_str = other.text().replace('D', '').replace('%', '').strip()
+            v1_str = t1.replace('D', '').replace('%', '').strip()
+            v2_str = t2.replace('D', '').replace('%', '').strip()
             return float(v1_str) < float(v2_str)
         except (ValueError, TypeError):
-            return self.text() < other.text()
+            return t1 < t2
 
 
 class RetenueSourceTabQt(QWidget):
@@ -352,12 +373,16 @@ class RetenueSourceTabQt(QWidget):
             for d in details:
                 row = t.rowCount()
                 t.insertRow(row)
+                raw_t = float(d.taux_retenue or 0.0)
+                taux_disp = raw_t * 100.0 if 0.0 < raw_t < 0.5 else raw_t
                 vals = [
                     d.nom_beneficiaire or "",
                     d.cin_beneficiaire or "",
                     d.identifiant_fiscal_beneficiaire or "",
+                    _fmt_date_fr(getattr(d, "date_paiement", None)),
+                    _fmt_date_fr(getattr(d, "date_creation", None)),
                     f"{d.base_retenue or 0:.3f}",
-                    f"{(d.taux_retenue or 0):.1f}%",
+                    f"{taux_disp:.1f}%",
                     f"{d.montant_retenue or 0:.3f}",
                 ]
                 for c, (v, (_, _, align)) in enumerate(zip(vals, DET_COLS)):
@@ -1201,9 +1226,16 @@ class RetenueDetailDialog(QDialog):
         self._nom  = QLineEdit()
         self._cin  = QLineEdit()
         self._if_  = QLineEdit()
+        self._date_paiement = QLineEdit()
+        self._date_paiement.setPlaceholderText("JJ/MM/AAAA")
+        from datetime import date as _date
+        self._date_saisie = QLineEdit(_date.today().strftime("%d/%m/%Y"))
+        self._date_saisie.setPlaceholderText("JJ/MM/AAAA")
         fl.addRow("Nom bénéficiaire * :", self._nom)
         fl.addRow("CIN :", self._cin)
         fl.addRow("Identifiant fiscal :", self._if_)
+        fl.addRow("Date paiement :", self._date_paiement)
+        fl.addRow("Date saisie :", self._date_saisie)
 
         self._base_spin = QDoubleSpinBox()
         self._base_spin.setMaximum(999_999_999); self._base_spin.setDecimals(3)
@@ -1251,6 +1283,8 @@ class RetenueDetailDialog(QDialog):
                     nom_beneficiaire=self._nom.text().strip(),
                     cin_beneficiaire=self._cin.text().strip() or None,
                     identifiant_fiscal_beneficiaire=self._if_.text().strip() or None,
+                    date_paiement=self._date_paiement.text().strip() or None,
+                    date_creation=self._date_saisie.text().strip() or None,
                     base_retenue=self._base_spin.value(),
                     taux_retenue=self._taux_spin.value(),
                     montant_retenue=self._montant_spin.value(),

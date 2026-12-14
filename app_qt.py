@@ -35,8 +35,14 @@ _LANG_BADGE_COLORS: dict[str, tuple[str, str]] = {
 _LEADING_MENU_EMOJIS = (
     "📤", "📥", "⏭️", "🏛️", "📈", "🏗️", "🧾", "💼", "📋", "📅",
     "📊", "🔍", "⚡", "⚠️", "🗄️", "🎨", "📖", "🔄", "📄", "🌐",
+    "🏠", "💿", "💡", "💳", "📑", "🏥",
     "🇫🇷", "🇹🇳", "🇬🇧",
 )
+
+
+def _escape_qt_ampersand(text: str) -> str:
+    """Échappe les '&' simples en '&&' pour éviter que Qt ne les transforme en raccourci '_'."""
+    return text.replace("&&", "\x00").replace("&", "&&").replace("\x00", "&&")
 
 
 def _clean_menu_text(text: str) -> str:
@@ -415,7 +421,7 @@ class MainWindowQt(QMainWindow):
             """Crée une QAction traduite avec icône 16x16 et raccourci optionnel."""
             translated = tr(label)
             text = _clean_menu_text(translated) if icon else translated
-            a = QAction(text, self)
+            a = QAction(_escape_qt_ampersand(text), self)
             if icon:
                 a.setIcon(_menu_icon(icon))
             if shortcut:
@@ -427,7 +433,7 @@ class MainWindowQt(QMainWindow):
             """Crée un sous-menu traduit doté d'une petite icône."""
             translated = tr(label)
             text = _clean_menu_text(translated) if icon else translated
-            sub = parent_menu.addMenu(text)
+            sub = parent_menu.addMenu(_escape_qt_ampersand(text))
             if icon:
                 sub.setIcon(_menu_icon(icon))
             return sub
@@ -479,19 +485,24 @@ class MainWindowQt(QMainWindow):
         m_dm.addAction(rw_act("Init retenues par défaut", self._init_default_retenues, icon="🧰"))
         m_dm.addAction(rw_act("Init taxes CA par défaut", self._init_default_autres_taxes, icon="🧮"))
 
-        # 2. IRPP / IS & Comptabilité fiscale annuelle
+        # 2. IRPP / IS & Déclaration Employeur (Fiscalité annuelle)
         m_irpp = add_submenu(m_decl, "🏛️ IRPP / IS & Acomptes", "🏛️")
         m_irpp.addAction(act("🏛️ IRPP / IS & Acomptes provisionnels…", self._open_irpp_is_acomptes, icon="🏛️"))
+        m_irpp.addAction(act("📋 Déclaration Employeur (Annuelle · Template officiel & DGI)…", self._generate_dec_employeur, icon="📋"))
         m_irpp.addSeparator()
         m_irpp.addAction(act("📈 État de Résultat Comptable & Fiscal…", self._open_etat_resultat, icon="📈"))
         m_irpp.addAction(rw_act("🏗️ Immobilisations & Amortissements…", self._open_immobilisations, icon="🏗️"))
         m_irpp.addAction(rw_act("🧾 Frais Généraux & Charges Diverses…", self._open_charges_diverses, icon="🧾"))
 
-        # 3. Paie & Déclaration Employeur
-        m_emp = add_submenu(m_decl, "💼 Paie & Déclaration Employeur", "💼")
+        # 3. Paie & CNSS
+        m_emp = add_submenu(m_decl, "💼 Paie & CNSS", "💼")
         m_emp.addAction(rw_act("💼 Saisie de la Paie (RS · TFP · FOPROLOS)…", self._open_paie_mensuelle, icon="💼"))
         m_emp.addAction(act("💿 Déclaration Trimestrielle CNSS (DS — Manuel & CD)…", self._open_cnss_trimestrielle, icon="💿"))
-        m_emp.addAction(act("📋 Déclaration Employeur (template officiel)", self._generate_dec_employeur, icon="📋"))
+        m_emp_docs = add_submenu(m_emp, "📑 Imprimés Salariés & CNSS", "📑")
+        m_emp_docs.addAction(act("📄 Certificat de Retenue IRPP Salarié (Annuel)…", lambda: self._open_documents_salaries(0), icon="📄"))
+        m_emp_docs.addAction(act("🏥 Demande d'Immatriculation Travailleur Salarié (CNSS N45)…", lambda: self._open_documents_salaries(1), icon="🏥"))
+        m_emp_docs.addAction(act("📋 Déclaration de Recrutement de Nouveaux Employés (CNSS AT 18)…", lambda: self._open_documents_salaries(2), icon="📋"))
+        m_emp_docs.addAction(act("🧾 Attestation des Salaires Déclarés (CNSS P 02)…", lambda: self._open_documents_salaries(3), icon="🧾"))
 
         # 3b. Contrats de Location & Loyers (Charges & Produits)
         m_loyers = add_submenu(m_decl, "🏠 Contrats de Location & Loyers", "🏠")
@@ -509,7 +520,7 @@ class MainWindowQt(QMainWindow):
         m_decl.addAction(act("Impression Chèques · Traites · Virements…", self._open_cheque_printer, icon="💳"))
 
         # ── Fichier Tiers & Bénéficiaires (unifié) ─────────────────────────
-        m_tiers = mb.addMenu(tr("Tiers & Bénéficiaires"))
+        m_tiers = mb.addMenu(_escape_qt_ampersand(tr("Tiers & Bénéficiaires")))
         m_tiers.addAction(act("Tous les tiers (Ctrl+T)", self._open_tiers_file, "Ctrl+T", "👥"))
         m_tiers.addAction(act("Fournisseurs", lambda: self._open_tiers_file("fournisseur"), icon="🏭"))
         m_tiers.addAction(act("Clients", lambda: self._open_tiers_file("client"), icon="🤝"))
@@ -1526,6 +1537,26 @@ class MainWindowQt(QMainWindow):
             import traceback
             traceback.print_exc()
             styled_critical(self, "Erreur", str(e))
+
+    def _open_documents_salaries(self, initial_tab: int = 0):
+        """Ouvre le dialogue des formulaires officiels salariés sur l'imprimé demandé (0=IRPP, 1=N45, 2=AT18, 3=P02)."""
+        if not self.current_societe:
+            styled_warning(self, "Attention", "Veuillez sélectionner une société.")
+            return
+        try:
+            from documents_salaries_pdf import DocumentsSalariesDialogQt
+            an = int(self.current_declaration.annee) if self.current_declaration else None
+            dlg = DocumentsSalariesDialogQt.create(
+                self,
+                db_manager=self.db_manager,
+                societe_id=int(self.current_societe.id),
+                annee=an,
+                initial_tab=initial_tab,
+                single_tab=True,
+            )
+            dlg.exec()
+        except Exception as e:
+            styled_critical(self, "Erreur", f"Impossible d'ouvrir les documents salariés :\n{e}")
 
     def _generate_etats_retenues(self, mode: str = "global"):
         """Ouvre le dialogue de génération des états retenues PDF."""

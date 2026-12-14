@@ -308,6 +308,7 @@ def build_version(
         "--include-module=updater_qt",
         "--include-module=feedback_dialog_qt",
         "--include-module=paie_pdf_qt",
+        "--include-module=documents_salaries_pdf",
         "--include-module=affectation_rs_tiers_dialog_qt",
         "--include-module=reglement_groupe_dialog_qt",
         "--include-module=utils_fiscal",

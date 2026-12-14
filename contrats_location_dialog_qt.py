@@ -2235,6 +2235,15 @@ class ContratsLocationDialogQt(QDialog):
         bar_bot.addWidget(lbl_hint)
         bar_bot.addStretch()
 
+        self._btn_pdf_print = QPushButton("🖨️ Exporter PDF / Imprimer…")
+        self._btn_pdf_print.setStyleSheet("background:#334155;color:white;font-weight:bold;padding:6px 14px;border-radius:4px;")
+        self._btn_pdf_print.setToolTip(
+            "Exporter en PDF ou imprimer la liste des contrats (ou le contrat sélectionné), "
+            "avec ou sans l'historique des augmentations de loyer."
+        )
+        self._btn_pdf_print.clicked.connect(self._on_export_print_contrats)
+        bar_bot.addWidget(self._btn_pdf_print)
+
         btn_close = QPushButton("Fermer")
         btn_close.clicked.connect(self.accept)
         bar_bot.addWidget(btn_close)
@@ -2478,6 +2487,112 @@ class ContratsLocationDialogQt(QDialog):
         dlg = EcheancierLoyersDialogQt(self, self.db_session, self.societe_id, annee=an, mois=mo, db_manager=self.db_manager)
         dlg.exec()
 
+    def _on_export_print_contrats(self):
+        """Ouvre le dialogue d'options d'export PDF / impression (avec ou sans historique des augmentations)."""
+        from PySide6.QtWidgets import QRadioButton, QFileDialog
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+
+        sel_id = self._selected_contrat_id()
+        filtre_sens = self._combo_filtre_sens.currentData() if hasattr(self, "_combo_filtre_sens") else "ALL"
+        filtre_lbl = self._combo_filtre_sens.currentText() if hasattr(self, "_combo_filtre_sens") else "Tous les contrats"
+
+        opt_dlg = QDialog(self)
+        opt_dlg.setWindowTitle("🖨️ Exporter PDF / Imprimer — Contrats de Location")
+        opt_dlg.setMinimumWidth(440)
+        vl = QVBoxLayout(opt_dlg)
+        vl.setSpacing(10)
+
+        gb_scope = QGroupBox("Périmètre d'édition")
+        vl_s = QVBoxLayout(gb_scope)
+        rb_all = QRadioButton(f"Tous les contrats affichés ({filtre_lbl})")
+        rb_sel = QRadioButton("Uniquement le contrat sélectionné")
+        rb_all.setChecked(True)
+        rb_sel.setEnabled(sel_id is not None)
+        vl_s.addWidget(rb_all)
+        vl_s.addWidget(rb_sel)
+        vl.addWidget(gb_scope)
+
+        chk_hist = QCheckBox("Inclure l'historique détaillé des augmentations de loyer")
+        chk_hist.setChecked(True)
+        chk_hist.setStyleSheet("font-weight: 600;")
+        vl.addWidget(chk_hist)
+
+        action_choice = {"mode": None}
+        btns = QHBoxLayout()
+        btn_pdf = QPushButton("📄 Exporter en PDF…")
+        btn_pdf.setStyleSheet("background:#0F766E;color:white;font-weight:bold;padding:6px 14px;border-radius:4px;")
+        btn_prt = QPushButton("🖨️ Aperçu & Imprimer")
+        btn_prt.setStyleSheet(f"background:{COLORS['primary']};color:white;font-weight:bold;padding:6px 14px;border-radius:4px;")
+        btn_ko = QPushButton("Annuler")
+
+        def _choose(m):
+            action_choice["mode"] = m
+            opt_dlg.accept()
+
+        btn_pdf.clicked.connect(lambda: _choose("pdf"))
+        btn_prt.clicked.connect(lambda: _choose("print"))
+        btn_ko.clicked.connect(opt_dlg.reject)
+        btns.addWidget(btn_pdf)
+        btns.addWidget(btn_prt)
+        btns.addStretch()
+        btns.addWidget(btn_ko)
+        vl.addLayout(btns)
+
+        if opt_dlg.exec() != QDialog.DialogCode.Accepted or not action_choice["mode"]:
+            return
+
+        inclure_hist = chk_hist.isChecked()
+        only_selected = rb_sel.isChecked() and sel_id is not None
+
+        try:
+            with self.db_session() as session:
+                soc = session.query(Societe).filter_by(id=self.societe_id).first()
+                q = session.query(ContratLocation).filter_by(societe_id=self.societe_id)
+                if only_selected:
+                    contrats = q.filter_by(id=sel_id).all()
+                    titre_f = "Fiche Contrat Sélectionné"
+                else:
+                    contrats = q.order_by(ContratLocation.is_actif.desc(), ContratLocation.date_debut.desc()).all()
+                    if filtre_sens == "CHARGE":
+                        contrats = [c for c in contrats if not getattr(c, "is_produit", False)]
+                    elif filtre_sens == "PRODUIT":
+                        contrats = [c for c in contrats if getattr(c, "is_produit", False)]
+                    titre_f = filtre_lbl
+
+                if not contrats:
+                    styled_warning(self, "Aucun contrat", "Aucun contrat à exporter ou imprimer.")
+                    return
+
+                # Précharger les augmentations avant fermeture de session
+                for c in contrats:
+                    _ = list(c.augmentations)
+
+                html_doc = build_contrats_location_html(
+                    soc, contrats, inclure_historique=inclure_hist, titre_filtre=titre_f
+                )
+
+            if action_choice["mode"] == "pdf":
+                suffix = "avec_historique" if inclure_hist else "synthese"
+                default_name = f"contrats_location_{suffix}_{date.today().strftime('%Y%m%d')}.pdf"
+                filepath, _ = QFileDialog.getSaveFileName(
+                    self, "Exporter les Contrats de Location en PDF", default_name, "Fichiers PDF (*.pdf)"
+                )
+                if not filepath:
+                    return
+                _render_html_to_pdf(html_doc, filepath)
+                if QMessageBox.question(
+                    self, "PDF Généré",
+                    f"✅ Export PDF enregistré :\n{filepath}\n\nVoulez-vous l'ouvrir maintenant ?",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                ) == QMessageBox.StandardButton.Yes:
+                    QDesktopServices.openUrl(QUrl.fromLocalFile(filepath))
+            else:
+                _preview_print_html(self, html_doc, "Aperçu avant impression — Contrats de Location")
+        except Exception as e:
+            logger.error(f"Erreur export/impression contrats : {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Impossible de générer l'édition PDF / impression : {e}")
+
 
 class EcheancierLoyersDialogQt(QDialog):
     """Suivi mensuel des échéances de loyers (paiements Charges & encaissements Produits + impression chèque)."""
@@ -2694,3 +2809,214 @@ class EcheancierLoyersDialogQt(QDialog):
         except Exception as e:
             logger.error(f"Erreur impression paiement loyer : {e}", exc_info=True)
             styled_critical(self, "Erreur Impression", str(e))
+
+
+def build_contrats_location_html(
+    soc: Any,
+    contrats: list[Any],
+    inclure_historique: bool = True,
+    titre_filtre: str = "",
+) -> str:
+    """Construit un document HTML A4 Paysage propre pour l'export PDF et l'impression des contrats."""
+    import html as _h
+
+    soc_nom = _h.escape(str(getattr(soc, "raison_sociale", "") or "Société"))
+    soc_mf = _h.escape(str(getattr(soc, "identifiant_fiscal", "") or "—"))
+    soc_adr = _h.escape(str(getattr(soc, "adresse", "") or ""))
+    today_str = date.today().strftime("%d/%m/%Y")
+    filtre_html = f" — {_h.escape(titre_filtre)}" if titre_filtre else ""
+    hist_badge = "Avec historique des augmentations" if inclure_historique else "Synthèse (sans historique)"
+
+    tot_ch = tot_ch_rs = tot_pr = tot_pr_rs = 0.0
+    nb_actifs = 0
+    for c in contrats:
+        l_m = float(getattr(c, "loyer_mensuel_ht", 0.0) or getattr(c, "loyer_initial_ht", 0.0) or 0.0)
+        rs_m = round(l_m * float(getattr(c, "taux_retenue", 0.15) or 0.0), 3)
+        if getattr(c, "is_actif", False):
+            nb_actifs += 1
+            if getattr(c, "is_produit", False):
+                tot_pr += l_m
+                tot_pr_rs += rs_m
+            else:
+                tot_ch += l_m
+                tot_ch_rs += rs_m
+
+    rows_html = []
+    for c in contrats:
+        is_prod = bool(getattr(c, "is_produit", False))
+        sens_lbl = "PRODUIT" if is_prod else "CHARGE"
+        sens_color = "#0F766E" if is_prod else "#B45309"
+        l_init = float(getattr(c, "loyer_initial_ht", 0.0) or 0.0)
+        l_act = float(getattr(c, "loyer_mensuel_ht", 0.0) or l_init)
+        t_rs = float(getattr(c, "taux_retenue", 0.15) or 0.0)
+        mt_rs = round(l_act * t_rs, 3)
+        tva_str = f"{float(getattr(c, 'taux_tva', 19.0) or 0.0):.0f}%" if getattr(c, "soumis_tva", False) else "0%"
+        d_deb = _h.escape(str(getattr(c, "date_debut", "") or "—"))
+        d_fin = _h.escape(str(getattr(c, "date_fin", "") or "Indét."))
+        ident = _h.escape(str(getattr(c, "bailleur_identifiant_fiscal", "") or getattr(c, "bailleur_cin", "") or "—"))
+        p_aug = _h.escape(str(getattr(c, "date_prochaine_augmentation", "") or "—"))
+        t_aug = float(getattr(c, "taux_augmentation", 0.0) or 0.0)
+        clause = f"+{t_aug:.1f}%" if t_aug > 0 else "—"
+        if getattr(c, "is_actif", False):
+            st_html = '<span style="color:#166534;font-weight:bold;">Actif</span>'
+        else:
+            st_html = f'<span style="color:#64748b;">Inactif ({d_fin})</span>'
+
+        rows_html.append(
+            f"<tr>"
+            f"<td style='color:{sens_color};font-weight:bold;text-align:center;'>{sens_lbl}</td>"
+            f"<td><b>{_h.escape(str(getattr(c, 'designation_local', '') or ''))}</b></td>"
+            f"<td>{_h.escape(str(getattr(c, 'bailleur_nom', '') or ''))}</td>"
+            f"<td>{ident}</td>"
+            f"<td style='text-align:center;'>{d_deb} → {d_fin}</td>"
+            f"<td style='text-align:right;'>{l_init:,.3f}</td>"
+            f"<td style='text-align:right;font-weight:bold;'>{l_act:,.3f}</td>"
+            f"<td style='text-align:center;'>{tva_str}</td>"
+            f"<td style='text-align:right;'>{t_rs*100:.1f}% ({mt_rs:,.3f})</td>"
+            f"<td style='text-align:center;'>{clause} / {p_aug}</td>"
+            f"<td style='text-align:center;'>{st_html}</td>"
+            f"</tr>"
+        )
+
+    hist_sections = []
+    if inclure_historique:
+        for c in contrats:
+            augs = sorted(
+                list(getattr(c, "augmentations", None) or []),
+                key=lambda a: str(getattr(a, "date_effet", "") or "")
+            )
+            if not augs:
+                continue
+            a_rows = []
+            for a in augs:
+                anc = float(getattr(a, "ancien_loyer", 0.0) or 0.0)
+                nouv = float(getattr(a, "nouveau_loyer", 0.0) or 0.0)
+                ecart = round(nouv - anc, 3)
+                tx = float(getattr(a, "taux_pourcentage", 0.0) or 0.0)
+                a_rows.append(
+                    f"<tr>"
+                    f"<td style='text-align:center;'>{_h.escape(str(getattr(a, 'date_effet', '') or '—'))}</td>"
+                    f"<td style='text-align:right;'>{anc:,.3f} DT</td>"
+                    f"<td style='text-align:center;'>+{tx:.2f} %</td>"
+                    f"<td style='text-align:right;font-weight:bold;'>{nouv:,.3f} DT</td>"
+                    f"<td style='text-align:right;color:#0F766E;'>+{ecart:,.3f} DT</td>"
+                    f"<td>{_h.escape(str(getattr(a, 'motif', '') or '—'))}</td>"
+                    f"</tr>"
+                )
+            sens_tag = "PRODUIT" if getattr(c, "is_produit", False) else "CHARGE"
+            hist_sections.append(
+                f"<div style='margin-top:14px; page-break-inside:avoid;'>"
+                f"<h4 style='margin:0 0 4px 0; color:#1E3A8A; font-size:10pt;'>"
+                f"📈 Historique des augmentations — [{sens_tag}] "
+                f"{_h.escape(str(getattr(c, 'designation_local', '') or ''))} "
+                f"({_h.escape(str(getattr(c, 'bailleur_nom', '') or ''))}) — {len(augs)} palier(s)"
+                f"</h4>"
+                f"<table class='sub'>"
+                f"<thead><tr><th>Date d'effet</th><th>Ancien Loyer HT</th><th>Taux</th>"
+                f"<th>Nouveau Loyer HT</th><th>Écart</th><th>Motif</th></tr></thead>"
+                f"<tbody>{''.join(a_rows)}</tbody></table></div>"
+            )
+
+    hist_block = ""
+    if inclure_historique:
+        if hist_sections:
+            hist_block = (
+                "<h3 style='margin-top:18px; color:#0F172A; border-bottom:2px solid #2563EB; padding-bottom:4px;'>"
+                "📜 Détail de l'historique des augmentations de loyer</h3>"
+                + "".join(hist_sections)
+            )
+        else:
+            hist_block = (
+                "<p style='margin-top:14px; color:#64748b; font-style:italic;'>"
+                "Aucune augmentation enregistrée sur les contrats sélectionnés.</p>"
+            )
+
+    return f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<style>
+  body {{ font-family: 'Segoe UI', Arial, sans-serif; font-size: 8.5pt; color: #0F172A; }}
+  h2 {{ margin: 0 0 4px 0; color: #1E3A8A; font-size: 13pt; }}
+  .meta {{ color: #475569; font-size: 8.5pt; margin-bottom: 10px; }}
+  .kpi {{ background: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; font-size: 9pt; }}
+  table {{ width: 100%; border-collapse: collapse; margin-top: 6px; }}
+  th {{ background: #1E3A8A; color: #FFFFFF; padding: 5px 6px; border: 1px solid #1E3A8A; font-size: 8pt; }}
+  td {{ padding: 4px 6px; border: 1px solid #CBD5E1; font-size: 8pt; }}
+  tr:nth-child(even) td {{ background: #F8FAFC; }}
+  table.sub th {{ background: #475569; border-color: #475569; }}
+</style></head><body>
+  <h2>🏢 État des Contrats de Location{filtre_html}</h2>
+  <div class="meta">
+    <b>{soc_nom}</b> — MF : {soc_mf}{(' — ' + soc_adr) if soc_adr else ''} &nbsp;|&nbsp;
+    Édité le {today_str} &nbsp;|&nbsp; <i>{hist_badge}</i>
+  </div>
+  <div class="kpi">
+    <b>{len(contrats)}</b> contrat(s) ({nb_actifs} actif(s)) &nbsp;|&nbsp;
+    <b>Charges actives :</b> {tot_ch:,.3f} DT/mois (RS : {tot_ch_rs:,.3f} DT) &nbsp;|&nbsp;
+    <b>Produits actifs :</b> {tot_pr:,.3f} DT/mois (RS subie : {tot_pr_rs:,.3f} DT) &nbsp;|&nbsp;
+    <b>Solde net :</b> {(tot_pr - tot_ch):+,.3f} DT/mois
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>Sens</th><th>Local</th><th>Bailleur / Locataire</th><th>CIN / MF</th>
+        <th>Période</th><th>Loyer Init.</th><th>Loyer Actuel</th><th>TVA</th>
+        <th>RS (Taux / Mt)</th><th>Augm. / Proch.</th><th>Statut</th>
+      </tr>
+    </thead>
+    <tbody>{''.join(rows_html)}</tbody>
+  </table>
+  {hist_block}
+</body></html>"""
+
+
+def _configure_a4_landscape_printer(printer):
+    from PySide6.QtGui import QPageLayout, QPageSize
+    from PySide6.QtCore import QMarginsF
+    printer.setPageSize(QPageSize(QPageSize.PageSizeId.A4))
+    printer.setPageOrientation(QPageLayout.Orientation.Landscape)
+    printer.setPageMargins(QMarginsF(10, 10, 10, 10), QPageLayout.Unit.Millimeter)
+
+
+def _render_html_to_pdf(html_content: str, filepath: str) -> str:
+    from PySide6.QtGui import QTextDocument
+    from PySide6.QtPrintSupport import QPrinter
+    printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+    printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+    printer.setOutputFileName(filepath)
+    _configure_a4_landscape_printer(printer)
+    doc = QTextDocument()
+    doc.setHtml(html_content)
+    doc.print_(printer)
+    return filepath
+
+
+def exporter_contrats_pdf(
+    filepath: str,
+    soc: Any,
+    contrats: list[Any],
+    inclure_historique: bool = True,
+    titre_filtre: str = "",
+) -> str:
+    """Exporte une liste de contrats de location en PDF A4 Paysage (avec ou sans historique)."""
+    html_content = build_contrats_location_html(
+        soc, contrats, inclure_historique=inclure_historique, titre_filtre=titre_filtre
+    )
+    return _render_html_to_pdf(html_content, filepath)
+
+
+def _preview_print_html(parent, html_content: str, title: str = "Aperçu avant impression"):
+    from PySide6.QtGui import QTextDocument
+    from PySide6.QtPrintSupport import QPrinter, QPrintPreviewDialog
+    printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+    _configure_a4_landscape_printer(printer)
+    preview = QPrintPreviewDialog(printer, parent)
+    preview.setWindowTitle(title)
+    preview.resize(1050, 720)
+
+    def _paint(p):
+        doc = QTextDocument()
+        doc.setHtml(html_content)
+        doc.print_(p)
+
+    preview.paintRequested.connect(_paint)
+    preview.exec()

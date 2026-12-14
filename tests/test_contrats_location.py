@@ -586,6 +586,57 @@ def test_phase2_echeances_facturation_produits_et_alertes(session, qapp_session)
     dlg.deleteLater()
 
 
+def test_export_pdf_contrats_avec_et_sans_historique(session, qapp_session, tmp_path):
+    """Vérifie la génération HTML & PDF des contrats avec ou sans historique des augmentations."""
+    from contrats_location_dialog_qt import build_contrats_location_html, exporter_contrats_pdf
+
+    soc = Societe(raison_sociale="SARL PDF Loyers", identifiant_fiscal="9234567/H/M/000")
+    session.add(soc)
+    session.commit()
+
+    c = ContratLocation(
+        societe_id=soc.id,
+        designation_local="Siège Tunis",
+        bailleur_nom="Bailleur PDF",
+        date_debut="2024-01-01",
+        loyer_initial_ht=1000.0,
+        loyer_mensuel_ht=1050.0,
+        taux_retenue=0.10,
+        sens_contrat="CHARGE",
+        is_actif=True,
+    )
+    session.add(c)
+    session.flush()
+    session.add(AugmentationLoyer(
+        contrat_id=c.id,
+        date_effet="2025-01-01",
+        ancien_loyer=1000.0,
+        nouveau_loyer=1050.0,
+        taux_pourcentage=5.0,
+        motif="Indexation annuelle 2025",
+    ))
+    session.commit()
+
+    html_avec = build_contrats_location_html(soc, [c], inclure_historique=True)
+    assert "Indexation annuelle 2025" in html_avec
+    assert "Historique des augmentations" in html_avec
+
+    html_sans = build_contrats_location_html(soc, [c], inclure_historique=False)
+    assert "Indexation annuelle 2025" not in html_sans
+    assert "Synthèse (sans historique)" in html_sans
+
+    pdf_avec = tmp_path / "contrats_avec_hist.pdf"
+    exporter_contrats_pdf(str(pdf_avec), soc, [c], inclure_historique=True)
+    assert pdf_avec.exists() and pdf_avec.stat().st_size > 1000
+    assert pdf_avec.read_bytes().startswith(b"%PDF-")
+
+    pdf_sans = tmp_path / "contrats_sans_hist.pdf"
+    exporter_contrats_pdf(str(pdf_sans), soc, [c], inclure_historique=False)
+    assert pdf_sans.exists() and pdf_sans.stat().st_size > 1000
+    assert pdf_sans.read_bytes().startswith(b"%PDF-")
+
+
+
 
 
 

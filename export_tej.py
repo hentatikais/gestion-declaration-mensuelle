@@ -847,7 +847,9 @@ class TejXmlExporter:
                 code_dgi = int(item.get("code_dgi", 32))
                 taux = float(item.get("taux_rs", 0.015))
                 base = float(item.get("base_rs", 0.0))
-                montant = float(item.get("montant_rs", 0.0))
+                taux_dec = taux / 100.0 if taux > 1.0 else taux
+                taux_pct = round(taux_dec * 100.0, 2)
+                montant = round(float(item.get("montant_rs", 0.0)), 3)
 
                 # Trouver ou créer le parent RetenueSource pour ce code
                 rs_header = (
@@ -864,13 +866,12 @@ class TejXmlExporter:
                         code=code_dgi,
                         intitule=intitule,
                         assiette=0.0,
-                        taux=taux,
+                        taux=taux_dec,
                         montant=0.0,
                     )
                     session.add(rs_header)
                     session.flush()
 
-                existing = None
                 existing = None
                 fa_row = session.query(FactureAchat).filter_by(id=fac_id).first() if fac_id else None
                 # 1. Priorité : si la facture est déjà rapprochée à un RetenueDetail, ne JAMAIS créer de doublon
@@ -888,22 +889,39 @@ class TejXmlExporter:
                         .filter_by(declaration_id=declaration_id, facture_achat_id=fac_id)
                         .first()
                     )
-                if not existing and item.get("facture_numero"):
+                ref_num = str(item.get("ref_declarant") or item.get("facture_numero") or "").strip()
+                if not existing and ref_num:
+                    existing = (
+                        session.query(RetenueDetail)
+                        .filter_by(declaration_id=declaration_id, num_cert=ref_num)
+                        .first()
+                    )
+                if not existing and item.get("facture_numero") and item.get("facture_numero") != ref_num:
                     existing = (
                         session.query(RetenueDetail)
                         .filter_by(declaration_id=declaration_id, num_cert=item.get("facture_numero"))
                         .first()
                     )
 
+                dp_val = item.get("date_paiement") or item.get("date_paiement_str") or item.get("date_facture_str")
+                dc_val = item.get("date_creation") or item.get("date_facture_str")
                 if existing:
                     existing.retenue_id = rs_header.id
                     existing.nom_beneficiaire = item.get("fournisseur_nom") or existing.nom_beneficiaire
                     existing.identifiant_fiscal_beneficiaire = item.get("fournisseur_mf") or existing.identifiant_fiscal_beneficiaire
                     existing.cin_beneficiaire = item.get("fournisseur_cin") or existing.cin_beneficiaire
-                    existing.base_retenue = base
-                    existing.taux_retenue = taux
+                    existing.num_cert = ref_num or existing.num_cert
+                    if dp_val:
+                        existing.date_paiement = str(dp_val).strip()
+                    if dc_val and not existing.date_creation:
+                        existing.date_creation = str(dc_val).strip()
+                    existing.base_retenue = round(base, 3)
+                    existing.taux_retenue = taux_pct
                     existing.montant_retenue = montant
                     existing.code_retenue = code_dgi
+                    existing.intitule_retenue = rs_header.intitule
+                    if decl:
+                        existing.mois = decl.mois
                     target_det_id = existing.id
                 else:
                     new_det = RetenueDetail(
@@ -911,16 +929,18 @@ class TejXmlExporter:
                         declaration_id=declaration_id,
                         tiers_id=item.get("tiers_id"),
                         facture_achat_id=fac_id,
-                        num_cert=item.get("facture_numero"),
+                        num_cert=ref_num or item.get("facture_numero"),
                         nom_beneficiaire=item.get("fournisseur_nom", "Fournisseur"),
                         identifiant_fiscal_beneficiaire=item.get("fournisseur_mf"),
                         cin_beneficiaire=item.get("fournisseur_cin"),
-                        date_creation=item.get("date_facture_str"),
-                        date_paiement=item.get("date_facture_str"),
-                        base_retenue=base,
-                        taux_retenue=taux,
+                        date_creation=str(dc_val).strip() if dc_val else None,
+                        date_paiement=str(dp_val).strip() if dp_val else None,
+                        base_retenue=round(base, 3),
+                        taux_retenue=taux_pct,
                         montant_retenue=montant,
                         code_retenue=code_dgi,
+                        intitule_retenue=rs_header.intitule,
+                        mois=decl.mois if decl else None,
                         statut_tej="Actif"
                     )
                     session.add(new_det)
@@ -935,11 +955,13 @@ class TejXmlExporter:
 
                 synced_count += 1
 
-            # Mettre à jour les totaux des en-têtes RetenueSource
+            # Flush avant recalcul pour inclure tous les détails ajoutés / déplacés
+            session.flush()
             headers = session.query(RetenueSource).filter_by(declaration_id=declaration_id).all()
             for h in headers:
-                h.assiette = sum(d.base_retenue or 0.0 for d in h.details)
-                h.montant = sum(d.montant_retenue or 0.0 for d in h.details)
+                dets = session.query(RetenueDetail).filter_by(retenue_id=h.id).all()
+                h.assiette = round(sum(float(d.base_retenue or 0.0) for d in dets), 3)
+                h.montant = round(sum(float(d.montant_retenue or 0.0) for d in dets), 3)
 
             if decl:
                 decl.calculate_total()
@@ -2735,7 +2757,26 @@ class TejExportDialog(QDialog):
             pass
         dash = TejDashboardDialog(self, self.db_manager, societe_id=soc_id, declaration_id=self.declaration_id)
         dash.exec()
+        self._refresh_after_dashboard_change()
+
+    def _refresh_after_dashboard_change(self):
+        """Met à jour immédiatement l'acte de dépôt (Initial → Rectificatif), les certificats déjà déclarés et l'aperçu."""
+        self._declared_refs_set = self._load_declared_refs_from_confirmed_logs()
+        for inv in self.invoices_data:
+            r_chk = str(inv.get("ref_declarant") or inv.get("facture_numero") or "").strip().upper()
+            fid_chk = inv.get("facture_id")
+            inv["already_declared_tej"] = (
+                (bool(r_chk) and r_chk in self._declared_refs_set)
+                or (fid_chk is not None and int(fid_chk) in self._declared_facture_ids)
+            )
         self._detect_and_apply_acte_depot()
+        if self._rb_rectif.isChecked() and self._declared_refs_set and self._current_rectif_action() == "Ajouter":
+            for inv in self.invoices_data:
+                if inv.get("already_declared_tej"):
+                    inv["selected"] = False
+        self._update_rectif_banner()
+        if self._rb_src_factures.isChecked():
+            self._populate_table()
         self._regenerate_preview()
 
     def _load_data(self):
@@ -3541,7 +3582,9 @@ class TejExportDialog(QDialog):
                 self._lbl_filter_count.setText(f"({total_count} facture(s))")
 
     def _sync_to_database(self):
-        """Enregistre les retenues sélectionnées dans RetenueDetail."""
+        """Enregistre les retenues sélectionnées dans RetenueDetail et rafraîchit l'onglet Retenues."""
+        if hasattr(self, "_rb_src_factures") and self._rb_src_factures.isChecked():
+            self._sync_table_edits_to_invoices()
         selected_invoices = [inv for inv in self.invoices_data if inv.get("selected", False)]
         if not selected_invoices:
             styled_warning(self, "Attention", "Aucune facture sélectionnée à synchroniser.")
@@ -3556,6 +3599,11 @@ class TejExportDialog(QDialog):
         )
         if reply == QMessageBox.StandardButton.Yes:
             count = self.exporter.sync_invoices_to_retenue_details(self.declaration_id, selected_invoices)
+            try:
+                from compat_bridge import QtSignalBridge
+                QtSignalBridge.instance().data_refreshed.emit()
+            except Exception:
+                pass
             styled_info(self, "Synchronisation réussie ✅", f"{count} ligne(s) de retenue à la source enregistrée(s) avec succès dans la déclaration.")
 
     def _regenerate_preview(self):
@@ -4315,8 +4363,11 @@ class TejDashboardDialog(QDialog):
         xml_content_db, xml_db_name = self._load_log_xml_content(log_id)
         display_name = xml_db_name or (os.path.basename(xml_path) if xml_path else "Dépôt TEJ")
 
-        # Ouvrir exactement l'acte du dépôt double-cliqué (0 Initial ou 1 Rectificatif) et restituer son XML
-        target_acte: Optional[int] = int(acte_raw) if acte_raw is not None else (1 if statut in ("Déposé sur TEJ", "Confirmé") else 0)
+        # Si le dépôt est déjà déposé/confirmé sur TEJ, passer en 1 - Rectificatif (un Initial confirmé ne peut plus être redéposé en Initial)
+        if statut in ("Déposé sur TEJ", "Confirmé"):
+            target_acte: Optional[int] = 1
+        else:
+            target_acte = int(acte_raw) if acte_raw is not None else 0
 
         parent_w = self.parent()
         if isinstance(parent_w, TejExportDialog) and parent_w.declaration_id == int(decl_id):
@@ -4347,6 +4398,7 @@ class TejDashboardDialog(QDialog):
             )
             dlg.exec()
             self._load_data()
+            self._notify_parent_export_dialog()
         except Exception as e:
             logger.error(f"TejDashboardDialog._on_row_double_clicked: {e}", exc_info=True)
             styled_critical(self, "Erreur", f"Impossible de rouvrir la déclaration dans Export TEJ :\n{e}")
@@ -4528,6 +4580,7 @@ class TejDashboardDialog(QDialog):
                 num = edit.text().strip()
                 self._update_log_field(log_id, confirmation_num=num, statut="Déposé sur TEJ")
                 self._load_data()
+                self._notify_parent_export_dialog()
                 styled_info(
                     self,
                     "Dépôt TEJ confirmé",
@@ -4537,11 +4590,21 @@ class TejDashboardDialog(QDialog):
             else:
                 self._update_log_field(log_id, confirmation_num=None, statut="Généré")
                 self._load_data()
+                self._notify_parent_export_dialog()
                 styled_info(
                     self,
                     "Statut réinitialisé",
                     "Le dépôt a été remis en statut « Généré » (sans N° de confirmation).",
                 )
+
+    def _notify_parent_export_dialog(self) -> None:
+        """Rafraîchit immédiatement la fenêtre Export TEJ parente (passage Initial ↔ Rectificatif)."""
+        parent_w = self.parent()
+        if isinstance(parent_w, TejExportDialog) and hasattr(parent_w, "_refresh_after_dashboard_change"):
+            try:
+                parent_w._refresh_after_dashboard_change()
+            except Exception as e:
+                logger.warning(f"_notify_parent_export_dialog: {e}")
 
     def _open_selected_file(self):
         """Ouvre le fichier XML sélectionné (depuis le disque ou depuis l'archive en base de données)."""
@@ -4746,6 +4809,7 @@ class TejDashboardDialog(QDialog):
             session.close()
 
         self._load_data()
+        self._notify_parent_export_dialog()
         styled_info(
             self,
             "Accusé de dépôt TEJ importé ✅",
@@ -4859,6 +4923,7 @@ class TejDashboardDialog(QDialog):
             session.close()
 
         self._load_data()
+        self._notify_parent_export_dialog()
         styled_info(
             self,
             "XML intégré dans l'historique ✅",
@@ -4983,6 +5048,7 @@ class TejDashboardDialog(QDialog):
                 finally:
                     session.close()
             self._load_data()
+            self._notify_parent_export_dialog()
         except Exception as e:
             styled_critical(self, "Erreur", f"Impossible de supprimer l'entrée :\n{e}")
 
