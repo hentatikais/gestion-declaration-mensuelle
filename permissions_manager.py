@@ -73,9 +73,13 @@ ALL_FEATURES: list[tuple[str, str]] = [
     ("dashboard",     "📊 Tableau de bord annuel"),
     ("backup",        "💾 Sauvegarde / Restauration"),
     ("parametres",    "⚙️ Paramètres & Configuration"),
+    ("audit_journal", "📜 Journal transactions (tous utilisateurs)"),
 ]
 
 ALL_FEATURE_IDS: list[str] = [fid for fid, _ in ALL_FEATURES]
+
+# Fonctionnalités opt-in : refusées par défaut pour les non-admins sauf si explicitement accordées
+_OPT_IN_FEATURES: frozenset[str] = frozenset({"audit_journal"})
 
 # Profils prédéfinis pour configuration rapide en 1 clic
 PERMISSION_PROFILES: dict[str, dict[str, Any]] = {
@@ -83,7 +87,10 @@ PERMISSION_PROFILES: dict[str, dict[str, Any]] = {
         "read_only": False,
         "all_societes": True,
         "tab_levels": _make_levels(ALL_TAB_IDS, rw_ids=ALL_TAB_IDS),
-        "feature_levels": _make_levels(ALL_FEATURE_IDS, rw_ids=ALL_FEATURE_IDS),
+        "feature_levels": _make_levels(
+            ALL_FEATURE_IDS,
+            rw_ids=[f for f in ALL_FEATURE_IDS if f not in _OPT_IN_FEATURES],
+        ),
     },
     "Comptable / Saisie": {
         "read_only": False,
@@ -117,15 +124,16 @@ PERMISSION_PROFILES: dict[str, dict[str, Any]] = {
 
 
 def default_permissions() -> dict[str, Any]:
-    """Permissions par défaut (accès complet Lecture / Écriture, rétrocompatible)."""
+    """Permissions par défaut (accès complet Lecture / Écriture hors fonctionnalités opt-in)."""
+    feat_levels = {f: (ACCESS_NONE if f in _OPT_IN_FEATURES else ACCESS_RW) for f in ALL_FEATURE_IDS}
     return {
         "read_only": False,
         "all_societes": True,
         "societe_ids": [],
         "tab_levels": {t: ACCESS_RW for t in ALL_TAB_IDS},
-        "feature_levels": {f: ACCESS_RW for f in ALL_FEATURE_IDS},
+        "feature_levels": feat_levels,
         "allowed_tabs": list(ALL_TAB_IDS),
-        "allowed_features": list(ALL_FEATURE_IDS),
+        "allowed_features": [f for f in ALL_FEATURE_IDS if feat_levels[f] != ACCESS_NONE],
     }
 
 
@@ -182,7 +190,10 @@ def parse_permissions_json(raw: Optional[str]) -> dict[str, Any]:
     raw_feat_levels = data.get("feature_levels")
     if isinstance(raw_feat_levels, dict):
         feature_levels = {
-            f: _normalize_level(raw_feat_levels.get(f), default_allowed_level)
+            f: _normalize_level(
+                raw_feat_levels.get(f),
+                ACCESS_NONE if f in _OPT_IN_FEATURES else default_allowed_level,
+            )
             for f in ALL_FEATURE_IDS
         }
     else:
@@ -193,7 +204,10 @@ def parse_permissions_json(raw: Optional[str]) -> dict[str, Any]:
                 for f in ALL_FEATURE_IDS
             }
         else:
-            feature_levels = {f: default_allowed_level for f in ALL_FEATURE_IDS}
+            feature_levels = {
+                f: (ACCESS_NONE if f in _OPT_IN_FEATURES else default_allowed_level)
+                for f in ALL_FEATURE_IDS
+            }
 
     allowed_tabs = [t for t in ALL_TAB_IDS if tab_levels[t] != ACCESS_NONE]
     allowed_features = [f for f in ALL_FEATURE_IDS if feature_levels[f] != ACCESS_NONE]
@@ -256,6 +270,16 @@ def get_feature_access(user: Any, feature_id: str) -> str:
 def can_write_tab(user: Any, tab_id: str) -> bool:
     """Retourne True si l'utilisateur a les droits Lecture / Écriture sur l'onglet `tab_id`."""
     return get_tab_access(user, tab_id) == ACCESS_RW
+
+
+def can_view_all_audit_transactions(user: Any) -> bool:
+    """Retourne True si l'utilisateur peut consulter les transactions de tous les utilisateurs
+    (administrateur ou droit 'audit_journal' explicitement accordé)."""
+    if is_admin_user(user):
+        return True
+    if user is None or is_guest(user):
+        return False
+    return get_feature_access(user, "audit_journal") != ACCESS_NONE
 
 
 def can_write_feature(user: Any, feature_id: str) -> bool:

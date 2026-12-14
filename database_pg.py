@@ -1051,6 +1051,11 @@ class DatabaseManager:  # noqa: SIM115
             expire_on_commit=False,
             autoflush=True,
         )
+        try:
+            from audit_journal import install_audit_listeners
+            install_audit_listeners(self.Session)
+        except Exception:
+            pass
         logger.info("Connexion SQLite OK.")
 
     # ── Initialisation engine client (Postgres réseau) ──────────────────────
@@ -1086,6 +1091,11 @@ class DatabaseManager:  # noqa: SIM115
             pool_reset_on_return='rollback',
         )
         self.Session = sessionmaker(bind=self.engine, expire_on_commit=False, autoflush=True)
+        try:
+            from audit_journal import install_audit_listeners
+            install_audit_listeners(self.Session)
+        except Exception:
+            pass
         with self.engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         logger.info("Connexion client PostgreSQL OK.")
@@ -1118,6 +1128,11 @@ class DatabaseManager:  # noqa: SIM115
             },
         )
         self.Session = sessionmaker(bind=self.engine, expire_on_commit=False, autoflush=True)
+        try:
+            from audit_journal import install_audit_listeners
+            install_audit_listeners(self.Session)
+        except Exception:
+            pass
         
         # Stockage dans le cache
         DatabaseManager._engine_cache[self._cache_key] = self.engine

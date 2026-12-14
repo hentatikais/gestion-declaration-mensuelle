@@ -269,7 +269,7 @@ class TejXmlExporter:
         from sqlalchemy.orm import joinedload
 
         invoices: List[Dict[str, Any]] = []
-        session = self.db_manager.get_session()
+        session = self.db_manager.get_session() if self.db_manager is not None else None if self.db_manager is not None else None
         if not session:
             return invoices
 
@@ -667,7 +667,7 @@ class TejXmlExporter:
         """
         from models import ContratLocation, DeclarationMensuelle, RetenueDetail, Tiers
         loyers: List[Dict[str, Any]] = []
-        session = self.db_manager.get_session()
+        session = self.db_manager.get_session() if self.db_manager is not None else None if self.db_manager is not None else None
         if not session:
             return loyers
         try:
@@ -828,7 +828,7 @@ class TejXmlExporter:
     ) -> int:
         """Enregistre ou synchronise les retenues des factures sélectionnées dans la déclaration (RetenueDetail)."""
         from models import DeclarationMensuelle, RetenueSource, RetenueDetail, FactureAchat
-        session = self.db_manager.get_session()
+        session = self.db_manager.get_session() if self.db_manager is not None else None
         if not session:
             return 0
 
@@ -997,7 +997,7 @@ class TejXmlExporter:
 
         warnings: List[str] = []
 
-        session = self.db_manager.get_session()
+        session = self.db_manager.get_session() if self.db_manager is not None else None
         if not session:
             raise RuntimeError("Impossible d'obtenir une session de base de données.")
 
@@ -1612,7 +1612,7 @@ class TejXmlExporter:
         from models import Tiers
 
         updates: List[str] = []
-        session = self.db_manager.get_session()
+        session = self.db_manager.get_session() if self.db_manager is not None else None
         if not session:
             return updates
 
@@ -2374,7 +2374,7 @@ class TejExportDialog(QDialog):
         soc_id = None
         try:
             from models import DeclarationMensuelle, Tiers
-            session = self.db_manager.get_session()
+            session = self.db_manager.get_session() if self.db_manager is not None else None
             if session:
                 try:
                     decl = session.query(DeclarationMensuelle).filter_by(id=self.declaration_id).first()
@@ -2553,7 +2553,7 @@ class TejExportDialog(QDialog):
         self._declared_facture_ids = set()
         try:
             from models import RetenueDetail, TejSubmissionLog
-            session = self.db_manager.get_session()
+            session = self.db_manager.get_session() if self.db_manager is not None else None
             if not session:
                 return declared
             try:
@@ -2745,7 +2745,7 @@ class TejExportDialog(QDialog):
         soc_id = None
         try:
             from models import DeclarationMensuelle
-            session = self.db_manager.get_session()
+            session = self.db_manager.get_session() if self.db_manager is not None else None if self.db_manager is not None else None
             if session:
                 try:
                     decl = session.query(DeclarationMensuelle).filter_by(id=self.declaration_id).first()
@@ -2788,7 +2788,7 @@ class TejExportDialog(QDialog):
     def _load_data_inner(self):
         try:
             from models import DeclarationMensuelle
-            session = self.db_manager.get_session()
+            session = self.db_manager.get_session() if self.db_manager is not None else None if self.db_manager is not None else None
             if session:
                 try:
                     decl = session.query(DeclarationMensuelle).filter_by(id=self.declaration_id).first()
@@ -2961,7 +2961,7 @@ class TejExportDialog(QDialog):
         """
         try:
             from models import TejSubmissionLog
-            session = self.db_manager.get_session()
+            session = self.db_manager.get_session() if self.db_manager is not None else None
             if not session:
                 return
             try:
@@ -3263,7 +3263,7 @@ class TejExportDialog(QDialog):
         self._table.setUpdatesEnabled(False)
         self._table.blockSignals(True)
 
-        session = self.db_manager.get_session()
+        session = self.db_manager.get_session() if self.db_manager is not None else None
         if not session:
             self._table.setSortingEnabled(True)
             self._table.blockSignals(False)
@@ -3668,7 +3668,7 @@ class TejExportDialog(QDialog):
         # Exemple : 1917557M-2026-10-0.xml  (mois sans zéro initial, acte=0 initial / 1 rectificatif)
         acte = 1 if self._rb_rectif.isChecked() else 0
         default_filename = f"DeclarationRS_TEJ-{acte}.xml"
-        session = self.db_manager.get_session()
+        session = self.db_manager.get_session() if self.db_manager is not None else None
         if session:
             try:
                 decl = session.query(DeclarationMensuelle).filter_by(id=self.declaration_id).first()
@@ -4243,7 +4243,7 @@ class TejDashboardDialog(QDialog):
         """Charge les données desde tej_submission_log."""
         try:
             from models import TejSubmissionLog
-            session = self.db_manager.get_session()
+            session = self.db_manager.get_session() if self.db_manager is not None else None
             if not session:
                 return
             try:
@@ -4334,7 +4334,7 @@ class TejDashboardDialog(QDialog):
             return None, ""
         try:
             from models import TejSubmissionLog
-            session = self.db_manager.get_session()
+            session = self.db_manager.get_session() if self.db_manager is not None else None
             if not session:
                 return None, ""
             try:
@@ -4429,7 +4429,7 @@ class TejDashboardDialog(QDialog):
     def _update_log_field(self, log_id: int, **kwargs):
         """Met à jour des champs d'un TejSubmissionLog en base."""
         from models import TejSubmissionLog
-        session = self.db_manager.get_session()
+        session = self.db_manager.get_session() if self.db_manager is not None else None
         if not session:
             return
         try:
@@ -4733,7 +4733,7 @@ class TejDashboardDialog(QDialog):
             return
 
         from models import DeclarationMensuelle, Societe, TejSubmissionLog
-        session = self.db_manager.get_session()
+        session = self.db_manager.get_session() if self.db_manager is not None else None
         if not session:
             return
         try:
@@ -4858,7 +4858,7 @@ class TejDashboardDialog(QDialog):
             return
 
         from models import DeclarationMensuelle, Societe, TejSubmissionLog
-        session = self.db_manager.get_session()
+        session = self.db_manager.get_session() if self.db_manager is not None else None
         if not session:
             return
         try:
@@ -4969,7 +4969,7 @@ class TejDashboardDialog(QDialog):
                 return
 
             from models import DeclarationMensuelle
-            session = self.db_manager.get_session()
+            session = self.db_manager.get_session() if self.db_manager is not None else None
             if not session:
                 return
             try:
@@ -5038,7 +5038,7 @@ class TejDashboardDialog(QDialog):
             return
         try:
             from models import TejSubmissionLog
-            session = self.db_manager.get_session()
+            session = self.db_manager.get_session() if self.db_manager is not None else None
             if session:
                 try:
                     log = session.query(TejSubmissionLog).filter_by(id=log_id).first()
@@ -5212,7 +5212,7 @@ class TejLoyersExportDialog(QDialog):
     def _load_data(self) -> None:
         from models import ContratLocation, DeclarationMensuelle, RetenueDetail, Tiers
         self.loyers_data = []
-        session = self.db_manager.get_session()
+        session = self.db_manager.get_session() if self.db_manager is not None else None
         if not session:
             return
         try:
@@ -5499,7 +5499,7 @@ class TejLoyersExportDialog(QDialog):
         acte = 1 if self._rb_rectif.isChecked() else 0
         default_name = f"DeclarationRS_TEJ_LOYERS-{acte}.xml"
         from models import DeclarationMensuelle, TejSubmissionLog
-        session = self.db_manager.get_session()
+        session = self.db_manager.get_session() if self.db_manager is not None else None
         if session:
             try:
                 decl = session.query(DeclarationMensuelle).filter_by(id=self.declaration_id).first()
@@ -5519,7 +5519,7 @@ class TejLoyersExportDialog(QDialog):
             return
         # Journaliser dans tej_submission_log (statut='Généré')
         try:
-            s_log = self.db_manager.get_session()
+            s_log = self.db_manager.get_session() if self.db_manager is not None else None
             if s_log:
                 try:
                     decl = s_log.query(DeclarationMensuelle).filter_by(id=self.declaration_id).first()

@@ -129,10 +129,11 @@ class UserFormDialog(QDialog):
         scroll_perm = QScrollArea()
         scroll_perm.setWidgetResizable(True)
         scroll_perm.setFrameShape(QFrame.Shape.NoFrame)
+        scroll_perm.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         perm_w = QWidget()
         perm_l = QVBoxLayout(perm_w)
-        perm_l.setContentsMargins(12, 12, 12, 12)
-        perm_l.setSpacing(10)
+        perm_l.setContentsMargins(10, 8, 10, 10)
+        perm_l.setSpacing(8)
 
         self._lbl_admin_notice = QLabel(
             "🔑 Ce compte est Administrateur : il dispose automatiquement d'un accès complet "
@@ -141,7 +142,7 @@ class UserFormDialog(QDialog):
         self._lbl_admin_notice.setWordWrap(True)
         self._lbl_admin_notice.setStyleSheet(
             "background:#EFF6FF; color:#1E40AF; border:1px solid #93C5FD; "
-            "border-radius:6px; padding:8px 10px; font-weight:600;"
+            "border-radius:6px; padding:6px 10px; font-weight:600;"
         )
         self._lbl_admin_notice.setVisible(False)
         perm_l.addWidget(self._lbl_admin_notice)
@@ -149,35 +150,36 @@ class UserFormDialog(QDialog):
         self._perm_container = QWidget()
         pc_l = QVBoxLayout(self._perm_container)
         pc_l.setContentsMargins(0, 0, 0, 0)
-        pc_l.setSpacing(10)
+        pc_l.setSpacing(8)
 
         # Préréglage rapide + Boutons d'affectation en masse (L/É, Lecture seule, Pas d'accès)
         top_row = QHBoxLayout()
-        top_row.setSpacing(8)
+        top_row.setSpacing(6)
         top_row.addWidget(QLabel("Profil rapide :"))
         self._combo_profile = QComboBox()
+        self._combo_profile.setFixedHeight(28)
         self._combo_profile.addItem("— Personnalisé —", None)
         for pname in PERMISSION_PROFILES:
             self._combo_profile.addItem(pname, pname)
         self._combo_profile.currentIndexChanged.connect(self._on_profile_selected)
         top_row.addWidget(self._combo_profile)
-        top_row.addSpacing(8)
+        top_row.addSpacing(6)
 
         btn_all_rw = QPushButton("✏️ Tout L/É")
-        btn_all_rw.setFixedHeight(26)
-        btn_all_rw.setStyleSheet("background:#ECFDF5; color:#047857; border:1px solid #6EE7B7; border-radius:4px; padding:2px 8px; font-weight:600;")
+        btn_all_rw.setFixedHeight(28)
+        btn_all_rw.setStyleSheet("QPushButton { background:#ECFDF5; color:#047857; border:1px solid #6EE7B7; border-radius:4px; padding:2px 10px; min-height:0px; font-weight:600; font-size:8.5pt; }")
         btn_all_rw.clicked.connect(lambda: self._set_all_levels(ACCESS_RW))
         top_row.addWidget(btn_all_rw)
 
         btn_all_ro = QPushButton("👁️ Tout Lect. seule")
-        btn_all_ro.setFixedHeight(26)
-        btn_all_ro.setStyleSheet("background:#FFFBEB; color:#B45309; border:1px solid #FCD34D; border-radius:4px; padding:2px 8px; font-weight:600;")
+        btn_all_ro.setFixedHeight(28)
+        btn_all_ro.setStyleSheet("QPushButton { background:#FFFBEB; color:#B45309; border:1px solid #FCD34D; border-radius:4px; padding:2px 10px; min-height:0px; font-weight:600; font-size:8.5pt; }")
         btn_all_ro.clicked.connect(lambda: self._set_all_levels(ACCESS_RO))
         top_row.addWidget(btn_all_ro)
 
         btn_all_no = QPushButton("🚫 Tout Refuser")
-        btn_all_no.setFixedHeight(26)
-        btn_all_no.setStyleSheet("background:#FEF2F2; color:#B91C1C; border:1px solid #FCA5A5; border-radius:4px; padding:2px 8px; font-weight:600;")
+        btn_all_no.setFixedHeight(28)
+        btn_all_no.setStyleSheet("QPushButton { background:#FEF2F2; color:#B91C1C; border:1px solid #FCA5A5; border-radius:4px; padding:2px 10px; min-height:0px; font-weight:600; font-size:8.5pt; }")
         btn_all_no.clicked.connect(lambda: self._set_all_levels(ACCESS_NONE))
         top_row.addWidget(btn_all_no)
 
@@ -187,10 +189,11 @@ class UserFormDialog(QDialog):
         # 1. Dossiers (Sociétés) autorisés
         grp_soc = QGroupBox("🏢 Dossiers (Sociétés) autorisés")
         sl = QVBoxLayout(grp_soc)
-        sl.setContentsMargins(10, 8, 10, 8)
-        sl.setSpacing(6)
+        sl.setContentsMargins(10, 10, 10, 8)
+        sl.setSpacing(8)
 
         soc_mode_row = QHBoxLayout()
+        soc_mode_row.setSpacing(10)
         self._rb_all_soc = QRadioButton("Tous les dossiers")
         self._rb_sel_soc = QRadioButton("Uniquement les dossiers cochés :")
         self._rb_all_soc.setChecked(True)
@@ -199,18 +202,27 @@ class UserFormDialog(QDialog):
         soc_mode_row.addWidget(self._rb_sel_soc)
         soc_mode_row.addStretch()
 
+        _soc_btn_css = (
+            "QPushButton { background:#E2E8F0; color:#1E293B; border:1px solid #CBD5E1; "
+            "border-radius:4px; padding:2px 10px; min-height:0px; font-size:8.5pt; font-weight:600; }"
+            "QPushButton:hover { background:#CBD5E1; }"
+            "QPushButton:disabled { background:#F1F5F9; color:#94A3B8; border-color:#E2E8F0; }"
+        )
         self._btn_soc_all = QPushButton("Tout cocher")
-        self._btn_soc_all.setFixedHeight(24)
+        self._btn_soc_all.setFixedHeight(26)
+        self._btn_soc_all.setStyleSheet(_soc_btn_css)
         self._btn_soc_all.clicked.connect(lambda: self._set_all_societes_checked(True))
         self._btn_soc_none = QPushButton("Tout décocher")
-        self._btn_soc_none.setFixedHeight(24)
+        self._btn_soc_none.setFixedHeight(26)
+        self._btn_soc_none.setStyleSheet(_soc_btn_css)
         self._btn_soc_none.clicked.connect(lambda: self._set_all_societes_checked(False))
         soc_mode_row.addWidget(self._btn_soc_all)
         soc_mode_row.addWidget(self._btn_soc_none)
         sl.addLayout(soc_mode_row)
 
         self._soc_list = QListWidget()
-        self._soc_list.setMaximumHeight(120)
+        self._soc_list.setMinimumHeight(72)
+        self._soc_list.setMaximumHeight(96)
         try:
             from models import Societe
             with self._db_session() as session:
@@ -228,9 +240,11 @@ class UserFormDialog(QDialog):
         # 2. Onglets accessibles (3 niveaux : Lecture/Écriture, Lecture seule, Pas d'accès)
         grp_tabs = QGroupBox("📑 Droits par onglet (barre latérale)")
         gl_t = QGridLayout(grp_tabs)
-        gl_t.setContentsMargins(10, 8, 10, 8)
-        gl_t.setHorizontalSpacing(14)
-        gl_t.setVerticalSpacing(6)
+        gl_t.setContentsMargins(10, 10, 10, 8)
+        gl_t.setHorizontalSpacing(12)
+        gl_t.setVerticalSpacing(4)
+        gl_t.setColumnStretch(0, 1)
+        gl_t.setColumnStretch(2, 1)
         for idx, (tid, tlbl) in enumerate(ALL_TABS):
             row_i = idx // 2
             col_base = (idx % 2) * 2
@@ -242,11 +256,13 @@ class UserFormDialog(QDialog):
         pc_l.addWidget(grp_tabs)
 
         # 3. Modules & fonctions accessibles (3 niveaux)
-        grp_feat = QGroupBox("⚙️ Droits par module & fonction")
+        grp_feat = QGroupBox("⚙️ Droits par module && fonction")
         gl_f = QGridLayout(grp_feat)
-        gl_f.setContentsMargins(10, 8, 10, 8)
-        gl_f.setHorizontalSpacing(14)
-        gl_f.setVerticalSpacing(6)
+        gl_f.setContentsMargins(10, 10, 10, 8)
+        gl_f.setHorizontalSpacing(12)
+        gl_f.setVerticalSpacing(4)
+        gl_f.setColumnStretch(0, 1)
+        gl_f.setColumnStretch(2, 1)
         for idx, (fid, flbl) in enumerate(ALL_FEATURES):
             row_i = idx // 2
             col_base = (idx % 2) * 2
@@ -310,12 +326,13 @@ class UserFormDialog(QDialog):
             bg, fg, bd = "#FEF2F2", "#B91C1C", "#FCA5A5"
         cmb.setStyleSheet(
             f"QComboBox {{ background:{bg}; color:{fg}; border:1px solid {bd}; "
-            "border-radius:4px; padding:2px 6px; font-weight:600; }"
+            "border-radius:4px; padding:1px 6px; min-height:0px; font-weight:600; font-size:8.5pt; }"
         )
 
     def _make_level_combo(self) -> QComboBox:
         cmb = QComboBox()
-        cmb.setFixedWidth(165)
+        cmb.setFixedWidth(156)
+        cmb.setFixedHeight(26)
         for code, lbl in ACCESS_LEVEL_LABELS:
             cmb.addItem(lbl, code)
         cmb.currentIndexChanged.connect(lambda _i, c=cmb: self._style_level_combo(c))

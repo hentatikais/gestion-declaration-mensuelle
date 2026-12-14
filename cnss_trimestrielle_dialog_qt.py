@@ -348,346 +348,495 @@ def generer_cnss_trimestrielle_pdf(
     filename_ds: str = "",
     include_i16_pages: bool = True,
 ) -> str:
-    """Génère le PDF officiel de la Déclaration Trimestrielle CNSS (Bordereau + État Nominatif I16)."""
+    """Génère le PDF officiel CNSS Tunisie (A4 Paysage) :
+      - Page 1 : Modèle officiel **I 3** — Etat Récapitulatif des Salaires Déclarés
+      - Pages suivantes : Modèle officiel **I 16** — Déclaration Trimestrielle des Salariés et des Salaires (12 lignes/page)
+    """
     from reportlab.lib import colors
-    from reportlab.lib.enums import TA_CENTER, TA_LEFT, TA_RIGHT
     from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
-    from reportlab.platypus import (
-        PageBreak,
-        Paragraph,
-        SimpleDocTemplate,
-        Spacer,
-        Table,
-        TableStyle,
-    )
+    from reportlab.lib.utils import simpleSplit
+    from reportlab.pdfgen import canvas as rl_canvas
 
-    from paie_pdf_qt import _NumberedCanvas, montant_en_lettres
+    from documents_salaries_pdf import _draw_cnss_bilingual_header
+    from paie_pdf_qt import montant_en_lettres
 
+    page_w, page_h = landscape(A4)  # 297 x 210 mm
     m1_i, m2_i, m3_i = TRIMESTRES_META[trimestre][1]
-    echeance = TRIMESTRES_META[trimestre][2]
-    m1_nom = MOIS_NOMS.get(m1_i, "Mois 1")
-    m2_nom = MOIS_NOMS.get(m2_i, "Mois 2")
-    m3_nom = MOIS_NOMS.get(m3_i, "Mois 3")
+    m1_nom = MOIS_NOMS.get(m1_i, "1er mois")
+    m2_nom = MOIS_NOMS.get(m2_i, "2ème mois")
+    m3_nom = MOIS_NOMS.get(m3_i, "3ème mois")
 
     e8 = normalize_digits(num_emp, 8)
     c2 = normalize_digits(cle_emp, 2)
     x4 = normalize_digits(code_exp, 4)
+    # Format officiel 6+2 chiffres pour l'affiliation employeur (ex: 686393-21)
+    aff_core = e8[2:] if e8.startswith("00") else e8.lstrip("0") or e8[-6:]
+    aff_display = f"{aff_core.zfill(6)}-{c2}"
 
     tot_m1 = round(sum(float(r.get("m1", 0.0) or 0.0) for r in rows), 3)
     tot_m2 = round(sum(float(r.get("m2", 0.0) or 0.0) for r in rows), 3)
     tot_m3 = round(sum(float(r.get("m3", 0.0) or 0.0) for r in rows), 3)
     tot_brut = round(sum(float(r.get("total_brut", 0.0) or 0.0) for r in rows), 3)
-    cot_sal = round(tot_brut * taux_sal / 100.0, 3)
-    cot_pat = round(tot_brut * taux_pat / 100.0, 3)
+    taux_ss = round(taux_sal + taux_pat, 2)
+    cot_ss = round(tot_brut * taux_ss / 100.0, 3)
     cot_at = round(tot_brut * taux_at / 100.0, 3)
-    tot_cot = round(cot_sal + cot_pat + cot_at, 3)
+    tot_cot = round(cot_ss + cot_at, 3)
     nb_pages_i16 = max(1, math.ceil(len(rows) / DS_LINES_PER_PAGE)) if rows else 0
 
-    styles = getSampleStyleSheet()
-    st_title = ParagraphStyle(
-        "CnssTitle", parent=styles["Normal"], fontName="Helvetica-Bold",
-        fontSize=13, leading=16, alignment=TA_CENTER, textColor=colors.HexColor("#0F172A"),
-    )
-    st_sub = ParagraphStyle(
-        "CnssSub", parent=styles["Normal"], fontName="Helvetica-Bold",
-        fontSize=9.5, leading=12, alignment=TA_CENTER, textColor=colors.HexColor("#1D4ED8"),
-    )
-    st_sec = ParagraphStyle(
-        "CnssSec", parent=styles["Normal"], fontName="Helvetica-Bold",
-        fontSize=9.5, leading=12, textColor=colors.HexColor("#0F172A"), spaceBefore=6, spaceAfter=3,
-    )
-    st_cell = ParagraphStyle(
-        "CnssCell", parent=styles["Normal"], fontName="Helvetica",
-        fontSize=8.3, leading=10.5, textColor=colors.HexColor("#1E293B"),
-    )
-    st_cell_b = ParagraphStyle(
-        "CnssCellB", parent=st_cell, fontName="Helvetica-Bold",
-    )
-    st_cell_r = ParagraphStyle(
-        "CnssCellR", parent=st_cell, alignment=TA_RIGHT,
-    )
-    st_cell_rb = ParagraphStyle(
-        "CnssCellRB", parent=st_cell_b, alignment=TA_RIGHT,
-    )
-    st_cell_c = ParagraphStyle(
-        "CnssCellC", parent=st_cell, alignment=TA_CENTER,
-    )
-    st_small = ParagraphStyle(
-        "CnssSmall", parent=styles["Normal"], fontName="Helvetica",
-        fontSize=7.8, leading=10, textColor=colors.HexColor("#475569"),
-    )
+    emp_nom = str(societe_info.get("raison_sociale", "") or "").strip()
+    emp_mf = str(societe_info.get("identifiant_fiscal", "") or "").strip()
+    emp_adr = str(societe_info.get("adresse", "") or "").strip()
+    emp_ville = str(societe_info.get("ville", "") or "").strip()
+    emp_cp = str(societe_info.get("code_postal", "") or "").strip()
+    emp_nat = str(societe_info.get("nature_dossier", "") or "").strip().upper()
+    is_pp = emp_nat == "PP"
+    date_jour = datetime.now().strftime("%d/%m/%Y")
 
-    page_size = landscape(A4)
-    doc = SimpleDocTemplate(
-        output_path,
-        pagesize=page_size,
-        leftMargin=12 * mm,
-        rightMargin=12 * mm,
-        topMargin=12 * mm,
-        bottomMargin=14 * mm,
-        title=f"Déclaration Trimestrielle CNSS T{trimestre}/{annee}",
-    )
+    # Effectif permanents / occasionnels
+    nb_occ = sum(1 for r in rows if "occ" in str(r.get("categorie", "") or "").lower())
+    nb_perm = len(rows) - nb_occ
 
-    story: list[Any] = []
-    mode_badge = (
-        "BORDEREAU D'ACCOMPAGNEMENT — DÉPÔT SUR SUPPORT MAGNÉTIQUE (CD / e-CNSS)"
-        if mode_cd
-        else "DÉCLARATION TRIMESTRIELLE DES SALAIRES — MODE MANUEL (IMPRIMÉ PAPIER)"
-    )
+    c = rl_canvas.Canvas(output_path, pagesize=(page_w, page_h))
+    c.setTitle(f"Déclaration Trimestrielle CNSS T{trimestre}/{annee} — I3 & I16")
 
-    # ── PAGE 1 : BORDEREAU RÉCAPITULATIF & PAIEMENT ──────────────────────────
-    hdr_tbl = Table(
-        [[
-            Paragraph(
-                "<b>RÉPUBLIQUE TUNISIENNE</b><br/>"
-                "Ministère des Affaires Sociales<br/>"
-                "<b>Caisse Nationale de Sécurité Sociale (CNSS)</b>",
-                st_cell,
-            ),
-            Paragraph(
-                f"<b>DÉCLARATION DE SALAIRES TRIMESTRIELLE (DS)</b><br/>"
-                f"<font size='9' color='#1D4ED8'>Trimestre {trimestre} / {annee} "
-                f"({m1_nom} · {m2_nom} · {m3_nom})</font>",
-                st_title,
-            ),
-            Paragraph(
-                f"<b>Échéance légale :</b><br/>{echeance}<br/>"
-                f"<b>Édité le :</b> {datetime.now().strftime('%d/%m/%Y')}",
-                st_cell_r,
-            ),
-        ]],
-        colWidths=[75 * mm, 140 * mm, 58 * mm],
-    )
-    hdr_tbl.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-        ("BOX", (0, 0), (-1, -1), 0.9, colors.HexColor("#1E3A8A")),
-        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-        ("LEFTPADDING", (0, 0), (-1, -1), 8),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-    ]))
-    story.append(hdr_tbl)
-    story.append(Spacer(1, 3 * mm))
-    story.append(Paragraph(mode_badge, st_sub))
-    story.append(Spacer(1, 3 * mm))
+    def _draw_wrapped(
+        x: float, y_top: float, w: float, text: str,
+        font: str = "Helvetica", size: float = 8.0,
+        leading: float = 9.5, max_lines: int = 2, align: str = "left",
+    ) -> None:
+        if not text:
+            return
+        c.setFont(font, size)
+        lines = simpleSplit(text, font, size, max(10.0, w))[:max_lines]
+        for i_l, ln in enumerate(lines):
+            yy = y_top - i_l * leading
+            if align == "center":
+                c.drawCentredString(x + w / 2.0, yy, ln)
+            elif align == "right":
+                c.drawRightString(x + w, yy, ln)
+            else:
+                c.drawString(x, yy, ln)
 
-    # Identification Employeur
-    story.append(Paragraph("1. Identification de l'Employeur", st_sec))
-    emp_data = [
-        [
-            Paragraph("<b>Raison sociale :</b>", st_cell),
-            Paragraph(str(societe_info.get("raison_sociale", "—")), st_cell_b),
-            Paragraph("<b>N° Affiliation CNSS :</b>", st_cell),
-            Paragraph(f"<b>{e8}-{c2}</b>", st_cell_b),
-        ],
-        [
-            Paragraph("<b>Matricule fiscal :</b>", st_cell),
-            Paragraph(str(societe_info.get("identifiant_fiscal", "—")), st_cell),
-            Paragraph("<b>Code Exploitation :</b>", st_cell),
-            Paragraph(f"<b>{x4}</b>", st_cell_b),
-        ],
-        [
-            Paragraph("<b>Adresse :</b>", st_cell),
-            Paragraph(str(societe_info.get("adresse", "—") or "—"), st_cell),
-            Paragraph("<b>Effectif / Pages I16 :</b>", st_cell),
-            Paragraph(f"<b>{len(rows)} salarié(s) — {nb_pages_i16} page(s)</b>", st_cell_b),
-        ],
-    ]
-    emp_tbl = Table(emp_data, colWidths=[38 * mm, 115 * mm, 42 * mm, 78 * mm])
-    emp_tbl.setStyle(TableStyle([
-        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
-        ("BACKGROUND", (0, 0), (0, -1), colors.HexColor("#F1F5F9")),
-        ("BACKGROUND", (2, 0), (2, -1), colors.HexColor("#F1F5F9")),
-        ("TOPPADDING", (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ("LEFTPADDING", (0, 0), (-1, -1), 6),
-    ]))
-    story.append(emp_tbl)
-    story.append(Spacer(1, 3.5 * mm))
+    # =========================================================================
+    #  PAGE 1 : FORMULAIRE OFFICIEL CNSS I 3 — ETAT RECAPITULATIF DES SALAIRES
+    # =========================================================================
+    mx = 15 * mm
+    usable_w = page_w - 2 * mx  # 267 mm
 
-    # Ventilation mensuelle + Décompte des cotisations côte à côte
-    story.append(Paragraph("2. Récapitulatif de la Masse Salariale & Décompte des Cotisations CNSS", st_sec))
-    ms_rows = [
-        [Paragraph("<b>Mois du trimestre</b>", st_cell_b), Paragraph("<b>Masse Salariale Brute (DT)</b>", st_cell_rb)],
-        [Paragraph(f"1er mois — {m1_nom} {annee}", st_cell), Paragraph(_fmt_dt(tot_m1), st_cell_r)],
-        [Paragraph(f"2e mois — {m2_nom} {annee}", st_cell), Paragraph(_fmt_dt(tot_m2), st_cell_r)],
-        [Paragraph(f"3e mois — {m3_nom} {annee}", st_cell), Paragraph(_fmt_dt(tot_m3), st_cell_r)],
-        [Paragraph("<b>TOTAL ASSIETTE TRIMESTRIELLE</b>", st_cell_b), Paragraph(f"<b>{_fmt_dt(tot_brut)}</b>", st_cell_rb)],
-    ]
-    ms_tbl = Table(ms_rows, colWidths=[68 * mm, 52 * mm])
-    ms_tbl.setStyle(TableStyle([
-        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#EFF6FF")),
-        ("TOPPADDING", (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ("LEFTPADDING", (0, 0), (-1, -1), 6),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-    ]))
+    # En-tête officiel CNSS bilingue avec logo transparent
+    y_after_hdr = _draw_cnss_bilingual_header(c, page_w, page_h, mx)
 
-    cot_rows = [
-        [
-            Paragraph("<b>Rubrique de cotisation</b>", st_cell_b),
-            Paragraph("<b>Taux</b>", st_cell_c),
-            Paragraph("<b>Montant (DT)</b>", st_cell_rb),
-        ],
-        [
-            Paragraph("Cotisation Salariale (dont 0,50 % fonds perte d'emploi)", st_cell),
-            Paragraph(f"{taux_sal:.2f} %", st_cell_c),
-            Paragraph(_fmt_dt(cot_sal), st_cell_r),
-        ],
-        [
-            Paragraph("Cotisation Patronale (régime général)", st_cell),
-            Paragraph(f"{taux_pat:.2f} %", st_cell_c),
-            Paragraph(_fmt_dt(cot_pat), st_cell_r),
-        ],
-        [
-            Paragraph("Accident de Travail & Maladies Prof. (AT/MP)", st_cell),
-            Paragraph(f"{taux_at:.2f} %", st_cell_c),
-            Paragraph(_fmt_dt(cot_at), st_cell_r),
-        ],
-        [
-            Paragraph("<b>TOTAL COTISATIONS CNSS À PAYER</b>", st_cell_b),
-            Paragraph(f"<b>{taux_sal + taux_pat + taux_at:.2f} %</b>", st_cell_c),
-            Paragraph(f"<b>{_fmt_dt(tot_cot)}</b>", st_cell_rb),
-        ],
-    ]
-    cot_tbl = Table(cot_rows, colWidths=[85 * mm, 24 * mm, 38 * mm])
-    cot_tbl.setStyle(TableStyle([
-        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
-        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#065F46")),
-        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#ECFDF5")),
-        ("TOPPADDING", (0, 0), (-1, -1), 4),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-        ("LEFTPADDING", (0, 0), (-1, -1), 6),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
-    ]))
-
-    side_tbl = Table([[ms_tbl, "", cot_tbl]], colWidths=[120 * mm, 6 * mm, 147 * mm])
-    side_tbl.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
-    ]))
-    story.append(side_tbl)
-    story.append(Spacer(1, 3 * mm))
-
-    # Montant en toutes lettres
-    lettres = montant_en_lettres(tot_cot)
-    story.append(
-        Paragraph(
-            f"<b>Arrêté le présent bordereau à la somme totale à payer de :</b> "
-            f"<font color='#065F46'><b>{lettres}</b></font> ({_fmt_dt(tot_cot)} DT).",
-            st_cell,
-        )
-    )
-
+    # Titre officiel centré
+    c.setFillColor(colors.black)
+    c.setFont("Helvetica-Bold", 13.5)
+    c.drawCentredString(page_w / 2.0, y_after_hdr - 9 * mm, "Etat Récapitulatif des Salaires Déclarés")
     if mode_cd:
-        story.append(Spacer(1, 3.5 * mm))
-        story.append(Paragraph("3. Caractéristiques du Support Magnétique (CD / Téléchargement e-CNSS)", st_sec))
-        cd_tbl = Table(
-            [
-                [
-                    Paragraph("<b>Nom du fichier DS</b>", st_cell_b),
-                    Paragraph("<b>Format</b>", st_cell_b),
-                    Paragraph("<b>Nb Enregistrements</b>", st_cell_b),
-                    Paragraph("<b>Total Brut (millimes)</b>", st_cell_b),
-                ],
-                [
-                    Paragraph(f"<b>{filename_ds or format_cnss_ds_filename(e8, c2, x4, trimestre, annee)}</b>", st_cell),
-                    Paragraph(f"Texte plat — {DS_RECORD_LEN} car./ligne (CRLF)", st_cell),
-                    Paragraph(f"{len(rows)} ligne(s) / {nb_pages_i16} page(s)", st_cell),
-                    Paragraph(f"{round(tot_brut * 1000):d} millimes", st_cell_r),
-                ],
-            ],
-            colWidths=[75 * mm, 78 * mm, 55 * mm, 65 * mm],
+        ds_fn = filename_ds or format_cnss_ds_filename(e8, c2, x4, trimestre, annee)
+        c.setFont("Helvetica-Bold", 8.2)
+        c.setFillColor(colors.HexColor("#1D4ED8"))
+        c.drawCentredString(
+            page_w / 2.0, y_after_hdr - 14.5 * mm,
+            f"Bordereau d'accompagnement Support Magnétique (CD / e-CNSS) — Fichier : {ds_fn} ({len(rows)} enreg.)",
         )
-        cd_tbl.setStyle(TableStyle([
-            ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#93C5FD")),
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#DBEAFE")),
-            ("TOPPADDING", (0, 0), (-1, -1), 4),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-            ("LEFTPADDING", (0, 0), (-1, -1), 6),
-        ]))
-        story.append(cd_tbl)
+        c.setFillColor(colors.black)
 
-    story.append(Spacer(1, 6 * mm))
-    sig_tbl = Table(
-        [[
-            Paragraph(
-                "<b>Cadre réservé à l'Employeur</b><br/><br/>"
-                "Je certifie exacte et sincère la présente déclaration.<br/>"
-                f"Fait à {societe_info.get('ville') or '..................'}, le {datetime.now().strftime('%d/%m/%Y')}<br/><br/>"
-                "<i>Cachet et signature :</i>",
-                st_small,
-            ),
-            Paragraph(
-                "<b>Cadre réservé à la CNSS (Bureau Régional)</b><br/><br/>"
-                "Date de réception : ____ / ____ / ________<br/>"
-                "N° Quittance / Référence paiement : ________________________<br/><br/>"
-                "<i>Visa et cachet de l'agent CNSS :</i>",
-                st_small,
-            ),
-        ]],
-        colWidths=[136 * mm, 137 * mm],
-        rowHeights=[34 * mm],
+    # Coordonnées des 2 colonnes principales (gauche: 112 mm, écart: 6 mm, droite: 149 mm)
+    left_x = mx
+    left_w = 112 * mm
+    right_x = left_x + left_w + 6 * mm
+    right_w = usable_w - left_w - 6 * mm
+
+    top_row_y = y_after_hdr - 20 * mm
+
+    # ── Bloc Haut-Gauche 1 : Trimestre et année | Numéro Employeur | BR ──
+    t1_h_hdr = 9.5 * mm
+    t1_h_val = 9.5 * mm
+    t1_tot_h = t1_h_hdr + t1_h_val
+    t1_y = top_row_y - t1_tot_h
+    c1_w, c2_w, c3_w = 30 * mm, 66 * mm, 16 * mm
+
+    c.setStrokeColor(colors.black)
+    c.setLineWidth(1.2)
+    c.rect(left_x, t1_y, left_w, t1_tot_h, stroke=1, fill=0)
+    c.setLineWidth(0.9)
+    c.line(left_x, t1_y + t1_h_val, left_x + left_w, t1_y + t1_h_val)
+    c.line(left_x + c1_w, t1_y, left_x + c1_w, top_row_y)
+    c.line(left_x + c1_w + c2_w, t1_y, left_x + c1_w + c2_w, top_row_y)
+
+    c.setFont("Helvetica", 8.5)
+    c.drawCentredString(left_x + c1_w / 2, top_row_y - 4.0 * mm, "Trimestre")
+    c.drawCentredString(left_x + c1_w / 2, top_row_y - 7.8 * mm, "et année")
+    c.drawCentredString(left_x + c1_w + c2_w / 2, top_row_y - 5.8 * mm, "Numéro Employeur")
+    c.drawCentredString(left_x + c1_w + c2_w + c3_w / 2, top_row_y - 5.8 * mm, "BR")
+
+    c.setFont("Helvetica-Bold", 10.5)
+    c.drawCentredString(left_x + c1_w / 2, t1_y + 3.2 * mm, f"T{trimestre} / {annee}")
+    c.drawCentredString(left_x + c1_w + c2_w / 2, t1_y + 3.2 * mm, aff_display)
+
+    # ── Bloc Haut-Gauche 2 : Nombre de salariés | Permanents | Occasionnels | Total ──
+    t2_top = t1_y - 3.5 * mm
+    t2_h_hdr = 7.5 * mm
+    t2_h_val = 9.5 * mm
+    t2_tot_h = t2_h_hdr + t2_h_val
+    t2_y = t2_top - t2_tot_h
+    s1_w, s2_w, s3_w, s4_w = 30 * mm, 27 * mm, 28 * mm, 27 * mm
+
+    c.setLineWidth(1.2)
+    c.rect(left_x, t2_y, left_w, t2_tot_h, stroke=1, fill=0)
+    c.setLineWidth(0.9)
+    c.line(left_x + s1_w, t2_y, left_x + s1_w, t2_top)
+    c.line(left_x + s1_w, t2_y + t2_h_val, left_x + left_w, t2_y + t2_h_val)
+    c.line(left_x + s1_w + s2_w, t2_y, left_x + s1_w + s2_w, t2_top)
+    c.line(left_x + s1_w + s2_w + s3_w, t2_y, left_x + s1_w + s2_w + s3_w, t2_top)
+
+    c.setFont("Helvetica", 8.5)
+    c.drawCentredString(left_x + s1_w / 2, t2_y + t2_tot_h / 2 + 1.2 * mm, "Nombre de")
+    c.drawCentredString(left_x + s1_w / 2, t2_y + t2_tot_h / 2 - 2.6 * mm, "salariés")
+    c.drawCentredString(left_x + s1_w + s2_w / 2, t2_top - 4.8 * mm, "Permanents")
+    c.drawCentredString(left_x + s1_w + s2_w + s3_w / 2, t2_top - 4.8 * mm, "Occasionnels")
+    c.drawCentredString(left_x + s1_w + s2_w + s3_w + s4_w / 2, t2_top - 4.8 * mm, "Total")
+
+    c.setFont("Helvetica-Bold", 10.5)
+    c.drawCentredString(left_x + s1_w + s2_w / 2, t2_y + 3.2 * mm, str(nb_perm))
+    c.drawCentredString(left_x + s1_w + s2_w + s3_w / 2, t2_y + 3.2 * mm, str(nb_occ))
+    c.drawCentredString(left_x + s1_w + s2_w + s3_w + s4_w / 2, t2_y + 3.2 * mm, str(len(rows)))
+
+    # ── Bloc Haut-Droit : Nom et adresse de l'employeur ──
+    emp_box_h = top_row_y - t2_y
+    c.setLineWidth(1.2)
+    c.rect(right_x, t2_y, right_w, emp_box_h, stroke=1, fill=0)
+    c.setFont("Helvetica", 8.8)
+    c.drawCentredString(right_x + right_w / 2, top_row_y - 4.5 * mm, "Nom et adresse de l'employeur")
+    if is_pp:
+        c.setFont("Helvetica-Bold", 13.0)
+        c.drawString(right_x + 3.5 * mm, top_row_y - 12 * mm, "P P")
+    text_x_emp = right_x + (18 * mm if is_pp else 6 * mm)
+    c.setFont("Helvetica-Bold", 11.0)
+    c.drawString(text_x_emp, top_row_y - 13 * mm, emp_nom[:60])
+    adr_full = ", ".join(p for p in (emp_adr, emp_cp, emp_ville) if p)
+    _draw_wrapped(text_x_emp, top_row_y - 20 * mm, right_w - 22 * mm, adr_full, font="Helvetica", size=9.0, leading=11.0, max_lines=2)
+    if emp_mf:
+        c.setFont("Helvetica", 8.5)
+        c.drawString(text_x_emp, t2_y + 3.5 * mm, f"Matricule fiscal : {emp_mf}    |    Code exploitation : {x4}")
+
+    # ── Rangée Centrale : Réservé CNSS (gauche) + Décompte cotisations (droite) ──
+    mid_top = t2_y - 5.5 * mm
+    mid_h = 52 * mm
+    mid_y = mid_top - mid_h
+
+    # Timbre vertical I 3 dans la marge gauche
+    c.saveState()
+    c.translate(mx - 4.5 * mm, mid_y + 10 * mm)
+    c.rotate(90)
+    c.setFont("Helvetica-Bold", 8.5)
+    c.drawString(0, 0, "I 3")
+    c.restoreState()
+
+    # Bloc gauche : Réservé aux services de la CNSS
+    c.setLineWidth(1.2)
+    c.rect(left_x, mid_y, left_w, mid_h, stroke=1, fill=0)
+    c.setFont("Helvetica-Bold", 9.0)
+    c.drawCentredString(left_x + left_w / 2, mid_top - 5.2 * mm, "Réservé aux services de la CNSS")
+    c.setFont("Helvetica", 8.5)
+    c.drawString(left_x + 3.5 * mm, mid_top - 12 * mm, "Montant payé : ......................................   le ......................")
+
+    pay_opts = [
+        "Espèces",
+        "Chèque n° ....................................  sur ..........................",
+        "Virement sur ...................................................................",
+        "Mandat n° .......................................................................",
+        "Traite avalisée par ..........................................................",
+    ]
+    c.setLineWidth(0.75)
+    for i_p, p_lbl in enumerate(pay_opts):
+        yp = mid_top - (19.5 + i_p * 6.8) * mm
+        c.rect(left_x + 4.5 * mm, yp - 0.6 * mm, 3.6 * mm, 3.6 * mm, stroke=1, fill=0)
+        c.drawString(left_x + 10.5 * mm, yp, p_lbl)
+
+    # Bloc droit : Tableau Salaires déclarés | Taux de cotisation | Montant à payer
+    dec_h_hdr = 6.5 * mm
+    dec_h_row = 7.8 * mm
+    dec_tot_h = dec_h_hdr + 2 * dec_h_row
+    dec_y = mid_top - dec_tot_h
+    d1_w, d2_w, d3_w, d4_w = 48 * mm, 38 * mm, 16 * mm, right_w - (48 + 38 + 16) * mm
+
+    c.setLineWidth(1.2)
+    c.rect(right_x, dec_y, right_w, dec_tot_h, stroke=1, fill=0)
+    c.setLineWidth(0.9)
+    # Ligne sous en-tête
+    c.line(right_x, mid_top - dec_h_hdr, right_x + right_w, mid_top - dec_h_hdr)
+    # Séparation entre Sécurité sociale et Accidents du travail (colonnes 2, 3, 4)
+    c.line(right_x + d1_w, dec_y + dec_h_row, right_x + right_w, dec_y + dec_h_row)
+    # Colonnes verticales
+    c.line(right_x + d1_w, dec_y, right_x + d1_w, mid_top)
+    c.line(right_x + d1_w + d2_w, dec_y, right_x + d1_w + d2_w, mid_top - dec_h_hdr)
+    c.line(right_x + d1_w + d2_w + d3_w, dec_y, right_x + d1_w + d2_w + d3_w, mid_top)
+
+    c.setFont("Helvetica", 8.5)
+    c.drawCentredString(right_x + d1_w / 2, mid_top - 4.5 * mm, "Salaires déclarés")
+    c.drawCentredString(right_x + d1_w + (d2_w + d3_w) / 2, mid_top - 4.5 * mm, "Taux de cotisation")
+    c.drawCentredString(right_x + d1_w + d2_w + d3_w + d4_w / 2, mid_top - 4.5 * mm, "Montant à payer")
+
+    # Valeurs tableau cotisations
+    c.setFont("Helvetica-Bold", 10.5)
+    c.drawCentredString(right_x + d1_w / 2, dec_y + dec_h_row - 1.0 * mm, _fmt_dt(tot_brut))
+
+    c.setFont("Helvetica", 8.5)
+    c.drawString(right_x + d1_w + 2.5 * mm, dec_y + dec_h_row + 2.5 * mm, "Sécurité sociale")
+    c.drawString(right_x + d1_w + 2.5 * mm, dec_y + 2.5 * mm, "Accidents du travail")
+
+    c.setFont("Helvetica-Bold", 8.8)
+    c.drawCentredString(right_x + d1_w + d2_w + d3_w / 2, dec_y + dec_h_row + 2.5 * mm, f"{taux_ss:.2f}%")
+    c.drawCentredString(right_x + d1_w + d2_w + d3_w / 2, dec_y + 2.5 * mm, f"{taux_at:.2f}%")
+
+    c.setFont("Helvetica-Bold", 9.5)
+    c.drawRightString(right_x + right_w - 3 * mm, dec_y + dec_h_row + 2.5 * mm, _fmt_dt(cot_ss))
+    c.drawRightString(right_x + right_w - 3 * mm, dec_y + 2.5 * mm, _fmt_dt(cot_at))
+
+    # 3 cases sous le tableau : Cotisations / Pénalités (+ Nombre de jours de retard) / Total à payer
+    box_x = right_x + d1_w + d2_w + d3_w
+    box_w = d4_w
+    box_h = 7.6 * mm
+
+    # Cotisations
+    y_cot = dec_y - 10.5 * mm
+    c.setLineWidth(1.1)
+    c.rect(box_x, y_cot, box_w, box_h, stroke=1, fill=0)
+    c.setFont("Helvetica", 8.8)
+    c.drawRightString(box_x - 3 * mm, y_cot + 2.3 * mm, "Cotisations")
+    c.setFont("Helvetica-Bold", 9.5)
+    c.drawRightString(box_x + box_w - 3 * mm, y_cot + 2.3 * mm, _fmt_dt(tot_cot))
+
+    # Pénalités + Nombre de jours de retard
+    y_pen = y_cot - 10.2 * mm
+    c.rect(right_x + 8 * mm, y_pen, 62 * mm, box_h, stroke=1, fill=0)
+    c.setFont("Helvetica", 8.5)
+    c.drawString(right_x + 11 * mm, y_pen + 2.3 * mm, "Nombre de jours de retard :")
+    c.rect(box_x, y_pen, box_w, box_h, stroke=1, fill=0)
+    c.drawRightString(box_x - 3 * mm, y_pen + 2.3 * mm, "Pénalités")
+
+    # Total à payer
+    y_tot = y_pen - 10.2 * mm
+    c.setLineWidth(1.3)
+    c.rect(box_x, y_tot, box_w, box_h + 1.0 * mm, stroke=1, fill=0)
+    c.setFont("Helvetica-Bold", 9.2)
+    c.drawRightString(box_x - 3 * mm, y_tot + 2.8 * mm, "Total à payer")
+    c.setFont("Helvetica-Bold", 10.5)
+    c.drawRightString(box_x + box_w - 3 * mm, y_tot + 2.8 * mm, _fmt_dt(tot_cot))
+
+    # ── Pied de page officiel I 3 : Arrêté en toutes lettres + Fait à / Signature ──
+    y_arr = mid_y - 9.5 * mm
+    c.setFont("Helvetica", 8.8)
+    c.drawString(
+        mx, y_arr,
+        "La présente déclaration de salaires certifiée sincère et conforme à nos documents comptables est arrêtée à la somme de :",
     )
-    sig_tbl.setStyle(TableStyle([
-        ("BOX", (0, 0), (0, 0), 0.6, colors.HexColor("#94A3B8")),
-        ("BOX", (1, 0), (1, 0), 0.6, colors.HexColor("#94A3B8")),
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("TOPPADDING", (0, 0), (-1, -1), 6),
-        ("LEFTPADDING", (0, 0), (-1, -1), 8),
-    ]))
-    story.append(sig_tbl)
+    lettres_cot = f"{montant_en_lettres(tot_cot)} ({_fmt_dt(tot_cot)} DT)"
+    c.setLineWidth(0.5)
+    c.setDash(1, 2)
+    c.line(mx, y_arr - 7.5 * mm, page_w - mx, y_arr - 7.5 * mm)
+    c.line(mx, y_arr - 14.5 * mm, page_w - mx, y_arr - 14.5 * mm)
+    c.setDash()
+    _draw_wrapped(mx + 2 * mm, y_arr - 5.8 * mm, usable_w - 4 * mm, lettres_cot, font="Helvetica-Bold", size=9.2, leading=19.8, max_lines=2)
 
-    # ── PAGES SUIVANTES : ÉTAT NOMINATIF I16 (12 LIGNES / PAGE) ──────────────
+    y_sig = y_arr - 23.5 * mm
+    c.setFont("Helvetica-Bold", 8.8)
+    c.drawString(right_x + 4 * mm, y_sig, f"Fait à  {emp_ville or '.....................................'}   le  {date_jour}")
+    c.drawCentredString(right_x + right_w * 0.58, y_sig - 6.0 * mm, "Signature et cachet de l'employeur")
+
+    c.showPage()
+
+    # =========================================================================
+    #  PAGES SUIVANTES : FORMULAIRE OFFICIEL CNSS I 16 (12 LIGNES / PAGE)
+    # =========================================================================
     if include_i16_pages and rows:
-        report_cumul = 0.0
+        rep_m1 = 0.0
+        rep_m2 = 0.0
+        rep_m3 = 0.0
+        rep_tot = 0.0
+
         for p_idx in range(nb_pages_i16):
-            story.append(PageBreak())
             chunk = rows[p_idx * DS_LINES_PER_PAGE : (p_idx + 1) * DS_LINES_PER_PAGE]
             page_num = p_idx + 1
+            is_last = page_num == nb_pages_i16
 
-            story.append(
-                Paragraph(
-                    f"<b>ÉTAT NOMINATIF DES SALAIRES CNSS (MODÈLE I16) — "
-                    f"TRIMESTRE {trimestre} / {annee} — PAGE {page_num:03d} / {nb_pages_i16:03d}</b>",
-                    st_title,
-                )
+            mx16 = 10 * mm
+            uw16 = page_w - 2 * mx16  # 277 mm
+            top16 = page_h - 9 * mm
+
+            # En-tête officiel I 16
+            c.setFillColor(colors.black)
+            c.setFont("Helvetica", 6.8)
+            c.drawCentredString(mx16 + 26 * mm, top16, "REPUBLIQUE TUNISIENNE")
+            c.drawCentredString(mx16 + 26 * mm, top16 - 3.0 * mm, "MINISTERE DES AFFAIRES SOCIALES")
+            c.drawCentredString(mx16 + 26 * mm, top16 - 6.0 * mm, "CAISSE NATIONALE DE SECURITE SOCIALE")
+            c.drawCentredString(mx16 + 26 * mm, top16 - 9.0 * mm, "49. Av. TAIEB MHIRI - TUNIS - Tel : 71. 796. 744")
+
+            c.setFont("Helvetica-Bold", 12.2)
+            c.drawCentredString(page_w / 2.0 + 14 * mm, top16 - 2.0 * mm, "DECLARATION TRIMESTRIELLE DES SALARIES ET DES SALAIRES")
+            c.setFont("Helvetica", 8.0)
+            c.drawCentredString(
+                page_w / 2.0 + 14 * mm, top16 - 6.5 * mm,
+                "doit être remise à la Caisse sous peine de pénalités dans les 15 premiers jours qui suivent le trimestre",
             )
-            story.append(
-                Paragraph(
-                    f"Employeur : <b>{societe_info.get('raison_sociale', '')}</b>  |  "
-                    f"N° Affiliation CNSS : <b>{e8}-{c2}</b>  |  Code Exploitation : <b>{x4}</b>",
-                    st_cell_c,
-                )
-            )
-            story.append(Spacer(1, 3 * mm))
 
-            tbl_data: list[list[Any]] = [[
-                Paragraph("<b>Lig.</b>", st_cell_c),
-                Paragraph("<b>N° Assuré CNSS</b>", st_cell_c),
-                Paragraph("<b>Nom et Prénom du Salarié</b>", st_cell_b),
-                Paragraph("<b>N° CIN</b>", st_cell_c),
-                Paragraph(f"<b>{m1_nom}<br/>(DT)</b>", st_cell_rb),
-                Paragraph(f"<b>{m2_nom}<br/>(DT)</b>", st_cell_rb),
-                Paragraph(f"<b>{m3_nom}<br/>(DT)</b>", st_cell_rb),
-                Paragraph("<b>Total Trim.<br/>(DT)</b>", st_cell_rb),
-            ]]
+            # 3 cadres d'identification
+            id_top = top16 - 14.5 * mm
+            id_h = 24.0 * mm
+            id_y = id_top - id_h
 
+            # Cadre 1 (gauche: 56 mm) : N° Employeur / BR | Trimestre / Page N° | Année
+            b1_w = 56 * mm
+            c.setLineWidth(1.1)
+            c.rect(mx16, id_y, b1_w, id_h, stroke=1, fill=0)
+            c.setLineWidth(0.8)
+            r_h = id_h / 3.0
+            c.line(mx16, id_y + r_h, mx16 + b1_w, id_y + r_h)
+            c.line(mx16, id_y + 2 * r_h, mx16 + b1_w, id_y + 2 * r_h)
+            c.line(mx16 + b1_w / 2.0, id_y, mx16 + b1_w / 2.0, id_y + 2 * r_h)
+
+            c.setFont("Helvetica", 7.2)
+            c.drawString(mx16 + 2 * mm, id_top - 4.5 * mm, "N° Employeur :")
+            c.setFont("Helvetica-Bold", 8.8)
+            c.drawString(mx16 + 22 * mm, id_top - 4.8 * mm, aff_display)
+
+            c.setFont("Helvetica", 7.2)
+            c.drawString(mx16 + 2 * mm, id_y + r_h + 2.8 * mm, "BR :")
+            c.drawString(mx16 + b1_w / 2.0 + 2 * mm, id_y + r_h + 2.8 * mm, f"Trimestre :  {trimestre}")
+            c.drawString(mx16 + 2 * mm, id_y + 2.8 * mm, f"Page N° :  {page_num:02d}/{nb_pages_i16:02d}")
+            c.drawString(mx16 + b1_w / 2.0 + 2 * mm, id_y + 2.8 * mm, f"Année :  {annee}")
+
+            # Cadre 2 (milieu: 42 mm) : Code d'exploitation / Matricule fiscal
+            b2_x = mx16 + b1_w + 4 * mm
+            b2_w = 42 * mm
+            c.setLineWidth(1.1)
+            c.rect(b2_x, id_y, b2_w, id_h, stroke=1, fill=0)
+            c.setLineWidth(0.8)
+            c.line(b2_x, id_y + id_h / 2.0, b2_x + b2_w, id_y + id_h / 2.0)
+
+            c.setFont("Helvetica", 7.2)
+            c.drawCentredString(b2_x + b2_w / 2.0, id_top - 3.6 * mm, "Code d'exploitation")
+            c.setFont("Helvetica-Bold", 9.0)
+            c.drawCentredString(b2_x + b2_w / 2.0, id_y + id_h / 2.0 + 2.2 * mm, x4)
+
+            c.setFont("Helvetica", 7.2)
+            c.drawCentredString(b2_x + b2_w / 2.0, id_y + id_h / 2.0 - 3.4 * mm, "Matricule fiscal")
+            c.setFont("Helvetica-Bold", 8.0)
+            c.drawCentredString(b2_x + b2_w / 2.0, id_y + 2.2 * mm, emp_mf[:22])
+
+            # Cadre 3 (droite) : NOM ET ADRESSE DE L'EMPLOYEUR
+            b3_x = b2_x + b2_w + 10 * mm
+            b3_w = mx16 + uw16 - b3_x
+            c.setFont("Helvetica-Bold", 8.8)
+            c.drawCentredString(b3_x + b3_w / 2.0, id_top + 1.8 * mm, "NOM ET ADRESSE DE L'EMPLOYEUR")
+            c.setLineWidth(1.1)
+            c.rect(b3_x, id_y, b3_w, id_h, stroke=1, fill=0)
+            c.setFont("Helvetica-Bold", 10.0)
+            c.drawString(b3_x + 4 * mm, id_top - 6.5 * mm, emp_nom[:62])
+            adr_line = ", ".join(p for p in (emp_adr, emp_cp, emp_ville) if p)
+            _draw_wrapped(b3_x + 4 * mm, id_top - 12.5 * mm, b3_w - 8 * mm, adr_line, font="Helvetica", size=8.3, leading=10.0, max_lines=2)
+
+            # ── Tableau officiel I 16 (En-tête 2 niveaux + 12 lignes numérotées) ──
+            tbl_top = id_y - 3.0 * mm
+            hdr_h1 = 12.0 * mm
+            hdr_h2 = 6.5 * mm
+            hdr_tot = hdr_h1 + hdr_h2
+            row_h = 8.4 * mm
+            tbl_h = hdr_tot + DS_LINES_PER_PAGE * row_h
+            tbl_y = tbl_top - tbl_h
+
+            # Largeurs des colonnes (somme = 277 mm)
+            # N°Ordre(10), Mat(26), Clé(8), Identité(77), N°Emp(15), Catég(24), M1(28), M2(28), M3(28), Total(33)
+            col_ws = [10 * mm, 26 * mm, 8 * mm, 77 * mm, 15 * mm, 24 * mm, 28 * mm, 28 * mm, 28 * mm, 33 * mm]
+            xs = [mx16]
+            for cw in col_ws:
+                xs.append(xs[-1] + cw)
+
+            # Timbre vertical I 16 dans la marge gauche
+            c.saveState()
+            c.translate(mx16 - 3.5 * mm, tbl_y + 28 * mm)
+            c.rotate(90)
+            c.setFont("Helvetica-Bold", 8.5)
+            c.drawString(0, 0, "I 16")
+            c.restoreState()
+
+            # Cadre extérieur + lignes horizontales
+            c.setLineWidth(1.2)
+            c.rect(mx16, tbl_y, uw16, tbl_h, stroke=1, fill=0)
+            c.setLineWidth(1.0)
+            c.line(mx16, tbl_top - hdr_tot, mx16 + uw16, tbl_top - hdr_tot)
+            # Sous-ligne d'en-tête pour REMUNERATION MENSUELLE + TOTAL GENERAL
+            c.line(xs[6], tbl_top - hdr_h1, xs[10], tbl_top - hdr_h1)
+            c.setLineWidth(0.65)
+            for li in range(1, DS_LINES_PER_PAGE):
+                yy = tbl_top - hdr_tot - li * row_h
+                c.line(mx16, yy, mx16 + uw16, yy)
+
+            # Lignes verticales
+            c.setLineWidth(0.8)
+            for ci in (1, 3, 4, 5, 6, 9):
+                c.line(xs[ci], tbl_y, xs[ci], tbl_top)
+            # Séparation Matricule / clé (uniquement sous la zone de titre)
+            c.setLineWidth(0.55)
+            c.line(xs[2], tbl_y, xs[2], tbl_top - hdr_tot)
+            # Séparation M1 / M2 / M3 (sous REMUNERATION MENSUELLE)
+            c.setLineWidth(0.8)
+            c.line(xs[7], tbl_y, xs[7], tbl_top - hdr_h1)
+            c.line(xs[8], tbl_y, xs[8], tbl_top - hdr_h1)
+
+            # Titres colonnes
+            c.setFont("Helvetica-Bold", 7.3)
+            c.drawCentredString((xs[0] + xs[1]) / 2, tbl_top - 7.5 * mm, "N°")
+            c.drawCentredString((xs[0] + xs[1]) / 2, tbl_top - 11.2 * mm, "Ordre")
+            c.drawCentredString((xs[1] + xs[3]) / 2, tbl_top - 6.8 * mm, "MATRICULE DE")
+            c.drawCentredString((xs[1] + xs[3]) / 2, tbl_top - 10.5 * mm, "L'ASSURE")
+            c.setFont("Helvetica", 7.0)
+            c.drawCentredString((xs[2] + xs[3]) / 2, tbl_top - 15.8 * mm, "clé")
+
+            c.setFont("Helvetica-Bold", 8.0)
+            c.drawCentredString((xs[3] + xs[4]) / 2, tbl_top - 9.8 * mm, "IDENTITE DU SALARIE (1)")
+            c.setFont("Helvetica-Bold", 7.0)
+            c.drawCentredString((xs[4] + xs[5]) / 2, tbl_top - 6.5 * mm, "N°")
+            c.drawCentredString((xs[4] + xs[5]) / 2, tbl_top - 9.8 * mm, "chez")
+            c.drawCentredString((xs[4] + xs[5]) / 2, tbl_top - 13.0 * mm, "l'Emp")
+
+            c.drawCentredString((xs[5] + xs[6]) / 2, tbl_top - 6.5 * mm, "Categ")
+            c.drawCentredString((xs[5] + xs[6]) / 2, tbl_top - 9.8 * mm, "Profession")
+            c.drawCentredString((xs[5] + xs[6]) / 2, tbl_top - 13.0 * mm, "nelle")
+
+            c.setFont("Helvetica-Bold", 8.0)
+            c.drawCentredString((xs[6] + xs[9]) / 2, tbl_top - 4.8 * mm, "REMUNERATION MENSUELLE")
+            c.setFont("Helvetica", 6.8)
+            c.drawString(xs[6] + 2 * mm, tbl_top - 10.2 * mm, f"Reports : {_fmt_dt(rep_m1)}" if p_idx > 0 else "Reports des Montants")
+            if p_idx > 0:
+                c.drawRightString(xs[8] - 2 * mm, tbl_top - 10.2 * mm, _fmt_dt(rep_m2))
+                c.drawRightString(xs[9] - 2 * mm, tbl_top - 10.2 * mm, _fmt_dt(rep_m3))
+
+            c.setFont("Helvetica-Bold", 7.5)
+            c.drawCentredString((xs[6] + xs[7]) / 2, tbl_top - hdr_h1 - 4.3 * mm, f"1er mois ({m1_nom[:4]})")
+            c.drawCentredString((xs[7] + xs[8]) / 2, tbl_top - hdr_h1 - 4.3 * mm, f"2ème mois ({m2_nom[:4]})")
+            c.drawCentredString((xs[8] + xs[9]) / 2, tbl_top - hdr_h1 - 4.3 * mm, f"3ème mois ({m3_nom[:4]})")
+
+            c.setFont("Helvetica-Bold", 8.0)
+            c.drawCentredString((xs[9] + xs[10]) / 2, tbl_top - 6.8 * mm, "TOTAL GENERAL")
+            if p_idx > 0:
+                c.setFont("Helvetica-Bold", 7.8)
+                c.drawRightString(xs[10] - 2 * mm, tbl_top - hdr_h1 - 4.5 * mm, _fmt_dt(rep_tot))
+
+            # 12 lignes numérotées
             page_m1 = page_m2 = page_m3 = page_tot = 0.0
             for l_idx in range(DS_LINES_PER_PAGE):
+                row_bot = tbl_top - hdr_tot - (l_idx + 1) * row_h
+                y_mid = row_bot + 2.8 * mm
+
+                c.setFont("Helvetica-Bold", 8.0)
+                c.drawCentredString((xs[0] + xs[1]) / 2, y_mid, str(l_idx + 1))
+
                 if l_idx < len(chunk):
                     r = chunk[l_idx]
                     a8 = normalize_digits(r.get("num_assure", ""), 8)
                     ac2 = normalize_digits(r.get("cle_assure", ""), 2)
-                    cin8 = normalize_digits(r.get("cin", ""), 8)
                     vm1 = round(float(r.get("m1", 0.0) or 0.0), 3)
                     vm2 = round(float(r.get("m2", 0.0) or 0.0), 3)
                     vm3 = round(float(r.get("m3", 0.0) or 0.0), 3)
@@ -696,84 +845,72 @@ def generer_cnss_trimestrielle_pdf(
                     page_m2 += vm2
                     page_m3 += vm3
                     page_tot += vtot
-                    tbl_data.append([
-                        Paragraph(f"{l_idx + 1:02d}", st_cell_c),
-                        Paragraph(f"{a8}-{ac2}", st_cell_c),
-                        Paragraph(str(r.get("nom", "") or ""), st_cell),
-                        Paragraph(cin8 if cin8 != "00000000" else "—", st_cell_c),
-                        Paragraph(_fmt_dt(vm1), st_cell_r),
-                        Paragraph(_fmt_dt(vm2), st_cell_r),
-                        Paragraph(_fmt_dt(vm3), st_cell_r),
-                        Paragraph(f"<b>{_fmt_dt(vtot)}</b>", st_cell_rb),
-                    ])
-                else:
-                    tbl_data.append([
-                        Paragraph(f"{l_idx + 1:02d}", st_cell_c),
-                        Paragraph("", st_cell_c),
-                        Paragraph("", st_cell),
-                        Paragraph("", st_cell_c),
-                        Paragraph("", st_cell_r),
-                        Paragraph("", st_cell_r),
-                        Paragraph("", st_cell_r),
-                        Paragraph("", st_cell_r),
-                    ])
 
-            cumul_apres = round(report_cumul + page_tot, 3)
-            tbl_data.append([
-                Paragraph("", st_cell),
-                Paragraph("", st_cell),
-                Paragraph(f"<b>Sous-total Page {page_num:03d}</b>", st_cell_b),
-                Paragraph("", st_cell),
-                Paragraph(f"<b>{_fmt_dt(page_m1)}</b>", st_cell_rb),
-                Paragraph(f"<b>{_fmt_dt(page_m2)}</b>", st_cell_rb),
-                Paragraph(f"<b>{_fmt_dt(page_m3)}</b>", st_cell_rb),
-                Paragraph(f"<b>{_fmt_dt(page_tot)}</b>", st_cell_rb),
-            ])
-            tbl_data.append([
-                Paragraph("", st_cell),
-                Paragraph("", st_cell),
-                Paragraph(
-                    f"<b>Report précédent : {_fmt_dt(report_cumul)} DT  —  "
-                    f"{'TOTAL GÉNÉRAL' if page_num == nb_pages_i16 else 'À reporter'} :</b>",
-                    st_cell_b,
-                ),
-                Paragraph("", st_cell),
-                Paragraph("", st_cell),
-                Paragraph("", st_cell),
-                Paragraph("", st_cell),
-                Paragraph(f"<b>{_fmt_dt(cumul_apres)}</b>", st_cell_rb),
-            ])
-            report_cumul = cumul_apres
+                    c.setFont("Helvetica", 8.2)
+                    if a8 != "00000000":
+                        c.drawCentredString((xs[1] + xs[2]) / 2, y_mid, a8)
+                        c.drawCentredString((xs[2] + xs[3]) / 2, y_mid, ac2)
+                    nom_sal = str(r.get("nom", "") or "").strip()
+                    c.setFont("Helvetica-Bold", 7.8)
+                    c.drawString(xs[3] + 2.0 * mm, y_mid, nom_sal[:42])
+                    c.setFont("Helvetica", 7.5)
+                    num_emp_int = str(r.get("num_interne", "") or (p_idx * DS_LINES_PER_PAGE + l_idx + 1))
+                    c.drawCentredString((xs[4] + xs[5]) / 2, y_mid, num_emp_int[:8])
+                    cat_p = str(r.get("categorie", "") or r.get("poste", "") or "")[:14]
+                    c.drawCentredString((xs[5] + xs[6]) / 2, y_mid, cat_p)
 
-            i16_tbl = Table(
-                tbl_data,
-                colWidths=[12 * mm, 32 * mm, 94 * mm, 25 * mm, 27 * mm, 27 * mm, 27 * mm, 29 * mm],
+                    c.setFont("Helvetica", 8.2)
+                    if vm1:
+                        c.drawRightString(xs[7] - 2.0 * mm, y_mid, _fmt_dt(vm1))
+                    if vm2:
+                        c.drawRightString(xs[8] - 2.0 * mm, y_mid, _fmt_dt(vm2))
+                    if vm3:
+                        c.drawRightString(xs[9] - 2.0 * mm, y_mid, _fmt_dt(vm3))
+                    c.setFont("Helvetica-Bold", 8.3)
+                    c.drawRightString(xs[10] - 2.0 * mm, y_mid, _fmt_dt(vtot))
+
+            rep_m1 = round(rep_m1 + page_m1, 3)
+            rep_m2 = round(rep_m2 + page_m2, 3)
+            rep_m3 = round(rep_m3 + page_m3, 3)
+            rep_tot = round(rep_tot + page_tot, 3)
+
+            # ── Pied de page officiel I 16 ──
+            # Case Total à reporter (ou Total Général sur la dernière page)
+            tot_box_h = 8.5 * mm
+            tot_box_y = tbl_y - tot_box_h - 1.5 * mm
+            c.setLineWidth(1.2)
+            c.rect(xs[9], tot_box_y, col_ws[9], tot_box_h, stroke=1, fill=0)
+            c.setFont("Helvetica-Bold", 8.5)
+            c.drawRightString(xs[9] - 3 * mm, tot_box_y + 2.8 * mm, "Total général" if is_last else "Total à reporter")
+            c.setFont("Helvetica-Bold", 9.5)
+            c.drawRightString(xs[10] - 2.5 * mm, tot_box_y + 2.8 * mm, _fmt_dt(rep_tot))
+
+            # Certifié sincère + arrêté en toutes lettres (sur la dernière page)
+            c.setFont("Helvetica", 7.8)
+            c.drawString(
+                mx16, tbl_y - 4.8 * mm,
+                "Certifié sincère et conforme à nos documents comptables et arrêté à la somme de : (en toutes lettres) (2)",
             )
-            i16_tbl.setStyle(TableStyle([
-                ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#94A3B8")),
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
-                ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-                ("ROWBACKGROUNDS", (0, 1), (-1, DS_LINES_PER_PAGE), [colors.white, colors.HexColor("#F8FAFC")]),
-                ("BACKGROUND", (0, -2), (-1, -2), colors.HexColor("#EFF6FF")),
-                ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#ECFDF5")),
-                ("SPAN", (2, -1), (6, -1)),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, -1), 3.5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
-                ("LEFTPADDING", (0, 0), (-1, -1), 4),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-            ]))
-            story.append(i16_tbl)
+            c.setLineWidth(0.6)
+            c.line(mx16, tbl_y - 9.2 * mm, xs[6] - 4 * mm, tbl_y - 9.2 * mm)
+            if is_last:
+                c.setFont("Helvetica-Bold", 8.2)
+                c.drawString(mx16 + 1 * mm, tbl_y - 8.2 * mm, montant_en_lettres(tot_brut)[:95])
 
-    footer_txt = (
-        f"Déclaration Trimestrielle CNSS T{trimestre}/{annee} — "
-        f"{societe_info.get('raison_sociale', '')} (N° {e8}-{c2})"
-    )
-    def _make_canvas(*args: Any, **kw: Any) -> Any:
-        kw.pop("draw_center_cut", None)
-        return _NumberedCanvas(*args, footer_left=footer_txt, draw_center_cut=False, **kw)
+            # Notes officielles (1) et (2) + Signature
+            c.setFont("Helvetica-Bold", 6.8)
+            c.drawString(mx16, tbl_y - 14.5 * mm, "(1) l'identité doit être conforme à la carte d'assuré ou à l'extrait de naissance.")
+            c.drawString(mx16, tbl_y - 18.2 * mm, "(2) L'arrêté doit correspondre au total des salaires déclarés pendant le trimestre (à indiquer sur la dernière page).")
 
-    doc.build(story, canvasmaker=_make_canvas)
+            c.setFont("Helvetica-Bold", 8.2)
+            c.drawString(xs[6] - 12 * mm, tbl_y - 14.5 * mm, f"Fait à  {emp_ville or '..........................'}   le  {date_jour}")
+            c.drawCentredString((xs[6] + xs[10]) / 2.0 + 4 * mm, tbl_y - 18.5 * mm, "Cachet et signature de l'Entreprise")
+            c.setFont("Helvetica-Bold", 6.8)
+            c.drawCentredString((xs[6] + xs[10]) / 2.0 + 4 * mm, tbl_y - 21.8 * mm, "(sur toutes les pages)")
+
+            c.showPage()
+
+    c.save()
     return output_path
 
 
@@ -968,7 +1105,9 @@ class CnssTrimestrielleDialogQt(QDialog):
                     "identifiant_fiscal": soc.identifiant_fiscal or "",
                     "affiliation_cnss": soc.affiliation_cnss or "",
                     "adresse": soc.adresse or "",
+                    "code_postal": soc.code_postal or "",
                     "ville": soc.ville or "",
+                    "nature_dossier": getattr(soc, "nature_dossier", None) or "PM",
                     "taux_sal": t_sal,
                     "taux_pat": t_pat,
                     "taux_at": t_at,
@@ -1040,7 +1179,7 @@ class CnssTrimestrielleDialogQt(QDialog):
 
         grid.addWidget(QLabel("N° Affiliation CNSS :"), 1, 0)
         self._ed_affil = QLineEdit(aff_init)
-        self._ed_affil.setPlaceholderText("Ex: 12345678-90")
+        self._ed_affil.setPlaceholderText("Ex: 686393-21")
         self._ed_affil.textChanged.connect(self._refresh_ds_preview)
         grid.addWidget(self._ed_affil, 1, 1)
 

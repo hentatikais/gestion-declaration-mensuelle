@@ -266,6 +266,17 @@ class MainWindowQt(QMainWindow):
         from compat_bridge import set_current_user
         self.bridge = QtSignalBridge.instance()
         set_current_user(current_user)  # 🔒 exposé globalement pour permissions & require_write()
+        try:
+            from audit_journal import log_user_transaction
+            u_name = getattr(current_user, "username", None) or "invité"
+            log_user_transaction(
+                self.db_manager,
+                action="CONNEXION",
+                module="Session",
+                summary=f"Ouverture de session ({u_name})",
+            )
+        except Exception:
+            pass
         self.current_declaration = None
         self.current_societe = None
         self._sidebar_expanded = True
@@ -574,6 +585,11 @@ class MainWindowQt(QMainWindow):
         if not is_admin or guest:
             act_stats.setEnabled(False)
         m_users.addAction(act_stats)
+        act_journal = act("Journal des transactions", self._open_audit_journal, icon="📜")
+        if guest:
+            act_journal.setEnabled(False)
+            act_journal.setToolTip("Non disponible en mode invité")
+        m_users.addAction(act_journal)
         m_users.addSeparator()
         act_pwd = act("Changer mon mot de passe", self._change_my_password, icon="🔑")
         if guest:
@@ -587,7 +603,12 @@ class MainWindowQt(QMainWindow):
         m_tools.addAction(act("Logs récents", lambda: self._open_logs("recent"), icon="📜"))
         m_tools.addAction(act("Ouvrir dossier logs", lambda: self._open_logs("folder"), icon="📂"))
         m_tools.addSeparator()
-        m_tools.addAction(act("🎨  Studio Interface & Coordonnées PDF", self._open_coords_editor, icon="🎨"))
+        m_studio = add_submenu(m_tools, "🎨 Studio Interface", "🎨")
+        m_studio.addAction(act("Coordonnées PDF", lambda: self._open_coords_editor(0), icon="🎯"))
+        m_studio.addAction(act("Barre latérale", lambda: self._open_coords_editor(1), icon="📑"))
+        m_studio.addAction(act("Éditeur Visuel Onglets", lambda: self._open_coords_editor(2), icon="✨"))
+        m_studio.addAction(act("Éditeur Visuel Fenêtres", lambda: self._open_coords_editor(3), icon="🪟"))
+        m_studio.addAction(act("Profils & Thème", lambda: self._open_coords_editor(4), icon="🎨"))
 
         # ── Aide ──────────────────────────────────────────────────────────
         m_help = mb.addMenu(tr("Aide"))
@@ -1034,6 +1055,29 @@ class MainWindowQt(QMainWindow):
             styled_critical(self, "Erreur", str(e))
 
     # ── Statistiques utilisateurs ──────────────────────────────────────────────
+
+    def _open_audit_journal(self):
+        """Ouvre le Journal des Transactions Utilisateurs (personnel par défaut, ou global si admin/droit accordé)."""
+        if self.is_guest:
+            styled_warning(self, "Accès refusé", "Non disponible en mode invité.")
+            return
+        try:
+            from permissions_manager import can_view_all_audit_transactions, is_admin_user
+            from audit_journal_dialog_qt import AuditJournalDialogQt
+            is_admin = is_admin_user(self.current_user)
+            can_all = can_view_all_audit_transactions(self.current_user)
+            uname = getattr(self.current_user, "username", None) or ""
+            dlg = AuditJournalDialogQt(
+                self,
+                self.db_manager,
+                is_admin=is_admin,
+                current_username=uname,
+                can_view_all=can_all,
+            )
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_audit_journal: {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Impossible d'ouvrir le journal des transactions :\n{e}")
 
     def _user_statistics(self):
         """Affiche les statistiques d'utilisation par utilisateur."""
@@ -2036,17 +2080,19 @@ class MainWindowQt(QMainWindow):
         except Exception as e:
             styled_critical(self, "Erreur", str(e))
 
-    def _open_coords_editor(self):
-        """Ouvre le Studio Interface & Coordonnées PDF (non-modal, instance unique)."""
+    def _open_coords_editor(self, initial_tab: int = 0):
+        """Ouvre la section demandée du Studio Interface (sans onglets, accès via sous-menus)."""
         try:
             from ui_studio_dialog_qt import UiStudioDialogQt
             if not hasattr(self, "_coords_editor_dlg") or not self._coords_editor_dlg.isVisible():
-                self._coords_editor_dlg = UiStudioDialogQt(self)
+                self._coords_editor_dlg = UiStudioDialogQt(self, initial_tab=initial_tab, single_tab=True)
                 def _on_coords_saved(coords):
                     logger.info("Coordonnées PDF mises à jour — le générateur sera rechargé au prochain PDF.")
                     self.show_status("✅  Coordonnées PDF sauvegardées", 3000)
                 self._coords_editor_dlg.coords_saved.connect(_on_coords_saved)
                 self._coords_editor_dlg.layout_applied.connect(self.apply_ui_layout)
+            else:
+                self._coords_editor_dlg.switch_to_section(initial_tab)
             self._coords_editor_dlg.show()
             self._coords_editor_dlg.raise_()
             self._coords_editor_dlg.activateWindow()
@@ -2910,4 +2956,18 @@ class MainWindowQt(QMainWindow):
         r = QMessageBox.question(self, "Quitter", "Voulez-vous quitter ?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
-        event.accept() if r == QMessageBox.StandardButton.Yes else event.ignore()  # ✅ Espace supprimé
+        if r == QMessageBox.StandardButton.Yes:
+            try:
+                from audit_journal import log_user_transaction
+                u_name = getattr(self.current_user, "username", None) or "invité"
+                log_user_transaction(
+                    self.db_manager,
+                    action="DECONNEXION",
+                    module="Session",
+                    summary=f"Fermeture de session ({u_name})",
+                )
+            except Exception:
+                pass
+            event.accept()
+        else:
+            event.ignore()

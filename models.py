@@ -1943,3 +1943,24 @@ class CpDocument(Base):
     compte_rib_snapshot = Column(String(64), nullable=True)
     compte_agence_snapshot = Column(String(150), nullable=True)
     banque_nom_snapshot = Column(String(150), nullable=True)
+
+
+class AuditTransaction(Base):
+    """Journal des transactions utilisateurs (créations, modifications, suppressions, connexions, exports)."""
+    __tablename__ = 'audit_transactions'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    created_at = Column(DateTime, default=datetime.now, nullable=False, index=True)
+    user_id = Column(Integer, nullable=True, index=True)
+    username = Column(String(100), nullable=True, index=True)
+    user_full_name = Column(String(200), nullable=True)
+    user_role = Column(String(50), nullable=True)
+    action = Column(String(30), nullable=False, index=True)
+    module = Column(String(80), nullable=False, index=True)
+    table_name = Column(String(80), nullable=True)
+    entity_id = Column(String(50), nullable=True)
+    societe_id = Column(Integer, nullable=True, index=True)
+    societe_nom = Column(String(200), nullable=True)
+    summary = Column(String(500), nullable=False)
+    details_json = Column(Text, nullable=True)
+    machine_name = Column(String(120), nullable=True)
