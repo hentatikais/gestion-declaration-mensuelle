@@ -171,8 +171,8 @@ def _split_mf_tunisie(mf_raw: Any) -> Tuple[str, str, str, str, str]:
     return mat, cle, tva, cat, etab
 
 
-def _split_cnss_affiliation(cnss_raw: Any, main_len: int = 8) -> Tuple[str, str]:
-    """Découpe un N° d'affiliation CNSS (ex: '123456-78' ou '0012345678') en (corps, clé 2 chiffres)."""
+def _split_cnss_affiliation(cnss_raw: Any, main_len: int = 6) -> Tuple[str, str]:
+    """Découpe un N° d'affiliation CNSS (8 chiffres = 6 + clé 2 chiffres, ex: '123456-78') en (corps, clé)."""
     digits = re.sub(r"\D+", "", str(cnss_raw or ""))
     if not digits:
         return "", ""
@@ -1315,10 +1315,10 @@ def _draw_at18_page(
     c.setFont("Helvetica-Bold", 10.0)
     c.drawCentredString(emp_x + 13 * mm, emp_top - 4.8 * mm, "Employeur")
 
-    aff_main, aff_key = _split_cnss_affiliation(data.get("employeur_cnss"), main_len=8)
+    aff_main, aff_key = _split_cnss_affiliation(data.get("employeur_cnss"), main_len=6)
     c.setFont("Helvetica", 8.8)
-    c.drawString(emp_x + 115 * mm, emp_top - 4.8 * mm, "Numéro d'affiliation à la CNSS")
-    x_c = _draw_comb(c, emp_x + 163 * mm, emp_top - 5.8 * mm, 8, aff_main, box_w=4.8 * mm, box_h=4.6 * mm)
+    c.drawString(emp_x + 125 * mm, emp_top - 4.8 * mm, "Numéro d'affiliation à la CNSS")
+    x_c = _draw_comb(c, emp_x + 173 * mm, emp_top - 5.8 * mm, 6, aff_main, box_w=4.8 * mm, box_h=4.6 * mm)
     _draw_comb(c, x_c + 2.0 * mm, emp_top - 5.8 * mm, 2, aff_key, box_w=4.8 * mm, box_h=4.6 * mm)
 
     _draw_dotted_field(
