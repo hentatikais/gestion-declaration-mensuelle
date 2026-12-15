@@ -540,3 +540,27 @@ Accessibles depuis le menu **Déclaration** :
   * Garde-fou dans l'import Excel PolyPaye contre les formules non cachées et les salariés horaires (reconstitution automatique du brut depuis la CNSS si incohérent).
   * Correction de la base FODEC (Code 1) en **HT hors FODEC** dans le calcul TVA et le recalcul FODEC.
 * **Ouverture plein écran au premier plan** : la fenêtre principale s'ouvre maximisée et au premier plan immédiatement après la connexion.
+
+### 18.4 Grilles de Salaires, Catégories, Échelons & Barème des Primes Daté
+* **Grilles de salaires en matrice (`Catégories × Échelons`)** (*Déclarations → 💼 Paie & CNSS → 📊 Grilles de Salaires…*) :
+  * Grilles **trans-dossier** (partagées entre tous les dossiers, sélectionnables dans la Fiche Dossier).
+  * Génération automatique de la matrice selon le nombre de catégories et d'échelons saisis.
+  * **Revalorisations datées multiples** : création de versions datées en pourcentage (`+ %`), montant fixe (`+ DT`) ou ressaisie manuelle intégrale.
+  * **Avancement d'échelon par ancienneté** : suivi de l'ancienneté dans l'échelon précédent, détection automatique des salariés éligibles et passage en 1 clic (**⚡ Avancer tous les éligibles**).
+* **Barème des primes commun & daté** :
+  * Valeurs communes à toutes les catégories, indexées à une date d'effet, modifiables en `%`, `+ DT` ou manuellement.
+  * Paramétrage individuel par prime : **Assujettie CNSS** (oui/non) et **Imposable IRPP** (oui/non), appliqué automatiquement dans le calcul de la paie (CNSS salariale/patronale, Salaire Imposable, IRPP/CSS et Net à payer).
+* **Application automatique à la date d'effet** : lors du chargement ou recalcul d'un mois de paie, la version de grille et le barème des primes actifs à cette date s'appliquent automatiquement (sans modifier les mois antérieurs).
+
+### 18.5 Congés Payés, Absences Exceptionnelles Payées & Paramétrage Paie par Dossier
+* **Module Congés & Absences** (*Déclarations → 💼 Paie & CNSS → 🌴 Congés Payés & Absences Exceptionnelles…* ou depuis la barre d'outils du Journal de Paie) :
+  * **Calcul automatique du solde de congés** par salarié : *Report initial + Acquis mensuel* (avec majoration d'ancienneté Art. 115 Code du Travail) *− Congés pris = Solde restant*.
+  * **Saisie séparée** des congés annuels (déduits du solde) et des **absences exceptionnelles payées** (*Mariage 3 j, Naissance 2 j, Circoncision 1 j, Mariage enfant 1 j, Décès proche 3 j, Décès frère/sœur 2 j, Autre absence payée*) qui maintiennent le salaire **sans** déduire le solde, ainsi que des absences sans solde.
+  * **Calcul automatique des jours travaillés** (`Base − Fériés − Congés − Abs. Payées − Abs. Non Payées`) et affichage des rubriques distinctes (*Indemnité Congés Payés*, *Absences Exceptionnelles Payées*, bandeau *Solde Congés*) sur le bulletin PDF.
+* **Paramétrage Paie & CNSS par dossier** (Fiche Société) : choix individuel du **Régime horaire (48h / 40h)**, de la **Base jours / Calendrier**, de l'**IRPP cumulatif annuel** et de la **Grille de salaires** par défaut.
+
+### 18.6 TCL (350 Municipalités), Rapprochement TEJ, Journal d'Audit & PDF Arabe
+* **350 municipalités officielles tunisiennes** classées par 24 gouvernorats (avec code commune et gouvernorat), gestion **Établissement principal / secondaire**, et défalcation TCL officielle **Page 11 — Section 1 (Superficie m²)** & **Section 2 (CA Local 0,2 % + Export 0,1 %)**.
+* **Rapprochement TEJ amélioré** : validation rapide par ligne en double-clic, contrôle strict même fournisseur et date retenue ≥ date facture, rapprochement des factures < 1 000 DT, et impression PDF du détail des bénéficiaires RS.
+* **Journal des transactions utilisateurs** : suivi complet des actions avec accès aux transactions personnelles par défaut (ou vue globale selon droit accordé).
+* **Sous-menus Studio Interface** (*Outils → Studio Interface*) et **support complet des caractères arabes** dans les exports PDF (contrats de location, retenues à la source, historiques).

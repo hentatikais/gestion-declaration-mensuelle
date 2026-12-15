@@ -501,3 +501,24 @@ Accessible from the **Declaration** menu:
 * **UI Studio (`Ctrl+Shift+E`)**: visual layout customization, profiles, resizing, and PDF coordinate editor.
 * **Payroll & FODEC Hardening**: PolyPaye Excel import safeguard for uncached formulas and hourly workers (automatic gross reconstruction from CNSS); FODEC base (Code 1) fixed to **Excl. VAT & Excl. FODEC**.
 * **Maximized Foreground Startup**: main window automatically opens maximized and in the foreground right after login.
+
+### 18.4 Salary Grids (Matrix), Steps by Seniority & Dated Allowances Scale
+* **Matrix Salary Grids (`Categories × Steps`)** (*Declarations → 💼 Payroll & CNSS → 📊 Salary Grids…*):
+  * **Cross-company** shared grids selectable as default in each Company profile.
+  * Automatic matrix generation from any number of categories and steps.
+  * **Multiple dated revaluations** (`+ %`, `+ DT`, or full manual entry) and automatic step advancement based on **seniority in the previous step**.
+* **Common Dated Allowances Scale**:
+  * Shared across categories, indexed by effective date, with per-allowance **CNSS-subject** and **IRPP-taxable** checkboxes automatically applied in payroll calculations.
+* **Automatic Effective-Date Resolution**: payroll months automatically apply the salary grid version and allowances scale effective for that period without altering prior months.
+
+### 18.5 Paid Leave, Special Paid Absences & Per-Company Payroll Settings
+* **Leave & Paid Absences Module** (*Declarations → 💼 Payroll & CNSS → 🌴 Paid Leave & Special Absences…*):
+  * **Automatic leave balance calculation** (*Carry-over + Monthly accrual with Art. 115 seniority bonus − Taken = Remaining*).
+  * Separate entry for annual leave and **special paid absences** (*Marriage, Birth, Circumcision, Bereavement…*, paid without deducting annual leave balance) and unpaid absences.
+  * **Automatic worked-days calculation** and dedicated lines (*Paid Leave Allowance*, *Special Paid Absences*, and *Leave Balance* summary) on the PDF payslip.
+* **Per-Company Payroll & CNSS Settings** (Company dialog): configure **Work Regime (48h / 40h)**, **Base Days / Calendar**, **Cumulative Annual IRPP**, and default **Salary Grid** per company.
+
+### 18.6 350 Tunisian Municipalities (TCL), TEJ Reconciliation, Audit Log & Arabic PDF
+* **Official 350 Tunisian municipalities** grouped by 24 governorates (with municipality code & governorate), **Main / Secondary establishment** flag, and official **Page 11** TCL split (**Section 1: Area m²** & **Section 2: Local 0.2% + Export 0.1%**).
+* **Enhanced TEJ Reconciliation**: single-row validation on double-click, same-supplier & date checks, support for invoices < 1,000 DT, and WHT beneficiary detail PDF.
+* **User Transaction Audit Log** (personal transactions by default, or global view with permission), **UI Studio submenus**, and full **Arabic script support** in PDF exports.

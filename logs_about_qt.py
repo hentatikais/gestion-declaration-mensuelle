@@ -460,21 +460,21 @@ class AboutDialog(QDialog):
         pl.addWidget(pres_view)
         tabs.addTab(tab_pres, tr("📌 Présentation"))
 
-        # Onglet 2 : Nouveautés v0.9
+        # Onglet 2 : Nouveautés v1.0.0-beta.1
         tab_news = QWidget()
         nl = QVBoxLayout(tab_news)
         nl.setContentsMargins(12, 12, 12, 12)
         news_view = QTextBrowser()
         news_view.setStyleSheet(pres_view.styleSheet())
         news_view.setHtml(
-            f"<p><b>{tr('Nouveautés principales de la version 0.9 :')}</b></p>"
+            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-beta.1 :')}</b></p>"
             "<ul>"
-            f"<li><b>{tr('Multilingue (FR / AR / EN)')}</b> — {tr('Interface, menus et guide complet traduits avec mode RTL automatique pour l’arabe.')}</li>"
-            f"<li><b>{tr('Nature du dossier (PM / PP)')}</b> — {tr('Définition Personne Morale / Personne Physique sur chaque société avec présélection automatique du délai légal (28 / 15 du mois suivant).')}</li>"
-            f"<li><b>{tr('Règlements & Retenue à la source')}</b> — {tr('Calcul automatique du Net à payer (TTC − RS) avec option de déduction RS même sous 1 000 DT.')}</li>"
-            f"<li><b>{tr('Guide intégré interactif (F1)')}</b> — {tr('Navigation directe par raccourcis du sommaire, recherche plein texte et changement de langue à la volée.')}</li>"
-            f"<li><b>{tr('Pilotage & Productivité')}</b> — {tr('Tableau de bord annuel, calendrier des échéances, préparation du mois suivant en 1 clic, recherche globale Ctrl+F.')}</li>"
-            f"<li><b>{tr('Journalisation fiable')}</b> — {tr('Fichier de logs rotatif (app.log) actif en mode développement et exécutable compilé.')}</li>"
+            f"<li><b>{tr('Grilles de salaires (Matrice Catégories × Échelons) & Primes datées')}</b> — {tr('Grilles trans-dossier, revalorisations datées (% / +DT / manuel), avancement d’échelon par ancienneté, régime CNSS / Imposable par prime et application automatique à la date d’effet en paie.')}</li>"
+            f"<li><b>{tr('Congés payés & Absences exceptionnelles payées')}</b> — {tr('Calcul automatique du solde de congés (majoration Art. 115), saisie séparée des congés et absences payées (mariage, circoncision, naissance, décès…), recalcul automatique des jours travaillés et affichage dédié sur le bulletin PDF.')}</li>"
+            f"<li><b>{tr('Paramétrage Paie & CNSS par dossier')}</b> — {tr('Régime horaire (48h/40h), base jours/calendrier, IRPP cumulatif annuel et grille de salaires configurables individuellement dans chaque Fiche Dossier.')}</li>"
+            f"<li><b>{tr('350 municipalités officielles tunisiennes (TCL Page 11)')}</b> — {tr('Classement par 24 gouvernorats avec code commune, établissement principal/secondaire et défalcation Section 1 (Superficie m²) & Section 2 (CA Local 0,2 % + Export 0,1 %).')}</li>"
+            f"<li><b>{tr('Rapprochement TEJ, Journal d’audit & PDF Arabe')}</b> — {tr('Validation rapide par ligne, factures < 1 000 DT, journal des transactions utilisateurs, sous-menus Studio Interface et prise en charge complète de l’arabe dans les PDF.')}</li>"
+            f"<li><b>{tr('Contrats de location Charges/Produits, CNSS DS & Multilingue')}</b> — {tr('Échéancier loyers, déclaration trimestrielle CNSS (DS), multilingue FR/AR/EN et mises à jour automatiques Velopack.')}</li>"
             "</ul>"
         )
         nl.addWidget(news_view)

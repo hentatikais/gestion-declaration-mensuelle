@@ -8,9 +8,9 @@
 
 ### 🏛️ Déclarations fiscales mensuelles (DGI Tunisie)
 - **TVA** : déductions (locaux, importations, immobilisations, frais généraux), régularisations, reports de crédit et ventilation automatique depuis les factures.
-- **Retenues à la source (RS)** : 49 codes DGI, gestion du seuil 1 000 DT, ventilation par bénéficiaire et **Export / Import / Rapprochement TEJ (XML DGI)**.
+- **Retenues à la source (RS)** : 49 codes DGI, gestion du seuil 1 000 DT, impression du détail par bénéficiaire (support complet de l'arabe), et **Export / Import / Rapprochement TEJ (XML DGI)** avec validation par ligne, contrôle fournisseur/date et rapprochement des factures < 1 000 DT.
 - **TFP & FOPROLOS** : détection automatique du régime par secteur d'activité.
-- **Taxes Municipales (TCL)** : base CA/marge, exonérations, **défalcation multi-municipalités (%)** par dossier avec rappel automatique et impression officielle sur la **Page 11 (Section 2)** du formulaire PDF.
+- **Taxes Municipales (TCL)** : référentiel officiel des **350 municipalités tunisiennes** classées par 24 gouvernorats (code commune + gouvernorat), gestion **Établissement principal / secondaire**, et défalcation officielle sur la **Page 11** selon la **Section 1 (Superficie couverte m²)** ou la **Section 2 (CA Local 0,2 % + Export 0,1 %)**.
 - **Droit de consommation, Autres taxes sur le CA & Timbre fiscal**.
 - **Impression PDF officielle DGI** (formulaire mensuel arabe + Déclaration Employeur) et **Récapitulatif interactif** (clic sur chaque carte KPI pour le détail, marges brute/nette, comparaison N vs N-1).
 
@@ -20,12 +20,11 @@
 - **Contrats de location (Charges & Produits)** : gestion unifiée des loyers payés (*Charge Cpt 613*, RS sortante & TEJ) et loyers perçus (*Produit Cpt 732*, facturation de vente en 1 clic, TVA locative), date de fin obligatoire au passage à l'état inactif (arrêt exact du calcul du loyer), **Échéancier & Règlements mensuels** avec impression directe de chèque/virement et alertes automatiques (augmentations échues & fins de contrat). Menu dédié *Déclaration → 🏠 Contrats de Location & Loyers*.
 - **IRPP / IS, Acomptes provisionnels, État de Résultat & Tableau de bord annuel** : gestion complète des **produits fonciers et financiers côté IS** (loyers perçus 100 % IS, intérêts 100 % IS + RS 20 %, dividendes tunisiens exonérés Art. 48-III, imputation RS estimées) et côté IRPP (revenus hors activité).
 
-### 💼 Module Paie (CNSS · IRPP · CSS)
-- **Pointage mensuel & calcul automatique** : jours travaillés, jours fériés, congés, heures supplémentaires et rectification.
-- **Régimes de travail 48h et 40h (Art. 90 Code du Travail)** : configurable par dossier (48h : base 208h, +75 % ; 40h : base 173,333h, +25 % puis +50 %).
-- **Calendrier, jours fériés, mois supplémentaires (13ᵉ/14ᵉ mois)**, taux **CSS** configurable et **IRPP cumulatif annuel**.
-- **Import Excel PolyPaye** multi-mois avec création automatique des salariés, gestion des ouvriers horaires et garde-fou contre les formules Excel non cachées (reconstitution automatique du brut depuis la CNSS) + synchronisation des déclarations mensuelles.
-- **Déclaration Trimestrielle CNSS (DS)** : génération manuelle et export fichier CD conforme CNSS Tunisie (*Déclaration → Paie & Déclaration Employeur*).
+### 💼 Module Paie (CNSS · IRPP · CSS · Grilles & Congés)
+- **Grilles de salaires (Matrice Catégories × Échelons)** : grilles **trans-dossier** avec génération automatique (`Nb catégories × Nb échelons`), revalorisations datées multiples (`%`, `+DT` ou ressaisie manuelle), avancement d'échelon automatique par **ancienneté dans l'échelon précédent**, **Barème des primes commun & daté** avec paramétrage individuel **Assujettie CNSS / Imposable IRPP**, et **application automatique selon la date d'effet** lors du calcul de chaque mois de paie.
+- **Congés Payés & Absences Exceptionnelles Payées** : saisie séparée des congés annuels et des absences payées (*mariage, circoncision, naissance, décès…*) ou sans solde, **calcul automatique du solde de congés** (report + acquis mensuel avec majoration d'ancienneté Art. 115 − pris), recalcul automatique des **jours travaillés**, et rubriques dédiées (*Indemnité Congés Payés*, *Absences Exceptionnelles Payées*, bandeau *Solde Congés*) sur le bulletin PDF.
+- **Paramétrage Paie & CNSS par dossier** (Fiche Société) : choix propre à chaque dossier du **Régime horaire (48h / 40h)**, de la **Base jours / Calendrier**, de l'**IRPP cumulatif annuel** et de la **Grille de salaires** par défaut.
+- **Pointage mensuel, heures supplémentaires (Art. 90)**, mois supplémentaires (13ᵉ/14ᵉ mois), **Import Excel PolyPaye** multi-mois et **Déclaration Trimestrielle CNSS (DS — Manuel & CD)**.
 
 ### 💳 Impression Chèques, Traites (IORT) & Ordres de Virement
 - **Banques & Comptes** : comptes bancaires isolés par dossier et catalogue de banques partagé (`Sociétés → Banques & Comptes`).
@@ -37,11 +36,11 @@
 - **Import complet de l'ancien `cheque_printer.db`** (banques, comptes sans doublons rattachés aux dossiers, modèles, échelonnements et historique).
 
 ### 🔒 Sécurité, Multilingue, Retours & Mises à jour
-- **Multi-utilisateurs & permissions** par rôle et par dossier, journal d'audit, sauvegardes `.gdbackup`.
-- **Multilingue** : Français, العربية (RTL automatique), English — thème clair / sombre.
+- **Multi-utilisateurs & Journal des transactions** : permissions granulaires par rôle et par dossier, **journal d'audit des transactions utilisateurs** (transactions personnelles par défaut ou vue globale selon droit accordé), sauvegardes `.gdbackup`.
+- **Multilingue & PDF Arabe** : Français, العربية (RTL automatique), English — thème clair / sombre, **prise en charge complète des caractères arabes** dans tous les exports PDF (contrats, retenues, bulletins, déclarations).
 - **Base de données** : PostgreSQL embarqué (`pgserver`, mode monoposte ou client/serveur réseau) ou SQLite local.
 - **Mises à jour automatiques Velopack** via GitHub Releases (`Aide → 🔄 Vérifier les mises à jour…`).
-- **Studio Interface & Coordonnées PDF** (`Ctrl+Shift+E`) : personnalisation visuelle des formulaires et calibrage des modèles PDF.
+- **Studio Interface (sous-menus dédiés)** : accès direct depuis *Outils → Studio Interface* vers *Coordonnées PDF*, *Barre latérale*, *Éditeur Visuel Onglets*, *Éditeur Visuel Fenêtres* et *Profils & Thème*.
 - **Ouverture plein écran au premier plan** : fenêtre principale automatiquement maximisée et ramenée au premier plan après connexion.
 
 ---
