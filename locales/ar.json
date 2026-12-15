@@ -13,7 +13,6 @@
     "Taxes Munic.": "المعاليم البلدية",
     "Taxes municipales": "المعاليم البلدية",
     "Récapitulatif": "الملخص",
-
     "Fichier": "ملف",
     "Déclaration": "التصريح",
     "Bénéficiaires": "المنتفعون",
@@ -25,7 +24,6 @@
     "Utilisateurs": "المستخدمون",
     "Outils": "أدوات",
     "Aide": "مساعدة",
-
     "Recalculer (F5)": "إعادة الحساب (F5)",
     "Sauvegarder (Ctrl+S)": "حفظ (Ctrl+S)",
     "Valider déclaration": "المصادقة على التصريح",
@@ -44,20 +42,17 @@
     "📊 Tableau de bord annuel…": "📊 لوحة القيادة السنوية…",
     "🔍 Recherche globale factures (Ctrl+F)": "🔍 بحث شامل في الفواتير (Ctrl+F)",
     "⏭️ Préparer mois suivant…": "⏭️ تحضير الشهر الموالي…",
-
     "Recherche avancée": "بحث متقدم",
     "Fiche bénéficiaire PDF": "بطاقة منتفع PDF",
     "État global retenues PDF": "كشف شامل للخصوم PDF",
     "État annuel retenues PDF": "الكشف السنوي للخصوم PDF",
     "📋  Déclaration Employeur (template officiel)": "📋 تصريح المؤجر (النموذج الرسمي)",
-
     "Tous les tiers (Ctrl+T)": "جميع المتعاملين (Ctrl+T)",
     "Fournisseurs": "المزودون",
     "Clients": "الحرفاء",
     "Salariés": "الأجراء",
     "⚡ Fusionner doublons auto": "⚡ دمج المكررات تلقائياً",
     "⚠️ Factures sans tiers...": "⚠️ فواتير بدون متعامل...",
-
     "Paramètres application": "إعدادات التطبيق",
     "Paramétrage fiscal": "الإعدادات الجبائية",
     "Paie & CNSS": "الأجور والضمان الاجتماعي",
@@ -71,7 +66,6 @@
     "Logs récents": "السجلات الأخيرة",
     "Ouvrir dossier logs": "فتح مجلد السجلات",
     "🎯  Éditeur coordonnées PDF": "🎯 محرر إحداثيات PDF",
-
     "Ajouter": "إضافة",
     "Modifier": "تعديل",
     "Supprimer": "حذف",
@@ -88,7 +82,6 @@
     "Confirmation": "تأكيد",
     "Langue modifiée": "تم تغيير اللغة",
     "La langue a été changée. Redémarrez l'application pour traduire l'ensemble des onglets déjà ouverts.": "تم تغيير اللغة بنجاح. يرجى إعادة تشغيل التطبيق لترجمة جميع النوافذ المفتوحة.",
-
     "📥 Factures d'achat": "📥 فواتير الشراء",
     "📤 Factures de vente": "📤 فواتير البيع",
     "🔖 Timbre fiscal": "🔖 معلوم الطابع الجبائي",
@@ -106,7 +99,6 @@
     "⚠️ Tiers manquants": "⚠️ متعاملون مفقودون",
     "🔍 Rapprochement TEJ": "🔍 مطابقة TEJ",
     "🌐 Export TEJ": "🌐 تصدير TEJ",
-
     "📈 TVA Collectée": "📈 أ.ق.م موظفة",
     "📉 TVA Déductible": "📉 أ.ق.م قابلة للطرح",
     "🧮 Calcul & Report": "🧮 الحساب والترحيل",
@@ -115,7 +107,6 @@
     "🔄 Recalculer toute la TVA depuis les factures": "🔄 إعادة حساب الأداء من الفواتير",
     "💾 Appliquer": "💾 تطبيق",
     "💾 Sauvegarder la TVA": "💾 حفظ الأداء على القيمة المضافة",
-
     "➕ Nouvelle déclaration": "➕ تصريح جديد",
     "🏢 Contrats de location": "🏢 عقود الكراء",
     "📝 Notes": "📝 ملاحظات",
@@ -123,7 +114,6 @@
     "Mois": "الشهر",
     "Statut": "الحالة",
     "Total": "المجموع",
-
     "➕ Nouveau tiers": "➕ متعامل جديد",
     "📄 Factures": "📄 الفواتير",
     "🔀 Fusionner": "🔀 دمج",
@@ -138,14 +128,12 @@
     "Compte": "الحساب",
     "Tél.": "الهاتف",
     "Taux RS": "نسبة الخصم",
-
     "Ventes HT": "المبيعات دون أداء",
     "Achats HT": "المشتريات دون أداء",
     "Marge Brute": "الهامش الخام",
     "Marge Nette": "الهامش الصافي",
     "Total Impôts": "مجموع الأداءات",
     "TVA à payer": "أ.ق.م للدفع",
-
     "📖  Guide d'utilisation": "📖  دليل الاستخدام",
     "À propos": "حول التطبيق",
     "📖  Guide d'utilisation — GestionDéclarations v0.9": "📖  دليل الاستخدام — GestionDéclarations v0.9",
@@ -154,7 +142,6 @@
     "Suivant ▶": "التالي ▶",
     "⬆ Sommaire": "⬆ الفهرس",
     "Nature": "الطبيعة",
-
     "Gestion des déclarations fiscales mensuelles — Tunisie": "إدارة التصاريح الجبائية الشهرية — تونس",
     "📌 Présentation": "📌 تقديم",
     "✨ Nouveautés": "✨ الجديد",
@@ -186,5 +173,16 @@
     "🏠 Contrats de Location (Charges & Produits)…": "🏠 عقود الكراء (أعباء ومداخيل)…",
     "📅 Échéancier & Règlements des Loyers…": "📅 جدول استحقاقات وخلاصات الكراء…",
     "Impression Chèques · Traites · Virements…": "طباعة الشيكات · الكمبيالات · التحويلات…",
-    "🎨  Studio Interface & Coordonnées PDF": "🎨  استوديو الواجهة وإحداثيات PDF"
+    "🎨  Studio Interface & Coordonnées PDF": "🎨  استوديو الواجهة وإحداثيات PDF",
+    "Nouveautés principales de la version 1.0.0-beta.1 :": "أبرز مستجدات الإصدار 1.0.0-beta.1:",
+    "💼 Paie & CNSS": "💼 الأجور و CNSS",
+    "📊 Grilles de Salaires, Catégories & Augmentations…": "📊 جداول الأجور والأصناف والزيادات…",
+    "🌴 Congés Payés & Absences Exceptionnelles…": "🌴 العطل خالصة الأجر والغيابات الاستثنائية…",
+    "📜 Journal des transactions utilisateurs…": "📜 سجل عمليات المستخدمين…",
+    "🎨 Studio Interface": "🎨 استوديو الواجهة",
+    "🎯 Coordonnées PDF": "🎯 إحداثيات PDF",
+    "📑 Barre latérale": "📑 الشريط الجانبي",
+    "✨ Éditeur Visuel Onglets": "✨ المحرر البصري للتبويبات",
+    "🪟 Éditeur Visuel Fenêtres": "🪟 المحرر البصري للنوافذ",
+    "🎨 Profils & Thème": "🎨 الأنماط والمظهر"
 }
