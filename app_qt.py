@@ -335,7 +335,8 @@ class MainWindowQt(QMainWindow):
         return True
 
     def _build_window(self):
-        self.setWindowTitle("GestionDeclarations v0.9")
+        from constants import APP_VERSION
+        self.setWindowTitle(f"GestionDeclarations v{APP_VERSION}")
         self.resize(1440, 900)
         self.setMinimumSize(1024, 700)
         try:
@@ -508,6 +509,8 @@ class MainWindowQt(QMainWindow):
         # 3. Paie & CNSS
         m_emp = add_submenu(m_decl, "💼 Paie & CNSS", "💼")
         m_emp.addAction(rw_act("💼 Saisie de la Paie (RS · TFP · FOPROLOS)…", self._open_paie_mensuelle, icon="💼"))
+        m_emp.addAction(rw_act("📊 Grilles de Salaires, Catégories & Augmentations…", self._open_grilles_salaires, icon="📊"))
+        m_emp.addAction(rw_act("🌴 Congés Payés & Absences Exceptionnelles…", self._open_conges_absences, icon="🌴"))
         m_emp.addAction(act("💿 Déclaration Trimestrielle CNSS (DS — Manuel & CD)…", self._open_cnss_trimestrielle, icon="💿"))
         m_emp_docs = add_submenu(m_emp, "📑 Imprimés Salariés & CNSS", "📑")
         m_emp_docs.addAction(act("📄 Certificat de Retenue IRPP Salarié (Annuel)…", lambda: self._open_documents_salaries(0), icon="📄"))
@@ -1840,6 +1843,49 @@ class MainWindowQt(QMainWindow):
             logger.error(f"_open_paie_mensuelle: {e}", exc_info=True)
             styled_critical(self, "Erreur", str(e))
 
+    def _open_grilles_salaires(self):
+        """Ouvre la gestion des grilles de salaires, catégories, échelons et augmentations salariales/primes."""
+        from compat_bridge import require_feature
+        from permissions_manager import can_write_feature
+        if not require_feature("paie", self):
+            return
+        soc_id = self._get_active_societe_id(allow_fallback=False)
+        if not soc_id:
+            styled_warning(self, "Attention", "Veuillez sélectionner un dossier société avant d'ouvrir les grilles de salaires.")
+            return
+        try:
+            from grilles_salaires_dialog_qt import GrillesSalairesDialogQt
+            ro = not can_write_feature(self.current_user, "paie")
+            dlg = GrillesSalairesDialogQt(self, self.db_manager, societe_id=soc_id, read_only=ro)
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_grilles_salaires: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
+
+    def _open_conges_absences(self):
+        """Ouvre la gestion des congés payés, soldes automatiques et absences exceptionnelles payées."""
+        from compat_bridge import require_feature
+        from permissions_manager import can_write_feature
+        if not require_feature("paie", self):
+            return
+        soc_id = self._get_active_societe_id(allow_fallback=False)
+        if not soc_id:
+            styled_warning(self, "Attention", "Veuillez sélectionner un dossier société avant d'ouvrir les congés & absences.")
+            return
+        try:
+            from conges_absences_dialog_qt import CongesAbsencesDialogQt
+            ro = not can_write_feature(self.current_user, "paie")
+            dlg = CongesAbsencesDialogQt(
+                self, self.db_manager, societe_id=soc_id,
+                annee=getattr(self, "current_annee", None),
+                mois=getattr(self, "current_mois", None),
+                read_only=ro,
+            )
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_conges_absences: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
+
     def _open_cnss_trimestrielle(self):
         """Ouvre le module Déclaration Trimestrielle CNSS (DS — Mode Manuel & Support CD)."""
         from compat_bridge import require_feature
@@ -2279,7 +2325,8 @@ class MainWindowQt(QMainWindow):
             vl.addWidget(btn)
 
         vl.addStretch()
-        self._ver_lbl = QLabel("  v0.9")
+        from constants import APP_VERSION
+        self._ver_lbl = QLabel(f"  v{APP_VERSION}")
         self._ver_lbl.setStyleSheet("color:rgba(255,255,255,0.3);font-size:8pt;background:transparent;")
         self._ver_lbl.setFixedHeight(28)
         vl.addWidget(self._ver_lbl)

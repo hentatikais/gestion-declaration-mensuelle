@@ -285,7 +285,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "0.9"
+            APP_VERSION = "1.0.0-beta.1"
         try:
             import PySide6
             qt_ver = PySide6.__version__
@@ -360,7 +360,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "0.9"
+            APP_VERSION = "1.0.0-beta.1"
 
         vl = QVBoxLayout(self)
         vl.setSpacing(12)

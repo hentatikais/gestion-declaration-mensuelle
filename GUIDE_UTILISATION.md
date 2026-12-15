@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-alpha.1 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-beta.1 (Édition Qt)
 
 > **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
 > **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
@@ -24,7 +24,7 @@
 15. [Raccourcis Clavier & Paramètres](#15-raccourcis-clavier--paramètres)
 16. [FAQ & Dépannage Avancé](#16-faq--dépannage-avancé)
 17. [Nouveautés de la Version 0.9.6](#17-nouveautés-de-la-version-096)
-18. [Nouveautés de la Version 1.0.0-alpha.1](#18-nouveautés-de-la-version-100-alpha1)
+18. [Nouveautés de la Version 1.0.0-beta.1](#18-nouveautés-de-la-version-100-beta1)
 
 ---
 
@@ -518,7 +518,7 @@ Accessibles depuis le menu **Déclaration** :
 
 ---
 
-## 18. Nouveautés de la Version 1.0.0-alpha.1
+## 18. Nouveautés de la Version 1.0.0-beta.1
 
 ### 18.1 Contrats de Location Charges & Produits + Échéancier
 * **Double sens `CHARGE` (613) / `PRODUIT` (732)** avec filtres, badges visuels, double barre KPI (Charges, Produits, Solde net) et menu dédié *Déclaration → 🏠 Contrats de Location & Loyers*.

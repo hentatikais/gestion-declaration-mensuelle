@@ -732,7 +732,9 @@ class SettingsDialog(QDialog):
         finally:
             self._updating_primes_cat = False
         self._primes_cat_table.setCurrentCell(r, 0)
-        self._primes_cat_table.editItem(self._primes_cat_table.item(r, 0))
+        it_first = self._primes_cat_table.item(r, 0)
+        if it_first is not None:
+            self._primes_cat_table.editItem(it_first)
         self._refresh_sal_primes_table()
         if hasattr(self, "_dirty_tracker"):
             self._dirty_tracker.mark_dirty()
@@ -1172,7 +1174,7 @@ class SettingsDialog(QDialog):
 
     # ── Onglet Défalcation TCL par municipalité ──────────────────────────────
     def _build_tcl_repartition_tab(self) -> QWidget:
-        from tabs_qt.taxes_municipales_tab_qt import MUNICIPALITES_TUNISIE
+        from tunisia_municipalities import configure_gouvernorat_municipalite_combos
 
         w = QWidget()
         vl = QVBoxLayout(w)
@@ -1199,33 +1201,55 @@ class SettingsDialog(QDialog):
         lbl_info.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:9pt;")
         vl.addWidget(lbl_info)
 
+        # Méthode de répartition par défaut
+        from PySide6.QtWidgets import QSizePolicy
+        meth_bar = QHBoxLayout()
+        meth_bar.setSpacing(10)
+        lbl_meth = QLabel("<b>Méthode de répartition :</b>")
+        lbl_meth.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
+        meth_bar.addWidget(lbl_meth)
+        self._tcl_def_methode = QComboBox()
+        self._tcl_def_methode.setMinimumWidth(380)
+        self._tcl_def_methode.addItem("📊 Par Chiffre d'affaires (%) — Section 2 Page 11", "ca")
+        self._tcl_def_methode.addItem("📐 Par Superficie couverte (m²) — Section 1 Page 11", "superficie")
+        self._tcl_def_methode.currentIndexChanged.connect(self._on_tcl_def_methode_changed)
+        meth_bar.addWidget(self._tcl_def_methode, stretch=1)
+        vl.addLayout(meth_bar)
+
         # Barre d'ajout rapide
         add_bar = QHBoxLayout()
+        add_bar.addWidget(QLabel("Gouvernorat :"))
+        self._tcl_def_gouv_combo = QComboBox()
+        self._tcl_def_gouv_combo.setMinimumWidth(155)
+        add_bar.addWidget(self._tcl_def_gouv_combo)
+
         add_bar.addWidget(QLabel("Municipalité :"))
         self._tcl_def_combo = QComboBox()
-        self._tcl_def_combo.setEditable(True)
         self._tcl_def_combo.setMinimumWidth(180)
-        self._tcl_def_combo.addItems(MUNICIPALITES_TUNISIE)
-        self._tcl_def_combo.setCurrentText("")
-        _le = self._tcl_def_combo.lineEdit()
-        if _le is not None:
-            _le.setPlaceholderText("Choisir ou saisir une municipalité...")
+        configure_gouvernorat_municipalite_combos(self._tcl_def_gouv_combo, self._tcl_def_combo)
         add_bar.addWidget(self._tcl_def_combo, stretch=1)
 
-        add_bar.addWidget(QLabel("Part (%) :"))
+        self._tcl_def_val_lbl = QLabel("Part (%) :")
+        add_bar.addWidget(self._tcl_def_val_lbl)
         self._tcl_def_pct = QDoubleSpinBox()
         self._tcl_def_pct.setRange(0.0, 100.0)
         self._tcl_def_pct.setDecimals(2)
         self._tcl_def_pct.setSuffix(" %")
-        self._tcl_def_pct.setMinimumWidth(95)
+        self._tcl_def_pct.setMinimumWidth(105)
         add_bar.addWidget(self._tcl_def_pct)
 
-        btn_reste = QPushButton("⚖️  Solde %")
-        btn_reste.setToolTip("Remplir automatiquement le pourcentage restant jusqu'à 100 %")
-        btn_reste.setStyleSheet(
+        self._btn_tcl_def_reste = QPushButton("⚖️  Solde %")
+        self._btn_tcl_def_reste.setToolTip("Remplir automatiquement le pourcentage restant jusqu'à 100 %")
+        self._btn_tcl_def_reste.setStyleSheet(
             f"background:{COLORS['info']};color:white;border-radius:6px;padding:5px 10px;font-weight:600;")
-        btn_reste.clicked.connect(self._fill_tcl_pct_reste)
-        add_bar.addWidget(btn_reste)
+        self._btn_tcl_def_reste.clicked.connect(self._fill_tcl_pct_reste)
+        add_bar.addWidget(self._btn_tcl_def_reste)
+
+        self._tcl_def_principal_chk = QCheckBox("⭐ Principal")
+        self._tcl_def_principal_chk.setToolTip(
+            "Cocher pour désigner cette municipalité comme établissement principal (code 0 — Page 11)"
+        )
+        add_bar.addWidget(self._tcl_def_principal_chk)
 
         btn_add = QPushButton("➕  Ajouter")
         btn_add.setStyleSheet(
@@ -1234,20 +1258,32 @@ class SettingsDialog(QDialog):
         add_bar.addWidget(btn_add)
         vl.addLayout(add_bar)
 
-        # Tableau municipalités + %
+        # Tableau municipalités + établissement principal + code + gouvernorat + (% ou m²)
         self._updating_tcl_def = False
-        self._tcl_def_table = QTableWidget(0, 2)
-        self._tcl_def_table.setHorizontalHeaderLabels(["Municipalité / Commune", "Part (%)"])
+        self._tcl_def_table = QTableWidget(0, 5)
+        self._tcl_def_table.setHorizontalHeaderLabels([
+            "Étab.", "Code", "Gouvernorat", "Municipalité / Commune", "Part (%)"
+        ])
         self._tcl_def_table.setAlternatingRowColors(True)
         self._tcl_def_table.verticalHeader().setVisible(False)
         hdr = self._tcl_def_table.horizontalHeader()
-        hdr.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self._tcl_def_table.setColumnWidth(1, 130)
+        self._tcl_def_table.setColumnWidth(0, 108)
+        self._tcl_def_table.setColumnWidth(1, 60)
+        self._tcl_def_table.setColumnWidth(2, 115)
+        hdr.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self._tcl_def_table.setColumnWidth(4, 135)
         self._tcl_def_table.itemChanged.connect(self._on_tcl_def_item_changed)
         vl.addWidget(self._tcl_def_table, stretch=1)
 
         # Actions tableau
         act_bar = QHBoxLayout()
+        btn_prin = QPushButton("⭐  Définir principal")
+        btn_prin.setToolTip("Définir la ligne sélectionnée comme établissement principal (code 0)")
+        btn_prin.setStyleSheet(
+            "background:#0F766E;color:white;border-radius:6px;padding:5px 12px;font-weight:600;")
+        btn_prin.clicked.connect(self._set_tcl_def_principal)
+        act_bar.addWidget(btn_prin)
+
         btn_del = QPushButton("🗑  Supprimer")
         btn_del.setStyleSheet(
             f"background:{COLORS['error']};color:white;border-radius:6px;padding:5px 12px;font-weight:600;")
@@ -1268,32 +1304,135 @@ class SettingsDialog(QDialog):
         vl.addWidget(self._tcl_def_status_lbl)
         return w
 
-    def _insert_tcl_def_row(self, mun: str, pct: float):
+    def _current_tcl_def_methode(self) -> str:
+        if hasattr(self, "_tcl_def_methode"):
+            return str(self._tcl_def_methode.currentData() or "ca")
+        return "ca"
+
+    @Slot(int)
+    def _on_tcl_def_methode_changed(self, _idx: int = 0):
+        is_surf = (self._current_tcl_def_methode() == "superficie")
+        if hasattr(self, "_tcl_def_val_lbl"):
+            self._tcl_def_val_lbl.setText("Superficie (m²) :" if is_surf else "Part (%) :")
+        if hasattr(self, "_tcl_def_pct"):
+            self._tcl_def_pct.setRange(0.0, 999_999.0 if is_surf else 100.0)
+            self._tcl_def_pct.setSuffix(" m²" if is_surf else " %")
+        if hasattr(self, "_btn_tcl_def_reste"):
+            self._btn_tcl_def_reste.setVisible(not is_surf)
+        if hasattr(self, "_tcl_def_table"):
+            self._tcl_def_table.setHorizontalHeaderLabels([
+                "Étab.",
+                "Code",
+                "Gouvernorat",
+                "Municipalité / Commune",
+                "Superficie (m²)" if is_surf else "Part (%)",
+            ])
+        self._update_tcl_def_status()
+        if hasattr(self, "_dirty_tracker"):
+            self._dirty_tracker.mark_dirty()
+
+    def _refresh_tcl_def_etab_labels(self):
+        """Met à jour les libellés Étab. (⭐ Principal (0) vs Secondaire (1, 2...))."""
+        t = self._tcl_def_table
+        if t.rowCount() == 0:
+            return
+        prin_row = -1
+        for r in range(t.rowCount()):
+            it0 = t.item(r, 0)
+            if it0 and bool(it0.data(Qt.ItemDataRole.UserRole)):
+                prin_row = r
+                break
+        if prin_row < 0:
+            prin_row = 0
+        self._updating_tcl_def = True
+        try:
+            sec = 1
+            for r in range(t.rowCount()):
+                it0 = t.item(r, 0)
+                if it0 is None:
+                    continue
+                is_p = (r == prin_row)
+                it0.setData(Qt.ItemDataRole.UserRole, is_p)
+                if is_p:
+                    it0.setText("⭐ Principal (0)")
+                else:
+                    it0.setText(f"Secondaire ({sec})")
+                    sec += 1
+        finally:
+            self._updating_tcl_def = False
+
+    def _insert_tcl_def_row(self, mun: str, val: float, est_principal: bool = False):
+        from tunisia_municipalities import lookup_municipalite_info
+        info = lookup_municipalite_info(mun)
         t = self._tcl_def_table
         r = t.rowCount()
         t.insertRow(r)
+        is_p = est_principal or (r == 0)
+        it_e = QTableWidgetItem("⭐ Principal (0)" if is_p else f"Secondaire ({r})")
+        it_e.setData(Qt.ItemDataRole.UserRole, is_p)
+        it_e.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        it_e.setFlags(it_e.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        t.setItem(r, 0, it_e)
+        it_c = QTableWidgetItem(info["code_municipalite"])
+        it_c.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+        it_c.setFlags(it_c.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        t.setItem(r, 1, it_c)
+        it_g = QTableWidgetItem(info["gouvernorat"])
+        it_g.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        it_g.setFlags(it_g.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        t.setItem(r, 2, it_g)
         it_m = QTableWidgetItem(mun)
         it_m.setTextAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-        t.setItem(r, 0, it_m)
-        it_p = QTableWidgetItem(f"{pct:.2f}")
+        t.setItem(r, 3, it_m)
+        it_p = QTableWidgetItem(f"{val:.2f}")
         it_p.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-        t.setItem(r, 1, it_p)
+        t.setItem(r, 4, it_p)
 
     def _collect_tcl_def_rows(self) -> list[dict]:
+        from tunisia_municipalities import lookup_municipalite_info
         rows: list[dict] = []
         if not hasattr(self, "_tcl_def_table"):
             return rows
+        is_surf = (self._current_tcl_def_methode() == "superficie")
         for r in range(self._tcl_def_table.rowCount()):
-            it_m = self._tcl_def_table.item(r, 0)
-            it_p = self._tcl_def_table.item(r, 1)
+            it_e = self._tcl_def_table.item(r, 0)
+            it_c = self._tcl_def_table.item(r, 1)
+            it_g = self._tcl_def_table.item(r, 2)
+            it_m = self._tcl_def_table.item(r, 3)
+            it_p = self._tcl_def_table.item(r, 4)
+            is_p = bool(it_e.data(Qt.ItemDataRole.UserRole)) if it_e else (r == 0)
             mun = (it_m.text() if it_m else "").strip()
-            raw_p = (it_p.text() if it_p else "0").replace("%", "").replace(" ", "").replace(",", ".")
+            info = lookup_municipalite_info(mun)
+            code_m = (it_c.text() if it_c else "").strip() or info["code_municipalite"]
+            gouv_m = (it_g.text() if it_g else "").strip() or info["gouvernorat"]
+            raw_p = (it_p.text() if it_p else "0").replace("%", "").replace("m²", "").replace(" ", "").replace(",", ".")
             try:
-                pct = max(0.0, min(100.0, float(raw_p)))
+                val = max(0.0, float(raw_p))
+                if not is_surf:
+                    val = min(100.0, val)
             except ValueError:
-                pct = 0.0
-            if mun or pct > 0:
-                rows.append({"municipalite": mun, "pourcentage": round(pct, 2)})
+                val = 0.0
+            if mun or val > 0:
+                if is_surf:
+                    rows.append({
+                        "est_principal": is_p,
+                        "code_municipalite": code_m,
+                        "gouvernorat": gouv_m,
+                        "municipalite": mun,
+                        "superficie": round(val, 2),
+                    })
+                else:
+                    rows.append({
+                        "est_principal": is_p,
+                        "code_municipalite": code_m,
+                        "gouvernorat": gouv_m,
+                        "municipalite": mun,
+                        "pourcentage": round(val, 2),
+                    })
+        if is_surf and rows:
+            tot_s = sum(r["superficie"] for r in rows)
+            for r in rows:
+                r["pourcentage"] = round((r["superficie"] / tot_s) * 100.0, 2) if tot_s > 0 else 0.0
         return rows
 
     def _update_tcl_def_status(self):
@@ -1305,7 +1444,15 @@ class SettingsDialog(QDialog):
             self._tcl_def_status_lbl.setStyleSheet(
                 f"color:{COLORS['text_secondary']}; font-weight:600; padding:4px 2px;")
             return
-        total_pct = round(sum(r["pourcentage"] for r in rows), 2)
+        if self._current_tcl_def_methode() == "superficie":
+            tot_s = round(sum(float(r.get("superficie", 0.0) or 0.0) for r in rows), 2)
+            tot_s_txt = f"{tot_s:,.2f}".replace(",", " ")
+            self._tcl_def_status_lbl.setText(
+                f"✅  Superficie totale : {tot_s_txt} m² ({len(rows)} municipalité(s) — prorata automatique)")
+            self._tcl_def_status_lbl.setStyleSheet(
+                f"color:{COLORS['success']}; font-weight:700; padding:4px 2px;")
+            return
+        total_pct = round(sum(float(r.get("pourcentage", 0.0) or 0.0) for r in rows), 2)
         diff = round(total_pct - 100.0, 2)
         if abs(diff) <= 0.01:
             self._tcl_def_status_lbl.setText(
@@ -1320,38 +1467,72 @@ class SettingsDialog(QDialog):
 
     @Slot()
     def _fill_tcl_pct_reste(self):
-        total_pct = sum(r["pourcentage"] for r in self._collect_tcl_def_rows())
+        total_pct = sum(float(r.get("pourcentage", 0.0) or 0.0) for r in self._collect_tcl_def_rows())
         self._tcl_def_pct.setValue(round(max(0.0, 100.0 - total_pct), 2))
 
     @Slot()
     def _add_tcl_def_mun(self):
+        is_surf = (self._current_tcl_def_methode() == "superficie")
         mun = self._tcl_def_combo.currentText().strip()
-        pct = round(self._tcl_def_pct.value(), 2)
+        val = round(self._tcl_def_pct.value(), 2)
         if not mun:
             styled_info(self, "Municipalité requise", "Veuillez sélectionner ou saisir une municipalité.")
             return
-        if pct <= 0:
-            styled_info(self, "Part requise", "Veuillez saisir un pourcentage supérieur à 0 %.")
+        if val <= 0:
+            msg = "Veuillez saisir une superficie supérieure à 0 m²." if is_surf else "Veuillez saisir un pourcentage supérieur à 0 %."
+            styled_info(self, "Valeur requise", msg)
             return
+        is_prin = self._tcl_def_principal_chk.isChecked() if hasattr(self, "_tcl_def_principal_chk") else False
         self._updating_tcl_def = True
         try:
+            if is_prin:
+                for rr in range(self._tcl_def_table.rowCount()):
+                    it_e0 = self._tcl_def_table.item(rr, 0)
+                    if it_e0:
+                        it_e0.setData(Qt.ItemDataRole.UserRole, False)
             merged = False
             for r in range(self._tcl_def_table.rowCount()):
-                it0 = self._tcl_def_table.item(r, 0)
-                if it0 and it0.text().strip().lower() == mun.lower():
-                    it1 = self._tcl_def_table.item(r, 1)
-                    old_p = float((it1.text() if it1 else "0").replace("%", "").replace(",", "."))
+                it_m = self._tcl_def_table.item(r, 3)
+                if it_m and it_m.text().strip().lower() == mun.lower():
+                    it1 = self._tcl_def_table.item(r, 4)
+                    old_v = float((it1.text() if it1 else "0").replace("%", "").replace("m²", "").replace(",", "."))
+                    new_v = (old_v + val) if is_surf else min(100.0, old_v + val)
                     if it1:
-                        it1.setText(f"{min(100.0, old_p + pct):.2f}")
+                        it1.setText(f"{new_v:.2f}")
+                    if is_prin:
+                        it_e = self._tcl_def_table.item(r, 0)
+                        if it_e:
+                            it_e.setData(Qt.ItemDataRole.UserRole, True)
                     merged = True
                     break
             if not merged:
-                self._insert_tcl_def_row(mun, pct)
+                self._insert_tcl_def_row(mun, val, est_principal=is_prin)
         finally:
             self._updating_tcl_def = False
+        self._refresh_tcl_def_etab_labels()
         self._tcl_def_combo.setCurrentText("")
         self._tcl_def_pct.setValue(0.0)
+        if hasattr(self, "_tcl_def_principal_chk"):
+            self._tcl_def_principal_chk.setChecked(False)
         self._update_tcl_def_status()
+        if hasattr(self, "_dirty_tracker"):
+            self._dirty_tracker.mark_dirty()
+
+    @Slot()
+    def _set_tcl_def_principal(self):
+        r = self._tcl_def_table.currentRow()
+        if r < 0:
+            styled_info(self, "Sélection requise", "Veuillez sélectionner une municipalité dans le tableau.")
+            return
+        self._updating_tcl_def = True
+        try:
+            for i in range(self._tcl_def_table.rowCount()):
+                it_e = self._tcl_def_table.item(i, 0)
+                if it_e:
+                    it_e.setData(Qt.ItemDataRole.UserRole, i == r)
+        finally:
+            self._updating_tcl_def = False
+        self._refresh_tcl_def_etab_labels()
         if hasattr(self, "_dirty_tracker"):
             self._dirty_tracker.mark_dirty()
 
@@ -1360,6 +1541,7 @@ class SettingsDialog(QDialog):
         r = self._tcl_def_table.currentRow()
         if r >= 0:
             self._tcl_def_table.removeRow(r)
+            self._refresh_tcl_def_etab_labels()
             self._update_tcl_def_status()
             if hasattr(self, "_dirty_tracker"):
                 self._dirty_tracker.mark_dirty()
@@ -1377,10 +1559,26 @@ class SettingsDialog(QDialog):
     def _on_tcl_def_item_changed(self, item: QTableWidgetItem):
         if getattr(self, "_updating_tcl_def", False):
             return
-        if item.column() == 1:
-            raw = item.text().replace("%", "").replace(" ", "").replace(",", ".")
+        is_surf = (self._current_tcl_def_methode() == "superficie")
+        if item.column() == 3:
+            from tunisia_municipalities import lookup_municipalite_info
+            info = lookup_municipalite_info(item.text())
+            self._updating_tcl_def = True
             try:
-                val = max(0.0, min(100.0, float(raw)))
+                it_c = self._tcl_def_table.item(item.row(), 1)
+                it_g = self._tcl_def_table.item(item.row(), 2)
+                if it_c:
+                    it_c.setText(info["code_municipalite"])
+                if it_g:
+                    it_g.setText(info["gouvernorat"])
+            finally:
+                self._updating_tcl_def = False
+        elif item.column() == 4:
+            raw = item.text().replace("%", "").replace("m²", "").replace(" ", "").replace(",", ".")
+            try:
+                val = max(0.0, float(raw))
+                if not is_surf:
+                    val = min(100.0, val)
             except ValueError:
                 val = 0.0
             self._updating_tcl_def = True
@@ -1395,6 +1593,7 @@ class SettingsDialog(QDialog):
     def _load_tcl_repartition_config(self):
         if not hasattr(self, "_tcl_def_table"):
             return
+        from tunisia_municipalities import parse_tcl_repartition_json
         raw_json = None
         if self.current_societe and self.db_manager:
             try:
@@ -1414,31 +1613,35 @@ class SettingsDialog(QDialog):
                 except Exception as e:
                     logger.warning(f"_load_tcl_repartition_config file: {e}")
 
+        methode, rows = parse_tcl_repartition_json(raw_json)
         self._updating_tcl_def = True
         try:
+            if hasattr(self, "_tcl_def_methode"):
+                self._tcl_def_methode.blockSignals(True)
+                idx = self._tcl_def_methode.findData(methode)
+                if idx >= 0:
+                    self._tcl_def_methode.setCurrentIndex(idx)
+                self._tcl_def_methode.blockSignals(False)
+                self._on_tcl_def_methode_changed()
             self._tcl_def_table.setRowCount(0)
-            if raw_json:
-                rows = json.loads(raw_json) if isinstance(raw_json, str) else raw_json
-                if isinstance(rows, list):
-                    for rd in rows:
-                        mun = str(rd.get("municipalite", "")).strip()
-                        try:
-                            pct = float(rd.get("pourcentage", 0.0) or 0.0)
-                        except (TypeError, ValueError):
-                            pct = 0.0
-                        if mun or pct > 0:
-                            self._insert_tcl_def_row(mun, pct)
+            for rd in rows:
+                mun = str(rd.get("municipalite", "") or "").strip()
+                val = float(rd.get("superficie", 0.0) or 0.0) if methode == "superficie" else float(rd.get("pourcentage", 0.0) or 0.0)
+                if mun or val > 0:
+                    self._insert_tcl_def_row(mun, val, est_principal=bool(rd.get("est_principal", False)))
         except Exception as e:
             logger.warning(f"_load_tcl_repartition_config parse: {e}")
         finally:
             self._updating_tcl_def = False
+        self._refresh_tcl_def_etab_labels()
         self._update_tcl_def_status()
 
     def _save_tcl_repartition_config(self):
         if not hasattr(self, "_tcl_def_table"):
             return
         rows = self._collect_tcl_def_rows()
-        payload = json.dumps(rows, ensure_ascii=False) if rows else None
+        methode = self._current_tcl_def_methode()
+        payload = json.dumps({"methode": methode, "rows": rows}, ensure_ascii=False) if rows else None
         if self.current_societe and self.db_manager:
             from models import Societe
             with self._db_session() as s:
@@ -1452,7 +1655,7 @@ class SettingsDialog(QDialog):
         else:
             cfg_path = APP_DIR / "tcl_repartition_config.json"
             with open(cfg_path, "w", encoding="utf-8") as f:
-                json.dump(rows, f, indent=2, ensure_ascii=False)
+                json.dump({"methode": methode, "rows": rows}, f, indent=2, ensure_ascii=False)
 
     # ── Onglet Backup ─────────────────────────────────────────────────────────
     def _build_backup_tab(self) -> QWidget:

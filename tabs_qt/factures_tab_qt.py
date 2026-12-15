@@ -22,7 +22,7 @@ from typing import Optional, Callable, Any
 from contextlib import contextmanager
 
 from PySide6.QtWidgets import (
-    QWidget, QTabWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
+    QWidget, QTabWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout,
     QTableWidget, QTableWidgetItem, QAbstractItemView,
     QPushButton, QLabel, QGroupBox,
     QFileDialog, QMessageBox, QLineEdit, QDateEdit, QDoubleSpinBox,
@@ -480,6 +480,7 @@ class _Sage100ParamsDialog(QDialog):
             "padding:7px 18px;font-weight:600;")
         btn_ok.clicked.connect(self._on_ok)
         btn_cancel = QPushButton("Annuler")
+        btn_cancel.setStyleSheet("background:#E2E8F0;color:#1E293B;font-weight:600;padding:6px 16px;border-radius:4px;")
         btn_cancel.clicked.connect(self.reject)
         bar.addStretch()
         bar.addWidget(btn_cancel)
@@ -542,40 +543,116 @@ def _same_fournisseur_item(item_a: dict, item_b: dict) -> bool:
     return False
 
 
+def _parse_any_date(val) -> Optional[object]:
+    """Parse une date (date, datetime, JJ/MM/AAAA ou AAAA-MM-JJ) en datetime.date."""
+    from datetime import date as _date, datetime as _dt
+    if val is None:
+        return None
+    if isinstance(val, _dt):
+        return val.date()
+    if isinstance(val, _date):
+        return val
+    s = str(val).strip()[:10]
+    if not s:
+        return None
+    for fmt in ("%d/%m/%Y", "%Y-%m-%d"):
+        try:
+            return _dt.strptime(s, fmt).date()
+        except ValueError:
+            pass
+    return None
+
+
+def _is_date_retenue_posterieure(fact_date_val, cert_date_val) -> bool:
+    """Retourne True si la date de la retenue est postérieure ou égale à la date de la facture
+    (ou si l'une des deux dates est absente)."""
+    df = _parse_any_date(fact_date_val)
+    dc = _parse_any_date(cert_date_val)
+    if df is None or dc is None:
+        return True
+    return dc >= df  # type: ignore[operator]
+
+
+def _match_score_facture_cert(fact_item: dict, cert_item: dict) -> tuple[int, str]:
+    """Calcule la pertinence de correspondance entre une facture et un certificat TEJ.
+    Règles strictes :
+      1. Même fournisseur obligatoire.
+      2. Date de la retenue >= Date de la facture.
+    """
+    if not _same_fournisseur_item(fact_item, cert_item):
+        return (0, "")
+    if not _is_date_retenue_posterieure(fact_item.get("date"), cert_item.get("date")):
+        return (0, "")
+
+    def _clean_num(s) -> str:
+        raw = str(s or "").strip().upper()
+        if raw.startswith("TEJ:"):
+            raw = raw[4:].strip()
+        return "".join(ch for ch in raw if ch.isalnum())
+
+    f_num = _clean_num(fact_item.get("numero"))
+    c_num = _clean_num(cert_item.get("num_cert") or cert_item.get("numero"))
+    def _is_bare_year(s: str) -> bool:
+        return len(s) == 4 and s.isdigit() and s.startswith(("19", "20"))
+    num_match = False
+    if f_num and c_num and not _is_bare_year(f_num) and not _is_bare_year(c_num):
+        f_core = f_num.lstrip("0") or f_num
+        c_core = c_num.lstrip("0") or c_num
+        if f_num == c_num or (len(f_core) >= 3 and f_core == c_core):
+            num_match = True
+        elif len(f_num) >= 4 and len(c_num) >= 4 and (f_num.endswith(c_num) or c_num.endswith(f_num)):
+            num_match = True
+
+    f_ttc = float(fact_item.get("total_ttc", 0.0) or 0.0)
+    c_base = float(cert_item.get("base_tej", 0.0) or 0.0)
+    diff = abs(f_ttc - c_base) if (f_ttc > 0 and c_base > 0) else 999999.0
+    amt_exact = f_ttc > 0 and c_base > 0 and (diff <= 0.05 or abs((c_base - f_ttc) + 1.0) <= 0.05)
+    amt_close = f_ttc > 0 and c_base > 0 and diff <= max(1.0, f_ttc * 0.01)
+
+    if num_match and amt_exact:
+        return (5, "✅ N° + Montant exact")
+    if num_match:
+        return (4, "✅ N° chez le déclarant")
+    if amt_exact:
+        return (3, "💰 Montant exact")
+    if amt_close:
+        return (2, "≈ Montant proche")
+    return (1, "🏭 Même fournisseur")
+
+
 class _SelectCertificatDialog(QDialog):
-    """Dialogue de sélection d'un certificat TEJ pour liaison manuelle (Proposition 2)."""
+    """Dialogue de sélection d'un certificat TEJ pour liaison manuelle (par N° chez le déclarant, montant ou fournisseur)."""
     def __init__(self, parent, unlinked_certs: list, facture_item: dict):
         super().__init__(parent)
-        self.setWindowTitle(f"🔗 Choisir un certificat TEJ pour : {facture_item.get('tiers')} ({facture_item.get('total_ttc', 0):.3f} DT)")
-        self.resize(800, 440)
+        f_num = facture_item.get("numero") or ""
+        self.setWindowTitle(
+            f"🔗 Choisir un certificat TEJ pour : {facture_item.get('tiers')} — N° {f_num} ({float(facture_item.get('total_ttc', 0) or 0):.3f} DT)"
+        )
+        self.resize(880, 450)
         self.selected_cert: Optional[dict] = None
         self.unlinked_certs = unlinked_certs
         self._facture_item = facture_item
 
         vl = QVBoxLayout(self)
-        vl.addWidget(QLabel(f"Sélectionnez le certificat TEJ correspondant à la facture ({facture_item.get('tiers') or 'Fournisseur'}) :"))
-
-        h_flt = QHBoxLayout()
-        self._search = QLineEdit()
-        self._search.setPlaceholderText("Filtrer par bénéficiaire, identifiant, montant...")
-        self._search.textChanged.connect(self._populate)
-        h_flt.addWidget(self._search, stretch=1)
-
-        nb_same = sum(1 for c in unlinked_certs if _same_fournisseur_item(facture_item, c))
-        lbl_all = (
-            "Afficher tous les fournisseurs"
-            if nb_same > 0
-            else "Afficher tous les fournisseurs (0 pour ce fournisseur)"
+        vl.addWidget(
+            QLabel(
+                f"Retenues correspondantes pour <b>{facture_item.get('tiers') or 'Fournisseur'}</b> "
+                f"(N° <b>{f_num or '—'}</b> · Montant <b>{float(facture_item.get('total_ttc', 0) or 0):.3f} DT</b>) — "
+                "triées par N° chez le déclarant, montant et fournisseur :"
+            )
         )
-        self._chk_all_fournisseurs = QCheckBox(lbl_all)
-        self._chk_all_fournisseurs.setChecked(False)
-        self._chk_all_fournisseurs.toggled.connect(self._populate)
-        h_flt.addWidget(self._chk_all_fournisseurs)
-        vl.addLayout(h_flt)
 
-        self._table = QTableWidget(0, 5)
-        self._table.setHorizontalHeaderLabels(["N° TEJ / Cert.", "Date", "Bénéficiaire", "Base TEJ (DT)", "Retenue (DT)"])
-        self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self._search = QLineEdit()
+        self._search.setPlaceholderText("🔍 Rechercher dans tous les certificats (N° chez le déclarant, bénéficiaire, montant)…")
+        self._search.setClearButtonEnabled(True)
+        self._search.textChanged.connect(self._populate)
+        vl.addWidget(self._search)
+
+        self._table = QTableWidget(0, 6)
+        self._table.setHorizontalHeaderLabels(["Correspondance", "N° chez le déclarant", "Date", "Bénéficiaire", "Base TEJ (DT)", "Retenue (DT)"])
+        self._table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self._table.setColumnWidth(0, 165)
+        self._table.setColumnWidth(1, 140)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.doubleClicked.connect(self._on_accept)
@@ -586,6 +663,7 @@ class _SelectCertificatDialog(QDialog):
         btn_ok.setStyleSheet("background:#0284c7;color:white;font-weight:600;padding:6px 16px;border-radius:4px;")
         btn_ok.clicked.connect(self._on_accept)
         btn_cancel = QPushButton("Annuler")
+        btn_cancel.setStyleSheet("background:#E2E8F0;color:#1E293B;font-weight:600;padding:6px 16px;border-radius:4px;")
         btn_cancel.clicked.connect(self.reject)
         bb.addStretch()
         bb.addWidget(btn_ok)
@@ -597,21 +675,38 @@ class _SelectCertificatDialog(QDialog):
 
     def _populate(self):
         q = self._search.text().strip().lower()
-        show_all = self._chk_all_fournisseurs.isChecked()
-        self._filtered = []
+        scored: list[tuple[int, float, str, dict]] = []
+        f_ttc = float(self._facture_item.get("total_ttc", 0.0) or 0.0)
         for c in self.unlinked_certs:
-            if not show_all and not _same_fournisseur_item(self._facture_item, c):
+            score, reason = _match_score_facture_cert(self._facture_item, c)
+            if score == 0:
                 continue
-            txt = f"{c.get('numero','')} {c.get('tiers','')} {c.get('identifiant','')} {c.get('base_tej',0)}".lower()
-            if not q or q in txt:
-                self._filtered.append(c)
-        self._table.setRowCount(len(self._filtered))
-        for r, c in enumerate(self._filtered):
-            self._table.setItem(r, 0, QTableWidgetItem(str(c.get('numero', ''))))
-            self._table.setItem(r, 1, QTableWidgetItem(str(c.get('date', ''))))
-            self._table.setItem(r, 2, QTableWidgetItem(str(c.get('tiers', ''))))
-            self._table.setItem(r, 3, QTableWidgetItem(f"{float(c.get('base_tej', 0) or 0):.3f}"))
-            self._table.setItem(r, 4, QTableWidgetItem(f"{float(c.get('montant_rs', 0) or 0):.3f}"))
+            if q:
+                txt = f"{c.get('num_cert','')} {c.get('numero','')} {c.get('tiers','')} {c.get('identifiant','')} {c.get('base_tej',0)} {c.get('montant_rs',0)}".lower()
+                if q not in txt:
+                    continue
+            diff = abs(f_ttc - float(c.get("base_tej", 0.0) or 0.0))
+            scored.append((score, diff, reason, c))
+
+        scored.sort(key=lambda t: (-t[0], t[1]))
+        self._filtered = [t[3] for t in scored]
+        self._table.setRowCount(len(scored))
+        for r, (score, _diff, reason, c) in enumerate(scored):
+            vals = [
+                reason or "Recherche libre",
+                str(c.get("num_cert") or c.get("numero") or ""),
+                str(c.get("date", "")),
+                str(c.get("tiers", "")),
+                f"{float(c.get('base_tej', 0) or 0):.3f}",
+                f"{float(c.get('montant_rs', 0) or 0):.3f}",
+            ]
+            for ci, v in enumerate(vals):
+                it = QTableWidgetItem(v)
+                if score >= 2:
+                    it.setBackground(QColor("#ECFDF5"))
+                self._table.setItem(r, ci, it)
+        if scored:
+            self._table.selectRow(0)
 
     def _on_accept(self):
         row = self._table.currentRow()
@@ -621,39 +716,38 @@ class _SelectCertificatDialog(QDialog):
 
 
 class _SelectFactureDialog(QDialog):
-    """Dialogue de sélection d'une facture d'achat pour liaison manuelle (Proposition 2)."""
+    """Dialogue de sélection d'une facture d'achat pour liaison manuelle (par N° chez le déclarant, montant ou fournisseur)."""
     def __init__(self, parent, unlinked_factures: list, cert_item: dict):
         super().__init__(parent)
-        self.setWindowTitle(f"🔗 Choisir une facture pour le certificat : {cert_item.get('tiers')} ({cert_item.get('base_tej', 0):.3f} DT)")
-        self.resize(800, 440)
+        c_num = cert_item.get("num_cert") or cert_item.get("numero") or ""
+        self.setWindowTitle(
+            f"🔗 Choisir une facture pour le certificat : {cert_item.get('tiers')} — N° {c_num} ({float(cert_item.get('base_tej', 0) or 0):.3f} DT)"
+        )
+        self.resize(880, 450)
         self.selected_facture: Optional[dict] = None
         self.unlinked_factures = unlinked_factures
         self._cert_item = cert_item
 
         vl = QVBoxLayout(self)
-        vl.addWidget(QLabel(f"Sélectionnez la facture d'achat correspondante ({cert_item.get('tiers') or 'Bénéficiaire'}) :"))
-
-        h_flt = QHBoxLayout()
-        self._search = QLineEdit()
-        self._search.setPlaceholderText("Filtrer par fournisseur, N° facture, identifiant, montant...")
-        self._search.textChanged.connect(self._populate)
-        h_flt.addWidget(self._search, stretch=1)
-
-        nb_same = sum(1 for f in unlinked_factures if _same_fournisseur_item(cert_item, f))
-        lbl_all = (
-            "Afficher tous les fournisseurs"
-            if nb_same > 0
-            else "Afficher tous les fournisseurs (0 pour ce fournisseur)"
+        vl.addWidget(
+            QLabel(
+                f"Factures correspondantes pour <b>{cert_item.get('tiers') or 'Bénéficiaire'}</b> "
+                f"(N° déclarant <b>{c_num or '—'}</b> · Base <b>{float(cert_item.get('base_tej', 0) or 0):.3f} DT</b>) — "
+                "triées par N° facture, montant et fournisseur :"
+            )
         )
-        self._chk_all_fournisseurs = QCheckBox(lbl_all)
-        self._chk_all_fournisseurs.setChecked(False)
-        self._chk_all_fournisseurs.toggled.connect(self._populate)
-        h_flt.addWidget(self._chk_all_fournisseurs)
-        vl.addLayout(h_flt)
 
-        self._table = QTableWidget(0, 5)
-        self._table.setHorizontalHeaderLabels(["N° Facture", "Date", "Fournisseur", "Total TTC (DT)", "Statut"])
-        self._table.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self._search = QLineEdit()
+        self._search.setPlaceholderText("🔍 Rechercher dans toutes les factures (N° facture, fournisseur, montant)…")
+        self._search.setClearButtonEnabled(True)
+        self._search.textChanged.connect(self._populate)
+        vl.addWidget(self._search)
+
+        self._table = QTableWidget(0, 6)
+        self._table.setHorizontalHeaderLabels(["Correspondance", "N° Facture", "Date", "Fournisseur", "Total TTC (DT)", "Statut"])
+        self._table.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self._table.setColumnWidth(0, 165)
+        self._table.setColumnWidth(1, 135)
         self._table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.doubleClicked.connect(self._on_accept)
@@ -664,6 +758,7 @@ class _SelectFactureDialog(QDialog):
         btn_ok.setStyleSheet("background:#0284c7;color:white;font-weight:600;padding:6px 16px;border-radius:4px;")
         btn_ok.clicked.connect(self._on_accept)
         btn_cancel = QPushButton("Annuler")
+        btn_cancel.setStyleSheet("background:#E2E8F0;color:#1E293B;font-weight:600;padding:6px 16px;border-radius:4px;")
         btn_cancel.clicked.connect(self.reject)
         bb.addStretch()
         bb.addWidget(btn_ok)
@@ -675,21 +770,38 @@ class _SelectFactureDialog(QDialog):
 
     def _populate(self):
         q = self._search.text().strip().lower()
-        show_all = self._chk_all_fournisseurs.isChecked()
-        self._filtered = []
+        scored: list[tuple[int, float, str, dict]] = []
+        c_base = float(self._cert_item.get("base_tej", 0.0) or 0.0)
         for f in self.unlinked_factures:
-            if not show_all and not _same_fournisseur_item(self._cert_item, f):
+            score, reason = _match_score_facture_cert(f, self._cert_item)
+            if score == 0:
                 continue
-            txt = f"{f.get('numero','')} {f.get('tiers','')} {f.get('identifiant','')} {f.get('total_ttc',0)}".lower()
-            if not q or q in txt:
-                self._filtered.append(f)
-        self._table.setRowCount(len(self._filtered))
-        for r, f in enumerate(self._filtered):
-            self._table.setItem(r, 0, QTableWidgetItem(str(f.get('numero', ''))))
-            self._table.setItem(r, 1, QTableWidgetItem(str(f.get('date', ''))))
-            self._table.setItem(r, 2, QTableWidgetItem(str(f.get('tiers', ''))))
-            self._table.setItem(r, 3, QTableWidgetItem(f"{float(f.get('total_ttc', 0) or 0):.3f}"))
-            self._table.setItem(r, 4, QTableWidgetItem(str(f.get('statut', ''))))
+            if q:
+                txt = f"{f.get('numero','')} {f.get('tiers','')} {f.get('identifiant','')} {f.get('total_ttc',0)}".lower()
+                if q not in txt:
+                    continue
+            diff = abs(float(f.get("total_ttc", 0.0) or 0.0) - c_base)
+            scored.append((score, diff, reason, f))
+
+        scored.sort(key=lambda t: (-t[0], t[1]))
+        self._filtered = [t[3] for t in scored]
+        self._table.setRowCount(len(scored))
+        for r, (score, _diff, reason, f) in enumerate(scored):
+            vals = [
+                reason or "Recherche libre",
+                str(f.get("numero", "")),
+                str(f.get("date", "")),
+                str(f.get("tiers", "")),
+                f"{float(f.get('total_ttc', 0) or 0):.3f}",
+                str(f.get("statut", "")),
+            ]
+            for ci, v in enumerate(vals):
+                it = QTableWidgetItem(v)
+                if score >= 2:
+                    it.setBackground(QColor("#ECFDF5"))
+                self._table.setItem(r, ci, it)
+        if scored:
+            self._table.selectRow(0)
 
     def _on_accept(self):
         row = self._table.currentRow()
@@ -832,11 +944,12 @@ class _RapprochementTejDialog(QDialog):
             return 30
 
         self._all_items = []
-        factures_1000 = [f for f in self.factures_achats if float(f.total_ttc or 0) >= 1000.0]
+        self._unlinked_small_factures: list[dict] = []
+        factures_candidates = [f for f in self.factures_achats if float(f.total_ttc or 0) > 0.0]
 
-        # Pré-calcul des métadonnées factures et certificats
+        # Pré-calcul des métadonnées factures et certificats (y compris < 1000 DT si retenue existante)
         f_infos: list[dict] = []
-        for f in factures_1000:
+        for f in factures_candidates:
             f_nom = (f.fournisseur or "").strip()
             f_ttc = float(f.total_ttc or 0)
             tiers = self._safe_tiers(f)
@@ -914,35 +1027,41 @@ class _RapprochementTejDialog(QDialog):
                 if d.id in used_detail_ids or not di["num"]:
                     continue
                 tiers_ok = _match_tiers(fi, di)
+                if not tiers_ok:
+                    continue
+                d_dt = getattr(d, "date_paiement", None) or getattr(d, "date_creation", None)
+                if not _is_date_retenue_posterieure(fi["obj"].date_facture, d_dt):
+                    continue
+                is_yr_f = len(fi["num"]) == 4 and fi["num"].isdigit() and fi["num"].startswith(("19", "20"))
+                is_yr_d = len(di["num"]) == 4 and di["num"].isdigit() and di["num"].startswith(("19", "20"))
+                if is_yr_f or is_yr_d:
+                    continue
                 exact_num = (fi["num"] == di["num"]) or (
                     bool(fi["num_core"]) and fi["num_core"] == di["num_core"] and len(fi["num_core"]) >= 3
                 )
                 digits_eq = (
-                    not exact_num and tiers_ok
+                    not exact_num
                     and len(fi["digits"]) >= 3 and fi["digits"] == di["digits"]
                 )
                 partial_num = (
-                    not exact_num and not digits_eq and tiers_ok
+                    not exact_num and not digits_eq
                     and len(fi["num"]) >= 4 and len(di["num"]) >= 4
-                    and (fi["num"] in di["num"] or di["num"] in fi["num"])
+                    and (fi["num"].endswith(di["num"]) or di["num"].endswith(fi["num"]))
                 )
                 if not (exact_num or digits_eq or partial_num):
                     continue
 
                 diff = round(di["base"] - fi["f_ttc"], 3)
                 dist = min(abs(diff), abs(diff + 1.0))
-                # Éviter tout faux positif si fournisseur différent et montant différent
-                if not tiers_ok and dist > 0.050:
+                if partial_num and dist > max(5.0, fi["f_ttc"] * 0.05):
                     continue
 
-                if exact_num and tiers_ok:
+                if exact_num:
                     prio = 0
-                elif digits_eq and tiers_ok:
+                elif digits_eq:
                     prio = 1
-                elif partial_num and tiers_ok:
-                    prio = 2
                 else:
-                    prio = 3  # exact_num + montant exact (tolérance si nom fournisseur différent)
+                    prio = 2
                 p1_pairs.append((prio, dist, _date_gap_days(fi["obj"], d), idx, d))
 
         p1_pairs.sort(key=lambda x: (x[0], x[1], x[2]))
@@ -963,6 +1082,9 @@ class _RapprochementTejDialog(QDialog):
                     continue
                 if not _match_tiers(fi, di):
                     continue
+                d_dt = getattr(d, "date_paiement", None) or getattr(d, "date_creation", None)
+                if not _is_date_retenue_posterieure(fi["obj"].date_facture, d_dt):
+                    continue
                 diff = round(di["base"] - fi["f_ttc"], 3)
                 dist = min(abs(diff), abs(diff + 1.0))
                 if dist <= 0.050:
@@ -980,9 +1102,13 @@ class _RapprochementTejDialog(QDialog):
             d = di["obj"]
             if d.id in used_detail_ids or di["base"] <= 0.0:
                 continue
+            d_dt = getattr(d, "date_paiement", None) or getattr(d, "date_creation", None)
             unmatched_same = [
                 idx for idx, fi in enumerate(f_infos)
-                if idx not in matched_f and _match_tiers(fi, di) and fi["f_ttc"] < di["base"] + 1.0
+                if idx not in matched_f
+                and _match_tiers(fi, di)
+                and _is_date_retenue_posterieure(fi["obj"].date_facture, d_dt)
+                and fi["f_ttc"] < di["base"] + 1.0
             ]
             if len(unmatched_same) < 2:
                 continue
@@ -1023,25 +1149,35 @@ class _RapprochementTejDialog(QDialog):
                 rs_part = round(float(best_det.montant_retenue or 0) * ratio, 3)
                 diff = round(base_part - f_ttc, 3)
 
-                if mode.startswith("groupe_"):
+                is_validated_db = (mode == "db") and bool(getattr(f, "is_rapproche_tej", False))
+
+                if is_validated_db:
+                    statut_key = "valide"
+                    if abs(diff) <= 0.050:
+                        statut = "🔒 Validé"
+                    elif abs(diff + 1.0) <= 0.050:
+                        statut = "🔒 Validé (Hors timbre)"
+                    else:
+                        statut = f"🔒 Validé (Écart {diff:+.3f} D)"
+                elif mode.startswith("groupe_"):
                     n_g = mode.split(":", 1)[1]
                     if abs(diff) <= 0.050:
-                        statut = f"✅ Groupé auto ({n_g} fact.)"
+                        statut = f"⚡ Auto — Groupé ({n_g} fact.)"
                         statut_key = "conforme"
                     elif abs(diff + 1.0) <= 0.050:
-                        statut = f"✅ Groupé hors timbre ({n_g} fact.)"
+                        statut = f"⚡ Auto — Groupé hors timbre ({n_g} fact.)"
                         statut_key = "conforme"
                     else:
-                        statut = f"⚠️ Écart groupé ({diff:+.3f} D)"
+                        statut = f"⚠️ Auto — Écart groupé ({diff:+.3f} D)"
                         statut_key = "ecart"
                 elif abs(diff) <= 0.050:
-                    statut = "✅ Conforme (Tiers+Montant)" if mode == "montant" else "✅ Conforme"
+                    statut = "⚡ Auto — Tiers+Montant" if mode == "montant" else "⚡ Auto — Conforme"
                     statut_key = "conforme"
                 elif abs(diff + 1.0) <= 0.050:
-                    statut = "✅ Conforme (Hors timbre 1 DT)"
+                    statut = "⚡ Auto — Hors timbre 1 DT"
                     statut_key = "conforme"
                 else:
-                    statut = f"⚠️ Écart base ({diff:+.3f} D)"
+                    statut = f"⚠️ Auto — Écart base ({diff:+.3f} D)"
                     statut_key = "ecart"
 
                 num_display = f.facture_numero or f"FA{f.ordre or ''}"
@@ -1053,6 +1189,7 @@ class _RapprochementTejDialog(QDialog):
                     "type": "facture",
                     "statut": statut,
                     "statut_key": statut_key,
+                    "is_validated_db": is_validated_db,
                     "facture_id": f.id,
                     "retenue_detail_id": best_det.id,
                     "date": f.date_facture.strftime("%d/%m/%Y") if f.date_facture else "",
@@ -1078,7 +1215,7 @@ class _RapprochementTejDialog(QDialog):
                 )
                 statut = "ℹ️ Non assujetti RS" if is_exempte else "❌ Certificat manquant"
                 statut_key = "non_assujetti" if is_exempte else "manquant"
-                self._all_items.append({
+                item_unlinked = {
                     "type": "facture",
                     "statut": statut,
                     "statut_key": statut_key,
@@ -1097,7 +1234,13 @@ class _RapprochementTejDialog(QDialog):
                     "taux_rs": 0.0,
                     "montant_rs": 0.0,
                     "is_previous_month": is_prev,
-                })
+                }
+                if f_ttc >= 1000.0:
+                    self._all_items.append(item_unlinked)
+                else:
+                    # Facture < 1000 DT non rapprochée : ne pas polluer "Certificat manquant",
+                    # mais conserver pour la liaison manuelle depuis un certificat TEJ
+                    self._unlinked_small_factures.append(item_unlinked)
 
         # Certificats TEJ non rapprochés (loyer, honoraires, etc.)
         for d in self.retenue_details:
@@ -1135,7 +1278,9 @@ class _RapprochementTejDialog(QDialog):
 
         n_achats = len([x for x in self._all_items if x['type'] == 'facture'])
         tot_achats = sum(x['total_ttc'] for x in self._all_items if x['type'] == 'facture')
-        n_conformes = len([x for x in self._all_items if x['statut_key'] in ('conforme', 'ecart')])
+        n_valides = len([x for x in self._all_items if x['statut_key'] == 'valide'])
+        n_auto = len([x for x in self._all_items if x['statut_key'] in ('conforme', 'ecart')])
+        n_conformes = n_valides + n_auto
         n_manquants = len([x for x in self._all_items if x['statut_key'] == 'manquant'])
         tot_manquants = sum(x['total_ttc'] for x in self._all_items if x['statut_key'] == 'manquant')
         tot_retenues = sum(x['montant_rs'] for x in self._all_items)
@@ -1170,7 +1315,7 @@ class _RapprochementTejDialog(QDialog):
         f2, self._card_conf_v, self._card_conf_s = make_card(
             "✅ Certificats Rapprochés",
             f"{n_conformes}",
-            "Couverts par certificat TEJ",
+            f"🔒 {n_valides} validé(s) · ⚡ {n_auto} auto à valider",
             "#ECFDF5", "#065F46"
         )
         cards_layout.addWidget(f2)
@@ -1200,7 +1345,9 @@ class _RapprochementTejDialog(QDialog):
         self._combo_filter.addItems([
             "Tous les éléments",
             "❌ Certificats manquants uniquement",
-            "✅ Conformes & Écarts",
+            "⚡ Rapprochements auto (à valider)",
+            "🔒 Déjà validés (sessions précédentes)",
+            "✅ Tous les rapprochés (Validés + Auto)",
             "📜 Certificats TEJ sans facture",
         ])
         self._combo_filter.currentIndexChanged.connect(self._populate_table)
@@ -1243,6 +1390,7 @@ class _RapprochementTejDialog(QDialog):
         self._table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self._table.setAlternatingRowColors(True)
         self._table.verticalHeader().setDefaultSectionSize(28)
+        self._table.doubleClicked.connect(self._on_row_double_clicked)
         header = self._table.horizontalHeader()
         for i, col in enumerate(self.COLS):
             self._table.setColumnWidth(i, col[1])
@@ -1299,7 +1447,9 @@ class _RapprochementTejDialog(QDialog):
         """Met à jour les cartes statistiques récapitulatives et repeuple la table."""
         n_achats = len([x for x in self._all_items if x['type'] == 'facture'])
         tot_achats = sum(x['total_ttc'] for x in self._all_items if x['type'] == 'facture')
-        n_conformes = len([x for x in self._all_items if x['statut_key'] in ('conforme', 'ecart')])
+        n_valides = len([x for x in self._all_items if x['statut_key'] == 'valide'])
+        n_auto = len([x for x in self._all_items if x['statut_key'] in ('conforme', 'ecart')])
+        n_conformes = n_valides + n_auto
         n_manquants = len([x for x in self._all_items if x['statut_key'] == 'manquant'])
         tot_manquants = sum(x['total_ttc'] for x in self._all_items if x['statut_key'] == 'manquant')
         tot_retenues = sum(x['montant_rs'] for x in self._all_items)
@@ -1308,11 +1458,151 @@ class _RapprochementTejDialog(QDialog):
             self._card_achats_v.setText(f"{n_achats}")
             self._card_achats_s.setText(f"Total : {tot_achats:,.3f} D TTC")
             self._card_conf_v.setText(f"{n_conformes}")
+            self._card_conf_s.setText(f"🔒 {n_valides} validé(s) · ⚡ {n_auto} auto à valider")
             self._card_manq_v.setText(f"{n_manquants}")
             self._card_manq_s.setText(f"Montant : {tot_manquants:,.3f} D TTC")
             self._card_tot_v.setText(f"{tot_retenues:,.3f} D")
 
         self._populate_table()
+
+    def _on_row_double_clicked(self, index) -> None:
+        """Double-clic sur une ligne : affiche le détail de la retenue affectée (ou ouvre la liaison manuelle si non liée)."""
+        row = index.row()
+        if not (0 <= row < len(self._displayed_items)):
+            return
+        it = self._displayed_items[row]
+        det_id = it.get("retenue_detail_id")
+        if it.get("type") == "facture" and det_id:
+            det_obj = next((d for d in self.retenue_details if d.id == det_id), None)
+            dlg = QDialog(self)
+            dlg.setWindowTitle(f"📜 Retenue affectée — {it.get('numero', '')}")
+            dlg.resize(640, 390)
+            vl = QVBoxLayout(dlg)
+            vl.setSpacing(10)
+
+            # Bloc Facture d'achat
+            grp_f = QGroupBox("🧾 Facture d'achat")
+            fl_f = QFormLayout(grp_f)
+            fl_f.setSpacing(5)
+            fl_f.addRow("Statut :", QLabel(f"<b>{it.get('statut', '')}</b>"))
+            fl_f.addRow("N° Facture :", QLabel(str(it.get("numero", "—"))))
+            fl_f.addRow("Date :", QLabel(str(it.get("date", "—"))))
+            fl_f.addRow("Fournisseur :", QLabel(f"<b>{it.get('tiers', '—')}</b>  ({it.get('identifiant') or '—'})"))
+            fl_f.addRow("Total TTC :", QLabel(f"<b>{float(it.get('total_ttc', 0.0) or 0.0):,.3f} DT</b>".replace(",", " ")))
+            vl.addWidget(grp_f)
+
+            # Bloc Retenue à la source / Certificat TEJ affecté
+            grp_r = QGroupBox("📜 Retenue à la source / Certificat TEJ affecté")
+            fl_r = QFormLayout(grp_r)
+            fl_r.setSpacing(5)
+            if det_obj is not None:
+                raw_t = float(getattr(det_obj, "taux_retenue", 0.0) or 0.0)
+                taux_disp = raw_t * 100.0 if 0.0 < raw_t < 0.5 else raw_t
+                num_c = getattr(det_obj, "num_cert", None) or "—"
+                ref_t = getattr(det_obj, "ref_tej", None) or "—"
+                d_pay = getattr(det_obj, "date_paiement", None) or "—"
+                d_sai = getattr(det_obj, "date_creation", None) or "—"
+                benef = getattr(det_obj, "nom_beneficiaire", None) or "—"
+                ident_b = getattr(det_obj, "identifiant_fiscal_beneficiaire", None) or getattr(det_obj, "cin_beneficiaire", None) or "—"
+                code_r = getattr(det_obj, "code_retenue", "") or it.get("code_rs", "")
+                base_r = float(getattr(det_obj, "base_retenue", 0.0) or 0.0)
+                mt_r = float(getattr(det_obj, "montant_retenue", 0.0) or 0.0)
+                fl_r.addRow("N° chez le déclarant :", QLabel(f"<b>{num_c}</b>"))
+                fl_r.addRow("Référence TEJ :", QLabel(str(ref_t)))
+                fl_r.addRow("Date paiement / saisie :", QLabel(f"{d_pay}  /  {d_sai}"))
+                fl_r.addRow("Bénéficiaire :", QLabel(f"<b>{benef}</b>  ({ident_b})"))
+                fl_r.addRow("Code RS / Taux :", QLabel(f"Code <b>{code_r}</b>  —  <b>{taux_disp:.2f} %</b>"))
+                fl_r.addRow(
+                    "Base TEJ / Montant RS :",
+                    QLabel(
+                        f"<b>{base_r:,.3f} DT</b>  |  Retenue : <b style='color:#065F46;'>{mt_r:,.3f} DT</b>  "
+                        f"|  Écart : <b>{float(it.get('ecart', 0.0) or 0.0):+.3f} DT</b>".replace(",", " ")
+                    ),
+                )
+            else:
+                fl_r.addRow("Base TEJ :", QLabel(f"<b>{float(it.get('base_tej', 0.0) or 0.0):,.3f} DT</b>".replace(",", " ")))
+                fl_r.addRow("Montant RS :", QLabel(f"<b>{float(it.get('montant_rs', 0.0) or 0.0):,.3f} DT</b>".replace(",", " ")))
+            vl.addWidget(grp_r)
+
+            bb = QHBoxLayout()
+            is_already_valid = bool(it.get("is_validated_db")) or it.get("statut_key") == "valide"
+            btn_validate = QPushButton("🔒 Déjà validé" if is_already_valid else "✅ Valider le rapprochement")
+            if is_already_valid:
+                btn_validate.setEnabled(False)
+                btn_validate.setStyleSheet("background:#D1FAE5;color:#065F46;font-weight:600;padding:6px 14px;border-radius:5px;")
+            else:
+                btn_validate.setStyleSheet("background:#059669;color:white;font-weight:600;padding:6px 14px;border-radius:5px;")
+                def _do_validate():
+                    if self._valider_ligne(it):
+                        dlg.accept()
+                btn_validate.clicked.connect(_do_validate)
+
+            btn_unlink = QPushButton("🔓 Dissocier cette retenue")
+            btn_unlink.setStyleSheet("background:#dc2626;color:white;font-weight:600;padding:6px 14px;border-radius:5px;")
+            def _do_unlink():
+                dlg.accept()
+                self._table.selectRow(row)
+                self._on_delier_manuellement()
+            btn_unlink.clicked.connect(_do_unlink)
+            btn_close = QPushButton("Fermer")
+            btn_close.setStyleSheet("background:#E2E8F0;color:#1E293B;font-weight:600;padding:6px 16px;border-radius:5px;")
+            btn_close.clicked.connect(dlg.accept)
+            bb.addWidget(btn_validate)
+            bb.addWidget(btn_unlink)
+            bb.addStretch()
+            bb.addWidget(btn_close)
+            vl.addLayout(bb)
+            dlg.exec()
+        elif it.get("statut_key") in ("manquant", "sans_facture"):
+            self._table.selectRow(row)
+            self._on_lier_manuellement()
+
+    def _valider_ligne(self, item: dict) -> bool:
+        """Persiste en base le rapprochement d'une seule ligne (facture <-> retenue)."""
+        session_factory = self._db_session_factory
+        if not callable(session_factory):
+            return False
+        fa_id = item.get("facture_id")
+        det_id = item.get("retenue_detail_id")
+        if not fa_id or not det_id:
+            return False
+        try:
+            from models import FactureAchat, RetenueDetail
+            with session_factory() as session:
+                fa = session.query(FactureAchat).filter_by(id=fa_id).first()
+                if not fa:
+                    return False
+                fa.is_rapproche_tej = True
+                fa.rapprochement_decl_id = self.decl.id
+                fa.retenue_detail_id = det_id
+                rd = session.query(RetenueDetail).filter_by(id=det_id).first()
+                if rd:
+                    rd.facture_achat_id = fa.id
+                session.commit()
+
+            # Mise à jour des objets en mémoire + ligne affichée + KPI
+            for f_obj in self.factures_achats:
+                if f_obj.id == fa_id:
+                    f_obj.is_rapproche_tej = True
+                    f_obj.rapprochement_decl_id = self.decl.id
+                    f_obj.retenue_detail_id = det_id
+                    break
+            for d_obj in self.retenue_details:
+                if d_obj.id == det_id:
+                    d_obj.facture_achat_id = fa_id
+                    break
+            item["statut"] = "🔒 Validé"
+            item["statut_key"] = "valide"
+            item["is_validated_db"] = True
+            self._rapprochement_modifie = True
+            self._refresh_cards_and_table()
+            return True
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).error(f"_valider_ligne: {e}", exc_info=True)
+            from msgbox_qt import styled_critical
+            styled_critical(self, "Erreur validation", str(e))
+            return False
 
     def _on_lier_manuellement(self):
         """Permet de lier manuellement une facture d'achat non rapprochée à un certificat TEJ (Proposition 2)."""
@@ -1368,7 +1658,10 @@ class _RapprochementTejDialog(QDialog):
 
         # Cas 3 : Un certificat sélectionné -> ouvrir dialogue de choix de facture
         elif item_sel['type'] == 'certificat':
-            unlinked_facts = [it for it in self._all_items if it['type'] == 'facture' and not it.get('retenue_detail_id')]
+            unlinked_facts = (
+                [it for it in self._all_items if it['type'] == 'facture' and not it.get('retenue_detail_id')]
+                + list(getattr(self, '_unlinked_small_factures', []))
+            )
             if not unlinked_facts:
                 styled_warning(self, "Aucune facture", "Toutes les factures d'achat sont déjà rapprochées.")
                 return
@@ -1403,6 +1696,12 @@ class _RapprochementTejDialog(QDialog):
         f_num = fact_it.get('numero', '')
         if cert_num and cert_num not in f_num:
             fact_it['numero'] = f"{f_num} (TEJ: {cert_num})"
+
+        # Si la facture provenait des factures < 1000 DT, la déplacer dans _all_items
+        if fact_it in getattr(self, '_unlinked_small_factures', []):
+            self._unlinked_small_factures.remove(fact_it)
+        if fact_it not in self._all_items:
+            self._all_items.append(fact_it)
 
         # Retirer cert_it de _all_items
         if cert_it in self._all_items:
@@ -1500,8 +1799,9 @@ class _RapprochementTejDialog(QDialog):
             "is_previous_month": (getattr(det_obj, 'declaration_id', None) != self.decl.id) if det_obj else False,
         })
 
-        f_ttc = item_sel['total_ttc']
+        f_ttc = float(item_sel.get('total_ttc', 0.0) or 0.0)
         item_sel['retenue_detail_id'] = None
+        item_sel['is_validated_db'] = False
         item_sel['base_tej'] = 0.0
         item_sel['ecart'] = -f_ttc
         item_sel['code_rs'] = "-"
@@ -1511,6 +1811,12 @@ class _RapprochementTejDialog(QDialog):
         item_sel['statut_key'] = "manquant"
         clean_num = re.sub(r"\s*\(TEJ:.*?\)", "", item_sel.get('numero', ''))
         item_sel['numero'] = clean_num
+
+        if f_ttc < 1000.0:
+            if item_sel in self._all_items:
+                self._all_items.remove(item_sel)
+            if item_sel not in self._unlinked_small_factures:
+                self._unlinked_small_factures.append(item_sel)
 
         self._rapprochement_modifie = True
         self._refresh_cards_and_table()
@@ -1528,7 +1834,11 @@ class _RapprochementTejDialog(QDialog):
                 continue
             elif filter_idx == 2 and item['statut_key'] not in ('conforme', 'ecart'):
                 continue
-            elif filter_idx == 3 and item['statut_key'] != 'sans_facture':
+            elif filter_idx == 3 and item['statut_key'] != 'valide':
+                continue
+            elif filter_idx == 4 and item['statut_key'] not in ('valide', 'conforme', 'ecart'):
+                continue
+            elif filter_idx == 5 and item['statut_key'] != 'sans_facture':
                 continue
 
             # Filtre combo période (Proposition 9)
@@ -1564,9 +1874,12 @@ class _RapprochementTejDialog(QDialog):
 
             # Couleurs de statut
             statut_key = it["statut_key"]
-            if statut_key == "conforme":
-                bg = QColor("#D1FAE5")  # vert doux
-                fg = QColor("#065F46")
+            if statut_key == "valide":
+                bg = QColor("#A7F3D0")  # vert émeraude : déjà validé en base
+                fg = QColor("#064E3B")
+            elif statut_key == "conforme":
+                bg = QColor("#DBEAFE")  # bleu doux : rapprochement auto à valider
+                fg = QColor("#1E40AF")
             elif statut_key == "ecart":
                 bg = QColor("#FEF3C7")  # jaune doux
                 fg = QColor("#92400E")
@@ -1577,7 +1890,7 @@ class _RapprochementTejDialog(QDialog):
                 bg = QColor("#F1F5F9")  # gris doux
                 fg = QColor("#475569")
             else:
-                bg = QColor("#E0F2FE")  # bleu doux
+                bg = QColor("#E0F2FE")  # bleu ciel : certificat sans facture
                 fg = QColor("#0369A1")
 
             for col_idx, text in enumerate(vals):
@@ -1598,7 +1911,7 @@ class _RapprochementTejDialog(QDialog):
         if not callable(session_factory):
             return
         conformes = [it for it in self._all_items
-                     if it['type'] == 'facture' and it['statut_key'] in ('conforme', 'ecart')
+                     if it['type'] == 'facture' and it['statut_key'] in ('valide', 'conforme', 'ecart')
                      and it.get('facture_id')]
         if not conformes:
             from msgbox_qt import styled_warning
@@ -1619,8 +1932,8 @@ class _RapprochementTejDialog(QDialog):
                             if rd:
                                 rd.facture_achat_id = fa.id
 
-                # Dissocier les factures explicitement déliées
-                for it in self._all_items:
+                # Dissocier les factures explicitement déliées (y compris < 1000 DT)
+                for it in (self._all_items + list(getattr(self, '_unlinked_small_factures', []))):
                     if it['type'] == 'facture' and not it.get('retenue_detail_id') and it.get('facture_id'):
                         fa = session.query(FactureAchat).filter_by(id=it['facture_id']).first()
                         if fa and fa.is_rapproche_tej:
@@ -1639,13 +1952,14 @@ class _RapprochementTejDialog(QDialog):
                 f"{len(conformes)} facture(s) marquée(s) comme rapprochées.\n"
                 "Elles apparaîtront désormais avec l'indicateur [RS ✓] dans la liste des achats."
             )
-            # Mise à jour visuelle : changer statut des lignes validées
+            # Mise à jour visuelle : changer statut des lignes validées + KPI
             ids_valid = {it['facture_id'] for it in conformes}
             for it in self._all_items:
                 if it.get('facture_id') in ids_valid:
-                    it['statut'] = "✅ Validé"
+                    it['statut'] = "🔒 Validé"
                     it['statut_key'] = "valide"
-            self._populate_table()
+                    it['is_validated_db'] = True
+            self._refresh_cards_and_table()
         except Exception as e:
             import logging
             logging.getLogger(__name__).error(f"_valider_rapprochement: {e}", exc_info=True)
@@ -5035,7 +5349,7 @@ class FacturesTabQt(QWidget):
                         .filter(
                             FactureAchat.societe_id == decl.societe_id,
                             prev_period_cond,
-                            FactureAchat.total_ttc >= 1000.0,
+                            FactureAchat.total_ttc > 0.0,
                             (FactureAchat.is_rapproche_tej == False)  # noqa: E712
                             | (FactureAchat.is_rapproche_tej.is_(None)),
                         )

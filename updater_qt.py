@@ -170,6 +170,17 @@ def init_velopack_app() -> bool:
     """
     if "PYTEST_CURRENT_TEST" in os.environ:
         return False
+    # En mode développement (lancé via python.exe hors installation Velopack),
+    # ne pas invoquer velopack.App().run() sauf si un hook --veloapp-* est passé
+    # ou si un manifeste Velopack (sq.version) existe à côté de l'exécutable.
+    has_velo_arg = any(a.startswith("--veloapp-") for a in sys.argv[1:])
+    exe_dir = os.path.dirname(os.path.abspath(sys.executable))
+    has_manifest = (
+        os.path.exists(os.path.join(exe_dir, "sq.version"))
+        or os.path.exists(os.path.join(os.path.dirname(exe_dir), "Update.exe"))
+    )
+    if not (has_velo_arg or has_manifest):
+        return False
     try:
         import velopack  # type: ignore[import-not-found]
     except ImportError:

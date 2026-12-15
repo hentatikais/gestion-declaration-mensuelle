@@ -2730,6 +2730,18 @@ class TiersCreateDialogQt(QDialog):
         self._ed_poste_sal.setPlaceholderText("Ex : Serveur, Caissier, Comptable...")
         fl_contrat.addRow("Poste :", self._ed_poste_sal)
 
+        row_cat_ech = QHBoxLayout()
+        row_cat_ech.setSpacing(6)
+        self._ed_cat_sal = QLineEdit()
+        self._ed_cat_sal.setPlaceholderText("Ex : Cat. 1, Cadre...")
+        self._ed_ech_sal = QLineEdit()
+        self._ed_ech_sal.setPlaceholderText("Ex : Éch. 1, Éch. 2...")
+        self._ed_ech_sal.setMaximumWidth(120)
+        row_cat_ech.addWidget(self._ed_cat_sal, stretch=1)
+        row_cat_ech.addWidget(QLabel("Échelon :"))
+        row_cat_ech.addWidget(self._ed_ech_sal)
+        fl_contrat.addRow("Catégorie :", row_cat_ech)
+
         row_entree = QHBoxLayout()
         row_entree.setSpacing(6)
         self._chk_has_entree = QCheckBox("Date")
@@ -3861,6 +3873,10 @@ class TiersCreateDialogQt(QDialog):
                         from utils_math import format_matricule_cnss
                         self._ed_mat_cnss.setText(format_matricule_cnss(getattr(t, "matricule_cnss", None)))
                         self._ed_poste_sal.setText(getattr(t, "poste_salarie", None) or "")
+                        if hasattr(self, "_ed_cat_sal"):
+                            self._ed_cat_sal.setText(getattr(t, "categorie_salarie", None) or "")
+                        if hasattr(self, "_ed_ech_sal"):
+                            self._ed_ech_sal.setText(getattr(t, "echelon_salarie", None) or "")
                         self._sp_sal_base.setValue(float(getattr(t, "salaire_base", 0.0) or 0.0))
                         self._sp_prime_transport.setValue(float(getattr(t, "prime_transport", 0.0) or 0.0))
                         self._sp_prime_presence.setValue(float(getattr(t, "prime_presence", 0.0) or 0.0))
@@ -4442,6 +4458,10 @@ class TiersCreateDialogQt(QDialog):
                     from utils_math import format_matricule_cnss
                     t.matricule_cnss = format_matricule_cnss(self._ed_mat_cnss.text()) or None
                     t.poste_salarie = self._ed_poste_sal.text().strip() or None
+                    if hasattr(self, "_ed_cat_sal"):
+                        t.categorie_salarie = self._ed_cat_sal.text().strip() or None
+                    if hasattr(self, "_ed_ech_sal"):
+                        t.echelon_salarie = self._ed_ech_sal.text().strip() or None
                     for _sp_m in (
                         self._sp_sal_base,
                         self._sp_prime_transport,

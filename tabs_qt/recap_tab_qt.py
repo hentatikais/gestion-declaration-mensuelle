@@ -919,26 +919,48 @@ class RecapTabQt(QWidget):
             "empty_text": "Aucune taxe municipale due pour cette période.",
         }]
 
-        # Ajouter la défalcation TCL par municipalité si renseignée
+        # Ajouter la défalcation TCL par municipalité si renseignée (CA ou Superficie)
         if tmun and getattr(tmun, "tcl_repartition", None):
             try:
-                rep_parsed = json.loads(tmun.tcl_repartition)
-                if isinstance(rep_parsed, list) and rep_parsed:
-                    rep_rows = [
-                        [
-                            str(r.get("municipalite", "")),
-                            f"{float(r.get('ca', 0) or 0):.3f}",
-                            f"{float(r.get('pourcentage', 0) or 0):.2f} %",
-                            f"{float(r.get('part_tcl', 0) or 0):.3f}",
+                from tunisia_municipalities import parse_tcl_repartition_json
+                rep_meth, rep_parsed = parse_tcl_repartition_json(tmun.tcl_repartition)
+                if rep_parsed:
+                    if rep_meth == "superficie":
+                        rep_rows = [
+                            [
+                                str(r.get("code_municipalite", "")),
+                                str(r.get("gouvernorat", "")),
+                                str(r.get("municipalite", "")),
+                                f"{float(r.get('superficie', 0) or 0):.2f} m²",
+                                f"{float(r.get('pourcentage', 0) or 0):.2f} %",
+                                f"{float(r.get('part_tcl', 0) or 0):.3f}",
+                            ]
+                            for r in rep_parsed
                         ]
-                        for r in rep_parsed if isinstance(r, dict)
-                    ]
-                    mun_tables.append({
-                        "title": "🏛️  Défalcation TCL par municipalité (Page 11)",
-                        "columns": ["Municipalité", "Chiffre d'affaires (D)", "Part (%)", "Quote-part TCL (D)"],
-                        "rows": rep_rows,
-                        "aligns": [L, R, R, R],
-                    })
+                        mun_tables.append({
+                            "title": "🏛️  Défalcation TCL par superficie couverte (Page 11 — Section 1)",
+                            "columns": ["Code", "Gouvernorat", "Municipalité", "Superficie (m²)", "Part (%)", "Quote-part TCL (D)"],
+                            "rows": rep_rows,
+                            "aligns": [C, L, L, R, R, R],
+                        })
+                    else:
+                        rep_rows = [
+                            [
+                                str(r.get("code_municipalite", "")),
+                                str(r.get("gouvernorat", "")),
+                                str(r.get("municipalite", "")),
+                                f"{float(r.get('ca', 0) or 0):.3f}",
+                                f"{float(r.get('pourcentage', 0) or 0):.2f} %",
+                                f"{float(r.get('part_tcl', 0) or 0):.3f}",
+                            ]
+                            for r in rep_parsed
+                        ]
+                        mun_tables.append({
+                            "title": "🏛️  Défalcation TCL par chiffre d'affaires (Page 11 — Section 2)",
+                            "columns": ["Code", "Gouvernorat", "Municipalité", "Chiffre d'affaires (D)", "Part (%)", "Quote-part TCL (D)"],
+                            "rows": rep_rows,
+                            "aligns": [C, L, L, R, R, R],
+                        })
             except Exception as _e:
                 logger.debug(f"RecapTabQt tcl_repartition parse: {_e}")
 

@@ -1131,6 +1131,54 @@ class SocieteDialog(QDialog):
         at_row.addStretch()
         fl.addRow("Taux Accident du Travail (AT) :", at_row)
 
+        # Grille de salaires par défaut du dossier (trans-dossier)
+        self._combo_grille_salaire = QComboBox()
+        self._combo_grille_salaire.addItem("— Aucune grille sélectionnée —", None)
+        self._combo_grille_salaire.setToolTip(
+            "Grille de salaires (convention collective) applicable par défaut à ce dossier.\n"
+            "Les grilles de salaires sont partagées entre tous les dossiers (trans-dossier)."
+        )
+        try:
+            from models import GrilleSalaire
+            with self._db_session() as _gs:
+                for _g in _gs.query(GrilleSalaire).order_by(GrilleSalaire.nom.asc()).all():
+                    _reg = getattr(_g, "regime_horaire", None) or "48h"
+                    self._combo_grille_salaire.addItem(f"{_g.nom} ({_reg})", int(_g.id))  # type: ignore[arg-type]
+        except Exception:
+            pass
+        fl.addRow("Grille de salaires :", self._combo_grille_salaire)
+
+        # Paramétrage Paie & CNSS propre au dossier (Régime horaire, Base jours/Calendrier, IRPP cumulatif)
+        paie_row = QHBoxLayout()
+        paie_row.setSpacing(6)
+        self._combo_paie_regime = QComboBox()
+        self._combo_paie_regime.addItem("Défaut global", None)
+        self._combo_paie_regime.addItem("48 h (208h · +75%)", "48h")
+        self._combo_paie_regime.addItem("40 h (173,3h · +25%/+50%)", "40h")
+        self._combo_paie_regime.setToolTip("Régime légal de travail propre à ce dossier (heures supplémentaires).")
+
+        self._combo_paie_cal = QComboBox()
+        self._combo_paie_cal.addItem("Base : Défaut global", None)
+        self._combo_paie_cal.addItem("Base : Calendrier réel (ouvrables)", "ouvrables")
+        self._combo_paie_cal.addItem("Base : Calendrier réel (ouvrés)", "ouvres")
+        self._combo_paie_cal.addItem("Base : Forfait 26 jrs (48h)", "forfait_26")
+        self._combo_paie_cal.addItem("Base : Forfait 22 jrs (40h)", "forfait_22")
+        self._combo_paie_cal.addItem("Base : Jours calendaires (28-31 j)", "calendaire")
+        self._combo_paie_cal.setToolTip("Méthode de calcul de la base jours mensuelle pour ce dossier.")
+
+        paie_row.addWidget(self._combo_paie_regime)
+        paie_row.addWidget(self._combo_paie_cal, stretch=1)
+        fl.addRow("Régime & Base Paie :", paie_row)
+
+        self._combo_paie_irpp_cumul = QComboBox()
+        self._combo_paie_irpp_cumul.addItem("Défaut global (Paramètres Paie & CNSS)", None)
+        self._combo_paie_irpp_cumul.addItem("✅ Activé — IRPP cumulatif annuel (Formule N°2)", True)
+        self._combo_paie_irpp_cumul.addItem("⬜ Désactivé — Calcul mensuel simple", False)
+        self._combo_paie_irpp_cumul.setToolTip(
+            "Active ou désactive la régularisation cumulative annuelle de l'IRPP/CSS spécifiquement pour ce dossier."
+        )
+        fl.addRow("IRPP cumulatif annuel :", self._combo_paie_irpp_cumul)
+
         self._active_check = QCheckBox("Société active")
         self._active_check.setChecked(True)
         fl.addRow("", self._active_check)
@@ -1358,6 +1406,20 @@ class SocieteDialog(QDialog):
             self._type_combo.setCurrentIndex(idx)
         t_at = getattr(s, 'taux_accident_travail', None)
         self._spin_taux_at.setValue(float(t_at) if t_at is not None else 0.0)
+        if hasattr(self, "_combo_grille_salaire"):
+            g_id = getattr(s, "grille_salaire_id", None)
+            idx_g = self._combo_grille_salaire.findData(g_id)
+            self._combo_grille_salaire.setCurrentIndex(idx_g if idx_g >= 0 else 0)
+        if hasattr(self, "_combo_paie_regime"):
+            idx_pr = self._combo_paie_regime.findData(getattr(s, "paie_regime_horaire", None))
+            self._combo_paie_regime.setCurrentIndex(idx_pr if idx_pr >= 0 else 0)
+        if hasattr(self, "_combo_paie_cal"):
+            idx_pc = self._combo_paie_cal.findData(getattr(s, "paie_mode_calendrier", None))
+            self._combo_paie_cal.setCurrentIndex(idx_pc if idx_pc >= 0 else 0)
+        if hasattr(self, "_combo_paie_irpp_cumul"):
+            _ic = getattr(s, "paie_irpp_cumulatif", None)
+            idx_ic = 1 if _ic is True else (2 if _ic is False else 0)
+            self._combo_paie_irpp_cumul.setCurrentIndex(idx_ic)
         is_act = bool(s.is_active) if s.is_active is not None else True
         self._active_check.setChecked(is_act)
         self._sync_pp_representant()
@@ -1492,6 +1554,14 @@ class SocieteDialog(QDialog):
                 setattr(s, 'code_categorie', str(self._combo_code_cat.currentData() or self._fields["code_categorie"].text().strip() or "") or None)
                 setattr(s, 'type_activite', self._type_combo.currentText() or "")
                 setattr(s, 'taux_accident_travail', round(self._spin_taux_at.value(), 2))
+                if hasattr(self, "_combo_grille_salaire"):
+                    setattr(s, 'grille_salaire_id', self._combo_grille_salaire.currentData())
+                if hasattr(self, "_combo_paie_regime"):
+                    setattr(s, 'paie_regime_horaire', self._combo_paie_regime.currentData())
+                if hasattr(self, "_combo_paie_cal"):
+                    setattr(s, 'paie_mode_calendrier', self._combo_paie_cal.currentData())
+                if hasattr(self, "_combo_paie_irpp_cumul"):
+                    setattr(s, 'paie_irpp_cumulatif', self._combo_paie_irpp_cumul.currentData())
                 setattr(s, 'is_active', self._active_check.isChecked())
                 session.commit()
             self.accept()

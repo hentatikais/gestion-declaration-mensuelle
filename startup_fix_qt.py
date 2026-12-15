@@ -125,7 +125,11 @@ if __name__ == "__main__":
         _log_file = setup_file_logging(logging.INFO)
     except Exception:
         _log_file = None
-    logger.info("=== Démarrage GestionDeclarations v0.9 (log: %s) ===", _log_file)
+    try:
+        from constants import APP_VERSION as _APP_VER
+    except Exception:
+        _APP_VER = "1.0.0"
+    logger.info("=== Démarrage GestionDeclarations v%s (log: %s) ===", _APP_VER, _log_file)
 else:
     _log_file = None
 
@@ -564,8 +568,9 @@ def main():
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_UseOpenGLES)
     QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
     app = QApplication(sys.argv)
+    from constants import APP_VERSION as _APP_VER
     app.setApplicationName("GestionDeclarations")
-    app.setApplicationVersion("0.9")
+    app.setApplicationVersion(_APP_VER)
     app.setOrganizationName("CinqEtoiles")
     app.setStyle("Fusion")
     app.setFont(QFont("Segoe UI", 10))

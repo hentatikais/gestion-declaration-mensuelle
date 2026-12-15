@@ -1,4 +1,4 @@
-# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-alpha.1 (Qt Edition)
+# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-beta.1 (Qt Edition)
 
 > **Target Audience:** Accountants, financial managers, accounting firms, and business owners in Tunisia.  
 > **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Multi-role Third-Party Directory, Payroll (CNSS · IRPP · CSS), IRPP / Corporate Tax & Provisional Installments, Annual Dashboard, and Accounting Exports.
@@ -24,7 +24,7 @@
 15. [Keyboard Shortcuts & Settings](#15-keyboard-shortcuts--settings)
 16. [FAQ & Advanced Troubleshooting](#16-faq--advanced-troubleshooting)
 17. [What's New in Version 0.9.6](#17-whats-new-in-version-096)
-18. [What's New in Version 1.0.0-alpha.1](#18-whats-new-in-version-100-alpha1)
+18. [What's New in Version 1.0.0-beta.1](#18-whats-new-in-version-100-beta1)
 
 ---
 
@@ -481,7 +481,7 @@ Accessible from the **Declaration** menu:
 
 ---
 
-## 18. What's New in Version 1.0.0-alpha.1
+## 18. What's New in Version 1.0.0-beta.1
 
 ### 18.1 Lease Contracts (Expenses & Income) + Payment Schedule
 * **Dual direction `EXPENSE` (613) / `INCOME` (732)** with filters, visual badges, dual KPI bar (Expenses, Income, Net Balance), and dedicated menu *Declaration → 🏠 Lease Contracts & Rents*.

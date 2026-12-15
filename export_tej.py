@@ -4743,18 +4743,33 @@ class TejDashboardDialog(QDialog):
             mois = info.get("mois")
             acte = int(info.get("acte_depot", 0))
 
-            # Retrouver la déclaration exacte par MF + année + mois si disponible
-            if info.get("mf") and annee and mois:
+            # Retrouver strictement la société et la déclaration cible par MF + année + mois du fichier
+            if info.get("mf"):
+                matched_soc = None
                 for soc in session.query(Societe).all():
                     mf_s, _ = parse_matricule_fiscal(soc.identifiant_fiscal)
                     if mf_s == info["mf"]:
-                        soc_id = soc.id
-                        dm = session.query(DeclarationMensuelle).filter_by(
-                            societe_id=soc.id, annee=annee, mois=mois
-                        ).first()
-                        if dm:
-                            decl_id = dm.id
+                        matched_soc = soc
                         break
+                if matched_soc is None:
+                    styled_warning(
+                        self,
+                        "Société introuvable",
+                        f"Aucune société enregistrée ne correspond au Matricule Fiscal « {info['mf']} » "
+                        "indiqué dans l'accusé de dépôt TEJ.",
+                    )
+                    return
+                soc_id = matched_soc.id
+                if annee and mois:
+                    dm = session.query(DeclarationMensuelle).filter_by(
+                        societe_id=soc_id, annee=annee, mois=mois
+                    ).first()
+                    decl_id = dm.id if dm else None
+            elif soc_id and annee and mois:
+                dm = session.query(DeclarationMensuelle).filter_by(
+                    societe_id=soc_id, annee=annee, mois=mois
+                ).first()
+                decl_id = dm.id if dm else None
 
             # Rechercher une ligne existante (par référence, ou par déclaration+acte non déposée)
             target_log = (
@@ -4820,15 +4835,27 @@ class TejDashboardDialog(QDialog):
         )
 
     @staticmethod
-    def _parse_tej_xml_metadata(xml_path: str) -> Dict[str, Any]:
-        """Extrait les métadonnées d'un fichier XML TEJ (<DeclarationsRS>)."""
-        tree = ET.parse(xml_path)
-        root = tree.getroot()
+    def _parse_tej_xml_root_metadata(root: ET.Element, filename: str = "") -> Dict[str, Any]:
+        """Extrait les métadonnées d'un élément racine XML TEJ (<DeclarationsRS>)."""
         mf_raw = (root.findtext("./Declarant/Identifiant") or "").strip()
         mf_c, _ = parse_matricule_fiscal(mf_raw)
-        acte_txt = (root.findtext("./ReferenceDeclaration/ActeDepot") or "0").strip()
+        acte_txt = (root.findtext("./ReferenceDeclaration/ActeDepot") or "").strip()
         annee_txt = (root.findtext("./ReferenceDeclaration/AnneeDepot") or "").strip()
         mois_txt = (root.findtext("./ReferenceDeclaration/MoisDepot") or "").strip()
+
+        # Repli sur le nom de fichier standard TEJ (ex: 1917557M-2026-04-0.xml)
+        if filename:
+            m_fn = re.match(r"^([0-9A-Za-z]{7,8})[-_](\d{4})[-_](\d{1,2})[-_](\d+)", os.path.basename(filename))
+            if m_fn:
+                if not mf_c and not mf_raw:
+                    mf_c, _ = parse_matricule_fiscal(m_fn.group(1))
+                if not annee_txt:
+                    annee_txt = m_fn.group(2)
+                if not mois_txt:
+                    mois_txt = m_fn.group(3)
+                if not acte_txt:
+                    acte_txt = m_fn.group(4)
+
         certs = root.findall(".//Certificat")
         tot_rs_mm = 0
         for c_el in certs:
@@ -4844,8 +4871,20 @@ class TejDashboardDialog(QDialog):
             "total_rs": round(tot_rs_mm / 1000.0, 3),
         }
 
+    @classmethod
+    def _parse_tej_xml_metadata(cls, xml_path: str) -> Dict[str, Any]:
+        """Extrait les métadonnées d'un fichier XML TEJ (<DeclarationsRS>)."""
+        tree = ET.parse(xml_path)
+        return cls._parse_tej_xml_root_metadata(tree.getroot(), filename=xml_path)
+
+    @classmethod
+    def _parse_tej_xml_metadata_str(cls, xml_str: str, filename: str = "") -> Dict[str, Any]:
+        """Extrait les métadonnées d'une chaîne XML TEJ (<DeclarationsRS>)."""
+        root = ET.fromstring(xml_str.encode("utf-8") if isinstance(xml_str, str) else xml_str)
+        return cls._parse_tej_xml_root_metadata(root, filename=filename)
+
     def _integrate_xml_to_history(self) -> None:
-        """Intègre un fichier XML TEJ existant dans l'historique des dépôts (TejSubmissionLog)."""
+        """Intègre un fichier XML TEJ existant dans l'historique des dépôts selon société/année/mois du fichier."""
         fp, _ = QFileDialog.getOpenFileName(
             self, "Sélectionner un fichier XML TEJ à intégrer", "", "Fichiers XML (*.xml)"
         )
@@ -4862,29 +4901,47 @@ class TejDashboardDialog(QDialog):
         if not session:
             return
         try:
-            decl_id = self.declaration_id
-            soc_id = self.societe_id
             annee = meta.get("annee")
             mois = meta.get("mois")
             acte = int(meta.get("acte_depot", 0))
+            soc_id = self.societe_id
+            soc_nom = ""
+            decl_id: Optional[int] = None
 
-            if meta.get("mf") and annee and mois:
+            if meta.get("mf"):
+                matched_soc = None
                 for soc in session.query(Societe).all():
                     mf_s, _ = parse_matricule_fiscal(soc.identifiant_fiscal)
                     if mf_s == meta["mf"]:
-                        soc_id = soc.id
-                        dm = session.query(DeclarationMensuelle).filter_by(
-                            societe_id=soc.id, annee=annee, mois=mois
-                        ).first()
-                        if dm:
-                            decl_id = dm.id
+                        matched_soc = soc
                         break
+                if matched_soc is None:
+                    styled_warning(
+                        self,
+                        "Société introuvable",
+                        f"Aucune société enregistrée ne correspond au Matricule Fiscal « {meta['mf']} » "
+                        "indiqué dans le fichier XML TEJ.",
+                    )
+                    return
+                soc_id = matched_soc.id
+                soc_nom = matched_soc.raison_sociale or ""
+            elif soc_id is not None:
+                soc_obj = session.query(Societe).filter_by(id=soc_id).first()
+                soc_nom = (soc_obj.raison_sociale or "") if soc_obj else ""
+
+            if soc_id is not None and annee and mois:
+                dm = session.query(DeclarationMensuelle).filter_by(
+                    societe_id=soc_id, annee=annee, mois=mois
+                ).first()
+                decl_id = dm.id if dm else None
 
             fname = os.path.basename(fp)
             existing = (
                 session.query(TejSubmissionLog)
                 .filter(
-                    TejSubmissionLog.declaration_id == decl_id,
+                    TejSubmissionLog.societe_id == soc_id,
+                    TejSubmissionLog.annee == annee,
+                    TejSubmissionLog.mois == mois,
                     TejSubmissionLog.acte_depot == acte,
                     TejSubmissionLog.filename == fname,
                 )
@@ -4901,6 +4958,8 @@ class TejDashboardDialog(QDialog):
                     statut="Généré",
                 )
                 session.add(existing)
+            else:
+                existing.declaration_id = decl_id
 
             existing.filepath = fp
             existing.filename = fname
@@ -4924,32 +4983,49 @@ class TejDashboardDialog(QDialog):
 
         self._load_data()
         self._notify_parent_export_dialog()
+        per_str = f"{MOIS_NOMS.get(int(mois), str(mois))} {annee}" if (mois and annee) else "—"
         styled_info(
             self,
             "XML intégré dans l'historique ✅",
+            f"Société : {soc_nom or '—'}  |  Période : {per_str}\n"
             f"Fichier : {os.path.basename(fp)}\n"
             f"Acte : {acte}  |  Certificats : {meta.get('nb_certificats', 0)}  |  "
             f"Total RS : {meta.get('total_rs', 0.0):.3f} DT",
         )
 
     def _integrate_selected_to_retenues(self) -> None:
-        """Intègre les certificats du dépôt sélectionné (depuis la base ou le disque) dans les Retenues."""
+        """Intègre les certificats du dépôt sélectionné dans les Retenues selon la société, l'année et le mois du fichier."""
         fp: Optional[str] = None
         xml_db: Optional[str] = None
-        sel_decl_id = self.declaration_id
+        log_soc_id: Optional[int] = None
+        log_annee: Optional[int] = None
+        log_mois: Optional[int] = None
+        log_fname: str = ""
+
         rows = self._table.selectionModel().selectedRows()
         if rows:
             r = rows[0].row()
             it0 = self._table.item(r, self.COL_ID)
             if it0 is not None:
                 log_id = it0.data(Qt.ItemDataRole.UserRole)
-                xml_db, _ = self._load_log_xml_content(log_id)
+                xml_db, log_fname = self._load_log_xml_content(log_id)
                 cand_fp = it0.data(Qt.ItemDataRole.UserRole + 1)
                 if cand_fp and os.path.exists(str(cand_fp)):
                     fp = str(cand_fp)
-                cand_decl = it0.data(Qt.ItemDataRole.UserRole + 2)
-                if cand_decl is not None:
-                    sel_decl_id = int(cand_decl)
+                # Récupérer société/année/mois mémorisés sur la ligne de log
+                s_meta = self.db_manager.get_session() if self.db_manager is not None else None
+                if s_meta:
+                    try:
+                        from models import TejSubmissionLog
+                        lg = s_meta.query(TejSubmissionLog).filter_by(id=log_id).first()
+                        if lg:
+                            log_soc_id = int(lg.societe_id) if lg.societe_id is not None else None
+                            log_annee = int(lg.annee) if lg.annee is not None else None
+                            log_mois = int(lg.mois) if lg.mois is not None else None
+                            if not log_fname and lg.filename:
+                                log_fname = str(lg.filename)
+                    finally:
+                        s_meta.close()
 
         if not xml_db and not fp:
             fp, _ = QFileDialog.getOpenFileName(
@@ -4963,60 +5039,134 @@ class TejDashboardDialog(QDialog):
 
         try:
             from import_tej_qt import TejImportPreviewDialog, apply_tej_import_to_db, read_tej_certificates, read_tej_xml_string
+            from msgbox_qt import styled_question
+
             certs = read_tej_xml_string(xml_db) if xml_db else read_tej_certificates(fp or "")
             if not certs:
                 styled_warning(self, "Aucun certificat", "Aucun certificat valide trouvé dans le fichier sélectionné.")
                 return
 
-            from models import DeclarationMensuelle
+            # 1. Extraire MF, année et mois directement depuis le fichier de dépôt
+            file_meta: Dict[str, Any] = {}
+            try:
+                if xml_db:
+                    file_meta = self._parse_tej_xml_metadata_str(xml_db, filename=log_fname)
+                elif fp and fp.lower().endswith(".xml"):
+                    file_meta = self._parse_tej_xml_metadata(fp)
+            except Exception:
+                file_meta = {}
+
+            file_mf = (file_meta.get("mf") or "").strip()
+            file_annee = file_meta.get("annee") or (int(certs[0]["annee"]) if certs[0].get("annee") else None) or log_annee
+            file_mois = file_meta.get("mois") or (int(certs[0]["mois"]) if certs[0].get("mois") else None) or log_mois
+
+            from models import DeclarationMensuelle, Societe
             session = self.db_manager.get_session() if self.db_manager is not None else None
             if not session:
                 return
             try:
-                decl = (
-                    session.query(DeclarationMensuelle).filter_by(id=sel_decl_id).first()
-                    if sel_decl_id is not None else None
-                )
-                if decl is None and self.societe_id and certs[0].get("annee") and certs[0].get("mois"):
-                    decl = session.query(DeclarationMensuelle).filter_by(
-                        societe_id=self.societe_id,
-                        annee=int(certs[0]["annee"]),
-                        mois=int(certs[0]["mois"]),
-                    ).first()
-                if decl is None:
+                # 2. Résoudre la société cible strictement depuis le MF du fichier (ou log)
+                target_soc = None
+                if file_mf:
+                    for soc in session.query(Societe).all():
+                        mf_s, _ = parse_matricule_fiscal(soc.identifiant_fiscal)
+                        if mf_s == file_mf:
+                            target_soc = soc
+                            break
+                    if target_soc is None:
+                        styled_warning(
+                            self,
+                            "Société introuvable",
+                            f"Aucune société enregistrée ne correspond au Matricule Fiscal « {file_mf} » "
+                            "contenu dans le fichier de dépôt TEJ.\n\n"
+                            "Import annulé pour éviter d'affecter les retenues au mauvais dossier.",
+                        )
+                        return
+                elif log_soc_id is not None:
+                    target_soc = session.query(Societe).filter_by(id=log_soc_id).first()
+                elif self.societe_id is not None:
+                    target_soc = session.query(Societe).filter_by(id=self.societe_id).first()
+
+                if target_soc is None or not file_annee or not file_mois:
                     styled_warning(
                         self,
-                        "Déclaration introuvable",
-                        "Impossible d'identifier la déclaration cible pour ces certificats.",
+                        "Informations de dépôt incomplètes",
+                        "Impossible de déterminer avec certitude la société, l'année et le mois du fichier de dépôt TEJ.",
                     )
                     return
 
-                soc_nom = decl.societe.raison_sociale if decl.societe else ""
+                target_soc_id = int(target_soc.id)
+                soc_nom = target_soc.raison_sociale or ""
+                mois_nom = MOIS_NOMS.get(int(file_mois), f"Mois {file_mois}")
+
+                # 3. Résoudre la déclaration cible strictement par (société, année, mois) du fichier
+                decl = session.query(DeclarationMensuelle).filter_by(
+                    societe_id=target_soc_id,
+                    annee=int(file_annee),
+                    mois=int(file_mois),
+                ).first()
+                if decl is None:
+                    if not styled_question(
+                        self,
+                        "Créer la déclaration mensuelle ?",
+                        f"Le fichier de dépôt TEJ concerne :\n"
+                        f"  • Société : {soc_nom}\n"
+                        f"  • Période : {mois_nom} {file_annee}\n\n"
+                        "Cette déclaration mensuelle n'existe pas encore.\n"
+                        "Voulez-vous la créer en brouillon pour y intégrer ces retenues ?",
+                    ):
+                        return
+                    decl = DeclarationMensuelle(
+                        societe_id=target_soc_id,
+                        mois=int(file_mois),
+                        annee=int(file_annee),
+                    )
+                    session.add(decl)
+                    session.flush()
+
                 dlg = TejImportPreviewDialog(
                     self, certs, default_mois=int(decl.mois), default_annee=int(decl.annee), societe_nom=soc_nom
                 )
+                # L'import depuis l'historique des dépôts TEJ n'écrase jamais les retenues déjà importées :
+                # mode fusion anti-doublon imposé.
+                if hasattr(dlg, "_rad_merge") and hasattr(dlg, "_rad_replace"):
+                    dlg._rad_merge.setChecked(True)
+                    dlg._rad_merge.setText("Fusion anti-doublon (conserve les retenues déjà importées)")
+                    dlg._rad_replace.setVisible(False)
                 if dlg.exec() != QDialog.DialogCode.Accepted:
+                    session.rollback()
                     return
                 sel_certs = dlg.selected_certificates
                 canc_certs = dlg.cancelled_certificates
                 if not sel_certs and not canc_certs:
+                    session.rollback()
                     return
                 summary = apply_tej_import_to_db(
                     session=session,
                     declaration_id=int(decl.id),
-                    societe_id=int(decl.societe_id),
+                    societe_id=target_soc_id,
                     certificates=sel_certs,
-                    replace_existing=dlg.replace_existing,
+                    replace_existing=False,
                     cancelled_certificates=canc_certs,
                 )
+                session.commit()
                 self._retenues_modified = True
+            except Exception:
+                session.rollback()
+                raise
             finally:
                 session.close()
 
+            nb_tot = int(summary.get("total_certs", 0))
+            nb_dup = int(summary.get("deja_existants_maj", 0))
+            nb_new = max(0, nb_tot - nb_dup)
             styled_info(
                 self,
                 "Intégration TEJ terminée ✅",
-                f"Certificats intégrés dans les Retenues : {summary.get('total_certs', 0)}\n"
+                f"Société : {soc_nom}\n"
+                f"Période cible : {mois_nom} {file_annee}\n"
+                f"Nouvelles retenues ajoutées : {nb_new}\n"
+                f"Doublons ignorés (déjà présents) : {nb_dup}\n"
                 f"Annulés supprimés : {summary.get('annules_supprimes', 0)}  |  "
                 f"Rectifiés remplacés : {summary.get('rectifies_remplaces', 0)}",
             )

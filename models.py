@@ -273,6 +273,10 @@ class Societe(Base):
     taux_accident_travail = Column(Float, default=0.0, nullable=True)   # Taux AT secteur (s'ajoute au 16.57%)
     bareme_irpp_json      = Column(Text, nullable=True)   # JSON des tranches IRPP du dossier (None = barème légal LF 2025/2026)
     tcl_repartition_defaut = Column(Text, nullable=True)  # Modèle de défalcation TCL par municipalité (JSON)
+    grille_salaire_id      = Column(Integer, nullable=True)  # Grille de salaires par défaut du dossier (trans-dossier)
+    paie_regime_horaire    = Column(String(10), nullable=True)   # '48h' | '40h' | None (défaut global)
+    paie_mode_calendrier   = Column(String(20), nullable=True)   # 'ouvrables' | 'ouvres' | 'forfait_26' | 'forfait_22' | 'calendaire' | None
+    paie_irpp_cumulatif    = Column(Boolean, nullable=True)      # True | False | None (défaut global)
     date_creation = Column(DateTime, default=datetime.now)
     is_active = Column(Boolean, default=True)
     
@@ -1407,6 +1411,13 @@ class Tiers(Base):
     matricule_cnss         = Column(String(30), nullable=True)
     cnss_immat_json        = Column(Text, nullable=True)  # Données enregistrées de la Demande d'Immatriculation CNSS (N45)
     poste_salarie          = Column(String(100), nullable=True)
+    categorie_salarie      = Column(String(60), nullable=True)
+    echelon_salarie        = Column(String(30), nullable=True)
+    grille_salaire_id      = Column(Integer, nullable=True)
+    date_dernier_echelon   = Column(Date, nullable=True)
+    droit_conge_mensuel    = Column(Float, default=1.5, nullable=True)   # Droit congés payés / mois (ex: 1.5 j ou 2 j)
+    solde_conge_initial    = Column(Float, default=0.0, nullable=True)   # Report antérieur de congés (jours)
+    date_solde_conge_initial = Column(Date, nullable=True)               # Date de référence du report initial
     date_entree            = Column(Date, nullable=True)
     salarie_actif          = Column(Boolean, default=True, nullable=True)
     date_sortie            = Column(Date, nullable=True)
@@ -1710,6 +1721,12 @@ class PaieMensuelle(Base):
     jours_travailles = Column(Float, default=26.0, nullable=True)    # Pointage : jours travaillés
     jours_feries = Column(Float, default=0.0, nullable=True)         # Pointage : jours fériés payés
     jours_conges = Column(Float, default=0.0, nullable=True)         # Pointage : jours de congé payés
+    jours_absences_payees = Column(Float, default=0.0, nullable=True)  # Absences exceptionnelles payées (mariage, circoncision, décès…)
+    montant_conges = Column(Float, default=0.0, nullable=True)       # Rubrique dédiée : Indemnité de congés payés
+    montant_absences_payees = Column(Float, default=0.0, nullable=True)  # Rubrique dédiée : Absences exceptionnelles payées
+    solde_conge_anterieur = Column(Float, default=0.0, nullable=True)
+    conge_acquis_mois = Column(Float, default=0.0, nullable=True)
+    solde_conge_restant = Column(Float, default=0.0, nullable=True)
     heures_sup = Column(Float, default=0.0, nullable=True)           # Pointage : heures supplémentaires (75%)
     montant_heures_sup = Column(Float, default=0.0, nullable=True)   # Rémunération des heures supplémentaires
     type_paie = Column(String(30), default="MENSUEL", nullable=True) # 'MENSUEL' | '13E_MOIS' | '14E_MOIS' | 'PRIME_SUPP'
@@ -1964,3 +1981,169 @@ class AuditTransaction(Base):
     summary = Column(String(500), nullable=False)
     details_json = Column(Text, nullable=True)
     machine_name = Column(String(120), nullable=True)
+
+
+# ==================== GRILLES DE SALAIRES, CATÉGORIES, ÉCHELONS & AUGMENTATIONS ====================
+
+class GrilleSalaire(Base):
+    """Grille de salaires (convention collective ou grille interne) composée de catégories et échelons."""
+    __tablename__ = 'grilles_salaires'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='SET NULL'), nullable=True, index=True)
+    nom = Column(String(150), nullable=False)
+    convention = Column(String(150), nullable=True)
+    regime_horaire = Column(String(20), default='48h', nullable=True)  # '48h' | '40h'
+    duree_avancement_mois = Column(Integer, default=24, nullable=False)  # Ancienneté par défaut (en mois) pour passer à l'échelon suivant
+    date_effet = Column(Date, nullable=True)
+    actif = Column(Boolean, default=True, nullable=False)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    lignes = relationship(
+        "GrilleSalaireLigne",
+        back_populates="grille",
+        cascade="all, delete-orphan",
+        order_by="GrilleSalaireLigne.categorie, GrilleSalaireLigne.echelon, GrilleSalaireLigne.id",
+    )
+
+
+class GrilleSalaireLigne(Base):
+    """Ligne (Catégorie × Échelon) d'une grille de salaires avec salaire de base et primes de référence."""
+    __tablename__ = 'grilles_salaires_lignes'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    grille_id = Column(Integer, ForeignKey('grilles_salaires.id', ondelete='CASCADE'), nullable=False, index=True)
+    categorie = Column(String(60), nullable=False)
+    echelon = Column(String(30), nullable=False)
+    duree_mois_echelon = Column(Integer, nullable=True)  # Ancienneté spécifique (mois) dans cet échelon avant passage au suivant
+    salaire_base = Column(Float, default=0.0, nullable=False)
+    prime_transport = Column(Float, default=0.0, nullable=False)
+    prime_presence = Column(Float, default=0.0, nullable=False)
+    prime_rendement = Column(Float, default=0.0, nullable=False)
+    prime_anciennete = Column(Float, default=0.0, nullable=False)
+    autres_primes = Column(Float, default=0.0, nullable=False)
+    notes = Column(String(250), nullable=True)
+
+    grille = relationship("GrilleSalaire", back_populates="lignes")
+
+    @property
+    def total_primes(self) -> float:
+        return round(
+            float(getattr(self, "prime_transport", 0.0) or 0.0)
+            + float(getattr(self, "prime_presence", 0.0) or 0.0)
+            + float(getattr(self, "prime_rendement", 0.0) or 0.0)
+            + float(getattr(self, "prime_anciennete", 0.0) or 0.0)
+            + float(getattr(self, "autres_primes", 0.0) or 0.0),
+            3,
+        )
+
+    @property
+    def salaire_brut(self) -> float:
+        return round(float(getattr(self, "salaire_base", 0.0) or 0.0) + self.total_primes, 3)
+
+
+class GrilleSalaireVersion(Base):
+    """Version datée d'une grille de salaires (permet d'historiser plusieurs revalorisations datées)."""
+    __tablename__ = 'grilles_salaires_versions'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    grille_id = Column(Integer, ForeignKey('grilles_salaires.id', ondelete='CASCADE'), nullable=False, index=True)
+    date_effet = Column(Date, nullable=False, index=True)
+    mode_creation = Column(String(30), default='INITIAL', nullable=False)  # 'INITIAL' | 'POURCENTAGE' | 'MONTANT_FIXE' | 'MANUEL'
+    taux_pourcentage = Column(Float, default=0.0, nullable=True)
+    montant_ecart = Column(Float, default=0.0, nullable=True)
+    motif = Column(String(250), nullable=True)
+    valeurs_json = Column(Text, nullable=False, default='[]')  # [{"categorie": ..., "echelon": ..., "salaire_base": ...}]
+    created_at = Column(DateTime, default=datetime.now)
+
+    grille = relationship("GrilleSalaire")
+
+
+class BaremePrimes(Base):
+    """Barème daté des primes communes à toutes les catégories (indexé à une date d'effet)."""
+    __tablename__ = 'baremes_primes'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='SET NULL'), nullable=True, index=True)
+    date_effet = Column(Date, nullable=False, index=True)
+    mode_augmentation = Column(String(30), default='MANUEL', nullable=False)  # 'INITIAL' | 'POURCENTAGE' | 'MONTANT_FIXE' | 'MANUEL'
+    taux_pourcentage = Column(Float, default=0.0, nullable=True)
+    prime_transport = Column(Float, default=0.0, nullable=False)
+    prime_presence = Column(Float, default=0.0, nullable=False)
+    prime_rendement = Column(Float, default=0.0, nullable=False)
+    prime_anciennete = Column(Float, default=0.0, nullable=False)
+    autres_primes = Column(Float, default=0.0, nullable=False)
+    regimes_json = Column(Text, nullable=True)  # {"prime_transport": {"soumis_cnss": true, "imposable": true}, ...}
+    motif = Column(String(250), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+    @property
+    def total_primes(self) -> float:
+        return round(
+            float(getattr(self, "prime_transport", 0.0) or 0.0)
+            + float(getattr(self, "prime_presence", 0.0) or 0.0)
+            + float(getattr(self, "prime_rendement", 0.0) or 0.0)
+            + float(getattr(self, "prime_anciennete", 0.0) or 0.0)
+            + float(getattr(self, "autres_primes", 0.0) or 0.0),
+            3,
+        )
+
+
+class AugmentationSalariale(Base):
+    """Historique des augmentations salariales, augmentations de primes et avancements d'échelon/catégorie."""
+    __tablename__ = 'augmentations_salariales'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='SET NULL'), nullable=True, index=True)
+    tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='CASCADE'), nullable=False, index=True)
+    salarie_nom = Column(String(200), nullable=False)
+    date_effet = Column(Date, nullable=False, index=True)
+    # 'SALAIRE_BASE' | 'PRIMES' | 'GLOBALE' | 'AVANCEMENT_ECHELON' | 'GRILLE'
+    type_augmentation = Column(String(40), nullable=False, default='SALAIRE_BASE')
+    # 'POURCENTAGE' | 'MONTANT_FIXE' | 'VALEUR_CIBLE' | 'GRILLE'
+    mode_calcul = Column(String(30), nullable=False, default='POURCENTAGE')
+    taux_pourcentage = Column(Float, default=0.0, nullable=True)
+    montant_ecart = Column(Float, default=0.0, nullable=True)
+    ancienne_categorie = Column(String(60), nullable=True)
+    nouvelle_categorie = Column(String(60), nullable=True)
+    ancien_echelon = Column(String(30), nullable=True)
+    nouvel_echelon = Column(String(30), nullable=True)
+    ancien_salaire_base = Column(Float, default=0.0, nullable=True)
+    nouveau_salaire_base = Column(Float, default=0.0, nullable=True)
+    prime_cible = Column(String(40), nullable=True)
+    ancienne_prime_val = Column(Float, default=0.0, nullable=True)
+    nouvelle_prime_val = Column(Float, default=0.0, nullable=True)
+    ancien_brut = Column(Float, default=0.0, nullable=True)
+    nouveau_brut = Column(Float, default=0.0, nullable=True)
+    motif = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+    tiers = relationship("Tiers")
+
+
+class CongeAbsence(Base):
+    """Congés annuels et absences exceptionnelles payées / non payées par salarié et période."""
+    __tablename__ = 'conges_absences'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='SET NULL'), nullable=True, index=True)
+    tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='CASCADE'), nullable=False, index=True)
+    salarie_nom = Column(String(200), nullable=False)
+    # 'CONGE_ANNUEL' | 'MARIAGE' | 'MARIAGE_ENFANT' | 'NAISSANCE' | 'CIRCONCISION'
+    # | 'DECES_PROCHE' | 'DECES_FRERE_SOEUR' | 'AUTRE_ABSENCE_PAYEE' | 'ABSENCE_NON_PAYEE'
+    type_absence = Column(String(40), nullable=False, default='CONGE_ANNUEL')
+    date_debut = Column(Date, nullable=False, index=True)
+    date_fin = Column(Date, nullable=False)
+    nb_jours = Column(Float, nullable=False, default=1.0)
+    est_payee = Column(Boolean, nullable=False, default=True)
+    deduit_solde_conge = Column(Boolean, nullable=False, default=True)
+    mois_paie = Column(Integer, nullable=False, index=True)
+    annee_paie = Column(Integer, nullable=False, index=True)
+    motif = Column(String(250), nullable=True)
+    statut = Column(String(20), nullable=False, default='VALIDE')  # 'VALIDE' | 'ANNULE'
+    created_at = Column(DateTime, default=datetime.now)
+
+    tiers = relationship("Tiers")
+    societe = relationship("Societe")

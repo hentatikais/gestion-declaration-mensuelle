@@ -537,9 +537,15 @@ def generer_fiches_paie_pdf(
         j_trav = float(getattr(lg, "jours_travailles", base_j) or 0.0)
         j_fer = float(getattr(lg, "jours_feries", 0.0) or 0.0)
         j_cong = float(getattr(lg, "jours_conges", 0.0) or 0.0)
+        j_abs_p = float(getattr(lg, "jours_absences_payees", 0.0) or 0.0)
         h_sup = float(getattr(lg, "heures_sup", 0.0) or 0.0)
 
         s_base = float(getattr(lg, "salaire_base", 0.0) or 0.0)
+        m_cong = float(getattr(lg, "montant_conges", 0.0) or 0.0)
+        m_abs_p = float(getattr(lg, "montant_absences_payees", 0.0) or 0.0)
+        sol_ant = float(getattr(lg, "solde_conge_anterieur", 0.0) or 0.0)
+        sol_acq = float(getattr(lg, "conge_acquis_mois", 0.0) or 0.0)
+        sol_rest = float(getattr(lg, "solde_conge_restant", 0.0) or 0.0)
         p_trans = float(getattr(lg, "prime_transport", 0.0) or 0.0)
         p_pres = float(getattr(lg, "prime_presence", 0.0) or 0.0)
         p_rend = float(getattr(lg, "prime_rendement", 0.0) or 0.0)
@@ -673,14 +679,27 @@ def generer_fiches_paie_pdf(
             ])
 
         sum_details = s_base + p_trans + p_pres + p_rend + p_anc + p_aut + m_hsup
-        j_eff = j_trav + j_fer + j_cong
+        j_eff = j_trav + j_fer + j_cong + j_abs_p
         if sum_details > 0.0005:
-            _add_gain("Jours Travaillés", s_base, f"{_fmt_j(j_trav)} J")
-            if j_fer > 0.0005:
-                bul_rows.append([Paragraph("Jours Fériés", st_c), Paragraph(f"{_fmt_j(j_fer)} J", st_cr), "", ""])
-            if j_cong > 0.0005:
-                bul_rows.append([Paragraph("Jours Congés", st_c), Paragraph(f"{_fmt_j(j_cong)} J", st_cr), "", ""])
-            _add_gain("Salaire de Base", s_base, "", bold=True)
+            if j_cong > 0.0005 or j_abs_p > 0.0005:
+                if m_cong <= 0.0005 and j_cong > 0.0005 and j_eff > 0.0:
+                    m_cong = round(s_base * (j_cong / j_eff), 3)
+                if m_abs_p <= 0.0005 and j_abs_p > 0.0005 and j_eff > 0.0:
+                    m_abs_p = round(s_base * (j_abs_p / j_eff), 3)
+                s_base_trav = round(max(0.0, s_base - m_cong - m_abs_p), 3)
+                _add_gain("Jours Travaillés", s_base_trav, f"{_fmt_j(j_trav)} J")
+                if j_fer > 0.0005:
+                    bul_rows.append([Paragraph("Jours Fériés", st_c), Paragraph(f"{_fmt_j(j_fer)} J", st_cr), "", ""])
+                if j_cong > 0.0005:
+                    _add_gain("Indemnité Congés Payés", m_cong, f"{_fmt_j(j_cong)} J")
+                if j_abs_p > 0.0005:
+                    _add_gain("Absences Exceptionnelles Payées", m_abs_p, f"{_fmt_j(j_abs_p)} J")
+                _add_gain("Salaire de Base", s_base, "", bold=True)
+            else:
+                _add_gain("Jours Travaillés", s_base, f"{_fmt_j(j_trav)} J")
+                if j_fer > 0.0005:
+                    bul_rows.append([Paragraph("Jours Fériés", st_c), Paragraph(f"{_fmt_j(j_fer)} J", st_cr), "", ""])
+                _add_gain("Salaire de Base", s_base, "", bold=True)
 
             # Charger les libellés personnalisés des primes attribuées au salarié (Paramétrage Paie & CNSS)
             primes_by_rub: dict[str, list[dict[str, Any]]] = {}
@@ -740,8 +759,9 @@ def generer_fiches_paie_pdf(
         _add_gain("Salaire Net d'Impôts", net, "", bold=True)
 
         # Ligne d'espacement vertical pour prolonger les colonnes jusqu'au bloc Signatures / Net à Payer
+        has_conges_bar = any(abs(v) > 0.0005 for v in (sol_ant, sol_acq, j_cong, j_abs_p, sol_rest))
         nb_body = len(bul_rows) - 1
-        spacer_h = max(14.0, 96.0 - nb_body * 4.7)
+        spacer_h = max(10.0, (90.5 if has_conges_bar else 96.0) - nb_body * 4.7)
         bul_rows.append(["", "", "", ""])
         row_heights: list[float | None] = [5.8 * mm] + [None] * nb_body + [spacer_h * mm]
 
@@ -809,7 +829,28 @@ def generer_fiches_paie_pdf(
             st_art,
         )
 
-        return [hdr_tbl, info_tbl, bul_tbl, bot_tbl, Spacer(1, 1 * mm), legal_p]
+        card_elems: list[Any] = [hdr_tbl, info_tbl, bul_tbl]
+        if has_conges_bar:
+            abs_txt = f"  ·  <b>Abs. payées :</b> {j_abs_p:.2f} j" if j_abs_p > 0.0005 else ""
+            conge_bar = Table(
+                [[Paragraph(
+                    f"<b>Congés (j) :</b> Antérieur {sol_ant:.2f}  ·  Acquis +{sol_acq:.2f}  ·  "
+                    f"Pris -{j_cong:.2f}  ·  <b>Solde Restant : {sol_rest:.2f} j</b>{abs_txt}",
+                    st_info,
+                )]],
+                colWidths=[135 * mm],
+            )
+            conge_bar.setStyle(TableStyle([
+                ("BOX", (0, 0), (-1, -1), 0.75, border_col),
+                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F0FDF4")),
+                ("TOPPADDING", (0, 0), (-1, -1), 1.5),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5),
+                ("LEFTPADDING", (0, 0), (-1, -1), 4),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+            ]))
+            card_elems.append(conge_bar)
+        card_elems.extend([bot_tbl, Spacer(1, 1 * mm), legal_p])
+        return card_elems
 
     story: list[Any] = []
     for idx, lg in enumerate(lignes):

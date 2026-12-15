@@ -1286,11 +1286,12 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
                     continue
                 if _norm_num_cert(d.num_cert) == num_norm and _same_benef(d):
                     return d
-        # 3. Correspondance par bénéficiaire + même montant de retenue (lorsque ref_tej est encore vide)
+        # 3. Correspondance par bénéficiaire + même montant de retenue
+        # (ne bloque la fusion que si l'import ET la base portent chacun une ref_tej différente)
         for d in existing_decl_details:
             if d.id in matched_existing_ids:
                 continue
-            if (d.ref_tej or "").strip():
+            if ref_clean and (d.ref_tej or "").strip():
                 continue
             if _same_benef(d) and abs(float(d.montant_retenue or 0.0) - float(rs_amt or 0.0)) <= 0.02:
                 return d

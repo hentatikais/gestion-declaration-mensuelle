@@ -1,0 +1,115 @@
+# -*- coding: utf-8 -*-
+"""Tests unitaires pour Congés Payés, Soldes automatiques & Absences Exceptionnelles Payées."""
+from __future__ import annotations
+
+from datetime import date
+from typing import Any
+
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+
+from models import Base, Societe, Tiers, TypeTiers
+from conges_absences_dialog_qt import (
+    calculer_droit_conge_mensuel,
+    calculer_solde_conges_salarie,
+    enregistrer_conge_absence,
+    get_synthese_conges_mois,
+)
+from paie_dialog_qt import calculer_brut_depuis_pointage
+
+
+@pytest.fixture()
+def session():
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    s = Session()
+    yield s
+    s.close()
+
+
+def test_calcul_solde_conges_et_absences_payees(session):
+    soc: Any = Societe(raison_sociale="SARL Congés Test", identifiant_fiscal="4445556/A/M/000")
+    session.add(soc)
+    session.flush()
+
+    # Salarié entré le 01/01/2026 avec 1.5 j/mois et 2 j de report antérieur
+    sal: Any = Tiers(
+        societe_id=soc.id,
+        salarie_societe_id=soc.id,
+        nom="AMINE BEN ALI",
+        type_tiers=TypeTiers.SALARIE,
+        date_entree=date(2026, 1, 1),
+        droit_conge_mensuel=1.5,
+        solde_conge_initial=2.0,
+        salaire_base=1300.0,
+    )
+    session.add(sal)
+    session.flush()
+
+    # En mars 2026 : 2 mois antérieurs (janv + févr = 3.0 j) + 2.0 j report = 5.0 j antérieur
+    # Acquis mars = 1.5 j
+    # Congé annuel pris en mars = 4.0 j (déduit le solde)
+    # Mariage en mars = 3.0 j (payée, NE déduit PAS le solde)
+    # Circoncision en mars = 1.0 j (payée, NE déduit PAS le solde)
+    enregistrer_conge_absence(session, sal, "CONGE_ANNUEL", date(2026, 3, 2), date(2026, 3, 5), 4.0, societe_id=soc.id)
+    enregistrer_conge_absence(session, sal, "MARIAGE", date(2026, 3, 10), date(2026, 3, 12), 3.0, societe_id=soc.id)
+    enregistrer_conge_absence(session, sal, "CIRCONCISION", date(2026, 3, 20), date(2026, 3, 20), 1.0, societe_id=soc.id)
+
+    syn = get_synthese_conges_mois(session, sal.id, 2026, 3)
+    assert syn["jours_conges"] == 4.0
+    assert syn["jours_absences_payees"] == 4.0  # 3 j mariage + 1 j circoncision
+    assert syn["jours_absences_non_payees"] == 0.0
+    assert len(syn["details_absences_payees"]) == 2
+
+    sol = calculer_solde_conges_salarie(session, sal, 2026, 3)
+    assert sol["solde_anterieur"] == 5.0        # 2.0 initial + 2 * 1.5
+    assert sol["acquis_mois"] == 1.5
+    assert sol["pris_mois"] == 4.0
+    assert sol["absences_payees_mois"] == 4.0
+    assert sol["solde_restant"] == 2.5          # 5.0 + 1.5 - 4.0 (mariage + circoncision non déduits !)
+
+    # En avril 2026 : solde antérieur = 2.5, acquis = 1.5, pris = 0 -> restant = 4.0
+    sol_avr = calculer_solde_conges_salarie(session, sal, 2026, 4)
+    assert sol_avr["solde_anterieur"] == 2.5
+    assert sol_avr["acquis_mois"] == 1.5
+    assert sol_avr["solde_restant"] == 4.0
+
+
+def test_majoration_anciennete_et_ventilation_paie(session):
+    soc: Any = Societe(raison_sociale="SARL Anciennete Conges", identifiant_fiscal="5556667/A/M/000")
+    session.add(soc)
+    session.flush()
+
+    # 6 ans d'ancienneté (1 tranche de 5 ans -> +1 j/an = +0.08 j/mois)
+    sal: Any = Tiers(
+        societe_id=soc.id,
+        salarie_societe_id=soc.id,
+        nom="SALARIE ANCIEN",
+        type_tiers=TypeTiers.SALARIE,
+        date_entree=date(2020, 1, 1),
+        droit_conge_mensuel=1.5,
+        salaire_base=1300.0,
+    )
+    session.add(sal)
+    session.flush()
+
+    dm = calculer_droit_conge_mensuel(sal, 2026, 1)
+    assert dm == 1.58  # 1.5 + 1/12
+
+    # Ventilation financière sur base 26 jours : 18 j travaillés + 4 j congés + 4 j absences payées = 26 j -> 1300 DT
+    pt = calculer_brut_depuis_pointage(
+        salaire_base_ref=1300.0,
+        primes_ref=130.0,
+        jours_travailles=18.0,
+        jours_feries=0.0,
+        jours_conges=4.0,
+        jours_absences_payees=4.0,
+        base_jours=26.0,
+    )
+    assert pt["salaire_base_prorata"] == 1300.0
+    assert pt["montant_conges"] == 200.0          # 1300 * 4/26
+    assert pt["montant_absences_payees"] == 200.0 # 1300 * 4/26
+    assert pt["salaire_base_travaille"] == 900.0  # 1300 * 18/26
+    assert pt["salaire_brut"] == 1430.0

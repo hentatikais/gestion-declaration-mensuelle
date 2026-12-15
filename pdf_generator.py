@@ -827,7 +827,7 @@ class PDFGenerator:
         
         c.showPage()
         
-        # --- Page 11 : Répartition TCL par municipalité (section 2 : par chiffre d'affaires) ---
+        # --- Page 11 : Répartition TCL par municipalité (Section 1 : Superficie m² / Section 2 : CA) ---
         try:
             from pypdf import PdfReader as _PdfReader
             _n_pages = len(_PdfReader(self.template_path).pages)
@@ -836,61 +836,83 @@ class PDFGenerator:
             _n_pages = 12  # Fallback : 12 pages au total
 
         if _n_pages >= 11:
-            rep_rows = []
-            if declaration.taxes_municipales:
-                raw_rep = getattr(declaration.taxes_municipales, 'tcl_repartition', None)
-                if raw_rep:
-                    try:
-                        import json as _json
-                        parsed = _json.loads(raw_rep) if isinstance(raw_rep, str) else raw_rep
-                        if isinstance(parsed, list):
-                            rep_rows = [
-                                r for r in parsed
-                                if isinstance(r, dict) and (str(r.get('municipalite', '')).strip() or float(r.get('ca', 0) or 0) > 0)
-                            ]
-                    except Exception as _e:
-                        logger.debug(f"tcl_repartition parse error: {_e}")
+            from tunisia_municipalities import parse_tcl_repartition_json, compute_tcl_repartition
+            raw_rep = getattr(declaration.taxes_municipales, 'tcl_repartition', None) if declaration.taxes_municipales else None
+            rep_methode, rep_rows = parse_tcl_repartition_json(raw_rep)
 
             if rep_rows:
-                tcl_a_repartir = float(tcl_montant or 0.0)
-                total_ca_rep = sum(float(r.get('ca', 0) or 0) for r in rep_rows)
-                self._draw_text(c, 11, 'tcl_p11_montant_repartir', self.format_number(tcl_a_repartir))
+                tm_obj = declaration.taxes_municipales
+                ca_loc_tot = float(getattr(tm_obj, 'tcl_base', 0.0) or 0.0) if tm_obj else 0.0
+                ca_exp_tot = float(getattr(tm_obj, 'tcl_ca_export', 0.0) or 0.0) if tm_obj else 0.0
+                tcl_min = float(getattr(tm_obj, 'tcl_minimum', 0.0) or 0.0) if tm_obj else 0.0
+                calc = compute_tcl_repartition(
+                    methode=rep_methode,
+                    rows=rep_rows,
+                    ca_local_total=ca_loc_tot,
+                    ca_export_total=ca_exp_tot,
+                    tcl_minimum=max(tcl_min, float(tcl_montant or 0.0)),
+                )
+                norm_rows = calc["rows"]
+                tcl_a_repartir = float(calc["tcl_a_repartir"])
 
-                # Recalculer / normaliser les quote-parts pour garantir la cohérence au millime
-                norm_rows = []
-                last_pos = max((i for i, r in enumerate(rep_rows) if float(r.get('ca', 0) or 0) > 0), default=-1)
-                cum_p = 0.0
-                for idx_r, r in enumerate(rep_rows):
-                    ca_v = round(float(r.get('ca', 0) or 0), 3)
-                    mun_v = str(r.get('municipalite', '')).strip()
-                    if total_ca_rep > 0 and ca_v > 0:
-                        if idx_r == last_pos:
-                            part_v = round(max(0.0, tcl_a_repartir - cum_p), 3)
-                        else:
-                            part_v = round(tcl_a_repartir * (ca_v / total_ca_rep), 3)
-                            cum_p = round(cum_p + part_v, 3)
-                    else:
-                        part_v = round(float(r.get('part_tcl', 0) or 0), 3)
-                    norm_rows.append((mun_v, ca_v, part_v))
+                if rep_methode == "superficie":
+                    # Section 1 : Répartition par superficie couverte (m²)
+                    total_surf = float(calc["total_base_repartie"])
+                    self._draw_text(c, 11, 'tcl_p11_s1_montant', self.format_number(tcl_a_repartir))
+                    self._draw_text(c, 11, 'tcl_p11_s1_total_surf', f"{total_surf:,.2f}".replace(",", " "))
 
-                # Le tableau officiel page 11 comporte 4 lignes ; si > 4 communes, regrouper le reste sur la 4e ligne
-                if len(norm_rows) > 4:
-                    extra = norm_rows[3:]
-                    display_rows = norm_rows[:3] + [(
-                        f"Autres ({len(extra)} communes)",
-                        round(sum(x[1] for x in extra), 3),
-                        round(sum(x[2] for x in extra), 3),
-                    )]
+                    s1_rows = [
+                        (
+                            str(r.get("municipalite", "")).strip(),
+                            float(r.get("superficie", 0.0) or 0.0),
+                            float(r.get("part_tcl", 0.0) or 0.0),
+                            str(r.get("code_etablissement", "") or "").strip(),
+                        )
+                        for r in norm_rows
+                    ]
+                    if len(s1_rows) > 4:
+                        extra = s1_rows[3:]
+                        s1_rows = s1_rows[:3] + [(
+                            f"Autres ({len(extra)} communes)",
+                            round(sum(x[1] for x in extra), 2),
+                            round(sum(x[2] for x in extra), 3),
+                            str(len(s1_rows[:3])),
+                        )]
+                    for idx_s, (mun_v, surf_v, part_v, code_etab) in enumerate(s1_rows, start=1):
+                        self._draw_text(c, 11, f'tcl_p11_s1_mun_{idx_s}', mun_v)
+                        self._draw_text(c, 11, f'tcl_p11_s1_type_{idx_s}', "1")
+                        self._draw_text(c, 11, f'tcl_p11_s1_branch_{idx_s}', code_etab or str(idx_s - 1))
+                        self._draw_text(c, 11, f'tcl_p11_s1_surf_{idx_s}', f"{surf_v:,.2f}".replace(",", " "))
+                        self._draw_text(c, 11, f'tcl_p11_s1_part_{idx_s}', self.format_number(part_v))
+                        if idx_s <= 2:
+                            self._draw_text(c, 11, f'tcl_p11_s1_sub_surf_{idx_s}', f"{surf_v:,.2f}".replace(",", " "))
+                            self._draw_text(c, 11, f'tcl_p11_s1_sub_part_{idx_s}', self.format_number(part_v))
                 else:
-                    display_rows = norm_rows
+                    # Section 2 : Répartition par chiffre d'affaires (local 0,2% + export 0,1%)
+                    total_ca_rep = float(calc["total_base_repartie"])
+                    self._draw_text(c, 11, 'tcl_p11_montant_repartir', self.format_number(tcl_a_repartir))
 
-                for row_idx, (mun_v, ca_v, part_v) in enumerate(display_rows, start=1):
-                    self._draw_text(c, 11, f'tcl_p11_mun_{row_idx}', mun_v)
-                    self._draw_text(c, 11, f'tcl_p11_ca_{row_idx}', self.format_number(ca_v))
-                    self._draw_text(c, 11, f'tcl_p11_part_{row_idx}', self.format_number(part_v))
+                    s2_rows = [
+                        (str(r.get("municipalite", "")).strip(), float(r.get("ca", 0.0) or 0.0), float(r.get("part_tcl", 0.0) or 0.0))
+                        for r in norm_rows
+                    ]
+                    if len(s2_rows) > 4:
+                        extra = s2_rows[3:]
+                        display_rows = s2_rows[:3] + [(
+                            f"Autres ({len(extra)} communes)",
+                            round(sum(x[1] for x in extra), 3),
+                            round(sum(x[2] for x in extra), 3),
+                        )]
+                    else:
+                        display_rows = s2_rows
 
-                self._draw_text(c, 11, 'tcl_p11_total_ca', self.format_number(total_ca_rep))
-                self._draw_text(c, 11, 'tcl_p11_total_part', self.format_number(sum(x[2] for x in norm_rows)))
+                    for row_idx, (mun_v, ca_v, part_v) in enumerate(display_rows, start=1):
+                        self._draw_text(c, 11, f'tcl_p11_mun_{row_idx}', mun_v)
+                        self._draw_text(c, 11, f'tcl_p11_ca_{row_idx}', self.format_number(ca_v))
+                        self._draw_text(c, 11, f'tcl_p11_part_{row_idx}', self.format_number(part_v))
+
+                    self._draw_text(c, 11, 'tcl_p11_total_ca', self.format_number(total_ca_rep))
+                    self._draw_text(c, 11, 'tcl_p11_total_part', self.format_number(float(calc["total_part_tcl"])))
             c.showPage()
 
         # --- Pages 12+ : vides ---
@@ -1274,7 +1296,20 @@ class PDFGenerator:
         coords['nom_signataire'] = (97.0, 627.0, 10, 10)
         coords['qualite_signataire'] = (97.0, 613.0, 10, 10)
 
-        # ===== PAGE 11 - Répartition TCL par municipalité (Section 2 : CA) =====
+        # ===== PAGE 11 - Répartition TCL par municipalité (Section 1 : Superficie m² & Section 2 : CA) =====
+        coords['tcl_p11_s1_montant']    = (420.0, 740.0, 11, 9)
+        coords['tcl_p11_s1_total_surf'] = (405.0, 720.0, 11, 9)
+        for _i, _ys1 in enumerate([597.0, 493.0, 397.0, 381.0], start=1):
+            coords[f'tcl_p11_s1_mun_{_i}']    = (525.0, _ys1, 11, 8.5)
+            coords[f'tcl_p11_s1_type_{_i}']   = (465.0, _ys1, 11, 8.5)
+            coords[f'tcl_p11_s1_branch_{_i}'] = (425.0, _ys1, 11, 8.5)
+            coords[f'tcl_p11_s1_surf_{_i}']   = (252.0, _ys1, 11, 8.5)
+            coords[f'tcl_p11_s1_part_{_i}']   = (55.0,  _ys1, 11, 8.5)
+        coords['tcl_p11_s1_sub_surf_1'] = (252.0, 520.0, 11, 8.5)
+        coords['tcl_p11_s1_sub_part_1'] = (55.0,  520.0, 11, 8.5)
+        coords['tcl_p11_s1_sub_surf_2'] = (252.0, 415.0, 11, 8.5)
+        coords['tcl_p11_s1_sub_part_2'] = (55.0,  415.0, 11, 8.5)
+
         coords['tcl_p11_montant_repartir'] = (92.0, 358.5, 11, 9)
         for _i, _y11 in enumerate([321.5, 296.0, 270.5, 245.0], start=1):
             coords[f'tcl_p11_mun_{_i}']  = (415.0, _y11, 11, 9)

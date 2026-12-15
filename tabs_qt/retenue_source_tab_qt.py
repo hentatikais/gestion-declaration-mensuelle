@@ -159,8 +159,19 @@ class RetenueSourceTabQt(QWidget):
                                        self._add_detail)
         self._btn_del_det = self._btn("🗑 Supprimer",            "danger",
                                        self._del_detail)
+        self._btn_print_det_sel = self._btn(
+            "🖨️ Imprimer cette rubrique", "info",
+            lambda: self._print_detail_beneficiaires(only_selected=True),
+        )
+        self._btn_print_det_all = self._btn(
+            "🖨️ Imprimer tout le détail", "purple",
+            lambda: self._print_detail_beneficiaires(only_selected=False),
+        )
         det_bar.addWidget(self._btn_add_det)
         det_bar.addWidget(self._btn_del_det)
+        det_bar.addSpacing(10)
+        det_bar.addWidget(self._btn_print_det_sel)
+        det_bar.addWidget(self._btn_print_det_all)
         det_bar.addStretch()
         det_vl.addLayout(det_bar)
         self._det_table = self._make_table(DET_COLS)
@@ -394,6 +405,131 @@ class RetenueSourceTabQt(QWidget):
             t.setSortingEnabled(True)
             t.blockSignals(False)
             t.setUpdatesEnabled(True)
+
+    # ── Impression PDF Détail des Bénéficiaires RS ───────────────────────────
+    def _print_detail_beneficiaires(self, only_selected: bool = False) -> None:
+        """Génère et affiche l'aperçu PDF du détail des bénéficiaires de retenue à la source."""
+        decl = self.get_current_declaration()
+        if not decl:
+            styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+            return
+
+        selected_ret_id: Optional[int] = None
+        if only_selected:
+            row = self._ret_table.currentRow()
+            if row < 0:
+                styled_warning(self, "Sélection requise", "Veuillez sélectionner une ligne de retenue dans le tableau supérieur.")
+                return
+            it = self._ret_table.item(row, 0)
+            if it is not None:
+                selected_ret_id = it.data(Qt.ItemDataRole.UserRole)
+            if not selected_ret_id:
+                styled_warning(self, "Sélection requise", "Veuillez sélectionner une ligne de retenue valide.")
+                return
+
+        try:
+            import tempfile
+            from models import DeclarationMensuelle, RetenueSource
+            from sqlalchemy.orm import selectinload
+            from paie_pdf_qt import afficher_apercu_pdf
+
+            sections: list[dict] = []
+            soc_info: dict[str, str] = {}
+            mois_num = 1
+            annee_num = 2026
+
+            with self._db_session() as session:
+                d_row = (
+                    session.query(DeclarationMensuelle)
+                    .options(
+                        selectinload(DeclarationMensuelle.societe),
+                        selectinload(DeclarationMensuelle.retenue_source).selectinload(RetenueSource.details),
+                    )
+                    .filter_by(id=decl.id)
+                    .first()
+                )
+                if not d_row:
+                    styled_warning(self, "Attention", "Déclaration introuvable.")
+                    return
+                mois_num = int(d_row.mois or 1)
+                annee_num = int(d_row.annee or 2026)
+                soc = d_row.societe
+                soc_info = {
+                    "nom": (soc.raison_sociale or "") if soc else "",
+                    "mf": (soc.identifiant_fiscal or "") if soc else "",
+                    "adresse": ", ".join(
+                        p for p in [
+                            getattr(soc, "adresse", "") if soc else "",
+                            getattr(soc, "code_postal", "") if soc else "",
+                            getattr(soc, "ville", "") if soc else "",
+                        ] if p
+                    ),
+                }
+                ret_rows = sorted(d_row.retenue_source, key=lambda x: int(x.code or 0))
+                if only_selected and selected_ret_id is not None:
+                    ret_rows = [r for r in ret_rows if r.id == selected_ret_id]
+
+                for r in ret_rows:
+                    dets = []
+                    for d in sorted(
+                        r.details,
+                        key=lambda x: (
+                            str(getattr(x, "date_paiement", "") or ""),
+                            (x.nom_beneficiaire or "").upper(),
+                        ),
+                    ):
+                        raw_t = float(d.taux_retenue or 0.0)
+                        taux_disp = raw_t * 100.0 if 0.0 < raw_t < 0.5 else raw_t
+                        dets.append({
+                            "beneficiaire": (d.nom_beneficiaire or "").strip(),
+                            "cin": (d.cin_beneficiaire or "").strip(),
+                            "if": (d.identifiant_fiscal_beneficiaire or "").strip(),
+                            "date_paiement": _fmt_date_fr(getattr(d, "date_paiement", None)),
+                            "date_saisie": _fmt_date_fr(getattr(d, "date_creation", None)),
+                            "base": float(d.base_retenue or 0.0),
+                            "taux": taux_disp,
+                            "montant": float(d.montant_retenue or 0.0),
+                        })
+                    if dets or only_selected:
+                        sections.append({
+                            "code": int(r.code or 0),
+                            "intitule": r.intitule or _CODES_RETENUES.get(int(r.code or 0), f"Code {r.code}"),
+                            "taux": float(r.taux or 0.0),
+                            "base_glb": float(r.assiette or 0.0),
+                            "montant_glb": float(r.montant or 0.0),
+                            "details": dets,
+                        })
+
+            if not sections or all(not sec["details"] for sec in sections):
+                styled_warning(
+                    self,
+                    "Aucun bénéficiaire",
+                    "Aucun détail bénéficiaire saisi pour cette sélection.",
+                )
+                return
+
+            suffix = f"code_{sections[0]['code']}" if only_selected else "tous"
+            tmp_pdf = os.path.join(
+                tempfile.gettempdir(),
+                f"detail_beneficiaires_rs_{annee_num}_{mois_num:02d}_{suffix}.pdf",
+            )
+            generer_detail_beneficiaires_rs_pdf(
+                tmp_pdf,
+                soc_info=soc_info,
+                mois=mois_num,
+                annee=annee_num,
+                sections=sections,
+            )
+            default_fn = f"Detail_Beneficiaires_RS_{annee_num}_{mois_num:02d}_{suffix}.pdf"
+            title_dlg = (
+                f"Détail Bénéficiaires RS — Code {sections[0]['code']} ({mois_num:02d}/{annee_num})"
+                if only_selected
+                else f"Détail Complet Bénéficiaires RS ({mois_num:02d}/{annee_num})"
+            )
+            afficher_apercu_pdf(self, tmp_pdf, default_filename=default_fn, title=title_dlg)
+        except Exception as e:
+            logger.error(f"_print_detail_beneficiaires: {e}", exc_info=True)
+            styled_critical(self, "Erreur d'impression", f"Impossible de générer le PDF :\n{e}")
 
     # ── Actions retenue ───────────────────────────────────────────────────────
     @Slot()
@@ -1294,3 +1430,243 @@ class RetenueDetailDialog(QDialog):
             self.accept()
         except Exception as e:
             styled_critical(self, "Erreur", str(e))
+
+
+def generer_detail_beneficiaires_rs_pdf(
+    output_path: str,
+    soc_info: dict[str, str],
+    mois: int,
+    annee: int,
+    sections: list[dict],
+) -> str:
+    """Génère le PDF A4 Paysage du détail nominatif des bénéficiaires de retenue à la source."""
+    from datetime import datetime
+    from reportlab.lib import colors
+    from reportlab.lib.enums import TA_CENTER, TA_RIGHT
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    from constants import MOIS_NOMS
+    from paie_pdf_qt import _NumberedCanvas, montant_en_lettres
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+    import os as _os
+
+    try:
+        from documents_salaries_pdf import _ensure_arabic_fonts, _ar
+        font_reg, font_bold = _ensure_arabic_fonts()
+    except Exception:
+        font_reg, font_bold = "Helvetica", "Helvetica-Bold"
+        def _ar(text) -> str:
+            return str(text or "")
+
+    if font_reg != "Helvetica":
+        font_i, font_bi = font_reg, font_bold
+        for fname, fpath, kind in (
+            ("ArialAR-Italic", r"C:\Windows\Fonts\ariali.ttf", "i"),
+            ("ArialAR-BoldItalic", r"C:\Windows\Fonts\arialbi.ttf", "bi"),
+        ):
+            if _os.path.exists(fpath):
+                try:
+                    if fname not in pdfmetrics.getRegisteredFontNames():
+                        pdfmetrics.registerFont(TTFont(fname, fpath))
+                    if kind == "i":
+                        font_i = fname
+                    else:
+                        font_bi = fname
+                except Exception:
+                    pass
+        try:
+            pdfmetrics.registerFontFamily(
+                font_reg, normal=font_reg, bold=font_bold, italic=font_i, boldItalic=font_bi,
+            )
+        except Exception:
+            pass
+
+    def _esc(val) -> str:
+        return _ar(str(val or "")).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+    def _fmt_dt(val: float) -> str:
+        return f"{float(val or 0.0):,.3f}".replace(",", " ")
+
+    mois_nom = MOIS_NOMS.get(mois, f"Mois {mois:02d}")
+    styles = getSampleStyleSheet()
+    st_title = ParagraphStyle(
+        "RsDetTitle", parent=styles["Normal"], fontName=font_bold,
+        fontSize=12.5, leading=15, alignment=TA_CENTER, textColor=colors.HexColor("#0F172A"),
+    )
+    st_sub = ParagraphStyle(
+        "RsDetSub", parent=styles["Normal"], fontName=font_reg,
+        fontSize=8.5, leading=11, alignment=TA_CENTER, textColor=colors.HexColor("#475569"),
+    )
+    st_sec = ParagraphStyle(
+        "RsDetSec", parent=styles["Normal"], fontName=font_bold,
+        fontSize=9.2, leading=12, textColor=colors.HexColor("#1E3A8A"), spaceBefore=5, spaceAfter=3,
+    )
+    st_c = ParagraphStyle("RsDetC", parent=styles["Normal"], fontName=font_reg, fontSize=7.8, leading=9.8, textColor=colors.HexColor("#1E293B"))
+    st_cb = ParagraphStyle("RsDetCB", parent=st_c, fontName=font_bold)
+    st_cc = ParagraphStyle("RsDetCC", parent=st_c, alignment=TA_CENTER)
+    st_cr = ParagraphStyle("RsDetCR", parent=st_c, alignment=TA_RIGHT)
+    st_crb = ParagraphStyle("RsDetCRB", parent=st_cb, alignment=TA_RIGHT)
+    st_hdr = ParagraphStyle("RsDetH", parent=st_cb, alignment=TA_CENTER, textColor=colors.white)
+
+    doc = SimpleDocTemplate(
+        output_path,
+        pagesize=landscape(A4),
+        leftMargin=10 * mm,
+        rightMargin=10 * mm,
+        topMargin=11 * mm,
+        bottomMargin=13 * mm,
+        title=f"Détail Bénéficiaires Retenue à la Source — {mois_nom} {annee}",
+    )
+
+    story: list = []
+    # En-tête société + titre
+    hdr_tbl = Table(
+        [[
+            Paragraph(
+                f"<b>{_esc(soc_info.get('nom') or '—')}</b><br/>"
+                f"MF : {_esc(soc_info.get('mf') or '—')}<br/>"
+                f"{_esc(soc_info.get('adresse') or '')}",
+                st_c,
+            ),
+            Paragraph(
+                "<b>ÉTAT DÉTAILLÉ DES BÉNÉFICIAIRES — RETENUE À LA SOURCE</b><br/>"
+                f"<font size='9' color='#1D4ED8'>Période : {mois_nom} {annee}</font>",
+                st_title,
+            ),
+            Paragraph(
+                f"<b>Édité le :</b><br/>{datetime.now().strftime('%d/%m/%Y à %H:%M')}<br/>"
+                f"<b>Rubriques :</b> {len(sections)}",
+                st_cr,
+            ),
+        ]],
+        colWidths=[78 * mm, 145 * mm, 54 * mm],
+    )
+    hdr_tbl.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("BOX", (0, 0), (-1, -1), 0.9, colors.HexColor("#1E3A8A")),
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F8FAFC")),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 7),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+    ]))
+    story.append(hdr_tbl)
+    story.append(Spacer(1, 3 * mm))
+
+    grand_base = 0.0
+    grand_rs = 0.0
+    grand_cnt = 0
+
+    # Largeurs (somme = 277 mm)
+    col_ws = [10 * mm, 76 * mm, 26 * mm, 34 * mm, 25 * mm, 25 * mm, 32 * mm, 17 * mm, 32 * mm]
+
+    for sec in sections:
+        dets = sec.get("details") or []
+        story.append(
+            Paragraph(
+                f"Code {sec['code']} — {_esc(sec['intitule'])}  "
+                f"<font color='#475569'>({len(dets)} bénéficiaire(s))</font>",
+                st_sec,
+            )
+        )
+        tbl_rows: list = [[
+            Paragraph("N°", st_hdr),
+            Paragraph("Bénéficiaire", st_hdr),
+            Paragraph("CIN", st_hdr),
+            Paragraph("Matricule Fiscal", st_hdr),
+            Paragraph("Date paiement", st_hdr),
+            Paragraph("Date saisie", st_hdr),
+            Paragraph("Base (DT)", st_hdr),
+            Paragraph("Taux", st_hdr),
+            Paragraph("Montant RS (DT)", st_hdr),
+        ]]
+        sec_base = 0.0
+        sec_rs = 0.0
+        for idx, d in enumerate(dets, start=1):
+            b_v = float(d.get("base", 0.0) or 0.0)
+            m_v = float(d.get("montant", 0.0) or 0.0)
+            t_v = float(d.get("taux", 0.0) or 0.0)
+            sec_base += b_v
+            sec_rs += m_v
+            tbl_rows.append([
+                Paragraph(str(idx), st_cc),
+                Paragraph(_esc(d.get("beneficiaire", "")), st_c),
+                Paragraph(_esc(d.get("cin", "")), st_cc),
+                Paragraph(_esc(d.get("if", "")), st_cc),
+                Paragraph(_esc(d.get("date_paiement", "")), st_cc),
+                Paragraph(_esc(d.get("date_saisie", "")), st_cc),
+                Paragraph(_fmt_dt(b_v), st_cr),
+                Paragraph(f"{t_v:.2f}%", st_cc),
+                Paragraph(f"<b>{_fmt_dt(m_v)}</b>", st_crb),
+            ])
+        grand_base += sec_base
+        grand_rs += sec_rs
+        grand_cnt += len(dets)
+
+        tbl_rows.append([
+            Paragraph("", st_c),
+            Paragraph(f"<b>Sous-total Code {sec['code']} ({len(dets)} ligne(s))</b>", st_cb),
+            Paragraph("", st_c),
+            Paragraph("", st_c),
+            Paragraph("", st_c),
+            Paragraph("", st_c),
+            Paragraph(f"<b>{_fmt_dt(sec_base)}</b>", st_crb),
+            Paragraph("", st_cc),
+            Paragraph(f"<b>{_fmt_dt(sec_rs)}</b>", st_crb),
+        ])
+
+        tbl = Table(tbl_rows, colWidths=col_ws, repeatRows=1)
+        tbl.setStyle(TableStyle([
+            ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A8A")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, colors.HexColor("#F8FAFC")]),
+            ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#EFF6FF")),
+            ("SPAN", (1, -1), (5, -1)),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("TOPPADDING", (0, 0), (-1, -1), 3),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+            ("LEFTPADDING", (0, 0), (-1, -1), 4),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ]))
+        story.append(tbl)
+        story.append(Spacer(1, 3 * mm))
+
+    # Récapitulatif global
+    tot_tbl = Table(
+        [[
+            Paragraph(f"<b>TOTAL GÉNÉRAL ({grand_cnt} bénéficiaire(s))</b>", st_cb),
+            Paragraph(f"<b>Assiette totale : {_fmt_dt(grand_base)} DT</b>", st_crb),
+            Paragraph(f"<b>Total Retenues : {_fmt_dt(grand_rs)} DT</b>", st_crb),
+        ]],
+        colWidths=[135 * mm, 71 * mm, 71 * mm],
+    )
+    tot_tbl.setStyle(TableStyle([
+        ("BOX", (0, 0), (-1, -1), 0.9, colors.HexColor("#065F46")),
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#ECFDF5")),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("LEFTPADDING", (0, 0), (-1, -1), 7),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+    ]))
+    story.append(tot_tbl)
+    story.append(Spacer(1, 2.5 * mm))
+    story.append(
+        Paragraph(
+            f"<b>Arrêté le présent état à la somme totale de retenues de :</b> "
+            f"{_esc(montant_en_lettres(grand_rs))} ({_fmt_dt(grand_rs)} DT).",
+            st_sub,
+        )
+    )
+
+    footer_txt = f"Détail Bénéficiaires RS — {mois_nom} {annee} — {soc_info.get('nom', '')}"
+
+    def _make_canvas(*args, **kw):
+        kw.pop("draw_center_cut", None)
+        return _NumberedCanvas(*args, footer_left=footer_txt, draw_center_cut=False, **kw)
+
+    doc.build(story, canvasmaker=_make_canvas)
+    return output_path

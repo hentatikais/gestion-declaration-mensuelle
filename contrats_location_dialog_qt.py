@@ -1977,111 +1977,38 @@ class HistoriqueAugmentationsDialogQt(QDialog):
         self._load_table()
 
     def _print_historique(self):
-        """Imprime ou exporte l'historique des augmentations en PDF (Remarque 6)."""
-        from PySide6.QtGui import QTextDocument, QPageLayout
-        from PySide6.QtPrintSupport import QPrinter, QPrintPreviewDialog
-
-        with self.db_session() as session:
-            c = session.query(ContratLocation).filter_by(id=self.contrat_id).first()
-            if not c:
-                return
-            augs = session.query(AugmentationLoyer).filter_by(contrat_id=self.contrat_id)\
-                          .order_by(AugmentationLoyer.date_effet.asc()).all()
-
-            html = f"""
-            <html>
-            <head>
-                <style>
-                    body {{ font-family: 'Segoe UI', Arial, sans-serif; margin: 25px; color: #1e293b; }}
-                    h2 {{ color: #0f172a; border-bottom: 2px solid #cbd5e1; padding-bottom: 8px; margin-bottom: 15px; }}
-                    .box {{ background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 12px; margin-bottom: 20px; }}
-                    .grid {{ width: 100%; border-collapse: collapse; margin-bottom: 8px; }}
-                    .grid td {{ padding: 4px 8px; font-size: 10pt; }}
-                    .label {{ font-weight: bold; color: #475569; width: 25%; }}
-                    table.data {{ width: 100%; border-collapse: collapse; margin-top: 15px; }}
-                    table.data th {{ background-color: #f1f5f9; color: #334155; font-weight: bold; border: 1px solid #cbd5e1; padding: 8px; text-align: left; font-size: 10pt; }}
-                    table.data td {{ border: 1px solid #cbd5e1; padding: 7px 8px; font-size: 9.5pt; }}
-                    table.data tr:nth-child(even) {{ background-color: #f8fafc; }}
-                    .text-right {{ text-align: right; }}
-                    .text-center {{ text-align: center; }}
-                    .footer {{ margin-top: 30px; font-size: 8.5pt; color: #94a3b8; text-align: right; }}
-                </style>
-            </head>
-            <body>
-                <h2>📜 Historique des Augmentations de Loyer</h2>
-                <div class="box">
-                    <table class="grid">
-                        <tr>
-                            <td class="label">Local loué :</td>
-                            <td><b>{c.designation_local}</b> ({c.adresse_local or '—'})</td>
-                            <td class="label">Date début bail :</td>
-                            <td>{c.date_debut}</td>
-                        </tr>
-                        <tr>
-                            <td class="label">Bailleur / Propriétaire :</td>
-                            <td><b>{c.bailleur_nom}</b> (CIN/MF : {c.bailleur_cin or c.bailleur_identifiant_fiscal or '—'})</td>
-                            <td class="label">Loyer initial HT :</td>
-                            <td><b>{float(c.loyer_initial_ht or 0):.3f} DT</b></td>
-                        </tr>
-                        <tr>
-                            <td class="label">Périodicité d'augmentation :</td>
-                            <td>{c.periodicite_augmentation or 'Annuelle'} (+{float(c.taux_augmentation or 0):.1f}%)</td>
-                            <td class="label">Loyer actuel HT :</td>
-                            <td><b style="color:#166534;">{float(c.loyer_mensuel_ht or 0):.3f} DT</b></td>
-                        </tr>
-                    </table>
-                </div>
-
-                <table class="data">
-                    <thead>
-                        <tr>
-                            <th class="text-center" style="width: 40px;">#</th>
-                            <th style="width: 110px;">Date d'effet</th>
-                            <th class="text-right" style="width: 120px;">Ancien Loyer</th>
-                            <th class="text-right" style="width: 120px;">Nouveau Loyer</th>
-                            <th class="text-center" style="width: 90px;">Variation</th>
-                            <th>Motif / Référence</th>
-                            <th style="width: 120px;">Date saisie</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-            """
-            for idx, a in enumerate(augs, 1):
-                dt_str = a.created_at.strftime("%d/%m/%Y") if a.created_at else "—"
-                html += f"""
-                        <tr>
-                            <td class="text-center">{idx}</td>
-                            <td><b>{a.date_effet}</b></td>
-                            <td class="text-right">{float(a.ancien_loyer or 0):.3f} DT</td>
-                            <td class="text-right"><b>{float(a.nouveau_loyer or 0):.3f} DT</b></td>
-                            <td class="text-center" style="color:#166534; font-weight:bold;">+{float(a.taux_pourcentage or 0):.2f}%</td>
-                            <td>{a.motif or '—'}</td>
-                            <td>{dt_str}</td>
-                        </tr>
-                """
-            if not augs:
-                html += '<tr><td colspan="7" class="text-center" style="padding:15px; color:#64748b;">Aucune augmentation enregistrée pour ce contrat.</td></tr>'
-
-            from datetime import datetime
-            html += f"""
-                    </tbody>
-                </table>
-                <div class="footer">
-                    Document généré le {datetime.now().strftime("%d/%m/%Y à %H:%M")}
-                </div>
-            </body>
-            </html>
-            """
-
-        doc = QTextDocument()
-        doc.setHtml(html)
-
-        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-        printer.setPageOrientation(QPageLayout.Orientation.Portrait)
-        preview = QPrintPreviewDialog(printer, self)
-        preview.setWindowTitle("🖨️ Aperçu de l'Historique des Augmentations de Loyer")
-        preview.paintRequested.connect(doc.print_)
-        preview.exec()
+        """Imprime ou exporte l'historique des augmentations en PDF vectoriel (ReportLab)."""
+        import tempfile
+        import os as _os
+        try:
+            with self.db_session() as session:
+                c = session.query(ContratLocation).filter_by(id=self.contrat_id).first()
+                if not c:
+                    return
+                soc = session.query(Societe).filter_by(id=c.societe_id).first()
+                _ = list(c.augmentations)
+                tmp_path = _os.path.join(
+                    tempfile.gettempdir(),
+                    f"historique_loyer_contrat_{self.contrat_id}.pdf",
+                )
+                exporter_contrats_pdf(
+                    tmp_path,
+                    soc,
+                    [c],
+                    inclure_historique=True,
+                    titre_filtre=f"Historique — {c.designation_local or ''}",
+                )
+            from paie_pdf_qt import afficher_apercu_pdf
+            afficher_apercu_pdf(
+                self,
+                tmp_path,
+                f"historique_loyer_contrat_{self.contrat_id}_{date.today().strftime('%Y%m%d')}.pdf",
+                title="Aperçu de l'Historique des Augmentations de Loyer",
+                landscape_mode=True,
+            )
+        except Exception as e:
+            logger.error(f"Erreur impression historique loyer : {e}", exc_info=True)
+            styled_critical(self, "Erreur Impression", str(e))
 
 
 # ── Dialogue Principal : Gestion des Contrats de Location ─────────────────────
@@ -2568,27 +2495,41 @@ class ContratsLocationDialogQt(QDialog):
                 for c in contrats:
                     _ = list(c.augmentations)
 
-                html_doc = build_contrats_location_html(
-                    soc, contrats, inclure_historique=inclure_hist, titre_filtre=titre_f
-                )
-
-            if action_choice["mode"] == "pdf":
-                suffix = "avec_historique" if inclure_hist else "synthese"
-                default_name = f"contrats_location_{suffix}_{date.today().strftime('%Y%m%d')}.pdf"
-                filepath, _ = QFileDialog.getSaveFileName(
-                    self, "Exporter les Contrats de Location en PDF", default_name, "Fichiers PDF (*.pdf)"
-                )
-                if not filepath:
-                    return
-                _render_html_to_pdf(html_doc, filepath)
-                if QMessageBox.question(
-                    self, "PDF Généré",
-                    f"✅ Export PDF enregistré :\n{filepath}\n\nVoulez-vous l'ouvrir maintenant ?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-                ) == QMessageBox.StandardButton.Yes:
-                    QDesktopServices.openUrl(QUrl.fromLocalFile(filepath))
-            else:
-                _preview_print_html(self, html_doc, "Aperçu avant impression — Contrats de Location")
+                if action_choice["mode"] == "pdf":
+                    suffix = "avec_historique" if inclure_hist else "synthese"
+                    default_name = f"contrats_location_{suffix}_{date.today().strftime('%Y%m%d')}.pdf"
+                    filepath, _ = QFileDialog.getSaveFileName(
+                        self, "Exporter les Contrats de Location en PDF", default_name, "Fichiers PDF (*.pdf)"
+                    )
+                    if not filepath:
+                        return
+                    exporter_contrats_pdf(
+                        filepath, soc, contrats, inclure_historique=inclure_hist, titre_filtre=titre_f
+                    )
+                    if QMessageBox.question(
+                        self, "PDF Généré",
+                        f"✅ Export PDF enregistré :\n{filepath}\n\nVoulez-vous l'ouvrir maintenant ?",
+                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                    ) == QMessageBox.StandardButton.Yes:
+                        QDesktopServices.openUrl(QUrl.fromLocalFile(filepath))
+                else:
+                    import tempfile, os as _os
+                    tmp_path = _os.path.join(
+                        tempfile.gettempdir(),
+                        f"contrats_location_preview_{self.societe_id}.pdf",
+                    )
+                    exporter_contrats_pdf(
+                        tmp_path, soc, contrats, inclure_historique=inclure_hist, titre_filtre=titre_f
+                    )
+                    from paie_pdf_qt import afficher_apercu_pdf
+                    suffix = "avec_historique" if inclure_hist else "synthese"
+                    afficher_apercu_pdf(
+                        self,
+                        tmp_path,
+                        f"contrats_location_{suffix}_{date.today().strftime('%Y%m%d')}.pdf",
+                        title="Aperçu avant impression — Contrats de Location",
+                        landscape_mode=True,
+                    )
         except Exception as e:
             logger.error(f"Erreur export/impression contrats : {e}", exc_info=True)
             styled_critical(self, "Erreur", f"Impossible de générer l'édition PDF / impression : {e}")
@@ -2811,13 +2752,34 @@ class EcheancierLoyersDialogQt(QDialog):
             styled_critical(self, "Erreur Impression", str(e))
 
 
+def _fmt_date_fr(val: Any, default: str = "—") -> str:
+    """Convertit une date ISO (YYYY-MM-DD) ou date/datetime en DD/MM/YYYY."""
+    if not val:
+        return default
+    if isinstance(val, (datetime, date)):
+        return val.strftime("%d/%m/%Y")
+    s = str(val).strip()
+    if not s:
+        return default
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})", s)
+    if m:
+        return f"{m.group(3)}/{m.group(2)}/{m.group(1)}"
+    return s
+
+
+def _fmt_mt(val: float, signed: bool = False) -> str:
+    """Formate un montant avec séparateur de milliers espace et 3 décimales."""
+    fmt = f"{val:+,.3f}" if signed else f"{val:,.3f}"
+    return fmt.replace(",", " ")
+
+
 def build_contrats_location_html(
     soc: Any,
     contrats: list[Any],
     inclure_historique: bool = True,
     titre_filtre: str = "",
 ) -> str:
-    """Construit un document HTML A4 Paysage propre pour l'export PDF et l'impression des contrats."""
+    """Construit un document HTML A4 Paysage propre pour l'export et l'impression des contrats."""
     import html as _h
 
     soc_nom = _h.escape(str(getattr(soc, "raison_sociale", "") or "Société"))
@@ -2828,10 +2790,15 @@ def build_contrats_location_html(
     hist_badge = "Avec historique des augmentations" if inclure_historique else "Synthèse (sans historique)"
 
     tot_ch = tot_ch_rs = tot_pr = tot_pr_rs = 0.0
+    tot_init = tot_act = tot_rs = 0.0
     nb_actifs = 0
     for c in contrats:
-        l_m = float(getattr(c, "loyer_mensuel_ht", 0.0) or getattr(c, "loyer_initial_ht", 0.0) or 0.0)
+        l_i = float(getattr(c, "loyer_initial_ht", 0.0) or 0.0)
+        l_m = float(getattr(c, "loyer_mensuel_ht", 0.0) or l_i)
         rs_m = round(l_m * float(getattr(c, "taux_retenue", 0.15) or 0.0), 3)
+        tot_init += l_i
+        tot_act += l_m
+        tot_rs += rs_m
         if getattr(c, "is_actif", False):
             nb_actifs += 1
             if getattr(c, "is_produit", False):
@@ -2842,7 +2809,8 @@ def build_contrats_location_html(
                 tot_ch_rs += rs_m
 
     rows_html = []
-    for c in contrats:
+    for idx, c in enumerate(contrats):
+        bg = "#F8FAFC" if idx % 2 == 1 else "#FFFFFF"
         is_prod = bool(getattr(c, "is_produit", False))
         sens_lbl = "PRODUIT" if is_prod else "CHARGE"
         sens_color = "#0F766E" if is_prod else "#B45309"
@@ -2851,10 +2819,10 @@ def build_contrats_location_html(
         t_rs = float(getattr(c, "taux_retenue", 0.15) or 0.0)
         mt_rs = round(l_act * t_rs, 3)
         tva_str = f"{float(getattr(c, 'taux_tva', 19.0) or 0.0):.0f}%" if getattr(c, "soumis_tva", False) else "0%"
-        d_deb = _h.escape(str(getattr(c, "date_debut", "") or "—"))
-        d_fin = _h.escape(str(getattr(c, "date_fin", "") or "Indét."))
+        d_deb = _h.escape(_fmt_date_fr(getattr(c, "date_debut", None), "—"))
+        d_fin = _h.escape(_fmt_date_fr(getattr(c, "date_fin", None), "Indét."))
         ident = _h.escape(str(getattr(c, "bailleur_identifiant_fiscal", "") or getattr(c, "bailleur_cin", "") or "—"))
-        p_aug = _h.escape(str(getattr(c, "date_prochaine_augmentation", "") or "—"))
+        p_aug = _h.escape(_fmt_date_fr(getattr(c, "date_prochaine_augmentation", None), "—"))
         t_aug = float(getattr(c, "taux_augmentation", 0.0) or 0.0)
         clause = f"+{t_aug:.1f}%" if t_aug > 0 else "—"
         if getattr(c, "is_actif", False):
@@ -2863,20 +2831,31 @@ def build_contrats_location_html(
             st_html = f'<span style="color:#64748b;">Inactif ({d_fin})</span>'
 
         rows_html.append(
-            f"<tr>"
+            f"<tr style='background:{bg};'>"
             f"<td style='color:{sens_color};font-weight:bold;text-align:center;'>{sens_lbl}</td>"
             f"<td><b>{_h.escape(str(getattr(c, 'designation_local', '') or ''))}</b></td>"
             f"<td>{_h.escape(str(getattr(c, 'bailleur_nom', '') or ''))}</td>"
             f"<td>{ident}</td>"
             f"<td style='text-align:center;'>{d_deb} → {d_fin}</td>"
-            f"<td style='text-align:right;'>{l_init:,.3f}</td>"
-            f"<td style='text-align:right;font-weight:bold;'>{l_act:,.3f}</td>"
+            f"<td style='text-align:right;'>{_fmt_mt(l_init)}</td>"
+            f"<td style='text-align:right;font-weight:bold;'>{_fmt_mt(l_act)}</td>"
             f"<td style='text-align:center;'>{tva_str}</td>"
-            f"<td style='text-align:right;'>{t_rs*100:.1f}% ({mt_rs:,.3f})</td>"
+            f"<td style='text-align:right;'>{t_rs*100:.1f}% ({_fmt_mt(mt_rs)})</td>"
             f"<td style='text-align:center;'>{clause} / {p_aug}</td>"
             f"<td style='text-align:center;'>{st_html}</td>"
             f"</tr>"
         )
+
+    rows_html.append(
+        f"<tr style='background:#EFF6FF;font-weight:bold;'>"
+        f"<td colspan='5' style='text-align:right;color:#1E3A8A;'>TOTAL ({len(contrats)} contrat(s))</td>"
+        f"<td style='text-align:right;color:#1E3A8A;'>{_fmt_mt(tot_init)}</td>"
+        f"<td style='text-align:right;color:#1E3A8A;'>{_fmt_mt(tot_act)}</td>"
+        f"<td></td>"
+        f"<td style='text-align:right;color:#1E3A8A;'>{_fmt_mt(tot_rs)}</td>"
+        f"<td colspan='2'></td>"
+        f"</tr>"
+    )
 
     hist_sections = []
     if inclure_historique:
@@ -2888,18 +2867,19 @@ def build_contrats_location_html(
             if not augs:
                 continue
             a_rows = []
-            for a in augs:
+            for a_idx, a in enumerate(augs):
+                a_bg = "#F8FAFC" if a_idx % 2 == 1 else "#FFFFFF"
                 anc = float(getattr(a, "ancien_loyer", 0.0) or 0.0)
                 nouv = float(getattr(a, "nouveau_loyer", 0.0) or 0.0)
                 ecart = round(nouv - anc, 3)
                 tx = float(getattr(a, "taux_pourcentage", 0.0) or 0.0)
                 a_rows.append(
-                    f"<tr>"
-                    f"<td style='text-align:center;'>{_h.escape(str(getattr(a, 'date_effet', '') or '—'))}</td>"
-                    f"<td style='text-align:right;'>{anc:,.3f} DT</td>"
+                    f"<tr style='background:{a_bg};'>"
+                    f"<td style='text-align:center;'>{_h.escape(_fmt_date_fr(getattr(a, 'date_effet', None), '—'))}</td>"
+                    f"<td style='text-align:right;'>{_fmt_mt(anc)} DT</td>"
                     f"<td style='text-align:center;'>+{tx:.2f} %</td>"
-                    f"<td style='text-align:right;font-weight:bold;'>{nouv:,.3f} DT</td>"
-                    f"<td style='text-align:right;color:#0F766E;'>+{ecart:,.3f} DT</td>"
+                    f"<td style='text-align:right;font-weight:bold;'>{_fmt_mt(nouv)} DT</td>"
+                    f"<td style='text-align:right;color:#0F766E;'>+{_fmt_mt(ecart)} DT</td>"
                     f"<td>{_h.escape(str(getattr(a, 'motif', '') or '—'))}</td>"
                     f"</tr>"
                 )
@@ -2907,11 +2887,11 @@ def build_contrats_location_html(
             hist_sections.append(
                 f"<div style='margin-top:14px; page-break-inside:avoid;'>"
                 f"<h4 style='margin:0 0 4px 0; color:#1E3A8A; font-size:10pt;'>"
-                f"📈 Historique des augmentations — [{sens_tag}] "
+                f"Historique des augmentations — [{sens_tag}] "
                 f"{_h.escape(str(getattr(c, 'designation_local', '') or ''))} "
                 f"({_h.escape(str(getattr(c, 'bailleur_nom', '') or ''))}) — {len(augs)} palier(s)"
                 f"</h4>"
-                f"<table class='sub'>"
+                f"<table class='sub' width='100%'>"
                 f"<thead><tr><th>Date d'effet</th><th>Ancien Loyer HT</th><th>Taux</th>"
                 f"<th>Nouveau Loyer HT</th><th>Écart</th><th>Motif</th></tr></thead>"
                 f"<tbody>{''.join(a_rows)}</tbody></table></div>"
@@ -2922,7 +2902,7 @@ def build_contrats_location_html(
         if hist_sections:
             hist_block = (
                 "<h3 style='margin-top:18px; color:#0F172A; border-bottom:2px solid #2563EB; padding-bottom:4px;'>"
-                "📜 Détail de l'historique des augmentations de loyer</h3>"
+                "Détail de l'historique des augmentations de loyer</h3>"
                 + "".join(hist_sections)
             )
         else:
@@ -2937,25 +2917,25 @@ def build_contrats_location_html(
   body {{ font-family: 'Segoe UI', Arial, sans-serif; font-size: 8.5pt; color: #0F172A; }}
   h2 {{ margin: 0 0 4px 0; color: #1E3A8A; font-size: 13pt; }}
   .meta {{ color: #475569; font-size: 8.5pt; margin-bottom: 10px; }}
-  .kpi {{ background: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 6px; padding: 8px 12px; margin-bottom: 12px; font-size: 9pt; }}
   table {{ width: 100%; border-collapse: collapse; margin-top: 6px; }}
   th {{ background: #1E3A8A; color: #FFFFFF; padding: 5px 6px; border: 1px solid #1E3A8A; font-size: 8pt; }}
   td {{ padding: 4px 6px; border: 1px solid #CBD5E1; font-size: 8pt; }}
-  tr:nth-child(even) td {{ background: #F8FAFC; }}
   table.sub th {{ background: #475569; border-color: #475569; }}
 </style></head><body>
-  <h2>🏢 État des Contrats de Location{filtre_html}</h2>
+  <h2>État des Contrats de Location{filtre_html}</h2>
   <div class="meta">
     <b>{soc_nom}</b> — MF : {soc_mf}{(' — ' + soc_adr) if soc_adr else ''} &nbsp;|&nbsp;
     Édité le {today_str} &nbsp;|&nbsp; <i>{hist_badge}</i>
   </div>
-  <div class="kpi">
-    <b>{len(contrats)}</b> contrat(s) ({nb_actifs} actif(s)) &nbsp;|&nbsp;
-    <b>Charges actives :</b> {tot_ch:,.3f} DT/mois (RS : {tot_ch_rs:,.3f} DT) &nbsp;|&nbsp;
-    <b>Produits actifs :</b> {tot_pr:,.3f} DT/mois (RS subie : {tot_pr_rs:,.3f} DT) &nbsp;|&nbsp;
-    <b>Solde net :</b> {(tot_pr - tot_ch):+,.3f} DT/mois
-  </div>
-  <table>
+  <table width="100%" style="background:#F1F5F9;border:1px solid #CBD5E1;margin-bottom:10px;">
+    <tr>
+      <td style="border:none;padding:6px 10px;"><b>{len(contrats)}</b> contrat(s) ({nb_actifs} actif(s))</td>
+      <td style="border:none;padding:6px 10px;"><b>Charges actives :</b> {_fmt_mt(tot_ch)} DT/mois (RS : {_fmt_mt(tot_ch_rs)} DT)</td>
+      <td style="border:none;padding:6px 10px;"><b>Produits actifs :</b> {_fmt_mt(tot_pr)} DT/mois (RS subie : {_fmt_mt(tot_pr_rs)} DT)</td>
+      <td style="border:none;padding:6px 10px;text-align:right;"><b>Solde net :</b> {_fmt_mt(tot_pr - tot_ch, signed=True)} DT/mois</td>
+    </tr>
+  </table>
+  <table width="100%">
     <thead>
       <tr>
         <th>Sens</th><th>Local</th><th>Bailleur / Locataire</th><th>CIN / MF</th>
@@ -2985,6 +2965,8 @@ def _render_html_to_pdf(html_content: str, filepath: str) -> str:
     printer.setOutputFileName(filepath)
     _configure_a4_landscape_printer(printer)
     doc = QTextDocument()
+    doc.setDocumentMargin(0)
+    doc.setPageSize(printer.pageRect(QPrinter.Unit.Point).size())
     doc.setHtml(html_content)
     doc.print_(printer)
     return filepath
@@ -2997,11 +2979,415 @@ def exporter_contrats_pdf(
     inclure_historique: bool = True,
     titre_filtre: str = "",
 ) -> str:
-    """Exporte une liste de contrats de location en PDF A4 Paysage (avec ou sans historique)."""
-    html_content = build_contrats_location_html(
-        soc, contrats, inclure_historique=inclure_historique, titre_filtre=titre_filtre
+    """Exporte une liste de contrats de location en PDF A4 Paysage vectoriel (ReportLab)."""
+    import html as _h
+    import os as _os
+    from reportlab.lib import colors as rl_colors
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.lib.enums import TA_LEFT, TA_CENTER, TA_RIGHT
+    from reportlab.platypus import (
+        SimpleDocTemplate, Table, TableStyle, Paragraph, Spacer, KeepTogether, HRFlowable,
     )
-    return _render_html_to_pdf(html_content, filepath)
+    from reportlab.pdfgen import canvas as rl_canvas
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.ttfonts import TTFont
+
+    # Polices TrueType Unicode (support complet arabe + français) & reshaping BiDi
+    try:
+        from documents_salaries_pdf import _ensure_arabic_fonts, _ar
+        font_reg, font_bold = _ensure_arabic_fonts()
+    except Exception:
+        font_reg, font_bold = "Helvetica", "Helvetica-Bold"
+        def _ar(text: Any) -> str:
+            return str(text or "")
+
+    font_italic = font_reg
+    font_bold_italic = font_bold
+    if font_reg != "Helvetica":
+        for fname, fpath, target in (
+            ("ArialAR-Italic", r"C:\Windows\Fonts\ariali.ttf", "i"),
+            ("ArialAR-BoldItalic", r"C:\Windows\Fonts\arialbi.ttf", "bi"),
+        ):
+            if _os.path.exists(fpath):
+                try:
+                    if fname not in pdfmetrics.getRegisteredFontNames():
+                        pdfmetrics.registerFont(TTFont(fname, fpath))
+                    if target == "i":
+                        font_italic = fname
+                    else:
+                        font_bold_italic = fname
+                except Exception:
+                    pass
+        try:
+            pdfmetrics.registerFontFamily(
+                font_reg,
+                normal=font_reg,
+                bold=font_bold,
+                italic=font_italic,
+                boldItalic=font_bold_italic,
+            )
+        except Exception:
+            pass
+
+    def _pdf_txt(val: Any) -> str:
+        return _h.escape(_ar(str(val or "")))
+
+    soc_nom = str(getattr(soc, "raison_sociale", "") or "Société")
+    soc_mf = str(getattr(soc, "identifiant_fiscal", "") or "—")
+    soc_adr = str(getattr(soc, "adresse", "") or "")
+    today_str = date.today().strftime("%d/%m/%Y")
+    filtre_txt = f" — {titre_filtre}" if titre_filtre else ""
+    hist_badge = "Avec historique des augmentations" if inclure_historique else "Synthèse (sans historique)"
+
+    # Palette
+    NAVY = rl_colors.HexColor("#1E3A8A")
+    SLATE_DARK = rl_colors.HexColor("#0F172A")
+    SLATE_MED = rl_colors.HexColor("#475569")
+    SLATE_LIGHT = rl_colors.HexColor("#F8FAFC")
+    KPI_BG = rl_colors.HexColor("#F1F5F9")
+    TOTAL_BG = rl_colors.HexColor("#EFF6FF")
+    BORDER = rl_colors.HexColor("#CBD5E1")
+    SUB_HDR = rl_colors.HexColor("#334155")
+    BLUE_ACCENT = rl_colors.HexColor("#2563EB")
+
+    # Styles
+    base_styles = getSampleStyleSheet()
+    st_title = ParagraphStyle(
+        "LocTitle", parent=base_styles["Normal"],
+        fontName=font_bold, fontSize=14, leading=18, textColor=NAVY,
+    )
+    st_meta = ParagraphStyle(
+        "LocMeta", parent=base_styles["Normal"],
+        fontName=font_reg, fontSize=8.5, leading=12, textColor=SLATE_MED,
+    )
+    st_kpi_lbl = ParagraphStyle(
+        "LocKpiLbl", parent=base_styles["Normal"],
+        fontName=font_bold, fontSize=7.5, leading=10, textColor=SLATE_MED,
+    )
+    st_kpi_val = ParagraphStyle(
+        "LocKpiVal", parent=base_styles["Normal"],
+        fontName=font_bold, fontSize=9.5, leading=12, textColor=SLATE_DARK,
+    )
+    st_kpi_sub = ParagraphStyle(
+        "LocKpiSub", parent=base_styles["Normal"],
+        fontName=font_reg, fontSize=7.5, leading=10, textColor=SLATE_MED,
+    )
+    st_th = ParagraphStyle(
+        "LocTh", parent=base_styles["Normal"],
+        fontName=font_bold, fontSize=7.8, leading=10, textColor=rl_colors.white, alignment=TA_CENTER,
+    )
+    st_cell = ParagraphStyle(
+        "LocCell", parent=base_styles["Normal"],
+        fontName=font_reg, fontSize=7.8, leading=10, textColor=SLATE_DARK, alignment=TA_LEFT,
+    )
+    st_cell_c = ParagraphStyle("LocCellC", parent=st_cell, alignment=TA_CENTER)
+    st_cell_r = ParagraphStyle("LocCellR", parent=st_cell, alignment=TA_RIGHT)
+    st_cell_b = ParagraphStyle("LocCellB", parent=st_cell, fontName=font_bold)
+    st_cell_rb = ParagraphStyle("LocCellRB", parent=st_cell_r, fontName=font_bold)
+    st_tot_r = ParagraphStyle(
+        "LocTotR", parent=st_cell_rb, textColor=NAVY, fontSize=8.2,
+    )
+    st_sec = ParagraphStyle(
+        "LocSec", parent=base_styles["Normal"],
+        fontName=font_bold, fontSize=10.5, leading=14, textColor=SLATE_DARK,
+        spaceBefore=6, spaceAfter=3,
+    )
+    st_sub = ParagraphStyle(
+        "LocSub", parent=base_styles["Normal"],
+        fontName=font_bold, fontSize=8.8, leading=12, textColor=NAVY,
+        spaceBefore=4, spaceAfter=3,
+    )
+
+    # Canvas numéroté avec pied de page propre
+    footer_left = f"{_ar(soc_nom)}  —  État des Contrats de Location  |  Édité le {today_str}"
+
+    class _ContratsCanvas(rl_canvas.Canvas):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._saved_page_states = []
+
+        def showPage(self):
+            self._saved_page_states.append(dict(self.__dict__))
+            self._startPage()
+
+        def save(self):
+            num_pages = len(self._saved_page_states)
+            for state in self._saved_page_states:
+                self.__dict__.update(state)
+                self._draw_footer(num_pages)
+                super().showPage()
+            super().save()
+
+        def _draw_footer(self, page_count: int):
+            self.saveState()
+            page_w, _ = landscape(A4)
+            self.setStrokeColor(BORDER)
+            self.setLineWidth(0.5)
+            self.line(12 * mm, 11 * mm, page_w - 12 * mm, 11 * mm)
+            self.setFont(font_reg, 7.5)
+            self.setFillColor(SLATE_MED)
+            self.drawString(12 * mm, 7.2 * mm, footer_left)
+            self.drawRightString(page_w - 12 * mm, 7.2 * mm, f"Page {self._pageNumber} / {page_count}")
+            self.restoreState()
+
+    doc = SimpleDocTemplate(
+        filepath,
+        pagesize=landscape(A4),
+        leftMargin=12 * mm,
+        rightMargin=12 * mm,
+        topMargin=12 * mm,
+        bottomMargin=15 * mm,
+        title=f"État des Contrats de Location{filtre_txt}",
+        author=soc_nom,
+    )
+    usable_w = landscape(A4)[0] - 24 * mm  # 273 mm
+
+    # Totaux
+    tot_ch = tot_ch_rs = tot_pr = tot_pr_rs = 0.0
+    tot_init = tot_act = tot_rs = 0.0
+    nb_actifs = 0
+    for c in contrats:
+        l_i = float(getattr(c, "loyer_initial_ht", 0.0) or 0.0)
+        l_m = float(getattr(c, "loyer_mensuel_ht", 0.0) or l_i)
+        rs_m = round(l_m * float(getattr(c, "taux_retenue", 0.15) or 0.0), 3)
+        tot_init += l_i
+        tot_act += l_m
+        tot_rs += rs_m
+        if getattr(c, "is_actif", False):
+            nb_actifs += 1
+            if getattr(c, "is_produit", False):
+                tot_pr += l_m
+                tot_pr_rs += rs_m
+            else:
+                tot_ch += l_m
+                tot_ch_rs += rs_m
+
+    story: list[Any] = []
+
+    # 1. En-tête document
+    meta_parts = [f"<b>{_pdf_txt(soc_nom)}</b>", f"MF : {_h.escape(soc_mf)}"]
+    if soc_adr:
+        meta_parts.append(_pdf_txt(soc_adr))
+    hdr_left = [
+        Paragraph(f"État des Contrats de Location{_pdf_txt(filtre_txt)}", st_title),
+        Paragraph(" — ".join(meta_parts), st_meta),
+    ]
+    hdr_right = Paragraph(
+        f"<font color='#475569'>Édité le <b>{today_str}</b><br/><i>{_h.escape(hist_badge)}</i></font>",
+        ParagraphStyle("LocHdrR", parent=st_meta, alignment=TA_RIGHT),
+    )
+    hdr_tbl = Table([[hdr_left, hdr_right]], colWidths=[usable_w * 0.72, usable_w * 0.28])
+    hdr_tbl.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "BOTTOM"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.append(hdr_tbl)
+    story.append(HRFlowable(width="100%", thickness=1.5, color=NAVY, spaceBefore=0, spaceAfter=6))
+
+    # 2. Bandeau KPI (4 cartes alignées sur 100% largeur)
+    solde_net = tot_pr - tot_ch
+    solde_color = "#0F766E" if solde_net >= 0 else "#B45309"
+    kpi_cells = [
+        [
+            Paragraph("CONTRATS", st_kpi_lbl),
+            Paragraph(f"{len(contrats)} contrat(s)", st_kpi_val),
+            Paragraph(f"{nb_actifs} actif(s) · {len(contrats) - nb_actifs} inactif(s)", st_kpi_sub),
+        ],
+        [
+            Paragraph("CHARGES ACTIVES (LOYERS PAYÉS)", st_kpi_lbl),
+            Paragraph(f"<font color='#B45309'>{_fmt_mt(tot_ch)} DT/mois</font>", st_kpi_val),
+            Paragraph(f"RS mensuelle : {_fmt_mt(tot_ch_rs)} DT", st_kpi_sub),
+        ],
+        [
+            Paragraph("PRODUITS ACTIFS (LOYERS PERÇUS)", st_kpi_lbl),
+            Paragraph(f"<font color='#0F766E'>{_fmt_mt(tot_pr)} DT/mois</font>", st_kpi_val),
+            Paragraph(f"RS subie : {_fmt_mt(tot_pr_rs)} DT", st_kpi_sub),
+        ],
+        [
+            Paragraph("SOLDE NET MENSUEL", st_kpi_lbl),
+            Paragraph(f"<font color='{solde_color}'>{_fmt_mt(solde_net, signed=True)} DT/mois</font>", st_kpi_val),
+            Paragraph(f"Total RS (tous contrats) : {_fmt_mt(tot_rs)} DT", st_kpi_sub),
+        ],
+    ]
+    kpi_tbl = Table([kpi_cells], colWidths=[usable_w * 0.20, usable_w * 0.27, usable_w * 0.27, usable_w * 0.26])
+    kpi_tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), KPI_BG),
+        ("BOX", (0, 0), (-1, -1), 0.6, BORDER),
+        ("INNERGRID", (0, 0), (-1, -1), 0.6, BORDER),
+        ("LEFTPADDING", (0, 0), (-1, -1), 7),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+        ("TOPPADDING", (0, 0), (-1, -1), 5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+    ]))
+    story.append(kpi_tbl)
+    story.append(Spacer(1, 5 * mm))
+
+    # 3. Tableau principal des contrats (somme des largeurs = 273 mm)
+    col_w = [
+        18 * mm,  # Sens
+        31 * mm,  # Local
+        40 * mm,  # Bailleur / Locataire
+        24 * mm,  # CIN / MF
+        35 * mm,  # Période
+        22 * mm,  # Loyer Init.
+        22 * mm,  # Loyer Actuel
+        11 * mm,  # TVA
+        27 * mm,  # RS (Taux / Mt)
+        29 * mm,  # Augm. / Proch.
+        14 * mm,  # Statut
+    ]
+    headers = [
+        "Sens", "Local", "Bailleur / Locataire", "CIN / MF",
+        "Période", "Loyer Init.", "Loyer Actuel", "TVA",
+        "RS (Taux / Mt)", "Augm. / Proch.", "Statut",
+    ]
+    data_rows: list[list[Any]] = [[Paragraph(h, st_th) for h in headers]]
+    for c in contrats:
+        is_prod = bool(getattr(c, "is_produit", False))
+        sens_lbl = "PRODUIT" if is_prod else "CHARGE"
+        sens_hex = "#0F766E" if is_prod else "#B45309"
+        l_init = float(getattr(c, "loyer_initial_ht", 0.0) or 0.0)
+        l_act = float(getattr(c, "loyer_mensuel_ht", 0.0) or l_init)
+        t_rs = float(getattr(c, "taux_retenue", 0.15) or 0.0)
+        mt_rs = round(l_act * t_rs, 3)
+        tva_str = f"{float(getattr(c, 'taux_tva', 19.0) or 0.0):.0f}%" if getattr(c, "soumis_tva", False) else "0%"
+        d_deb = _fmt_date_fr(getattr(c, "date_debut", None), "—")
+        d_fin = _fmt_date_fr(getattr(c, "date_fin", None), "Indét.")
+        ident = str(getattr(c, "bailleur_identifiant_fiscal", "") or getattr(c, "bailleur_cin", "") or "—")
+        p_aug = _fmt_date_fr(getattr(c, "date_prochaine_augmentation", None), "—")
+        t_aug = float(getattr(c, "taux_augmentation", 0.0) or 0.0)
+        clause = f"+{t_aug:.1f}%" if t_aug > 0 else "—"
+        if getattr(c, "is_actif", False):
+            st_p = Paragraph("<font color='#166534'><b>Actif</b></font>", st_cell_c)
+        else:
+            st_p = Paragraph(f"<font color='#64748B'>Inactif</font>", st_cell_c)
+
+        data_rows.append([
+            Paragraph(f"<font color='{sens_hex}'><b>{sens_lbl}</b></font>", st_cell_c),
+            Paragraph(_pdf_txt(getattr(c, "designation_local", "")), st_cell_b),
+            Paragraph(_pdf_txt(getattr(c, "bailleur_nom", "")), st_cell),
+            Paragraph(_pdf_txt(ident), st_cell_c),
+            Paragraph(f"{_h.escape(d_deb)} → {_h.escape(d_fin)}", st_cell_c),
+            Paragraph(_fmt_mt(l_init), st_cell_r),
+            Paragraph(_fmt_mt(l_act), st_cell_rb),
+            Paragraph(tva_str, st_cell_c),
+            Paragraph(f"{t_rs*100:.1f}% ({_fmt_mt(mt_rs)})", st_cell_r),
+            Paragraph(f"{clause} / {_h.escape(p_aug)}", st_cell_c),
+            st_p,
+        ])
+
+    # Ligne TOTAL
+    total_row_idx = len(data_rows)
+    data_rows.append([
+        Paragraph(f"TOTAL ({len(contrats)} contrat(s))", st_tot_r),
+        "", "", "", "",
+        Paragraph(_fmt_mt(tot_init), st_tot_r),
+        Paragraph(_fmt_mt(tot_act), st_tot_r),
+        "",
+        Paragraph(_fmt_mt(tot_rs), st_tot_r),
+        "", "",
+    ])
+
+    main_tbl = Table(data_rows, colWidths=col_w, repeatRows=1)
+    main_style = [
+        ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+        ("GRID", (0, 0), (-1, -1), 0.45, BORDER),
+        ("BOX", (0, 0), (-1, -1), 0.75, NAVY),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 4),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 4),
+        ("TOPPADDING", (0, 0), (-1, 0), 5.5),
+        ("BOTTOMPADDING", (0, 0), (-1, 0), 5.5),
+        ("TOPPADDING", (0, 1), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 1), (-1, -1), 4),
+        ("SPAN", (0, total_row_idx), (4, total_row_idx)),
+        ("SPAN", (9, total_row_idx), (10, total_row_idx)),
+        ("BACKGROUND", (0, total_row_idx), (-1, total_row_idx), TOTAL_BG),
+        ("LINEABOVE", (0, total_row_idx), (-1, total_row_idx), 1.0, NAVY),
+        ("TOPPADDING", (0, total_row_idx), (-1, total_row_idx), 5),
+        ("BOTTOMPADDING", (0, total_row_idx), (-1, total_row_idx), 5),
+    ]
+    for r_i in range(1, total_row_idx):
+        if r_i % 2 == 0:
+            main_style.append(("BACKGROUND", (0, r_i), (-1, r_i), SLATE_LIGHT))
+    main_tbl.setStyle(TableStyle(main_style))
+    story.append(main_tbl)
+
+    # 4. Historique des augmentations de loyer (pleine largeur 273 mm)
+    if inclure_historique:
+        story.append(Spacer(1, 6 * mm))
+        story.append(Paragraph("Détail de l'historique des augmentations de loyer", st_sec))
+        story.append(HRFlowable(width="100%", thickness=1.2, color=BLUE_ACCENT, spaceBefore=0, spaceAfter=4))
+
+        sub_col_w = [26 * mm, 34 * mm, 22 * mm, 36 * mm, 32 * mm, 123 * mm]  # = 273 mm
+        sub_headers = ["Date d'effet", "Ancien Loyer HT", "Taux", "Nouveau Loyer HT", "Écart", "Motif"]
+
+        has_any_aug = False
+        for c in contrats:
+            augs = sorted(
+                list(getattr(c, "augmentations", None) or []),
+                key=lambda a: str(getattr(a, "date_effet", "") or "")
+            )
+            if not augs:
+                continue
+            has_any_aug = True
+            sens_tag = "PRODUIT" if getattr(c, "is_produit", False) else "CHARGE"
+            local_txt = _pdf_txt(getattr(c, "designation_local", ""))
+            bail_txt = _pdf_txt(getattr(c, "bailleur_nom", ""))
+            sub_title = Paragraph(
+                f"Historique des augmentations — [{sens_tag}] {local_txt} ({bail_txt}) — {len(augs)} palier(s)",
+                st_sub,
+            )
+
+            a_data: list[list[Any]] = [[Paragraph(h, st_th) for h in sub_headers]]
+            for a in augs:
+                anc = float(getattr(a, "ancien_loyer", 0.0) or 0.0)
+                nouv = float(getattr(a, "nouveau_loyer", 0.0) or 0.0)
+                ecart = round(nouv - anc, 3)
+                tx = float(getattr(a, "taux_pourcentage", 0.0) or 0.0)
+                a_data.append([
+                    Paragraph(_h.escape(_fmt_date_fr(getattr(a, "date_effet", None), "—")), st_cell_c),
+                    Paragraph(f"{_fmt_mt(anc)} DT", st_cell_r),
+                    Paragraph(f"+{tx:.2f} %", st_cell_c),
+                    Paragraph(f"{_fmt_mt(nouv)} DT", st_cell_rb),
+                    Paragraph(f"<font color='#0F766E'><b>+{_fmt_mt(ecart)} DT</b></font>", st_cell_r),
+                    Paragraph(_pdf_txt(getattr(a, "motif", "") or "—"), st_cell),
+                ])
+
+            sub_tbl = Table(a_data, colWidths=sub_col_w, repeatRows=1)
+            sub_style = [
+                ("BACKGROUND", (0, 0), (-1, 0), SUB_HDR),
+                ("GRID", (0, 0), (-1, -1), 0.45, BORDER),
+                ("BOX", (0, 0), (-1, -1), 0.65, SUB_HDR),
+                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+                ("LEFTPADDING", (0, 0), (-1, -1), 5),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+                ("TOPPADDING", (0, 0), (-1, 0), 4.5),
+                ("BOTTOMPADDING", (0, 0), (-1, 0), 4.5),
+                ("TOPPADDING", (0, 1), (-1, -1), 3.8),
+                ("BOTTOMPADDING", (0, 1), (-1, -1), 3.8),
+            ]
+            for r_i in range(1, len(a_data)):
+                if r_i % 2 == 0:
+                    sub_style.append(("BACKGROUND", (0, r_i), (-1, r_i), SLATE_LIGHT))
+            sub_tbl.setStyle(TableStyle(sub_style))
+            aug_block: list[Any] = [sub_title, sub_tbl, Spacer(1, 3.5 * mm)]
+            story.append(KeepTogether(aug_block))
+
+        if not has_any_aug:
+            story.append(Paragraph(
+                "<i><font color='#64748B'>Aucune augmentation enregistrée sur les contrats sélectionnés.</font></i>",
+                st_meta,
+            ))
+
+    doc.build(story, canvasmaker=_ContratsCanvas)
+    return filepath
 
 
 def _preview_print_html(parent, html_content: str, title: str = "Aperçu avant impression"):
@@ -3015,6 +3401,8 @@ def _preview_print_html(parent, html_content: str, title: str = "Aperçu avant i
 
     def _paint(p):
         doc = QTextDocument()
+        doc.setDocumentMargin(0)
+        doc.setPageSize(p.pageRect(QPrinter.Unit.Point).size())
         doc.setHtml(html_content)
         doc.print_(p)
 
