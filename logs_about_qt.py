@@ -417,7 +417,9 @@ class AboutDialog(QDialog):
         title_col.addWidget(lbl_sub)
 
         badge_row = QHBoxLayout()
-        badge = QLabel(f"  v{APP_VERSION} · Release Candidate  ")
+        _v_low = APP_VERSION.lower()
+        _stage = "Alpha" if "alpha" in _v_low else ("Beta" if "beta" in _v_low else ("Release Candidate" if "rc" in _v_low else "Stable"))
+        badge = QLabel(f"  v{APP_VERSION} · {_stage}  ")
         badge.setStyleSheet(
             f"background: {COLORS.get('primary', '#2563EB')}22; "
             f"color: {COLORS.get('primary', '#2563EB')}; "

@@ -181,8 +181,8 @@ def test_synchroniser_retenues_loyers_dans_declaration(session):
     assert decl.montant_total >= 300.0
 
 def test_export_tej_loyer_operation_mapping():
-    """Vérifie que les codes de retenue loyer (1, 4, 5) pointent bien vers RS1_000002."""
-    assert DGI_TO_TEJ_OPERATION.get(1) == "RS1_000002"
+    """Vérifie que les codes de retenue loyer (4, 5) pointent bien vers RS1_000002 (et code 1 = salaires)."""
+    assert DGI_TO_TEJ_OPERATION.get(1) is None
     assert DGI_TO_TEJ_OPERATION.get(4) == "RS1_000002"
     assert DGI_TO_TEJ_OPERATION.get(5) == "RS1_000002"
     assert DGI_TO_TEJ_OPERATION.get(11) == "RS1_000001"

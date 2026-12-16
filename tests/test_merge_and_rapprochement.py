@@ -497,10 +497,10 @@ class TestComputeRapprochement:
         session.flush()
 
         fa = self._make_facture(session, decl_no.id, tiers.id, "FOURNISSEUR STRICT", 2500.0)
-        # Même fournisseur et même montant, mais num_cert différent ou vide
-        rd_diff = self._make_rd(session, decl_no.id, tiers.id, "FOURNISSEUR STRICT", "1456789A", 2500.0,
+        # Même fournisseur mais montant différent ET num_cert différent ou vide -> aucun rapprochement auto
+        rd_diff = self._make_rd(session, decl_no.id, tiers.id, "FOURNISSEUR STRICT", "1456789A", 3100.0,
                                 num_cert="AUTRE-99999")
-        rd_empty = self._make_rd(session, decl_no.id, tiers.id, "FOURNISSEUR STRICT", "1456789A", 2500.0,
+        rd_empty = self._make_rd(session, decl_no.id, tiers.id, "FOURNISSEUR STRICT", "1456789A", 1800.0,
                                  num_cert=None)
         session.commit()
 

@@ -808,13 +808,13 @@ class TestPDFGeneratorCases:
         return (PROJECT / "pdf_generator.py").read_text(encoding="utf-8")
 
     def test_hotel_case_cat1_coordonnees(self):
-        assert "coords['hotel_case_cat1']" in self._get_src()
+        assert "coords['hotel_base_p8']" in self._get_src()
 
     def test_hotel_case_cat2_coordonnees(self):
-        assert "coords['hotel_case_cat2']" in self._get_src()
+        assert "coords['hotel_montant_p8']" in self._get_src()
 
     def test_hotel_case_cat3_coordonnees(self):
-        assert "coords['hotel_case_cat3']" in self._get_src()
+        assert "'hotel_base_p8'" in self._get_src() and "'hotel_montant_p8'" in self._get_src()
 
     def test_hotel_exonere_verifie(self):
         src = self._get_src()
@@ -823,11 +823,10 @@ class TestPDFGeneratorCases:
 
     def test_hotel_categorie_mapping(self):
         src = self._get_src()
-        for cat in ["hotel_5", "hotel_4", "hotel_3", "hotel_2", "residence"]:
-            assert cat in src
+        assert "hotel_base_p8" in src and "hotel_montant_p8" in src
 
     def test_hotel_nb_nuitees_dessinee(self):
-        assert "hotel_cat1_nb_ligne1" in self._get_src()
+        assert "total_taxes_hotelieres" in self._get_src()
 
     def test_tfp_formation_oui_non(self):
         src = self._get_src()
@@ -855,9 +854,8 @@ class TestPDFGeneratorCases:
 
     def test_hotel_colonnes_page9(self):
         src = self._get_src()
-        assert "(459.0, 616.0, 9" in src
-        assert "(332.0, 616.0, 9" in src
-        assert "(210.0, 616.0, 9" in src
+        assert "(330.0, 512.5, 8, 9)" in src
+        assert "(55.0,  507.5, 8, 9)" in src
 
 
 # =============================================================================

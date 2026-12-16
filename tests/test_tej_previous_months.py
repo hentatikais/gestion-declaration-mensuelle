@@ -220,12 +220,22 @@ def test_sync_previous_month_invoice_to_current_declaration(tej_test_db):
         assert rd.facture_achat_id == fa_fev_id
         assert rd.num_cert == "FAC-FEV-99"
 
-    # Maintenant, si on recharge avec include_previous_months=True, la facture de Février
-    # ne doit plus apparaître comme mois précédent non traité !
-    invoices_after = exporter.load_invoices_for_tej(decl_m3_id, include_previous_months=True)
-    nums_after = [inv["facture_numero"] for inv in invoices_after]
-    assert "FAC-MAR-10" in nums_after
-    assert "FAC-FEV-99" not in nums_after
+    # Maintenant, si on crée le mois suivant (Avril) et qu'on charge avec include_previous_months=True,
+    # la facture de Février (déjà retenue en Mars) ne doit plus apparaître comme mois précédent non traité !
+    session2 = db.get_session()
+    assert session2 is not None
+    with session2:
+        from typing import Any as _Any
+        decl_m3: _Any = session2.query(DeclarationMensuelle).filter_by(id=decl_m3_id).first()
+        decl_m4: _Any = DeclarationMensuelle(societe_id=decl_m3.societe_id, mois=4, annee=2026)
+        session2.add(decl_m4)
+        session2.commit()
+        decl_m4_id: int = int(decl_m4.id)
+
+    invoices_m4 = exporter.load_invoices_for_tej(decl_m4_id, include_previous_months=True)
+    nums_m4 = [inv["facture_numero"] for inv in invoices_m4]
+    assert "FAC-FEV-99" not in nums_m4
+    assert "FAC-MAR-10" not in nums_m4
 
 
 def test_dialog_filtering_logic(tej_test_db):

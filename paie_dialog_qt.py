@@ -84,54 +84,184 @@ def calculer_brut_depuis_pointage(
     }
 
 
-def verifier_eligibilite_et_prorata_entree(
+def _get_prof_val(obj: Any, key: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _ferie_day_num(entry: Any) -> Optional[int]:
+    if not isinstance(entry, dict):
+        return None
+    d_raw = entry.get("day")
+    if isinstance(d_raw, int) and 1 <= d_raw <= 31:
+        return d_raw
+    s = str(entry.get("date", "") or "").strip()
+    if len(s) >= 2 and "/" in s:
+        try:
+            d_val = int(s.split("/", 1)[0])
+            if 1 <= d_val <= 31:
+                return d_val
+        except ValueError:
+            pass
+    return None
+
+
+def calculer_pointage_salarie(
     tiers_obj: Any,
     annee: int,
     mois: int,
-    jours_travailles_defaut: float = 26.0,
+    base_jours_mois: float = 26.0,
+    cal_info: Optional[dict[str, Any]] = None,
     jours_feries_defaut: float = 0.0,
-) -> tuple[bool, float, float]:
-    """Vérifie si un salarié est éligible à la paie de `(annee, mois)` selon `date_entree`
-    et `date_sortie`, et retourne `(eligible, jours_travailles, jours_feries)`.
+    jours_feries_override: Optional[float] = None,
+    jours_conges: float = 0.0,
+    jours_absences_payees: float = 0.0,
+    jours_absences_non_payees: float = 0.0,
+) -> dict[str, Any]:
+    """Calcule l'éligibilité, la capacité de présence (entrée/sortie en cours de mois),
+    les jours fériés payés sur la période de présence et les jours travaillés nets :
 
-    - Si `date_entree` est vide ou postérieure à `(annee, mois)` -> `(False, 0.0, 0.0)`.
-    - Si le salarié est inactif et sorti avant `(annee, mois)` (ou sans `date_sortie`) -> `(False, 0.0, 0.0)`.
-    - Si `date_entree` tombe dans `(annee, mois)` avec `day > 1` -> proratise les jours
-      travaillés et fériés sur `(nb_jours_mois - de.day + 1) / nb_jours_mois`.
+      Jrs Trav. = max(0, Capacité présence - Jrs Fériés - Jrs Congés - Abs. Payées - Abs. Non Payées)
+
+    Accepte un objet ORM `Tiers` ou un dict profil contenant `date_entree`, `date_sortie`, `salarie_actif`.
     """
     import calendar
 
-    de = getattr(tiers_obj, "date_entree", None)
+    base_m = max(1.0, float(base_jours_mois or 26.0))
+    j_fer_full = float(
+        cal_info.get("jours_feries_payes", jours_feries_defaut)
+        if isinstance(cal_info, dict)
+        else jours_feries_defaut
+    )
+    de = _get_prof_val(tiers_obj, "date_entree", None)
     if de is None or not hasattr(de, "year"):
-        return False, 0.0, 0.0
+        return {
+            "eligible": False, "capacite_presence": 0.0, "jours_feries": 0.0,
+            "jours_travailles": 0.0, "prorata_periode": False,
+        }
     if (de.year, de.month) > (annee, mois):
-        return False, 0.0, 0.0
+        return {
+            "eligible": False, "capacite_presence": 0.0, "jours_feries": 0.0,
+            "jours_travailles": 0.0, "prorata_periode": False,
+        }
 
-    actif_flag = getattr(tiers_obj, "salarie_actif", True)
-    ds = getattr(tiers_obj, "date_sortie", None)
-    if actif_flag is False:
-        if ds is None or not hasattr(ds, "year"):
-            return False, 0.0, 0.0
+    actif_flag = _get_prof_val(tiers_obj, "salarie_actif", True)
+    ds = _get_prof_val(tiers_obj, "date_sortie", None)
+    if ds is not None and hasattr(ds, "year"):
         if (ds.year, ds.month) < (annee, mois):
-            return False, 0.0, 0.0
+            return {
+                "eligible": False, "capacite_presence": 0.0, "jours_feries": 0.0,
+                "jours_travailles": 0.0, "prorata_periode": False,
+            }
+    elif actif_flag is False:
+        return {
+            "eligible": False, "capacite_presence": 0.0, "jours_feries": 0.0,
+            "jours_travailles": 0.0, "prorata_periode": False,
+        }
 
     nb_jours_mois = calendar.monthrange(annee, mois)[1]
-    j_trav = float(jours_travailles_defaut)
-    j_fer = float(jours_feries_defaut)
-
     jour_debut = de.day if ((de.year, de.month) == (annee, mois) and de.day > 1) else 1
     jour_fin = (
         ds.day
         if (ds is not None and hasattr(ds, "year") and (ds.year, ds.month) == (annee, mois) and ds.day < nb_jours_mois)
         else nb_jours_mois
     )
-    if jour_debut > 1 or jour_fin < nb_jours_mois:
-        jours_presence = max(0, jour_fin - jour_debut + 1)
-        ratio_presence = jours_presence / float(nb_jours_mois)
-        j_trav = round(j_trav * ratio_presence, 1)
-        j_fer = round(j_fer * ratio_presence, 1)
+    if jour_fin < jour_debut:
+        return {
+            "eligible": False, "capacite_presence": 0.0, "jours_feries": 0.0,
+            "jours_travailles": 0.0, "prorata_periode": True,
+        }
 
-    return True, j_trav, j_fer
+    is_prorata = (jour_debut > 1 or jour_fin < nb_jours_mois)
+    mode = str(cal_info.get("mode", "") or "") if isinstance(cal_info, dict) else ""
+
+    if not is_prorata:
+        capacite_presence = base_m
+        j_fer = j_fer_full
+    else:
+        jours_presence_cal = max(0, jour_fin - jour_debut + 1)
+        ratio_cal = jours_presence_cal / float(nb_jours_mois)
+        liste_feries = cal_info.get("liste_feries") if isinstance(cal_info, dict) else None
+        if isinstance(liste_feries, list):
+            j_fer = float(
+                sum(
+                    1
+                    for f in liste_feries
+                    if (d_num := _ferie_day_num(f)) is not None
+                    and jour_debut <= d_num <= jour_fin
+                    and str(f.get("sur_repos", "0")) != "1"
+                )
+            )
+        else:
+            j_fer = round(j_fer_full * ratio_cal, 1)
+
+        if mode == "calendaire":
+            capacite_presence = float(jours_presence_cal)
+        else:
+            if isinstance(cal_info, dict) and "repos_effectif" in cal_info:
+                repos_set = set(int(x) for x in (cal_info.get("repos_effectif") or []))
+            elif mode in ("ouvres", "forfait_22") or (not mode and base_m <= 22.5):
+                repos_set = {5, 6}
+            else:
+                repos_set = {6}
+            ouv_mois = sum(
+                1 for d in range(1, nb_jours_mois + 1) if date(annee, mois, d).weekday() not in repos_set
+            )
+            ouv_pres = sum(
+                1 for d in range(jour_debut, jour_fin + 1) if date(annee, mois, d).weekday() not in repos_set
+            )
+            if mode in ("ouvrables", "ouvres") and abs(base_m - float(ouv_mois)) < 0.01:
+                capacite_presence = float(ouv_pres)
+            elif ouv_mois > 0:
+                capacite_presence = round(base_m * (ouv_pres / float(ouv_mois)), 1)
+            else:
+                capacite_presence = round(base_m * ratio_cal, 1)
+
+    j_fer_eff = float(jours_feries_override) if jours_feries_override is not None else j_fer
+    j_cong = max(0.0, float(jours_conges or 0.0))
+    j_ap = max(0.0, float(jours_absences_payees or 0.0))
+    j_anp = max(0.0, float(jours_absences_non_payees or 0.0))
+    j_trav = max(0.0, round(capacite_presence - j_fer_eff - j_cong - j_ap - j_anp, 1))
+    return {
+        "eligible": True,
+        "capacite_presence": round(capacite_presence, 1),
+        "jours_feries": round(j_fer_eff, 1),
+        "jours_travailles": j_trav,
+        "prorata_periode": is_prorata,
+    }
+
+
+def verifier_eligibilite_et_prorata_entree(
+    tiers_obj: Any,
+    annee: int,
+    mois: int,
+    jours_travailles_defaut: float = 26.0,
+    jours_feries_defaut: float = 0.0,
+    cal_info: Optional[dict[str, Any]] = None,
+) -> tuple[bool, float, float]:
+    """Vérifie si un salarié est éligible à la paie de `(annee, mois)` selon `date_entree`
+    et `date_sortie`, et retourne `(eligible, jours_travailles, jours_feries)`.
+
+    - Si `date_entree` est vide ou postérieure à `(annee, mois)` -> `(False, 0.0, 0.0)`.
+    - Si `date_sortie` est antérieure à `(annee, mois)` (ou salarié inactif sans `date_sortie`) -> `(False, 0.0, 0.0)`.
+    - Si `date_entree` et/ou `date_sortie` tombent dans `(annee, mois)` -> calcule les jours
+      travaillés et fériés exactement sur la fenêtre de présence `[jour_debut, jour_fin]`.
+    """
+    base_m = float(
+        cal_info.get("base_jours", jours_travailles_defaut + jours_feries_defaut)
+        if isinstance(cal_info, dict)
+        else (jours_travailles_defaut + jours_feries_defaut)
+    )
+    res = calculer_pointage_salarie(
+        tiers_obj=tiers_obj,
+        annee=annee,
+        mois=mois,
+        base_jours_mois=base_m if base_m > 0.0 else 26.0,
+        cal_info=cal_info,
+        jours_feries_defaut=jours_feries_defaut,
+    )
+    return bool(res["eligible"]), float(res["jours_travailles"]), float(res["jours_feries"])
 
 
 
@@ -641,7 +771,7 @@ class _PaieLigneDialog(QDialog):
         auto_fit_dialog(self)
 
     def _build_ui(self):
-        from config_manager import get_paie_config
+        from config_manager import get_paie_config, calculer_calendrier_mois
         from irpp_is_acomptes_dialog_qt import parse_bareme_irpp_json
         import json as _json
         pcfg = get_paie_config()
@@ -651,6 +781,8 @@ class _PaieLigneDialog(QDialog):
         raw_bar = pcfg.get("bareme_irpp")
         self._bareme_irpp = parse_bareme_irpp_json(_json.dumps(raw_bar)) if raw_bar else None
         self._regimes_primes: dict[str, dict[str, bool]] = {}
+        self._dlg_cal_info: Optional[dict[str, Any]] = None
+        self._picked_tiers_meta: dict[str, Any] = {}
         at_val = 0.0
 
         vl = QVBoxLayout(self)
@@ -680,6 +812,14 @@ class _PaieLigneDialog(QDialog):
                 soc_obj = session.get(Societe, self.societe_id) if self.societe_id else None
                 if soc_obj is not None and getattr(soc_obj, "taux_accident_travail", None) is not None:
                     at_val = float(soc_obj.taux_accident_travail or 0.0)
+                if self.annee and self.mois:
+                    _cal_cfg_d = dict(pcfg.get("calendrier_paie") or {})
+                    if soc_obj is not None:
+                        if getattr(soc_obj, "paie_mode_calendrier", None):
+                            _cal_cfg_d["mode"] = str(soc_obj.paie_mode_calendrier)
+                        if getattr(soc_obj, "paie_regime_horaire", None):
+                            _cal_cfg_d["regime_horaire"] = str(soc_obj.paie_regime_horaire)
+                    self._dlg_cal_info = calculer_calendrier_mois(self.annee, self.mois, _cal_cfg_d)
                 try:
                     from grilles_salaires_dialog_qt import get_active_regimes_primes
                     _ref_d = date(self.annee, self.mois, 1) if (self.annee and self.mois) else date.today()
@@ -731,6 +871,18 @@ class _PaieLigneDialog(QDialog):
                             pass
                     _p_ref = round(_p_tr + _p_pr + _p_rd + _p_an + _p_au, 3)
                     brut_ref = round(_b_ref + _p_ref, 3) if (_b_ref + _p_ref) > 0.0 else float(getattr(t, "salaire_brut_mensuel", 0.0) or 0.0)
+                    _j_cong_t = 0.0
+                    _j_ap_t = 0.0
+                    _j_anp_t = 0.0
+                    if self.annee and self.mois and t.id:
+                        try:
+                            from conges_absences_dialog_qt import get_synthese_conges_mois
+                            _syn_t = get_synthese_conges_mois(session, int(t.id), self.annee, self.mois)
+                            _j_cong_t = float(_syn_t["jours_conges"])
+                            _j_ap_t = float(_syn_t["jours_absences_payees"])
+                            _j_anp_t = float(_syn_t["jours_absences_non_payees"])
+                        except Exception:
+                            pass
                     self._cb_tiers.addItem(
                         f"{t.nom}{tag_inactif} ({lbl_info})",
                         userData={
@@ -739,6 +891,12 @@ class _PaieLigneDialog(QDialog):
                             "cin": t.cin or "",
                             "dn": dn,
                             "mat_cnss": getattr(t, "matricule_cnss", None) or "",
+                            "date_entree": de,
+                            "date_sortie": getattr(t, "date_sortie", None),
+                            "salarie_actif": actif_flag,
+                            "j_conges": _j_cong_t,
+                            "j_abs_payees": _j_ap_t,
+                            "j_abs_non_payees": _j_anp_t,
                             "chef": bool(getattr(t, "chef_famille", False)),
                             "nb_enf": int(getattr(t, "nb_enfants_charge", 0) or 0),
                             "nb_etud": int(getattr(t, "nb_enfants_etudiants", 0) or 0),
@@ -1240,6 +1398,7 @@ class _PaieLigneDialog(QDialog):
         self._sp_parents.setValue(int(data.get("nb_par", 0) or 0))
         self._sp_autres_ded_irpp.setValue(float(data.get("autres_ded", 0.0) or 0.0))
         self._ref_base = float(data.get("salaire_base", 0.0) or 0.0)
+        self._picked_tiers_meta = dict(data)
         self._ref_primes = {
             "transport": float(data.get("prime_transport", 0.0) or 0.0),
             "presence": float(data.get("prime_presence", 0.0) or 0.0),
@@ -1248,6 +1407,26 @@ class _PaieLigneDialog(QDialog):
             "autres": float(data.get("autres_primes", 0.0) or 0.0),
         }
         if self._sp_brut.value() == 0.0:
+            if self.ligne is None and self.annee and self.mois:
+                base_j = float((self._dlg_cal_info or {}).get("base_jours", self._sp_base_jrs.value()) or 26.0)
+                j_c = float(data.get("j_conges", 0.0) or 0.0)
+                j_ap = float(data.get("j_abs_payees", 0.0) or 0.0)
+                j_anp = float(data.get("j_abs_non_payees", 0.0) or 0.0)
+                pt_m = calculer_pointage_salarie(
+                    data, self.annee, self.mois,
+                    base_jours_mois=base_j,
+                    cal_info=self._dlg_cal_info,
+                    jours_conges=j_c,
+                    jours_absences_payees=j_ap,
+                    jours_absences_non_payees=j_anp,
+                )
+                self._sp_base_jrs.setValue(base_j)
+                self._sp_jrs_fer.setValue(float(pt_m["jours_feries"]))
+                self._sp_jrs_cong.setValue(j_c)
+                self._sp_jrs_abs_p.setValue(j_ap)
+                self._sp_jrs_trav.setValue(float(pt_m["jours_travailles"]))
+                self._apply_pointage_to_remun()
+                return
             self._syncing_brut = True
             try:
                 self._sp_base.setValue(float(data.get("salaire_base", 0.0) or 0.0))
@@ -1980,6 +2159,9 @@ class PaieDialogQt(QDialog):
         return {
             "tiers_id": getattr(t, "id", None),
             "matricule_cnss": getattr(t, "matricule_cnss", None) or "",
+            "date_entree": getattr(t, "date_entree", None),
+            "date_sortie": getattr(t, "date_sortie", None),
+            "salarie_actif": getattr(t, "salarie_actif", True),
             "chef_famille": bool(getattr(t, "chef_famille", False)),
             "nb_enfants": int(getattr(t, "nb_enfants_charge", 0) or 0),
             "nb_enfants_etudiants": int(getattr(t, "nb_enfants_etudiants", 0) or 0),
@@ -2162,10 +2344,24 @@ class PaieDialogQt(QDialog):
                 j_abs_p_r = float(prof.get("jours_absences_payees", 0.0) or 0.0)
                 j_abs_np_r = float(prof.get("jours_absences_non_payees", 0.0) or 0.0)
                 if c in (self.COL_JRS_CONG, self.COL_JRS_FER):
-                    j_trav_auto = max(
-                        0.0,
-                        round(base_jrs - _get_num(self.COL_JRS_FER) - _get_num(self.COL_JRS_CONG) - j_abs_p_r - j_abs_np_r, 1),
-                    )
+                    if prof.get("date_entree") is not None:
+                        pt_row = calculer_pointage_salarie(
+                            prof,
+                            self._annee,
+                            self._mois,
+                            base_jours_mois=base_jrs,
+                            cal_info=self._cal_info,
+                            jours_feries_override=_get_num(self.COL_JRS_FER),
+                            jours_conges=_get_num(self.COL_JRS_CONG),
+                            jours_absences_payees=j_abs_p_r,
+                            jours_absences_non_payees=j_abs_np_r,
+                        )
+                        j_trav_auto = float(pt_row["jours_travailles"])
+                    else:
+                        j_trav_auto = max(
+                            0.0,
+                            round(base_jrs - _get_num(self.COL_JRS_FER) - _get_num(self.COL_JRS_CONG) - j_abs_p_r - j_abs_np_r, 1),
+                        )
                     it_jt = self._table.item(r, self.COL_JRS_TRAV)
                     if it_jt is not None:
                         it_jt.setText(f"{j_trav_auto:.1f}")
@@ -2718,6 +2914,7 @@ class PaieDialogQt(QDialog):
             tiers_ids = [l.tiers_id for l in lignes if getattr(l, "tiers_id", None)]
             dn_map: dict[int, Any] = {}
             prof_map: dict[int, dict[str, Any]] = {}
+            conge_syn_map: dict[int, dict[str, Any]] = {}
             if tiers_ids:
                 _soc_gid_ld = getattr(soc, "grille_salaire_id", None) if soc is not None else None
                 for t in session.query(Tiers).filter(Tiers.id.in_(tiers_ids)).all():
@@ -2727,6 +2924,12 @@ class PaieDialogQt(QDialog):
                         t, session=session, annee=self._annee, mois=self._mois,
                         societe_id=self._societe_id, societe_grille_id=_soc_gid_ld,
                     )
+                try:
+                    from conges_absences_dialog_qt import get_synthese_conges_mois
+                    for _tid_c in set(int(x) for x in tiers_ids if x):
+                        conge_syn_map[_tid_c] = get_synthese_conges_mois(session, _tid_c, self._annee, self._mois)
+                except Exception:
+                    conge_syn_map = {}
 
             self._dirty = False
             for l in lignes:
@@ -2734,17 +2937,22 @@ class PaieDialogQt(QDialog):
                 self._table.insertRow(r)
                 tid_l = getattr(l, "tiers_id", None)
                 dn = dn_map.get(tid_l) if tid_l else None
+                _syn_l = conge_syn_map.get(int(tid_l), {}) if tid_l else {}
+                _j_ap_l = float(getattr(l, "jours_absences_payees", 0.0) or _syn_l.get("jours_absences_payees", 0.0) or 0.0)
+                _j_anp_l = float(_syn_l.get("jours_absences_non_payees", 0.0) or 0.0)
                 if tid_l and tid_l in prof_map:
                     prof_r = dict(prof_map[tid_l])
                     if prof_r.get("salaire_base_ref", 0.0) <= 0.0:
                         prof_r["salaire_base_ref"] = float(getattr(l, "salaire_base", 0.0) or getattr(l, "salaire_brut", 0.0) or 0.0)
-                    prof_r["jours_absences_payees"] = float(getattr(l, "jours_absences_payees", 0.0) or 0.0)
+                    prof_r["jours_absences_payees"] = _j_ap_l
+                    prof_r["jours_absences_non_payees"] = _j_anp_l
                     self._row_sal_profile[r] = prof_r
                 else:
                     self._row_sal_profile[r] = {
                         "chef_famille": bool(getattr(l, "chef_famille", False)),
                         "nb_enfants": int(getattr(l, "nb_enfants", 0) or 0),
-                        "jours_absences_payees": float(getattr(l, "jours_absences_payees", 0.0) or 0.0),
+                        "jours_absences_payees": _j_ap_l,
+                        "jours_absences_non_payees": _j_anp_l,
                         "salaire_base_ref": float(getattr(l, "salaire_base", 0.0) or getattr(l, "salaire_brut", 0.0) or 0.0),
                         "primes_ref": float(
                             (getattr(l, "prime_transport", 0.0) or 0.0)
@@ -2905,22 +3113,10 @@ class PaieDialogQt(QDialog):
 
             self._loading_grid = True
             try:
-                j_trav_cal = float(self._cal_info.get("jours_travailles_defaut", 26.0))
+                base_jrs_cur = float(self._cb_base_jrs.currentData() or self._cal_info.get("base_jours", 26.0))
                 j_fer_cal = float(self._cal_info.get("jours_feries_payes", 0.0))
-                base_jrs_cur = float(self._cal_info.get("base_jours", 26.0))
 
                 for t in salaries:
-                    # Exclure les salariés sans date d'entrée, entrés après ce mois, ou sortis avant ce mois
-                    eligible, j_trav_def, j_fer_def = verifier_eligibilite_et_prorata_entree(
-                        t,
-                        self._annee,
-                        self._mois,
-                        jours_travailles_defaut=j_trav_cal,
-                        jours_feries_defaut=j_fer_cal,
-                    )
-                    if not eligible:
-                        continue
-
                     cin_raw = "".join(ch for ch in (t.cin or "") if ch.isdigit())
                     cin_norm = cin_raw.zfill(8) if cin_raw and len(cin_raw) <= 8 else (t.cin or "").strip()
                     nom_clean = (t.nom or "").strip()
@@ -2928,14 +3124,7 @@ class PaieDialogQt(QDialog):
                         continue
                     if (cin_norm and cin_norm in existing_cins) or (nom_clean.lower() in existing_noms):
                         continue
-                    dn = getattr(t, "date_naissance", None)
-                    dn_str = dn.strftime("%d/%m/%Y") if dn else ""
-                    r = self._table.rowCount()
-                    self._table.insertRow(r)
-                    prof = self._extract_sal_profile(
-                        t, session=session, annee=self._annee, mois=self._mois,
-                        societe_id=self._societe_id,
-                    )
+
                     j_cong_def = 0.0
                     j_abs_p_def = 0.0
                     j_abs_np_def = 0.0
@@ -2946,10 +3135,33 @@ class PaieDialogQt(QDialog):
                             j_cong_def = float(_syn["jours_conges"])
                             j_abs_p_def = float(_syn["jours_absences_payees"])
                             j_abs_np_def = float(_syn["jours_absences_non_payees"])
-                            if j_cong_def > 0.0 or j_abs_p_def > 0.0 or j_abs_np_def > 0.0:
-                                j_trav_def = max(0.0, round(j_trav_def - j_cong_def - j_abs_p_def - j_abs_np_def, 1))
                         except Exception:
                             pass
+
+                    pt_stat = calculer_pointage_salarie(
+                        t,
+                        self._annee,
+                        self._mois,
+                        base_jours_mois=base_jrs_cur,
+                        cal_info=self._cal_info,
+                        jours_feries_defaut=j_fer_cal,
+                        jours_conges=j_cong_def,
+                        jours_absences_payees=j_abs_p_def,
+                        jours_absences_non_payees=j_abs_np_def,
+                    )
+                    if not pt_stat["eligible"]:
+                        continue
+                    j_trav_def = float(pt_stat["jours_travailles"])
+                    j_fer_def = float(pt_stat["jours_feries"])
+
+                    dn = getattr(t, "date_naissance", None)
+                    dn_str = dn.strftime("%d/%m/%Y") if dn else ""
+                    r = self._table.rowCount()
+                    self._table.insertRow(r)
+                    prof = self._extract_sal_profile(
+                        t, session=session, annee=self._annee, mois=self._mois,
+                        societe_id=self._societe_id,
+                    )
                     prof["jours_absences_payees"] = j_abs_p_def
                     prof["jours_absences_non_payees"] = j_abs_np_def
                     self._row_sal_profile[r] = prof
@@ -2959,9 +3171,10 @@ class PaieDialogQt(QDialog):
                     brut_calc = round(base_ref + primes_ref, 3)
                     brut_ref = brut_calc if brut_calc > 0.0 else float(getattr(t, "salaire_brut_mensuel", 0.0) or 0.0)
 
-                    # Proratiser le salaire brut initial si entrée en cours de mois ou absences non payées
+                    # Proratiser le salaire brut initial si entrée/sortie en cours de mois ou absences non payées
                     if (
-                        (j_trav_def + j_fer_def + j_cong_def + j_abs_p_def) < (j_trav_cal + j_fer_cal)
+                        pt_stat["prorata_periode"]
+                        or (j_trav_def + j_fer_def + j_cong_def + j_abs_p_def) < base_jrs_cur
                         or j_abs_np_def > 0.0
                     ) and (base_ref > 0.0 or primes_ref > 0.0):
                         pt_ent = calculer_brut_depuis_pointage(
@@ -3261,15 +3474,42 @@ class PaieDialogQt(QDialog):
 
     def _apply_calendar_to_grid(self) -> None:
         """Applique les jours travaillés & jours fériés payés du calendrier configuré aux lignes du mois
+        (en tenant compte des dates d'entrée/sortie, congés et absences payées/non payées)
         et recalcule Base, Primes, Brut, CNSS, IRPP, CSS et Net depuis le profil Tiers."""
         if self._table.rowCount() == 0:
             return
-        j_fer = float(self._cal_info.get("jours_feries_payes", 0.0))
+        j_fer_glob = float(self._cal_info.get("jours_feries_payes", 0.0))
         base_jrs = float(self._cb_base_jrs.currentData() or self._cal_info.get("base_jours", 26.0))
-        j_trav = round(max(0.0, base_jrs - j_fer), 1)
+        j_trav_glob = round(max(0.0, base_jrs - j_fer_glob), 1)
         self._loading_grid = True
         try:
             for r in range(self._table.rowCount()):
+                prof = self._row_sal_profile.get(r, {})
+                it_c = self._table.item(r, self.COL_JRS_CONG)
+                it_h = self._table.item(r, self.COL_HSUP)
+                j_cong = _parse_float_cell(it_c.text()) if it_c else 0.0
+                h_sup = _parse_float_cell(it_h.text()) if it_h else 0.0
+                j_ap = float(prof.get("jours_absences_payees", 0.0) or 0.0)
+                j_anp = float(prof.get("jours_absences_non_payees", 0.0) or 0.0)
+
+                if prof.get("date_entree") is not None:
+                    pt_row = calculer_pointage_salarie(
+                        prof,
+                        self._annee,
+                        self._mois,
+                        base_jours_mois=base_jrs,
+                        cal_info=self._cal_info,
+                        jours_feries_defaut=j_fer_glob,
+                        jours_conges=j_cong,
+                        jours_absences_payees=j_ap,
+                        jours_absences_non_payees=j_anp,
+                    )
+                    j_fer = float(pt_row["jours_feries"])
+                    j_trav = float(pt_row["jours_travailles"])
+                else:
+                    j_fer = j_fer_glob
+                    j_trav = max(0.0, round(base_jrs - j_fer - j_cong - j_ap - j_anp, 1))
+
                 it_t = self._table.item(r, self.COL_JRS_TRAV)
                 it_f = self._table.item(r, self.COL_JRS_FER)
                 if it_t is not None:
@@ -3277,20 +3517,16 @@ class PaieDialogQt(QDialog):
                 if it_f is not None:
                     it_f.setText(f"{j_fer:.1f}")
 
-                prof = self._row_sal_profile.get(r, {})
                 base_ref = float(prof.get("salaire_base_ref", 0.0) or 0.0)
                 primes_ref = float(prof.get("primes_ref", 0.0) or 0.0)
                 if base_ref > 0.0 or primes_ref > 0.0:
-                    it_c = self._table.item(r, self.COL_JRS_CONG)
-                    it_h = self._table.item(r, self.COL_HSUP)
-                    j_cong = _parse_float_cell(it_c.text()) if it_c else 0.0
-                    h_sup = _parse_float_cell(it_h.text()) if it_h else 0.0
                     pt = calculer_brut_depuis_pointage(
                         salaire_base_ref=base_ref,
                         primes_ref=primes_ref,
                         jours_travailles=j_trav,
                         jours_feries=j_fer,
                         jours_conges=j_cong,
+                        jours_absences_payees=j_ap,
                         heures_sup=h_sup,
                         base_jours=base_jrs,
                         regime_horaire=self._regime_horaire,
@@ -3325,8 +3561,8 @@ class PaieDialogQt(QDialog):
         styled_info(
             self, "Calendrier appliqué ✅",
             f"Pointage et rémunérations recalculés sur {self._table.rowCount()} ligne(s) :\n"
-            f"• Base : {base_jrs:.0f} jrs\n"
-            f"• Jours travaillés : {j_trav:.1f} j · Jours fériés payés : {j_fer:.1f} j"
+            f"• Base mensuelle : {base_jrs:.0f} jrs · Calendrier standard : {j_trav_glob:.1f} j trav. + {j_fer_glob:.1f} j fériés\n"
+            f"• Prorata entrée/sortie, congés et absences pris en compte individuellement."
         )
 
     def _recalculer_toute_paie(self) -> None:
@@ -3391,6 +3627,21 @@ class PaieDialogQt(QDialog):
                             societe_id=self._societe_id,
                         )
                         _new_prof["jours_absences_payees"] = float(prof_cur.get("jours_absences_payees", 0.0) or 0.0)
+                        _new_prof["jours_absences_non_payees"] = float(prof_cur.get("jours_absences_non_payees", 0.0) or 0.0)
+                        if t_match.id:
+                            try:
+                                from conges_absences_dialog_qt import get_synthese_conges_mois
+                                _syn_rec = get_synthese_conges_mois(session, int(t_match.id), self._annee, self._mois)
+                                if (
+                                    _syn_rec["jours_conges"] > 0.0
+                                    or _syn_rec["jours_absences_payees"] > 0.0
+                                    or _syn_rec["jours_absences_non_payees"] > 0.0
+                                ):
+                                    _new_prof["jours_absences_payees"] = float(_syn_rec["jours_absences_payees"])
+                                    _new_prof["jours_absences_non_payees"] = float(_syn_rec["jours_absences_non_payees"])
+                                    _new_prof["_sync_jrs_conges"] = float(_syn_rec["jours_conges"])
+                            except Exception:
+                                pass
                         self._row_sal_profile[r] = _new_prof
             finally:
                 session.close()
@@ -3405,16 +3656,54 @@ class PaieDialogQt(QDialog):
                     return _parse_float_cell(it_x.text()) if it_x else 0.0
 
                 prof = self._row_sal_profile.get(r, {})
+                j_t_cur = _g(self.COL_JRS_TRAV)
+                j_f_cur = _g(self.COL_JRS_FER)
+                j_c_cur = _g(self.COL_JRS_CONG)
+                j_ap_cur = float(prof.get("jours_absences_payees", 0.0) or 0.0)
+                j_anp_cur = float(prof.get("jours_absences_non_payees", 0.0) or 0.0)
+                if "_sync_jrs_conges" in prof:
+                    j_c_cur = float(prof["_sync_jrs_conges"])
+                    it_c_rec = self._table.item(r, self.COL_JRS_CONG)
+                    if it_c_rec is not None:
+                        it_c_rec.setText(f"{j_c_cur:.1f}")
+
+                if prof.get("date_entree") is not None:
+                    pt_cap = calculer_pointage_salarie(
+                        prof,
+                        self._annee,
+                        self._mois,
+                        base_jours_mois=base_jrs,
+                        cal_info=self._cal_info,
+                        jours_conges=j_c_cur,
+                        jours_absences_payees=j_ap_cur,
+                        jours_absences_non_payees=j_anp_cur,
+                    )
+                    tot_saisi = j_t_cur + j_f_cur + j_c_cur + j_ap_cur + j_anp_cur
+                    if (
+                        (pt_cap["prorata_periode"] and tot_saisi > pt_cap["capacite_presence"] + 0.05)
+                        or "_sync_jrs_conges" in prof
+                        or j_ap_cur > 0.0
+                        or j_anp_cur > 0.0
+                    ):
+                        j_f_cur = float(pt_cap["jours_feries"])
+                        j_t_cur = float(pt_cap["jours_travailles"])
+                        it_f_rec = self._table.item(r, self.COL_JRS_FER)
+                        it_t_rec = self._table.item(r, self.COL_JRS_TRAV)
+                        if it_f_rec is not None:
+                            it_f_rec.setText(f"{j_f_cur:.1f}")
+                        if it_t_rec is not None:
+                            it_t_rec.setText(f"{j_t_cur:.1f}")
+
                 base_ref = float(prof.get("salaire_base_ref", 0.0) or 0.0)
                 primes_ref = float(prof.get("primes_ref", 0.0) or 0.0)
                 if base_ref > 0.0 or primes_ref > 0.0:
                     pt = calculer_brut_depuis_pointage(
                         salaire_base_ref=base_ref,
                         primes_ref=primes_ref,
-                        jours_travailles=_g(self.COL_JRS_TRAV),
-                        jours_feries=_g(self.COL_JRS_FER),
-                        jours_conges=_g(self.COL_JRS_CONG),
-                        jours_absences_payees=float(prof.get("jours_absences_payees", 0.0) or 0.0),
+                        jours_travailles=j_t_cur,
+                        jours_feries=j_f_cur,
+                        jours_conges=j_c_cur,
+                        jours_absences_payees=j_ap_cur,
                         heures_sup=_g(self.COL_HSUP),
                         base_jours=base_jrs,
                         regime_horaire=self._regime_horaire,
@@ -3535,15 +3824,35 @@ class PaieDialogQt(QDialog):
                     j_c = float(syn["jours_conges"])
                     j_ap = float(syn["jours_absences_payees"])
                     j_anp = float(syn["jours_absences_non_payees"])
+                    old_j_ap = float(prof.get("jours_absences_payees", 0.0) or 0.0)
+                    old_j_anp = float(prof.get("jours_absences_non_payees", 0.0) or 0.0)
+                    it_c = self._table.item(r, self.COL_JRS_CONG)
+                    old_j_c = _parse_float_cell(it_c.text()) if it_c else 0.0
                     prof["jours_absences_payees"] = j_ap
                     prof["jours_absences_non_payees"] = j_anp
                     self._row_sal_profile[r] = prof
-                    if j_c > 0.0 or j_ap > 0.0 or j_anp > 0.0:
+                    if (
+                        j_c > 0.0 or j_ap > 0.0 or j_anp > 0.0
+                        or abs(j_c - old_j_c) > 0.01 or abs(j_ap - old_j_ap) > 0.01 or abs(j_anp - old_j_anp) > 0.01
+                    ):
                         it_f = self._table.item(r, self.COL_JRS_FER)
                         j_f = _parse_float_cell(it_f.text()) if it_f else 0.0
-                        j_t_new = max(0.0, round(base_jrs - j_f - j_c - j_ap - j_anp, 1))
+                        if prof.get("date_entree") is not None:
+                            pt_row = calculer_pointage_salarie(
+                                prof,
+                                self._annee,
+                                self._mois,
+                                base_jours_mois=base_jrs,
+                                cal_info=self._cal_info,
+                                jours_feries_override=j_f,
+                                jours_conges=j_c,
+                                jours_absences_payees=j_ap,
+                                jours_absences_non_payees=j_anp,
+                            )
+                            j_t_new = float(pt_row["jours_travailles"])
+                        else:
+                            j_t_new = max(0.0, round(base_jrs - j_f - j_c - j_ap - j_anp, 1))
                         it_t = self._table.item(r, self.COL_JRS_TRAV)
-                        it_c = self._table.item(r, self.COL_JRS_CONG)
                         if it_t is not None:
                             it_t.setText(f"{j_t_new:.1f}")
                         if it_c is not None:

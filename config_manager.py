@@ -221,7 +221,7 @@ def calculer_calendrier_mois(annee: int, mois: int, cal_cfg: Optional[dict[str, 
 
     # Recenser les jours fériés tombant dans (annee, mois)
     feries_cfg = cal_cfg.get("jours_feries") or []
-    feries_mois: list[dict[str, str]] = []
+    feries_mois: list[dict[str, Any]] = []
     feries_payes = 0
     seen_days: set[int] = set()
     for f in feries_cfg:
@@ -252,6 +252,7 @@ def calculer_calendrier_mois(annee: int, mois: int, cal_cfg: Optional[dict[str, 
             is_repos = wd in repos_effectif
             feries_mois.append({
                 "date": f"{day_num:02d}/{mois:02d}",
+                "day": day_num,
                 "libelle": lib,
                 "sur_repos": "1" if is_repos else "0",
             })
@@ -271,6 +272,7 @@ def calculer_calendrier_mois(annee: int, mois: int, cal_cfg: Optional[dict[str, 
     return {
         "regime_horaire": str(cal_cfg.get("regime_horaire", "48h")),
         "mode": mode,
+        "repos_effectif": sorted(repos_effectif),
         "jours_calendaires": nb_cal,
         "jours_ouvrables": jours_ouv,
         "jours_feries_payes": feries_payes,
@@ -344,7 +346,7 @@ def slugify_prime_code(libelle: str) -> str:
     """Génère un identifiant technique stable à partir du libellé d'une prime."""
     import re
     import unicodedata
-    s = unicodedata.normalize("NFKD", str(libelle or "").strip().lower())
+    s = unicodedata.normalize("NFKD", (libelle or "").strip().lower())
     s = "".join(ch for ch in s if not unicodedata.combining(ch))
     s = re.sub(r"[^a-z0-9]+", "_", s).strip("_")
     return s or "prime"
