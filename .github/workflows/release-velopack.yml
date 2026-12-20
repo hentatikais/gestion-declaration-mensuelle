@@ -40,29 +40,65 @@ jobs:
           if ($v -notmatch '^\d+\.\d+\.\d+') {
             throw "Version SemVer invalide : '$v' (attendu X.Y.Z)"
           }
+          $isPre = if ($v -match '-(alpha|beta|rc)') { "true" } else { "false" }
           "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          Write-Host "Publishing version: $v"
+          "prerelease=$isPre" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Publishing version: $v (prerelease=$isPre)"
 
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: "pip"
-          cache-dependency-path: requirements_qt.txt
+
+      - name: Set up uv (fast Python installer & cache)
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "requirements_qt.txt"
+
+      - name: Exclude build & cache folders from Windows Defender
+        run: |
+          try {
+            $pyDir = Split-Path (Get-Command python).Source -Parent
+            $paths = @(
+              "${{ github.workspace }}",
+              "${{ runner.temp }}",
+              $pyDir,
+              "$env:LOCALAPPDATA\Nuitka",
+              "$env:LOCALAPPDATA\uv"
+            )
+            foreach ($p in $paths) {
+              if ($p) { Add-MpPreference -ExclusionPath $p -ErrorAction SilentlyContinue }
+            }
+            Write-Host "Windows Defender exclusions applied."
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
+
+      - name: Install Python dependencies & Nuitka (via uv)
+        run: |
+          uv pip install --system --no-progress -r requirements_qt.txt nuitka zstandard ordered-set bcrypt pgserver psutil
 
       - name: Set up .NET SDK 8
         uses: actions/setup-dotnet@v4
         with:
           dotnet-version: "8.0.x"
 
-      - name: Install Python dependencies & Nuitka
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements_qt.txt nuitka zstandard ordered-set bcrypt pgserver psutil
+      - name: Cache Velopack CLI (vpk)
+        id: cache-vpk
+        uses: actions/cache@v4
+        with:
+          path: ~/.dotnet/tools
+          key: vpk-tool-${{ runner.os }}-net8-v1
 
       - name: Install Velopack CLI (vpk)
         run: |
-          dotnet tool install -g vpk --add-source https://api.nuget.org/v3/index.json
+          $vpkExe = Join-Path $env:USERPROFILE ".dotnet\tools\vpk.exe"
+          if (-not (Test-Path $vpkExe)) {
+            dotnet tool install -g vpk --add-source https://api.nuget.org/v3/index.json
+          } else {
+            Write-Host "Velopack CLI (vpk) restauré depuis le cache."
+          }
           echo "$env:USERPROFILE\.dotnet\tools" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Sync version into constants.py
@@ -70,35 +106,21 @@ jobs:
           $v = "${{ steps.ver.outputs.version }}"
           (Get-Content constants.py -Raw) -replace 'APP_VERSION\s*=\s*"[^"]+"', "APP_VERSION    = `"$v`"" | Set-Content constants.py -Encoding UTF8
 
-      - name: Preflight & unit tests (offscreen)
+      - name: Preflight & syntax check (offscreen)
         env:
           QT_QPA_PLATFORM: offscreen
           PYTEST_CURRENT_TEST: "1"
         run: |
-          python build_all_versions.py --check-only
+          python build_all_versions.py --check-only --no-inno
           python -m py_compile startup_fix_qt.py app_qt.py updater_qt.py models.py database_pg.py pg_service_manager.py db_connection_dialog_qt.py
 
-      - name: Exclude build folders from Windows Defender (faster MSVC/Nuitka)
-        run: |
-          try {
-            Add-MpPreference -ExclusionPath "${{ github.workspace }}" -ErrorAction SilentlyContinue
-            Add-MpPreference -ExclusionPath "${{ runner.temp }}" -ErrorAction SilentlyContinue
-            $pyDir = Split-Path (Get-Command python).Source -Parent
-            Add-MpPreference -ExclusionPath $pyDir -ErrorAction SilentlyContinue
-            Write-Host "Windows Defender exclusions applied."
-          } catch {
-            Write-Host "Defender exclusion skipped: $_"
-          }
-
-      - name: Cache Nuitka build & clcache artifacts
+      - name: Cache Nuitka & clcache artifacts (rolling)
         uses: actions/cache@v4
         with:
-          path: |
-            dist_nuitka/*.build
-            dist_nuitka/nuitka_cache
-          key: nuitka-cache-${{ runner.os }}-${{ hashFiles('requirements_qt.txt', 'startup_fix_qt.py', 'app_qt.py') }}
+          path: dist_nuitka/nuitka_cache
+          key: nuitka-cache-${{ runner.os }}-py312-${{ github.sha }}
           restore-keys: |
-            nuitka-cache-${{ runner.os }}-
+            nuitka-cache-${{ runner.os }}-py312-
 
       - name: Download previous release from GitHub (for delta packages)
         continue-on-error: true
@@ -107,6 +129,8 @@ jobs:
           vpk download github --repoUrl "${{ github.server_url }}/${{ github.repository }}" --token "${{ secrets.GITHUB_TOKEN }}" --outputDir Releases
 
       - name: Build Nuitka standalone & pack Velopack release
+        env:
+          NUITKA_CLCACHE_MAX_AGE_DAYS: "30"
         run: |
           python build_all_versions.py --full-only --no-inno
           if (-not (Test-Path "Releases\GestionDeclarations-win-Setup.exe")) {
@@ -118,6 +142,7 @@ jobs:
         with:
           tag_name: v${{ steps.ver.outputs.version }}
           name: GestionDeclarations v${{ steps.ver.outputs.version }}
+          prerelease: ${{ steps.ver.outputs.prerelease == 'true' }}
           generate_release_notes: true
           files: |
             Releases/*-Setup.exe

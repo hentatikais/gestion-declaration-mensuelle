@@ -14,9 +14,10 @@ Options CLI :
   python build_all_versions.py --full-only    -> compile uniquement la version complète (Inno + Velopack)
   python build_all_versions.py --trial-only   -> compile uniquement la version d'essai (Inno + Velopack)
   python build_all_versions.py --velopack-only -> empaquette avec Velopack sans recompiler Nuitka
-  python build_all_versions.py --no-inno      -> ignore Inno Setup (Velopack uniquement)
+  python build_all_versions.py --no-inno      -> ignore Inno Setup (Velopack uniquement, sans Portable.zip)
   python build_all_versions.py --no-velopack  -> ignore Velopack (Inno Setup uniquement)
   python build_all_versions.py --lto          -> active LTO MSVC (plus lent au link, désactivé par défaut)
+  python build_all_versions.py --verbose      -> affiche les logs détaillés SCons (--show-scons)
   python build_all_versions.py --clean-cache  -> purge aussi le cache C Nuitka/clcache avant build
   python build_all_versions.py --check-only   -> vérifie fichiers/modules, cache, ISCC et vpk sans compiler
 """
@@ -162,6 +163,7 @@ def build_version(
     build_inno: bool = True,
     build_velopack: bool = True,
     enable_lto: bool = False,
+    verbose_scons: bool = False,
 ) -> dict[str, str | None]:
     """Construit une version (complète ou essai) avec Nuitka, Inno Setup et/ou Velopack."""
     label = "VERSION ESSAI (60 Jours)" if is_trial else "VERSION COMPLÈTE"
@@ -190,13 +192,14 @@ def build_version(
 
     # 2. Commande Nuitka (standalone pour Inno Setup, optimisée sans pandas.tests)
     print(">> Étape 1 : Compilation Nuitka (standalone)...")
+    jobs_count = max(1, os.cpu_count() or 4)
     nuitka_cmd = [
         sys.executable, "-m", "nuitka",
         "--msvc=latest",
         "--standalone",
+        f"--jobs={jobs_count}",
         f"--lto={lto_mode}",
         "--show-progress",
-        "--show-scons",
         "--assume-yes-for-downloads",
         "--enable-plugin=pyside6",
         "--include-module=PySide6.QtPrintSupport",
@@ -214,6 +217,27 @@ def build_version(
         "--include-package=fitz",
         "--include-package=pymupdf",
         "--include-package=tabs_qt",
+        # Exclure les modules Qt6 inutilisés (l'app utilise uniquement QtCore, QtGui, QtWidgets, QtPrintSupport, QtPdf)
+        "--nofollow-import-to=PySide6.QtWebEngineCore",
+        "--nofollow-import-to=PySide6.QtWebEngineWidgets",
+        "--nofollow-import-to=PySide6.QtWebEngineQuick",
+        "--nofollow-import-to=PySide6.QtQml",
+        "--nofollow-import-to=PySide6.QtQuick",
+        "--nofollow-import-to=PySide6.QtQuickWidgets",
+        "--nofollow-import-to=PySide6.QtMultimedia",
+        "--nofollow-import-to=PySide6.QtMultimediaWidgets",
+        "--nofollow-import-to=PySide6.Qt3DCore",
+        "--nofollow-import-to=PySide6.Qt3DRender",
+        "--nofollow-import-to=PySide6.QtCharts",
+        "--nofollow-import-to=PySide6.QtDataVisualization",
+        "--nofollow-import-to=PySide6.QtDesigner",
+        "--nofollow-import-to=PySide6.QtBluetooth",
+        "--nofollow-import-to=PySide6.QtNfc",
+        "--nofollow-import-to=PySide6.QtPositioning",
+        "--nofollow-import-to=PySide6.QtSensors",
+        "--nofollow-import-to=PySide6.QtSerialPort",
+        "--nofollow-import-to=PySide6.QtSql",
+        "--nofollow-import-to=PySide6.QtTest",
         "--nofollow-import-to=*.tests",
         "--nofollow-import-to=*.testing",
         "--nofollow-import-to=pandas.tests",
@@ -234,23 +258,40 @@ def build_version(
         "--nofollow-import-to=setuptools",
         "--nofollow-import-to=pip",
         "--nofollow-import-to=wheel",
-        # Accélération majeure (2h -> ~10-15 min) : les grosses libs tierces sont intégrées en bytecode (.pyc)
+        # Accélération majeure : les bibliothèques tierces sont intégrées en bytecode (.pyc)
         # tandis que tout le code métier de l'application reste compilé nativement en C.
         "--noinclude-custom-mode=pandas:bytecode",
         "--noinclude-custom-mode=numpy:bytecode",
         "--noinclude-custom-mode=sqlalchemy:bytecode",
         "--noinclude-custom-mode=openpyxl:bytecode",
+        "--noinclude-custom-mode=et_xmlfile:bytecode",
         "--noinclude-custom-mode=reportlab:bytecode",
         "--noinclude-custom-mode=pypdf:bytecode",
         "--noinclude-custom-mode=PIL:bytecode",
         "--noinclude-custom-mode=cryptography:bytecode",
+        "--noinclude-custom-mode=cffi:bytecode",
+        "--noinclude-custom-mode=pycparser:bytecode",
         "--noinclude-custom-mode=dateutil:bytecode",
         "--noinclude-custom-mode=pytz:bytecode",
         "--noinclude-custom-mode=tzdata:bytecode",
         "--noinclude-custom-mode=fitz:bytecode",
         "--noinclude-custom-mode=pymupdf:bytecode",
         "--noinclude-custom-mode=pgserver:bytecode",
+        "--noinclude-custom-mode=psycopg2:bytecode",
         "--noinclude-custom-mode=bcrypt:bytecode",
+        "--noinclude-custom-mode=psutil:bytecode",
+        "--noinclude-custom-mode=velopack:bytecode",
+        "--noinclude-custom-mode=arabic_reshaper:bytecode",
+        "--noinclude-custom-mode=bidi:bytecode",
+        "--noinclude-custom-mode=urllib3:bytecode",
+        "--noinclude-custom-mode=requests:bytecode",
+        "--noinclude-custom-mode=charset_normalizer:bytecode",
+        "--noinclude-custom-mode=certifi:bytecode",
+        "--noinclude-custom-mode=idna:bytecode",
+        "--noinclude-custom-mode=packaging:bytecode",
+        "--noinclude-custom-mode=greenlet:bytecode",
+        "--noinclude-custom-mode=typing_extensions:bytecode",
+        "--noinclude-custom-mode=lxml:bytecode",
         "--include-module=models",
         "--include-module=database_pg",
         "--include-module=app_qt",
@@ -337,6 +378,8 @@ def build_version(
         STARTUP_FILE,
     ]
 
+    if verbose_scons:
+        nuitka_cmd.insert(3, "--show-scons")
     if clean_cache:
         nuitka_cmd.insert(3, "--clean-cache=all")
 
@@ -390,6 +433,7 @@ def build_version(
             output_dir=out_dir,
             pack_id=pack_id,
             pack_title=pack_title,
+            no_portable=(not build_inno),
         )
         if build_inno:
             inno_source_dir = prepare_velopack_stage_for_inno(
@@ -474,6 +518,7 @@ def pack_velopack(
     output_dir: str = VELOPACK_OUT_DIR,
     pack_id: str = APP_ID,
     pack_title: str = "GestionDeclarations",
+    no_portable: bool = False,
 ) -> str:
     """Empaquète un dossier compilé (`--standalone`/`--onedir`) avec Velopack (`vpk pack`)."""
     vpk = find_vpk()
@@ -498,6 +543,8 @@ def pack_velopack(
         "--icon", os.path.join("assets", "icon.ico"),
         "--outputDir", output_dir,
     ]
+    if no_portable:
+        cmd.append("--noPortable")
     print(f"\n>> Étape Velopack ({pack_title}) : vpk pack...")
     print("   " + " ".join(cmd))
     res = subprocess.run(cmd)
@@ -516,6 +563,7 @@ if __name__ == "__main__":
     do_inno = "--no-inno" not in args and not do_velopack_only
     do_velopack = "--no-velopack" not in args
     enable_lto = "--lto" in args
+    verbose_scons = "--verbose" in args
     clean_cache = "--clean-cache" in args
     check_only = "--check-only" in args
     try:
@@ -561,6 +609,7 @@ if __name__ == "__main__":
                     build_inno=do_inno,
                     build_velopack=do_velopack,
                     enable_lto=enable_lto,
+                    verbose_scons=verbose_scons,
                 )
             if do_trial:
                 res_trial = build_version(
@@ -570,6 +619,7 @@ if __name__ == "__main__":
                     build_inno=do_inno,
                     build_velopack=do_velopack,
                     enable_lto=enable_lto,
+                    verbose_scons=verbose_scons,
                 )
 
         elapsed = (time.time() - t0) / 60.0
