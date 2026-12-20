@@ -1490,6 +1490,108 @@ def tiers_role_filter(role: TypeTiers):
     return Tiers.type_tiers == role
 
 
+def _norm_tiers_mf_root(v) -> str:
+    import re as _re
+    s = _re.sub(r"[^A-Z0-9]", "", str(v or "").upper())
+    if not s or set(s) == {"0"}:
+        return ""
+    m = _re.match(r"^(\d{5,7})([A-Z])", s)
+    if m:
+        return f"{m.group(1).zfill(7)}{m.group(2)}"
+    return s[:8] if len(s) >= 7 else ""
+
+
+def _norm_tiers_cin(v) -> str:
+    import re as _re
+    d = _re.sub(r"\D", "", str(v or ""))
+    if not d or set(d) == {"0"}:
+        return ""
+    return d.zfill(8) if len(d) in (7, 8) else ""
+
+
+def _norm_tiers_nom(v) -> str:
+    import re as _re
+    import unicodedata as _ud
+    s = _ud.normalize("NFKD", str(v or "")).encode("ascii", "ignore").decode("utf-8").lower()
+    s = _re.sub(r"\b(ste|societe|sarl|suarl|sa|ets|etablissements)\b", " ", s)
+    return _re.sub(r"[^a-z0-9]", "", s)
+
+
+def find_existing_tiers(
+    session,
+    mf: str | None = None,
+    cin: str | None = None,
+    nom: str | None = None,
+    matricule_cnss: str | None = None,
+):
+    """Recherche un tiers existant dans TOUTE la base (tous dossiers confondus) pour éviter les doublons.
+
+    Priorité : Matricule fiscal (racine 7 chiffres + clé) → CIN (8 chiffres) → N° CNSS → Nom normalisé.
+    Un tiers rattaché à un autre dossier est retourné : l'appelant doit ensuite l'associer au dossier
+    courant via `associate_tiers_to_societe` au lieu de créer une nouvelle fiche.
+    """
+    import re as _re
+
+    mf_root = _norm_tiers_mf_root(mf)
+    cin_n = _norm_tiers_cin(cin)
+    # Un « MF » de 7-8 chiffres purs est en réalité un CIN
+    if mf_root and mf_root.isdigit() and not cin_n:
+        cin_n = mf_root.zfill(8)
+        mf_root = ""
+    cnss_d = _re.sub(r"\D", "", matricule_cnss or "")
+    if cnss_d and (set(cnss_d) == {"0"} or len(cnss_d) < 6):
+        cnss_d = ""
+    nom_n = _norm_tiers_nom(nom)
+
+    if not (mf_root or cin_n or cnss_d or nom_n):
+        return None
+
+    candidats = session.query(Tiers).order_by(Tiers.id.asc()).all()
+    if mf_root:
+        for t in candidats:
+            if _norm_tiers_mf_root(t.identifiant_fiscal) == mf_root:
+                return t
+    if cin_n:
+        for t in candidats:
+            if _norm_tiers_cin(t.cin) == cin_n:
+                return t
+            t_mf = _norm_tiers_mf_root(t.identifiant_fiscal)
+            if t_mf and t_mf.isdigit() and t_mf.zfill(8) == cin_n:
+                return t
+    if cnss_d:
+        for t in candidats:
+            t_cnss = _re.sub(r"\D", "", str(getattr(t, "matricule_cnss", "") or ""))
+            if t_cnss and (t_cnss == cnss_d or t_cnss.zfill(10) == cnss_d.zfill(10)):
+                return t
+    if nom_n and len(nom_n) >= 4:
+        for t in candidats:
+            if _norm_tiers_nom(t.nom) != nom_n:
+                continue
+            # Ne pas fusionner deux homonymes portant des identifiants différents
+            t_mf = _norm_tiers_mf_root(t.identifiant_fiscal)
+            t_cin = _norm_tiers_cin(t.cin)
+            if mf_root and t_mf and t_mf != mf_root:
+                continue
+            if cin_n and t_cin and t_cin != cin_n:
+                continue
+            return t
+    return None
+
+
+def associate_tiers_to_societe(session, tiers, societe_id: int | None) -> None:
+    """Rend un tiers existant disponible dans un dossier sans dupliquer la fiche."""
+    if tiers is None or societe_id is None:
+        return
+    if tiers.societe_id is None or tiers.societe_id == societe_id:
+        return
+    soc_new = session.get(Societe, societe_id)
+    if soc_new is not None and soc_new not in tiers.societes_associees:
+        tiers.societes_associees.append(soc_new)
+    soc_old = session.get(Societe, tiers.societe_id)
+    if soc_old is not None and soc_old not in tiers.societes_associees:
+        tiers.societes_associees.append(soc_old)
+
+
 def tiers_roles_label(tiers, societe_id: int | None = None) -> str:
     """Retourne un libellé lisible des rôles d'un tiers en plaçant le type principal en premier
     (ex. 'Fournisseur / Client', 'Bailleur / Fournisseur', 'Salarié / Client').
@@ -2062,11 +2164,13 @@ class GrilleSalaireVersion(Base):
 
 
 class BaremePrimes(Base):
-    """Barème daté des primes communes à toutes les catégories (indexé à une date d'effet)."""
+    """Barème daté des primes liées à une convention collective / grille (indépendant des augmentations de grille)."""
     __tablename__ = 'baremes_primes'
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     societe_id = Column(Integer, ForeignKey('societes.id', ondelete='SET NULL'), nullable=True, index=True)
+    grille_salaire_id = Column(Integer, ForeignKey('grilles_salaires.id', ondelete='SET NULL'), nullable=True, index=True)
+    convention = Column(String(150), nullable=True, index=True)
     date_effet = Column(Date, nullable=False, index=True)
     mode_augmentation = Column(String(30), default='MANUEL', nullable=False)  # 'INITIAL' | 'POURCENTAGE' | 'MONTANT_FIXE' | 'MANUEL'
     taux_pourcentage = Column(Float, default=0.0, nullable=True)
@@ -2078,6 +2182,8 @@ class BaremePrimes(Base):
     regimes_json = Column(Text, nullable=True)  # {"prime_transport": {"soumis_cnss": true, "imposable": true}, ...}
     motif = Column(String(250), nullable=True)
     created_at = Column(DateTime, default=datetime.now)
+
+    grille = relationship("GrilleSalaire")
 
     @property
     def total_primes(self) -> float:

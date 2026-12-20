@@ -636,7 +636,7 @@ class RetenueSourceTabQt(QWidget):
             self,
             "Sélectionner l'export TEJ des certificats",
             "",
-            "Fichiers TEJ (*.xlsx *.xls *.csv);;Excel (*.xlsx *.xls);;CSV (*.csv);;Tous les fichiers (*.*)"
+            "Fichiers TEJ (*.xlsx *.xls *.csv *.xml);;Excel (*.xlsx *.xls);;CSV (*.csv);;XML TEJ (*.xml);;Tous les fichiers (*.*)"
         )
         if not path:
             return

@@ -449,25 +449,39 @@ def read_tej_xml_string(xml_str: str) -> List[Dict[str, Any]]:
     certs: List[Dict[str, Any]] = []
     if not xml_str or not xml_str.strip():
         return certs
-    root = ET.fromstring(xml_str.encode("utf-8"))
+    root = ET.fromstring(xml_str.lstrip("\ufeff").encode("utf-8"))
+    # Supprimer d'éventuels espaces de noms XML (xmlns="...") pour compatibilité portail TEJ
+    for elem in root.iter():
+        if isinstance(elem.tag, str) and "}" in elem.tag:
+            elem.tag = elem.tag.split("}", 1)[1]
     declarant = (root.findtext("./Declarant/Identifiant") or "").strip()
     annee_txt = (root.findtext("./ReferenceDeclaration/AnneeDepot") or "").strip()
     mois_txt = (root.findtext("./ReferenceDeclaration/MoisDepot") or "").strip()
-    def_annee = int(annee_txt) if annee_txt.isdigit() else datetime.now().year
-    def_mois = int(mois_txt) if mois_txt.isdigit() else datetime.now().month
+    has_depot_annee = annee_txt.isdigit()
+    has_depot_mois = mois_txt.isdigit()
+    def_annee = int(annee_txt) if has_depot_annee else datetime.now().year
+    def_mois = int(mois_txt) if has_depot_mois else datetime.now().month
 
     op_to_dgi = {
-        "RS1_000002": 4,
         "RS1_000001": 11,
+        "RS1_000002": 4,
         "RS2_000001": 8,
         "RS2_000002": 9,
         "RS2_000003": 10,
+        "RS2_000004": 10,
         "RS3_000001": 14,
-        "RS5_000001": 24,
-        "RS6_000001": 33,
+        "RS3_000002": 15,
+        "RS4_000001": 16,
+        "RS5_000001": 17,
+        "RS6_000001": 18,
+        "RS6_000002": 19,
         "RS7_000001": 32,
         "RS7_000002": 29,
         "RS7_000003": 30,
+        "RS8_000001": 12,
+        "RS9_000001": 35,
+        "RS10_000004": 24,
+        "RS11_000001": 25,
     }
 
     row_idx = 0
@@ -510,10 +524,20 @@ def read_tej_xml_string(xml_str: str) -> List[Dict[str, Any]]:
             first_op = c_el.find("./ListeOperations/Operation")
             id_op = (first_op.attrib.get("IdTypeOperation") or "") if first_op is not None else ""
             code_att, taux_att, base_corr = determine_code_retenue(ttc, rs)
+            taux_ratio = (rs / base_corr) if base_corr > 0 else 0.0
             if id_op in op_to_dgi:
-                code_att = op_to_dgi[id_op]
-                if code_att == 4 and type_id in ("PM", "1"):
-                    code_att = 5
+                mapped_code = op_to_dgi[id_op]
+                # Garde-fou : si le XML porte un IdTypeOperation loyer (10%/5%) alors que le taux réel est <= 3% (ex. 1% achats),
+                # conserver le code déduit du taux (29/30/32/9) plutôt que de classer en loyer 10%.
+                if not (mapped_code in (4, 5, 11) and 0.0 < taux_ratio <= 0.03):
+                    code_att = mapped_code
+                    if code_att == 4 and type_id in ("PM", "1"):
+                        code_att = 5
+
+            # Dans un XML TEJ (<DeclarationsRS>), AnneeDepot/MoisDepot fait foi pour la période de déclaration,
+            # même si DatePayement d'une facture antérieure appartient à un mois précédent.
+            cert_mois = def_mois if has_depot_mois else (mois_p if mois_p is not None else def_mois)
+            cert_annee = def_annee if has_depot_annee else (annee_p if annee_p is not None else def_annee)
 
             certs.append({
                 'row_index': row_idx,
@@ -521,13 +545,13 @@ def read_tej_xml_string(xml_str: str) -> List[Dict[str, Any]]:
                 'num_cert': ref_decl,
                 'ref_cert': ref_decl,
                 'statut_tej': statut_tej,
-                'date_str': date_p_str or f"28/{def_mois:02d}/{def_annee}",
-                'date_creation_str': date_p_str or f"28/{def_mois:02d}/{def_annee}",
-                'date_paiement_str': date_p_str or f"28/{def_mois:02d}/{def_annee}",
-                'mois': mois_p if mois_p is not None else def_mois,
-                'annee': annee_p if annee_p is not None else def_annee,
-                'mois_creation': mois_p if mois_p is not None else def_mois,
-                'annee_creation': annee_p if annee_p is not None else def_annee,
+                'date_str': date_p_str or f"28/{cert_mois:02d}/{cert_annee}",
+                'date_creation_str': date_p_str or f"28/{cert_mois:02d}/{cert_annee}",
+                'date_paiement_str': date_p_str or f"28/{cert_mois:02d}/{cert_annee}",
+                'mois': cert_mois,
+                'annee': cert_annee,
+                'mois_creation': cert_mois,
+                'annee_creation': cert_annee,
                 'mois_paiement': mois_p,
                 'annee_paiement': annee_p,
                 'benef_nom': benef_nom,
@@ -1088,11 +1112,28 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
             session.delete(r)
         session.flush()
 
-    # Charger le dictionnaire des Tiers de la société (et globaux) pour liaison rapide
-    from sqlalchemy import or_
-    tiers_list = session.query(Tiers).filter(
-        or_(Tiers.societe_id == societe_id, Tiers.societe_id.is_(None))
-    ).all()
+    # Charger TOUS les Tiers de la base (priorité au dossier courant et globaux, puis autres dossiers)
+    # pour empêcher toute création de doublon inter-sociétés sans requêtes répétées dans la boucle.
+    from models import (
+        _norm_tiers_mf_root,
+        _norm_tiers_nom,
+        associate_tiers_to_societe,
+        find_existing_tiers,
+    )
+    all_tiers_db = session.query(Tiers).order_by(Tiers.id.asc()).all()
+    tiers_list = sorted(
+        all_tiers_db,
+        key=lambda t: (
+            0
+            if (
+                t.societe_id == societe_id
+                or t.societe_id is None
+                or any(getattr(so, "id", None) == societe_id for so in (getattr(t, "societes_associees", None) or []))
+            )
+            else 1,
+            int(getattr(t, "id", 0) or 0),
+        ),
+    )
 
     def _norm_str(s: str | None) -> str:
         """Normalise une chaîne : minuscules, sans accents, sans ponctuation ni espaces superflus."""
@@ -1122,32 +1163,40 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
 
     tiers_by_exact_if: Dict[str, Tiers] = {}
     tiers_by_norm_mf: Dict[str, Tiers] = {}
-    tiers_by_mf_root: Dict[str, Tiers] = {}  # 8 premiers caractères (7 chiffres + 1 lettre clé)
+    tiers_by_mf_root: Dict[str, Tiers] = {}  # 8 caractères normalisés (7 chiffres zéro-paddés + 1 lettre clé)
     tiers_by_exact_cin: Dict[str, Tiers] = {}
     tiers_by_norm_cin: Dict[str, Tiers] = {}
     tiers_by_norm_name: Dict[str, Tiers] = {}
+    tiers_by_core_name: Dict[str, Tiers] = {}
 
     def _register_tiers_in_cache(t: Any):
         if t.identifiant_fiscal:
             raw_if = str(t.identifiant_fiscal).strip()
             if raw_if:
-                tiers_by_exact_if[raw_if] = t
+                tiers_by_exact_if.setdefault(raw_if, t)
                 nmf = _norm_mf(raw_if)
                 if nmf:
-                    tiers_by_norm_mf[nmf] = t
-                    if len(nmf) >= 8 and not nmf[:8].startswith('00000000'):
-                        tiers_by_mf_root[nmf[:8]] = t
+                    tiers_by_norm_mf.setdefault(nmf, t)
+                    rmf = _norm_tiers_mf_root(raw_if)
+                    if rmf:
+                        if rmf.isdigit() and len(rmf) in (7, 8):
+                            tiers_by_norm_cin.setdefault(rmf.zfill(8), t)
+                        else:
+                            tiers_by_mf_root.setdefault(rmf, t)
         if t.cin:
             raw_cin = str(t.cin).strip()
             if raw_cin:
-                tiers_by_exact_cin[raw_cin] = t
+                tiers_by_exact_cin.setdefault(raw_cin, t)
                 ncin = _norm_cin(raw_cin)
                 if ncin:
-                    tiers_by_norm_cin[ncin] = t
+                    tiers_by_norm_cin.setdefault(ncin, t)
         if t.nom:
             nname = _norm_str(str(t.nom))
             if nname:
-                tiers_by_norm_name[nname] = t
+                tiers_by_norm_name.setdefault(nname, t)
+            cname = _norm_tiers_nom(str(t.nom))
+            if len(cname) >= 4:
+                tiers_by_core_name.setdefault(cname, t)
 
     def _update_tiers_from_cert(t: Any, c: Dict[str, Any],
                                 if_val: Optional[str], cin_val: Optional[str]) -> List[str]:
@@ -1198,14 +1247,16 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
         else:
             taux_base_pct = taux_base_actuel * 100.0
 
-        if taux_cert_pct > 0 and abs(taux_cert_pct - taux_base_pct) > 0.01:
-            t.rs_defaut_taux = round(taux_cert_pct, 3)
-            changed.append(f"Taux RS={taux_cert_pct:.2f}%")
-
         code_cert = int(c.get('code_attribue', 32))
-        if t.rs_defaut_code != code_cert:
-            t.rs_defaut_code = code_cert
-            changed.append(f"Code DGI={code_cert}")
+        is_dual_fourn = bool(getattr(t, 'is_fournisseur', False)) and getattr(t, 'rs_defaut_code', None) in (29, 30, 32)
+        if not (is_dual_fourn and code_cert in (1, 4, 5, 11)):
+            if taux_cert_pct > 0 and abs(taux_cert_pct - taux_base_pct) > 0.01:
+                t.rs_defaut_taux = round(taux_cert_pct, 3)
+                changed.append(f"Taux RS={taux_cert_pct:.2f}%")
+
+            if t.rs_defaut_code != code_cert:
+                t.rs_defaut_code = code_cert
+                changed.append(f"Code DGI={code_cert}")
 
         return changed
 
@@ -1239,6 +1290,7 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
         .all()
     ) if not replace_existing else []
     matched_existing_ids: set[int] = set()
+    touched_old_rs_ids: set[int] = set()
     n_deja_existants_maj = 0
 
     def _norm_num_cert(s: str | None) -> str:
@@ -1343,17 +1395,18 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
             else:
                 # Heuristique : CIN = 8 chiffres purs (ou 7 chiffres si zéro initial omis)
                 is_cin = id_b.isdigit() and len(id_b) in (7, 8)
-            cin_val = id_b if (is_cin and id_b) else None
+            cin_val = (_norm_cin(id_b) or id_b) if (is_cin and id_b) else None
             if_val = id_b if (not is_cin and id_b) else None
 
-            # Liaison ou création Tiers avec vérification stricte anti-doublon
+            # Liaison ou création Tiers avec vérification stricte anti-doublon (tous dossiers confondus)
             tiers_obj: Any = None
+            root_mf = _norm_tiers_mf_root(if_val) if if_val else ""
+            ncin_search = _norm_cin(cin_val) if cin_val else ""
 
-            # 1. Vérification par Identifiant Fiscal (exact, normalisé ou racine 8 caractères)
+            # 1. Vérification par Identifiant Fiscal (exact, normalisé ou racine 7 chiffres zéro-paddés + clé)
             if if_val:
                 raw_if = if_val.strip()
                 nmf = _norm_mf(raw_if)
-                root_mf = nmf[:8] if len(nmf) >= 8 else ""
                 if raw_if in tiers_by_exact_if:
                     tiers_obj = tiers_by_exact_if[raw_if]
                 elif nmf and nmf in tiers_by_norm_mf:
@@ -1364,33 +1417,52 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
             # 2. Vérification par CIN si non trouvé (exact ou 8 chiffres avec padding zéro)
             if not tiers_obj and cin_val:
                 raw_cin = cin_val.strip()
-                ncin = _norm_cin(raw_cin)
                 if raw_cin in tiers_by_exact_cin:
                     tiers_obj = tiers_by_exact_cin[raw_cin]
-                elif ncin and ncin in tiers_by_norm_cin:
-                    tiers_obj = tiers_by_norm_cin[ncin]
+                elif ncin_search and ncin_search in tiers_by_norm_cin:
+                    tiers_obj = tiers_by_norm_cin[ncin_search]
 
-            # 3. Vérification par Raison sociale / Nom normalisé si non trouvé
+            # 3. Vérification par Raison sociale / Nom normalisé (exact ou sans STE/SOCIETE/SARL...)
+            #    avec garde-fou anti-collision si les MF ou CIN sont explicitement différents
             if not tiers_obj and nom_b:
                 nname = _norm_str(nom_b)
-                if nname and nname in tiers_by_norm_name:
-                    tiers_obj = tiers_by_norm_name[nname]
-                    # Compléter les identifiants manquants sur le tiers existant et mettre à jour le cache
-                    updated_ident = False
-                    if if_val and not getattr(tiers_obj, "identifiant_fiscal", None):
-                        setattr(tiers_obj, "identifiant_fiscal", if_val)
-                        updated_ident = True
-                    if cin_val and not getattr(tiers_obj, "cin", None):
-                        setattr(tiers_obj, "cin", cin_val)
-                        updated_ident = True
-                    if updated_ident:
-                        _register_tiers_in_cache(tiers_obj)
+                cname = _norm_tiers_nom(nom_b)
+                cand_name: Any = tiers_by_norm_name.get(nname) if nname else None
+                if cand_name is None and len(cname) >= 4:
+                    cand_name = tiers_by_core_name.get(cname)
+                if cand_name is not None:
+                    c_mf_root = _norm_tiers_mf_root(getattr(cand_name, "identifiant_fiscal", None))
+                    c_cin_norm = _norm_cin(getattr(cand_name, "cin", None))
+                    has_id_conflict = (
+                        (bool(root_mf) and bool(c_mf_root) and root_mf != c_mf_root)
+                        or (bool(ncin_search) and bool(c_cin_norm) and ncin_search != c_cin_norm)
+                    )
+                    if not has_id_conflict:
+                        tiers_obj = cand_name
+                        updated_ident = False
+                        if if_val and not getattr(tiers_obj, "identifiant_fiscal", None):
+                            setattr(tiers_obj, "identifiant_fiscal", if_val)
+                            updated_ident = True
+                        if cin_val and not getattr(tiers_obj, "cin", None):
+                            setattr(tiers_obj, "cin", cin_val)
+                            updated_ident = True
+                        if updated_ident:
+                            _register_tiers_in_cache(tiers_obj)
 
-            # 4. Créer le tiers SEULEMENT s'il n'existe sous aucun identifiant ni nom
+            # 4. Recherche globale de dernier recours (ex. tiers ajouté dans la même transaction)
+            if not tiers_obj:
+                tiers_obj = find_existing_tiers(session, mf=if_val, cin=cin_val, nom=nom_b)
+
+            # 5. Associer au dossier courant si trouvé (y compris depuis un autre dossier), sinon créer
+            if tiers_obj is not None:
+                associate_tiers_to_societe(session, tiers_obj, societe_id)
+                _register_tiers_in_cache(tiers_obj)
             if not tiers_obj:
                 tiers_obj = Tiers(
                     societe_id=societe_id,
                     type_tiers=TypeTiers.FOURNISSEUR,
+                    is_fournisseur=True,
+                    type_personne="PP" if cin_val else "PM",
                     nom=nom_b,
                     identifiant_fiscal=if_val,
                     cin=cin_val,
@@ -1429,7 +1501,7 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
                 continue
 
             # Si la retenue existe déjà dans la déclaration (hors Rectifié), ne pas créer de doublon :
-            # renseigner uniquement la Référence de certificat TEJ (ref_tej).
+            # renseigner ref_tej et aligner son code_retenue / retenue_id / taux_retenue sur le fichier importé.
             if statut_t != 'Rectifié':
                 existing_det = _find_existing_detail(
                     ref_t, num_c, tiers_obj, if_val or "", cin_val or "", nom_b, float(c.get('montant_rs', 0.0) or 0.0)
@@ -1437,6 +1509,16 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
                 if existing_det is not None:
                     if ref_t and (existing_det.ref_tej or "").strip() != ref_t.strip():
                         existing_det.ref_tej = ref_t.strip()
+                    if existing_det.retenue_id != ret_obj.id:
+                        if existing_det.retenue_id:
+                            touched_old_rs_ids.add(int(existing_det.retenue_id))
+                        existing_det.retenue_id = ret_obj.id
+                    if existing_det.code_retenue != code:
+                        existing_det.code_retenue = code
+                        existing_det.intitule_retenue = intitule
+                    taux_cert_pct = round(float(c.get('taux_calcule', 0.0) or 0.0) * 100.0, 2)
+                    if taux_cert_pct > 0:
+                        existing_det.taux_retenue = taux_cert_pct
                     matched_existing_ids.add(existing_det.id)
                     n_deja_existants_maj += 1
                     continue
@@ -1539,6 +1621,16 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
             'rs': ret_obj.montant,
             'label': intitule
         }
+
+    # Recalculer d'éventuelles anciennes rubriques RetenueSource dont des détails ont été reclassés
+    for old_rs_id in touched_old_rs_ids:
+        old_rs_obj: Any = session.get(RetenueSource, old_rs_id)
+        if old_rs_obj is not None:
+            rem_dets = session.query(RetenueDetail).filter_by(retenue_id=old_rs_id).all()
+            old_rs_obj.assiette = round(sum(float(d.base_retenue or 0.0) for d in rem_dets), 3)
+            old_rs_obj.montant = round(sum(float(d.montant_retenue or 0.0) for d in rem_dets), 3)
+    if touched_old_rs_ids:
+        session.flush()
 
     # Mettre a jour le compteur apres la boucle (incremente pendant la boucle)
     summary_result['rectifies_remplaces'] = n_rectifies_remplaces

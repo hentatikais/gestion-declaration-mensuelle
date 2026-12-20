@@ -3215,6 +3215,13 @@ class DocumentsSalariesDialogQt:
                             .filter(Tiers.cin == payload["cin"], Tiers.salarie_societe_id == self.societe_id)
                             .first()
                         )
+                    if t_row is None and payload["cin"]:
+                        from models import associate_tiers_to_societe, find_existing_tiers
+                        t_row = find_existing_tiers(session, cin=payload["cin"])
+                        if t_row is not None:
+                            associate_tiers_to_societe(session, t_row, self.societe_id)
+                            t_row.is_salarie = True
+                            t_row.salarie_societe_id = self.societe_id
                     if t_row is None:
                         t_row = Tiers(
                             societe_id=self.societe_id,

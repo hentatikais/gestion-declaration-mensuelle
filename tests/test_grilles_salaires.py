@@ -381,3 +381,122 @@ def test_resolution_grille_et_primes_selon_date_effet(session):
     assert rem_juil["primes_total"] == 125.0
 
 
+def test_primes_liees_convention_independantes_augmentations_grille(session):
+    """Convention Cafés & Restaurants : la grille augmente de +5% en 2027 et +5% en 2028
+    alors que les primes liées à cette convention restent fixes (et isolées d'une autre convention)."""
+    from grilles_salaires_dialog_qt import (
+        creer_bareme_primes,
+        creer_version_grille,
+        ensure_initial_grille_version,
+        resoudre_remuneration_a_date,
+    )
+
+    # 1. Convention Cafés & Restaurants (grille +5% sur 2026 -> 2027 -> 2028, primes fixes)
+    g_cafe: Any = GrilleSalaire(
+        societe_id=None,
+        nom="Grille Cafés & Restaurants",
+        convention="Convention Collective Cafés, Bars & Restaurants",
+        regime_horaire="48h",
+        date_effet=date(2026, 1, 1),
+    )
+    session.add(g_cafe)
+    session.flush()
+    session.add(GrilleSalaireLigne(grille_id=g_cafe.id, categorie="Cat. 1", echelon="Éch. 1", salaire_base=600.0))
+    session.flush()
+    ensure_initial_grille_version(session, int(g_cafe.id))
+    creer_version_grille(session, int(g_cafe.id), date(2027, 1, 1), "POURCENTAGE", valeur=5.0, motif="Augmentation +5% 2027")
+    creer_version_grille(session, int(g_cafe.id), date(2028, 1, 1), "POURCENTAGE", valeur=5.0, motif="Augmentation +5% 2028")
+
+    # Primes fixes liées à la convention Cafés & Restaurants (une seule version 2026)
+    bp_cafe = creer_bareme_primes(
+        session,
+        societe_id=None,
+        date_effet=date(2026, 1, 1),
+        mode_augmentation="MANUEL",
+        primes_manuelles={"prime_transport": 50.0, "prime_presence": 15.0},
+        motif="Primes fixes Convention Cafés & Restaurants",
+        grille_salaire_id=int(g_cafe.id),
+    )
+    assert bp_cafe.grille_salaire_id == g_cafe.id
+    assert bp_cafe.convention == "Convention Collective Cafés, Bars & Restaurants"
+
+    # 2. Seconde convention (Commerce) avec d'autres primes -> ne doit pas interférer
+    g_comm: Any = GrilleSalaire(
+        societe_id=None,
+        nom="Grille Commerce",
+        convention="Convention Collective Commerce de Gros & Détail",
+        regime_horaire="48h",
+        date_effet=date(2026, 1, 1),
+    )
+    session.add(g_comm)
+    session.flush()
+    session.add(GrilleSalaireLigne(grille_id=g_comm.id, categorie="Cat. 1", echelon="Éch. 1", salaire_base=800.0))
+    session.flush()
+    ensure_initial_grille_version(session, int(g_comm.id))
+    creer_bareme_primes(
+        session,
+        societe_id=None,
+        date_effet=date(2026, 1, 1),
+        mode_augmentation="MANUEL",
+        primes_manuelles={"prime_transport": 120.0, "prime_presence": 40.0},
+        motif="Primes Commerce",
+        grille_salaire_id=int(g_comm.id),
+    )
+
+    # Deux dossiers distincts utilisant chacun sa convention
+    soc_resto: Any = Societe(raison_sociale="STE RESTO", identifiant_fiscal="1111111A", grille_salaire_id=g_cafe.id)
+    soc_comm: Any = Societe(raison_sociale="STE COMMERCE", identifiant_fiscal="2222222B", grille_salaire_id=g_comm.id)
+    session.add_all([soc_resto, soc_comm])
+    session.flush()
+
+    sal_resto: Any = Tiers(
+        societe_id=soc_resto.id,
+        salarie_societe_id=soc_resto.id,
+        nom="SALARIE RESTO",
+        type_tiers=TypeTiers.SALARIE,
+        categorie_salarie="Cat. 1",
+        echelon_salarie="Éch. 1",
+        salaire_base=600.0,
+    )
+    sal_comm: Any = Tiers(
+        societe_id=soc_comm.id,
+        salarie_societe_id=soc_comm.id,
+        nom="SALARIE COMMERCE",
+        type_tiers=TypeTiers.SALARIE,
+        categorie_salarie="Cat. 1",
+        echelon_salarie="Éch. 1",
+        salaire_base=800.0,
+    )
+    session.add_all([sal_resto, sal_comm])
+    session.flush()
+
+    # 2026 : 600.000 DT base + primes fixes 65.000 DT
+    r2026 = resoudre_remuneration_a_date(session, sal_resto, 2026, 6, societe_id=soc_resto.id)
+    assert r2026["salaire_base"] == 600.0
+    assert r2026["prime_transport"] == 50.0
+    assert r2026["prime_presence"] == 15.0
+    assert r2026["primes_total"] == 65.0
+
+    # 2027 : grille +5% -> 630.000 DT base, primes TOUJOURS fixes à 65.000 DT
+    r2027 = resoudre_remuneration_a_date(session, sal_resto, 2027, 6, societe_id=soc_resto.id)
+    assert r2027["salaire_base"] == 630.0
+    assert r2027["prime_transport"] == 50.0
+    assert r2027["prime_presence"] == 15.0
+    assert r2027["primes_total"] == 65.0
+
+    # 2028 : grille +5% -> 661.500 DT base, primes TOUJOURS fixes à 65.000 DT
+    r2028 = resoudre_remuneration_a_date(session, sal_resto, 2028, 6, societe_id=soc_resto.id)
+    assert r2028["salaire_base"] == 661.5
+    assert r2028["prime_transport"] == 50.0
+    assert r2028["prime_presence"] == 15.0
+    assert r2028["primes_total"] == 65.0
+
+    # Le salarié du dossier Commerce reçoit uniquement les primes de sa propre convention (160 DT)
+    r_comm = resoudre_remuneration_a_date(session, sal_comm, 2027, 6, societe_id=soc_comm.id)
+    assert r_comm["salaire_base"] == 800.0
+    assert r_comm["prime_transport"] == 120.0
+    assert r_comm["prime_presence"] == 40.0
+    assert r_comm["primes_total"] == 160.0
+
+
+

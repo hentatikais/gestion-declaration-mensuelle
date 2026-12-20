@@ -131,13 +131,38 @@ RUBRIQUES_PRIMES: list[tuple[str, str]] = [
     ("autres_primes",    "Autres Primes / Indemnités"),
 ]
 
+# Formules officielles de calcul des primes en paie tunisienne :
+#  - PRORATA_PAYE               : Montant × (Jrs Trav. + Fériés + Congés + Abs. Payées) / Base
+#  - JOURS_TRAVAILLES_SEULEMENT : Montant × (Jrs Trav. / Base) — sans congés ni jours fériés
+#  - JOURNALIER_TRAVAILLE       : Tarif journalier × Jrs Trav. — sans congés ni jours fériés (Lait, Panier)
+#  - FORFAIT_FIXE               : Montant mensuel fixe (dès qu'il y a au moins 1 jour payé)
+MODES_CALCUL_PRIMES: list[tuple[str, str]] = [
+    ("PRORATA_PAYE",               "Prorata jours payés (Trav.+Fér.+Cong.)"),
+    ("JOURS_TRAVAILLES_SEULEMENT", "Prorata jours travaillés seuls (hors congé/férié)"),
+    ("JOURNALIER_TRAVAILLE",       "Journalier × Jrs travaillés seuls (Lait/Panier)"),
+    ("FORFAIT_FIXE",               "Forfait mensuel fixe"),
+]
+
+DEFAULT_MODE_BY_PRIME_CODE: dict[str, str] = {
+    "prime_transport":  "JOURS_TRAVAILLES_SEULEMENT",
+    "prime_presence":   "JOURS_TRAVAILLES_SEULEMENT",
+    "prime_rendement":  "PRORATA_PAYE",
+    "prime_anciennete": "PRORATA_PAYE",
+    "prime_lait":       "JOURNALIER_TRAVAILLE",
+    "prime_panier":     "JOURNALIER_TRAVAILLE",
+    "prime_caisse":     "PRORATA_PAYE",
+    "autres_primes":    "PRORATA_PAYE",
+}
+
 DEFAULT_PRIMES_CATALOGUE: list[dict[str, Any]] = [
-    {"code": "prime_transport",  "libelle": "Prime de Transport",       "rubrique": "prime_transport",  "montant": 0.0, "par_defaut": True},
-    {"code": "prime_presence",   "libelle": "Prime de Présence",        "rubrique": "prime_presence",   "montant": 0.0, "par_defaut": True},
-    {"code": "prime_rendement",  "libelle": "Prime de Rendement",       "rubrique": "prime_rendement",  "montant": 0.0, "par_defaut": False},
-    {"code": "prime_anciennete", "libelle": "Prime d'Ancienneté",       "rubrique": "prime_anciennete", "montant": 0.0, "par_defaut": False},
-    {"code": "prime_caisse",     "libelle": "Prime de Caisse",          "rubrique": "autres_primes",    "montant": 0.0, "par_defaut": False},
-    {"code": "autres_primes",    "libelle": "Autres Primes / Indemnités", "rubrique": "autres_primes",  "montant": 0.0, "par_defaut": True},
+    {"code": "prime_transport",  "libelle": "Prime de Transport",       "rubrique": "prime_transport",  "mode_calcul": "JOURS_TRAVAILLES_SEULEMENT", "montant": 0.0, "soumis_cnss": True, "imposable": True, "par_defaut": True},
+    {"code": "prime_presence",   "libelle": "Prime de Présence",        "rubrique": "prime_presence",   "mode_calcul": "JOURS_TRAVAILLES_SEULEMENT", "montant": 0.0, "soumis_cnss": True, "imposable": True, "par_defaut": True},
+    {"code": "prime_rendement",  "libelle": "Prime de Rendement",       "rubrique": "prime_rendement",  "mode_calcul": "PRORATA_PAYE",               "montant": 0.0, "soumis_cnss": True, "imposable": True, "par_defaut": False},
+    {"code": "prime_anciennete", "libelle": "Prime d'Ancienneté",       "rubrique": "prime_anciennete", "mode_calcul": "PRORATA_PAYE",               "montant": 0.0, "soumis_cnss": True, "imposable": True, "par_defaut": False},
+    {"code": "prime_lait",       "libelle": "Prime de Lait (ration)",   "rubrique": "autres_primes",    "mode_calcul": "JOURNALIER_TRAVAILLE",       "montant": 0.0, "soumis_cnss": False, "imposable": False, "par_defaut": False},
+    {"code": "prime_panier",     "libelle": "Prime de Panier / Repas",  "rubrique": "autres_primes",    "mode_calcul": "JOURNALIER_TRAVAILLE",       "montant": 0.0, "soumis_cnss": False, "imposable": False, "par_defaut": False},
+    {"code": "prime_caisse",     "libelle": "Prime de Caisse",          "rubrique": "autres_primes",    "mode_calcul": "PRORATA_PAYE",               "montant": 0.0, "soumis_cnss": True, "imposable": True, "par_defaut": False},
+    {"code": "autres_primes",    "libelle": "Autres Primes / Indemnités", "rubrique": "autres_primes",  "mode_calcul": "PRORATA_PAYE",               "montant": 0.0, "soumis_cnss": True, "imposable": True, "par_defaut": True},
 ]
 
 DEFAULT_BAREME_IRPP = [
@@ -352,6 +377,23 @@ def slugify_prime_code(libelle: str) -> str:
     return s or "prime"
 
 
+def infer_mode_calcul_prime(code: str = "", libelle: str = "", mode_calcul: str = "") -> str:
+    """Retourne le mode de calcul normalisé d'une prime (ou le déduit de son code/libellé)."""
+    valid_modes = {k for k, _ in MODES_CALCUL_PRIMES}
+    mc = (mode_calcul or "").strip().upper()
+    if mc in valid_modes:
+        return mc
+    c = (code or "").strip().lower()
+    if c in DEFAULT_MODE_BY_PRIME_CODE:
+        return DEFAULT_MODE_BY_PRIME_CODE[c]
+    lbl = (libelle or "").strip().lower()
+    if any(w in lbl or w in c for w in ("lait", "panier", "repas", "casse-croute", "casse croute")):
+        return "JOURNALIER_TRAVAILLE"
+    if any(w in lbl or w in c for w in ("transport", "presence", "présence", "assiduite", "assiduité", "salissure")):
+        return "JOURS_TRAVAILLES_SEULEMENT"
+    return "PRORATA_PAYE"
+
+
 def get_primes_catalogue() -> list[dict[str, Any]]:
     """Retourne la liste des primes configurées dans Paramétrage Paie & CNSS."""
     raw = get_paie_config().get("primes_catalogue")
@@ -380,11 +422,15 @@ def get_primes_catalogue() -> list[dict[str, Any]]:
             mnt = round(max(0.0, float(item.get("montant", 0.0) or 0.0)), 3)
         except (TypeError, ValueError):
             mnt = 0.0
+        mode_c = infer_mode_calcul_prime(code, lib, str(item.get("mode_calcul", "") or ""))
         out.append({
             "code": code,
             "libelle": lib,
             "rubrique": rub,
+            "mode_calcul": mode_c,
             "montant": mnt,
+            "soumis_cnss": bool(item.get("soumis_cnss", True)),
+            "imposable": bool(item.get("imposable", True)),
             "par_defaut": bool(item.get("par_defaut", False)),
         })
     return out
@@ -433,6 +479,154 @@ def agreger_primes_par_rubrique(primes_list: list[dict[str, Any]]) -> dict[str, 
         tot[rub] = round(tot[rub] + mnt, 3)
     tot["total"] = round(sum(tot[k] for k, _ in RUBRIQUES_PRIMES), 3)
     return tot
+
+
+def calculer_prime_individuelle(
+    montant_ref: float,
+    mode_calcul: str,
+    jours_travailles: float = 26.0,
+    jours_feries: float = 0.0,
+    jours_conges: float = 0.0,
+    jours_absences_payees: float = 0.0,
+    base_jours: float = 26.0,
+) -> float:
+    """Calcule le montant mensuel d'une prime selon sa formule réglementaire :
+      - `PRORATA_PAYE`               : montant × (Jrs Trav. + Fériés + Congés + Abs. Payées) / base_jours
+      - `JOURS_TRAVAILLES_SEULEMENT` : montant × (Jrs Trav. / base_jours) — hors congés et jours fériés
+      - `JOURNALIER_TRAVAILLE`       : montant_journalier × Jrs Trav. — hors congés et jours fériés (Lait, Panier)
+      - `FORFAIT_FIXE`               : montant fixe si total jours payés > 0, sinon 0.0
+    """
+    m_ref = max(0.0, float(montant_ref or 0.0))
+    if m_ref <= 0.0:
+        return 0.0
+    b_jrs = float(base_jours or 26.0)
+    if b_jrs <= 0.0:
+        b_jrs = 26.0
+    j_t = max(0.0, float(jours_travailles or 0.0))
+    j_f = max(0.0, float(jours_feries or 0.0))
+    j_c = max(0.0, float(jours_conges or 0.0))
+    j_ap = max(0.0, float(jours_absences_payees or 0.0))
+    tot_payes = j_t + j_f + j_c + j_ap
+
+    mode = (mode_calcul or "PRORATA_PAYE").strip().upper()
+    if mode == "JOURNALIER_TRAVAILLE":
+        return round(m_ref * j_t, 3)
+    if mode == "JOURS_TRAVAILLES_SEULEMENT":
+        return round(m_ref * (j_t / b_jrs), 3)
+    if mode == "FORFAIT_FIXE":
+        return round(m_ref, 3) if tot_payes > 0.0 else 0.0
+    return round(m_ref * (tot_payes / b_jrs), 3)
+
+
+def calculer_primes_selon_pointage(
+    primes_detail: Optional[list[dict[str, Any]]] = None,
+    primes_rubriques: Optional[dict[str, float]] = None,
+    jours_travailles: float = 26.0,
+    jours_feries: float = 0.0,
+    jours_conges: float = 0.0,
+    jours_absences_payees: float = 0.0,
+    base_jours: float = 26.0,
+    catalogue: Optional[list[dict[str, Any]]] = None,
+) -> dict[str, Any]:
+    """Calcule les primes ventilées par rubrique et leur total selon la formule de chaque prime."""
+    cat = catalogue if catalogue is not None else get_primes_catalogue()
+    cat_by_code = {str(p.get("code", "")): p for p in cat}
+    cat_mode_by_code = {k: str(v.get("mode_calcul", "")) for k, v in cat_by_code.items()}
+    cat_mode_by_rub: dict[str, str] = {}
+    cat_item_by_rub: dict[str, dict[str, Any]] = {}
+    for p in cat:
+        r_k = str(p.get("rubrique", ""))
+        if r_k and r_k not in cat_mode_by_rub and str(p.get("code", "")) == r_k:
+            cat_mode_by_rub[r_k] = str(p.get("mode_calcul", ""))
+            cat_item_by_rub[r_k] = p
+
+    tot: dict[str, float] = {k: 0.0 for k, _ in RUBRIQUES_PRIMES}
+    details_out: list[dict[str, Any]] = []
+    cnss_yes = 0.0
+    cnss_no = 0.0
+    imp_yes = 0.0
+    imp_no = 0.0
+
+    if primes_detail:
+        for p in primes_detail:
+            if not isinstance(p, dict):
+                continue
+            code = str(p.get("code", "") or "")
+            lib = str(p.get("libelle", "") or code)
+            rub = str(p.get("rubrique", "autres_primes") or "autres_primes")
+            if rub not in tot:
+                rub = "autres_primes"
+            m_ref = max(0.0, float(p.get("montant", 0.0) or 0.0))
+            cat_ref = cat_by_code.get(code, {})
+            mc = infer_mode_calcul_prime(
+                code, lib, str(p.get("mode_calcul", "") or cat_mode_by_code.get(code, ""))
+            )
+            soumis_c = bool(p.get("soumis_cnss", cat_ref.get("soumis_cnss", True)))
+            imp_c = bool(p.get("imposable", cat_ref.get("imposable", True)))
+            m_calc = calculer_prime_individuelle(
+                m_ref, mc, jours_travailles, jours_feries, jours_conges, jours_absences_payees, base_jours
+            )
+            tot[rub] = round(tot[rub] + m_calc, 3)
+            if soumis_c:
+                cnss_yes += m_calc
+            else:
+                cnss_no += m_calc
+            if imp_c:
+                imp_yes += m_calc
+            else:
+                imp_no += m_calc
+            details_out.append({
+                "code": code,
+                "libelle": lib,
+                "rubrique": rub,
+                "mode_calcul": mc,
+                "soumis_cnss": soumis_c,
+                "imposable": imp_c,
+                "montant_ref": round(m_ref, 3),
+                "montant_calcule": m_calc,
+            })
+    elif primes_rubriques:
+        for rub, _lbl in RUBRIQUES_PRIMES:
+            m_ref = max(0.0, float(primes_rubriques.get(rub, 0.0) or 0.0))
+            if m_ref <= 0.0:
+                continue
+            cat_r = cat_item_by_rub.get(rub, {})
+            mc = infer_mode_calcul_prime(rub, _lbl, cat_mode_by_rub.get(rub, ""))
+            soumis_c = bool(cat_r.get("soumis_cnss", True))
+            imp_c = bool(cat_r.get("imposable", True))
+            m_calc = calculer_prime_individuelle(
+                m_ref, mc, jours_travailles, jours_feries, jours_conges, jours_absences_payees, base_jours
+            )
+            tot[rub] = m_calc
+            if soumis_c:
+                cnss_yes += m_calc
+            else:
+                cnss_no += m_calc
+            if imp_c:
+                imp_yes += m_calc
+            else:
+                imp_no += m_calc
+            details_out.append({
+                "code": rub,
+                "libelle": _lbl,
+                "rubrique": rub,
+                "mode_calcul": mc,
+                "soumis_cnss": soumis_c,
+                "imposable": imp_c,
+                "montant_ref": round(m_ref, 3),
+                "montant_calcule": m_calc,
+            })
+
+    total_all = round(sum(tot[k] for k, _ in RUBRIQUES_PRIMES), 3)
+    return {
+        **tot,
+        "total": total_all,
+        "primes_cnss": round(cnss_yes, 3),
+        "primes_non_cnss": round(cnss_no, 3),
+        "primes_imposables": round(imp_yes, 3),
+        "primes_non_imposables": round(imp_no, 3),
+        "details": details_out,
+    }
 
 # ── Sécurité réseau PostgreSQL (mode serveur) ─────────────────────────────────
 import secrets as _secrets

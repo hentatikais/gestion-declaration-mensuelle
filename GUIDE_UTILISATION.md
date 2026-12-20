@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-beta.1 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-beta.2 (Édition Qt)
 
 > **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
 > **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
@@ -25,6 +25,7 @@
 16. [FAQ & Dépannage Avancé](#16-faq--dépannage-avancé)
 17. [Nouveautés de la Version 0.9.6](#17-nouveautés-de-la-version-096)
 18. [Nouveautés de la Version 1.0.0-beta.1](#18-nouveautés-de-la-version-100-beta1)
+19. [Nouveautés de la Version 1.0.0-beta.2](#19-nouveautés-de-la-version-100-beta2)
 
 ---
 
@@ -564,3 +565,25 @@ Accessibles depuis le menu **Déclaration** :
 * **Rapprochement TEJ amélioré** : validation rapide par ligne en double-clic, contrôle strict même fournisseur et date retenue ≥ date facture, rapprochement des factures < 1 000 DT, et impression PDF du détail des bénéficiaires RS.
 * **Journal des transactions utilisateurs** : suivi complet des actions avec accès aux transactions personnelles par défaut (ou vue globale selon droit accordé).
 * **Sous-menus Studio Interface** (*Outils → Studio Interface*) et **support complet des caractères arabes** dans les exports PDF (contrats de location, retenues à la source, historiques).
+
+---
+
+## 19. Nouveautés de la Version 1.0.0-beta.2
+
+### 19.1 Déclaration Rectificative Mixte TEJ (`Ajouter` + `Modifier` + `Supprimer`)
+* **Mode `🔀 Mixte` dans l'export TEJ** (*Acte `1 - Rectificatif`*) : permet de combiner dans un **seul fichier XML TEJ** des certificats à ajouter (`<AjouterCertificats>`), à modifier (`<ModifierCertificats>`) et à supprimer (`<SupprimerCertificats>`), générés dans l'ordre strict imposé par le schéma XSD officiel TEJ.
+* **Colonne `⚡ Action Rectif.`** : affichée automatiquement en mode Mixte pour choisir l'action ligne par ligne, avec pré-sélection intelligente (`Modifier` pour les certificats déjà déclarés, `Ajouter` pour les nouveaux), contrôles d'avertissement par ligne, sauvegarde dans l'état du dialogue et restauration automatique lors de la réouverture d'un XML multi-blocs.
+
+### 19.2 Intégration TEJ depuis l'État Enregistré & Fiabilisation Import TEJ
+* **Intégration sans fichier XML sur disque** : depuis le Tableau de bord TEJ (*Intégrer dans Retenues*), si le fichier XML n'est plus sur le disque, l'application peut reconstruire et intégrer automatiquement les certificats à partir de l'état enregistré (`tej_export_state.json`).
+* **Double rôle Bailleur / Fournisseur & priorité XML** : une facture d'achat chez un tiers qui est aussi bailleur conserve son code et son taux d'achat (ex. `1 %` Case 29) sans basculer en loyer (`10 %` Case 5) ; lors d'un import XML en fusion, le code et le taux du XML sont appliqués prioritairement.
+* **Prise en charge des certificats saisis manuellement sur le portail TEJ** : une fois importés (via XML/Excel TEJ), leurs références sont reconnues comme déjà déclarées pour éviter les doublons en rectificative.
+
+### 19.3 Anti-Doublons Tiers Trans-Dossier
+* **Détection unifiée avant création (`find_existing_tiers`)** : lors des imports TEJ, création/fusion de tiers, contrats de location et paie, tout tiers déjà présent sur un autre dossier est reconnu par **MF racine normalisé** (y compris zéros initiaux), **CIN** ou **nom normalisé**, puis **rattaché automatiquement** au dossier courant sans créer de doublon.
+
+### 19.4 Primes par Convention Collective & Formules Tunisiennes Configurables
+* **Barèmes de primes liés à la convention collective** : les barèmes de primes sont associés à la convention collective et restent indépendants des augmentations annuelles de la grille de salaires (ex. grille +5 %/an avec primes fixes).
+* **Configuration complète des formules de calcul des primes** (*Paramètres → Paie & Calendrier → Primes*) : pour chaque prime (*Transport, Présence, Panier, Lait, Salissure, Outillage, Fonction, Rendement, Logement…*), choisissez :
+  * le **mode de calcul** : *Prorata jours payés*, *Jours travaillés uniquement* (exclut congés et fériés), *Journalier travaillé* (montant × jours travaillés, ex. prime de lait / panier sans congés ni fériés) ou *Forfait fixe mensuel* ;
+  * le régime **Assujettie CNSS** (oui/non) et **Imposable IRPP** (oui/non).

@@ -41,14 +41,19 @@ def calculer_brut_depuis_pointage(
     base_jours: float = 26.0,
     regime_horaire: str = "48h",
     jours_absences_payees: float = 0.0,
-) -> dict[str, float]:
+    primes_detail: Optional[list[dict[str, Any]]] = None,
+    primes_rubriques: Optional[dict[str, float]] = None,
+) -> dict[str, Any]:
     """Calcule le salaire brut mensuel à partir du pointage et du régime de travail (48 h ou 40 h).
-    Proratise le salaire de base et les primes sur (Jrs Trav. + Jrs Fériés + Jrs Congés + Abs. Payées) / base_jours,
-    ventile séparément `montant_conges` et `montant_absences_payees`,
-    et calcule les heures supplémentaires selon l'Art. 90 du Code du Travail tunisien :
+    - Proratise le salaire de base sur (Jrs Trav. + Jrs Fériés + Jrs Congés + Abs. Payées) / base_jours,
+      ventile séparément `montant_conges` et `montant_absences_payees`.
+    - Calcule les primes selon leur formule réglementaire si `primes_detail` ou `primes_rubriques` est fourni
+      (ex. Prime de Lait / Panier sur les jours travaillés seuls, hors congés et jours fériés ;
+      Transport / Présence au prorata des jours travaillés seuls ; Rendement / Ancienneté sur jours payés).
+    - Calcule les heures supplémentaires selon l'Art. 90 du Code du Travail tunisien :
       - Régime 48 h (208 h/mois)     : +75 %
       - Régime 40 h (173,333 h/mois) : +25 % jusqu'à 34,667 h/mois, puis +50 % au-delà."""
-    from config_manager import calculer_heures_sup
+    from config_manager import calculer_heures_sup, calculer_primes_selon_pointage
     b_jrs = float(base_jours or 26.0)
     if b_jrs <= 0.0:
         b_jrs = 26.0
@@ -64,7 +69,20 @@ def calculer_brut_depuis_pointage(
     mt_conges = round(base_ref * (j_c / b_jrs), 3) if j_c > 0.0 else 0.0
     mt_abs_p = round(base_ref * (j_ap / b_jrs), 3) if j_ap > 0.0 else 0.0
     base_trav = round(max(0.0, base_prorata - mt_conges - mt_abs_p), 3)
-    primes_prorata = round(pr_ref * ratio, 3)
+    primes_ventilation: Optional[dict[str, Any]] = None
+    if primes_detail or primes_rubriques:
+        primes_ventilation = calculer_primes_selon_pointage(
+            primes_detail=primes_detail,
+            primes_rubriques=primes_rubriques,
+            jours_travailles=j_t,
+            jours_feries=j_f,
+            jours_conges=j_c,
+            jours_absences_payees=j_ap,
+            base_jours=b_jrs,
+        )
+        primes_prorata = float(primes_ventilation["total"])
+    else:
+        primes_prorata = round(pr_ref * ratio, 3)
     hs_res = calculer_heures_sup(base_ref, heures_sup, regime_horaire=regime_horaire)
     mt_hsup = hs_res["montant"]
     brut = round(base_prorata + primes_prorata + mt_hsup, 3)
@@ -75,6 +93,7 @@ def calculer_brut_depuis_pointage(
         "montant_conges": mt_conges,
         "montant_absences_payees": mt_abs_p,
         "primes_prorata": primes_prorata,
+        "primes_ventilation": primes_ventilation,
         "montant_heures_sup": mt_hsup,
         "taux_horaire": hs_res["taux_horaire"],
         "h_25": hs_res["h_25"],
@@ -1220,7 +1239,17 @@ class _PaieLigneDialog(QDialog):
             it_c.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable)
             it_c.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
             it_c.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            it_c.setData(Qt.ItemDataRole.UserRole, {"code": code, "libelle": lib, "rubrique": rub})
+            it_c.setData(
+                Qt.ItemDataRole.UserRole,
+                {
+                    "code": code,
+                    "libelle": lib,
+                    "rubrique": rub,
+                    "mode_calcul": item.get("mode_calcul", "PRORATA_PAYE"),
+                    "soumis_cnss": bool(item.get("soumis_cnss", True)),
+                    "imposable": bool(item.get("imposable", True)),
+                },
+            )
             tbl.setItem(r, 0, it_c)
 
             it_l = QTableWidgetItem(lib)
@@ -1271,6 +1300,9 @@ class _PaieLigneDialog(QDialog):
                 "code": meta["code"],
                 "libelle": meta["libelle"],
                 "rubrique": meta["rubrique"],
+                "mode_calcul": meta.get("mode_calcul", "PRORATA_PAYE"),
+                "soumis_cnss": bool(meta.get("soumis_cnss", True)),
+                "imposable": bool(meta.get("imposable", True)),
                 "montant": max(0.0, mnt),
             })
 
@@ -2118,6 +2150,18 @@ class PaieDialogQt(QDialog):
         )
 
     @staticmethod
+    def _profile_primes_rubriques(prof: dict[str, Any]) -> Optional[dict[str, float]]:
+        """Retourne le dict des 5 rubriques primes de référence si au moins une est renseignée."""
+        rubs = {
+            "prime_transport": float(prof.get("prime_transport_ref", 0.0) or 0.0),
+            "prime_presence": float(prof.get("prime_presence_ref", 0.0) or 0.0),
+            "prime_rendement": float(prof.get("prime_rendement_ref", 0.0) or 0.0),
+            "prime_anciennete": float(prof.get("prime_anciennete_ref", 0.0) or 0.0),
+            "autres_primes": float(prof.get("autres_primes_ref", 0.0) or 0.0),
+        }
+        return rubs if any(v > 0.0 for v in rubs.values()) else None
+
+    @staticmethod
     def _extract_sal_profile(
         t,
         session: Any = None,
@@ -2156,8 +2200,16 @@ class PaieDialogQt(QDialog):
         primes_ref = primes_sum if primes_sum > 0.0 else float(getattr(t, "total_primes", 0.0) or 0.0)
         if base_ref_val <= 0.0 and primes_ref <= 0.0:
             base_ref_val = float(getattr(t, "salaire_brut_mensuel", 0.0) or 0.0)
+        primes_detail: list[dict[str, Any]] = []
+        tid_ext = getattr(t, "id", None)
+        if tid_ext is not None:
+            try:
+                from config_manager import get_primes_salarie
+                primes_detail = get_primes_salarie(int(tid_ext))
+            except Exception:
+                primes_detail = []
         return {
-            "tiers_id": getattr(t, "id", None),
+            "tiers_id": tid_ext,
             "matricule_cnss": getattr(t, "matricule_cnss", None) or "",
             "date_entree": getattr(t, "date_entree", None),
             "date_sortie": getattr(t, "date_sortie", None),
@@ -2170,6 +2222,7 @@ class PaieDialogQt(QDialog):
             "autres_deductions": float(getattr(t, "autres_deductions_irpp", 0.0) or 0.0),
             "salaire_base_ref": base_ref_val,
             "primes_ref": primes_ref,
+            "primes_detail": primes_detail,
             "prime_transport_ref": p_tr,
             "prime_presence_ref": p_pr,
             "prime_rendement_ref": p_rd,
@@ -2267,12 +2320,35 @@ class PaieDialogQt(QDialog):
         return f2["irpp_mois"], f2["css_mois"]
 
     def _calc_primes_exclusions_for_row(self, row: int, primes_actuelles: Optional[float] = None) -> tuple[float, float]:
-        """Retourne `(primes_non_cnss, primes_non_imposables)` pour la ligne `row` selon le barème primes actif."""
-        reg = getattr(self, "_regimes_primes", None)
-        if not reg:
-            return 0.0, 0.0
+        """Retourne `(primes_non_cnss, primes_non_imposables)` pour la ligne `row`
+        selon les primes configurées du salarié (si présentes) ou le barème primes actif."""
         prof = self._row_sal_profile.get(row, {})
         if not prof:
+            return 0.0, 0.0
+        p_detail = prof.get("primes_detail")
+        if isinstance(p_detail, list) and p_detail:
+            try:
+                from config_manager import calculer_primes_selon_pointage
+                def _g_col(col_i: int) -> float:
+                    it = self._table.item(row, col_i) if hasattr(self, "_table") else None
+                    return _parse_float_cell(it.text()) if it is not None else 0.0
+                base_jrs = float(getattr(self, "_base_jours", 26.0) or 26.0)
+                res_p = calculer_primes_selon_pointage(
+                    primes_detail=p_detail,
+                    jours_travailles=_g_col(self.COL_JRS_TRAV),
+                    jours_feries=_g_col(self.COL_JRS_FER),
+                    jours_conges=_g_col(self.COL_JRS_CONG),
+                    jours_absences_payees=float(prof.get("jours_absences_payees", 0.0) or 0.0),
+                    base_jours=base_jrs,
+                )
+                return (
+                    round(float(res_p.get("primes_non_cnss", 0.0) or 0.0), 3),
+                    round(float(res_p.get("primes_non_imposables", 0.0) or 0.0), 3),
+                )
+            except Exception:
+                pass
+        reg = getattr(self, "_regimes_primes", None)
+        if not reg:
             return 0.0, 0.0
         try:
             from grilles_salaires_dialog_qt import calculer_bases_primes
@@ -2378,6 +2454,8 @@ class PaieDialogQt(QDialog):
                         heures_sup=_get_num(self.COL_HSUP),
                         base_jours=base_jrs,
                         regime_horaire=self._regime_horaire,
+                        primes_detail=prof.get("primes_detail"),
+                        primes_rubriques=self._profile_primes_rubriques(prof),
                     )
                     _set_num(self.COL_BASE, pt["salaire_base_prorata"])
                     _set_num(self.COL_PRIMES, round(pt["primes_prorata"] + pt["montant_heures_sup"], 3))
@@ -3015,6 +3093,8 @@ class PaieDialogQt(QDialog):
                         heures_sup=h_sup_v,
                         base_jours=base_cal,
                         regime_horaire=self._regime_horaire,
+                        primes_detail=pr_row.get("primes_detail"),
+                        primes_rubriques=self._profile_primes_rubriques(pr_row),
                     )
                     sal_base_v = pt_r["salaire_base_prorata"]
                     primes_v = round(pt_r["primes_prorata"] + pt_r["montant_heures_sup"], 3)
@@ -3176,6 +3256,10 @@ class PaieDialogQt(QDialog):
                         pt_stat["prorata_periode"]
                         or (j_trav_def + j_fer_def + j_cong_def + j_abs_p_def) < base_jrs_cur
                         or j_abs_np_def > 0.0
+                        or j_fer_def > 0.0
+                        or j_cong_def > 0.0
+                        or j_abs_p_def > 0.0
+                        or bool(prof.get("primes_detail"))
                     ) and (base_ref > 0.0 or primes_ref > 0.0):
                         pt_ent = calculer_brut_depuis_pointage(
                             salaire_base_ref=base_ref,
@@ -3187,6 +3271,8 @@ class PaieDialogQt(QDialog):
                             heures_sup=0.0,
                             base_jours=base_jrs_cur,
                             regime_horaire=self._regime_horaire,
+                            primes_detail=prof.get("primes_detail"),
+                            primes_rubriques=self._profile_primes_rubriques(prof),
                         )
                         base_def = pt_ent["salaire_base_prorata"]
                         primes_def = round(pt_ent["primes_prorata"] + pt_ent["montant_heures_sup"], 3)
@@ -3271,6 +3357,12 @@ class PaieDialogQt(QDialog):
                 Tiers.nom.ilike(nom),
                 or_(Tiers.societe_id == self._societe_id, Tiers.societe_id.is_(None)),
             ).first()
+        if existing is None and cin_norm:
+            # Recherche globale par CIN (salarié déjà connu dans un autre dossier) : pas de doublon
+            from models import associate_tiers_to_societe, find_existing_tiers
+            existing = find_existing_tiers(session, cin=cin_norm)
+            if existing is not None:
+                associate_tiers_to_societe(session, existing, self._societe_id)
         if existing is not None:
             # S'assurer que le salarié est bien PP avec CIN + date de naissance et rôle Salarié actif
             existing.type_personne = "PP"
@@ -3530,6 +3622,8 @@ class PaieDialogQt(QDialog):
                         heures_sup=h_sup,
                         base_jours=base_jrs,
                         regime_horaire=self._regime_horaire,
+                        primes_detail=prof.get("primes_detail"),
+                        primes_rubriques=self._profile_primes_rubriques(prof),
                     )
                     brut_v = pt["salaire_brut"]
                     primes_pt = round(pt["primes_prorata"] + pt["montant_heures_sup"], 3)
@@ -3707,6 +3801,8 @@ class PaieDialogQt(QDialog):
                         heures_sup=_g(self.COL_HSUP),
                         base_jours=base_jrs,
                         regime_horaire=self._regime_horaire,
+                        primes_detail=prof.get("primes_detail"),
+                        primes_rubriques=self._profile_primes_rubriques(prof),
                     )
                     sal_base_v = pt["salaire_base_prorata"]
                     primes_v = round(pt["primes_prorata"] + pt["montant_heures_sup"], 3)

@@ -160,6 +160,59 @@ def sanitize_tej_ref(
     return cleaned
 
 
+def _infer_purchase_code_for_taux(
+    taux_dec: float,
+    current_code: Optional[int] = None,
+    allow_loyer: bool = False,
+) -> int:
+    """Détermine le code DGI cohérent avec un taux RS décimal sur facture d'achat.
+
+    Évite qu'un code de loyer (1, 4, 5, 11) ou un ancien code (ex. 32 à 1.5%) soit
+    conservé lorsqu'une facture d'achat porte un autre taux (ex. 1% -> Case 29).
+    """
+    t_norm = float(taux_dec or 0.0)
+    if t_norm > 0.5:
+        t_norm = t_norm / 100.0
+    code_cur: Optional[int] = current_code
+
+    if not allow_loyer and code_cur in (1, 3, 4, 5, 11):
+        code_cur = None
+
+    expected_rates = {
+        30: 0.005,
+        29: 0.010,
+        32: 0.015,
+        9: 0.030,
+        10: 0.050,
+        8: 0.100,
+        24: 0.150,
+        14: 0.200,
+        33: 0.250,
+    }
+    if code_cur in expected_rates and abs(t_norm - expected_rates[code_cur]) <= 0.0025:
+        return code_cur
+
+    if abs(t_norm - 0.005) <= 0.0020:
+        return 30
+    if abs(t_norm - 0.010) <= 0.0020:
+        return 29
+    if abs(t_norm - 0.015) <= 0.0030:
+        return 32
+    if abs(t_norm - 0.030) <= 0.0050:
+        return 9
+    if abs(t_norm - 0.050) <= 0.0080:
+        return 10 if (allow_loyer is False or code_cur != 11) else 11
+    if abs(t_norm - 0.100) <= 0.0150:
+        return code_cur if (allow_loyer and code_cur in (4, 5)) else 8
+    if abs(t_norm - 0.150) <= 0.0150:
+        return 24
+    if abs(t_norm - 0.200) <= 0.0200:
+        return 14
+    if abs(t_norm - 0.250) <= 0.0300:
+        return 33
+    return code_cur if code_cur is not None else 32
+
+
 def _compute_tej_operation_millimes(
     ht_val: float,
     taux_tva_val: float,
@@ -516,25 +569,44 @@ class TejXmlExporter:
                     # Retenue déjà saisie / injectée depuis un règlement sur cette déclaration : reprendre ses paramètres
                     t_rd = float(getattr(rd_cur, "taux_retenue", 0.0) or 0.0)
                     taux = (t_rd / 100.0) if t_rd > 0.5 else t_rd
+                    rd_base = float(getattr(rd_cur, "base_retenue", 0.0) or 0.0)
+                    rd_mnt = float(getattr(rd_cur, "montant_retenue", 0.0) or 0.0)
+                    if rd_base > 0.0 and rd_mnt > 0.0:
+                        t_calc = round(rd_mnt / rd_base, 4)
+                        if taux <= 0.0 or abs(taux - t_calc) > 0.005:
+                            taux = t_calc
                     if taux <= 0.0 and tiers and getattr(tiers, 'rs_defaut_taux', None) is not None:
                         t_rd_any: Any = tiers
                         raw_t = float(t_rd_any.rs_defaut_taux)
                         taux = raw_t / 100.0 if raw_t > 0.5 else raw_t
                     if taux <= 0.0:
                         taux = 0.015
-                    code_dgi = int(getattr(rd_cur, "code_retenue", None) or 32)
+                    raw_code = getattr(rd_cur, "code_retenue", None)
+                    code_dgi = _infer_purchase_code_for_taux(
+                        taux, int(raw_code) if raw_code is not None else 32, allow_loyer=False
+                    )
                     is_assujettie_rs = True
                     base_rs = base_rs_hors_timbre
                     montant_rs = round(base_rs * taux, 3)
                 elif is_supplier_rs:
                     t_any: Any = tiers
                     taux = 0.015  # Taux par défaut légal : 1.5% (Achats >= 1000 DT TTC)
-                    code_dgi = 32 # Case 32
+                    code_dgi = 32  # Case 32
+                    raw_code_tiers = getattr(t_any, 'rs_defaut_code', None)
                     if getattr(t_any, 'rs_defaut_taux', None) is not None:
                         raw_t = float(t_any.rs_defaut_taux)
                         taux = raw_t / 100.0 if raw_t > 0.5 else raw_t
-                    if getattr(t_any, 'rs_defaut_code', None) is not None:
-                        code_dgi = int(t_any.rs_defaut_code)
+                    # Si le tiers cumule le rôle Bailleur (Code 4/5/11 à 10%/5%), ne pas appliquer ce taux loyer aux factures d'achat
+                    if raw_code_tiers is not None and int(raw_code_tiers) in (1, 4, 5, 11):
+                        if taux >= 0.045:
+                            taux = 0.015
+                        code_dgi = _infer_purchase_code_for_taux(taux, None, allow_loyer=False)
+                    else:
+                        code_dgi = _infer_purchase_code_for_taux(
+                            taux,
+                            int(raw_code_tiers) if raw_code_tiers is not None else 32,
+                            allow_loyer=False,
+                        )
                     is_assujettie_rs = is_ge_1000
                     base_rs = base_rs_hors_timbre
                     montant_rs = round(base_rs * taux, 3)
@@ -844,11 +916,16 @@ class TejXmlExporter:
                 if item.get("is_loyer"):
                     continue
                 fac_id = item.get("facture_id")
-                code_dgi = int(item.get("code_dgi", 32))
-                taux = float(item.get("taux_rs", 0.015))
+                taux_raw = item.get("taux_rs_custom") if item.get("taux_rs_custom") is not None else item.get("taux_rs", 0.015)
+                taux = float(taux_raw or 0.015)
                 base = float(item.get("base_rs", 0.0))
                 taux_dec = taux / 100.0 if taux > 1.0 else taux
                 taux_pct = round(taux_dec * 100.0, 2)
+                code_dgi = _infer_purchase_code_for_taux(
+                    taux_dec,
+                    int(item.get("code_dgi", 32)),
+                    allow_loyer=bool(item.get("is_loyer")),
+                )
                 montant = round(float(item.get("montant_rs", 0.0)), 3)
 
                 # Trouver ou créer le parent RetenueSource pour ce code
@@ -1055,15 +1132,36 @@ class TejXmlExporter:
             ET.SubElement(el_ref, "AnneeDepot").text = str(annee)
             ET.SubElement(el_ref, "MoisDepot").text = mois_str
 
-            # Bloc certificats : AjouterCertificats (Initial ou Rectif. ajout),
-            # ModifierCertificats ou SupprimerCertificats (Rectificatif uniquement — CDC TEJ v1.0)
-            if acte_depot == 1 and rectif_action == "Modifier":
-                container_tag = "ModifierCertificats"
-            elif acte_depot == 1 and rectif_action == "Supprimer":
-                container_tag = "SupprimerCertificats"
+            # Bloc(s) certificats : AjouterCertificats (Initial ou Rectif. ajout),
+            # ModifierCertificats, SupprimerCertificats, ou Mixte (les 3 blocs dans l'ordre XSD TEJ)
+            is_mixed_rectif = (
+                acte_depot == 1
+                and custom_items is not None
+                and (
+                    rectif_action == "Mixte"
+                    or any(
+                        str(it.get("rectif_action") or "") in ("Ajouter", "Modifier", "Supprimer")
+                        for it in custom_items
+                        if it.get("selected")
+                    )
+                )
+            )
+            if is_mixed_rectif:
+                buckets_xml: Dict[str, ET.Element] = {
+                    "Ajouter": ET.Element("AjouterCertificats"),
+                    "Modifier": ET.Element("ModifierCertificats"),
+                    "Supprimer": ET.Element("SupprimerCertificats"),
+                }
+                el_ajouter = buckets_xml["Ajouter"]
             else:
-                container_tag = "AjouterCertificats"
-            el_ajouter = ET.SubElement(root, container_tag)
+                buckets_xml = {}
+                if acte_depot == 1 and rectif_action == "Modifier":
+                    container_tag = "ModifierCertificats"
+                elif acte_depot == 1 and rectif_action == "Supprimer":
+                    container_tag = "SupprimerCertificats"
+                else:
+                    container_tag = "AjouterCertificats"
+                el_ajouter = ET.SubElement(root, container_tag)
 
             # ── 3. Construction des certificats ───────────────────────────
             if custom_items is not None:
@@ -1168,7 +1266,14 @@ class TejXmlExporter:
                     if m_date:
                         date_pay_str = f"{int(m_date.group(1)):02d}/{int(m_date.group(2)):02d}/{m_date.group(3)}"
 
-                    el_cert = ET.SubElement(el_ajouter, "Certificat")
+                    if is_mixed_rectif:
+                        item_act = str(first_item.get("rectif_action") or "").strip()
+                        if item_act not in ("Ajouter", "Modifier", "Supprimer"):
+                            item_act = "Modifier" if first_item.get("already_declared_tej") else "Ajouter"
+                        parent_certs = buckets_xml[item_act]
+                    else:
+                        parent_certs = el_ajouter
+                    el_cert = ET.SubElement(parent_certs, "Certificat")
                     el_ben = ET.SubElement(el_cert, "Beneficiaire")
                     el_id_tax = ET.SubElement(el_ben, "IdTaxpayer")
 
@@ -1226,7 +1331,11 @@ class TejXmlExporter:
 
                     for op in items_list:
                         taux_rs = float(op.get('taux_rs_custom', op.get('taux_rs', 0.015)))
-                        code_dgi = int(op.get('code_dgi', 32))
+                        code_dgi = _infer_purchase_code_for_taux(
+                            taux_rs,
+                            int(op.get('code_dgi', 32)),
+                            allow_loyer=bool(op.get('is_loyer')),
+                        )
                         id_type_op = DGI_TO_TEJ_OPERATION.get(code_dgi, "RS7_000001")
 
                         bases_tva = op.get('bases_tva')
@@ -1304,6 +1413,15 @@ class TejXmlExporter:
                     ET.SubElement(el_tot, "TotalMontantNetServi").text = str(tot_ttc_mm - tot_rs_mm)
 
                     cert_idx += 1
+
+                if is_mixed_rectif:
+                    any_appended = False
+                    for act_key in ("Ajouter", "Modifier", "Supprimer"):
+                        if len(buckets_xml[act_key]) > 0:
+                            root.append(buckets_xml[act_key])
+                            any_appended = True
+                    if not any_appended:
+                        root.append(buckets_xml["Ajouter"])
 
             else:
                 # ── Cas B : Fallback automatique : Factures d'achat >= 1000 DT ou Retenues existantes ──
@@ -1675,9 +1793,13 @@ class TejXmlExporter:
                     changed_fields.append(f"Tél={tel_item}")
 
                 # ── Champs RS : mise à jour systématique si fournisseur assujetti ──
-                if item.get("is_supplier_rs") or item.get("is_assujettie_rs"):
+                if not item.get("is_loyer") and (item.get("is_supplier_rs") or item.get("is_assujettie_rs")):
                     taux_custom = float(item.get("taux_rs_custom", item.get("taux_rs", 0.0)))
-                    code_dgi = int(item.get("code_dgi", 32))
+                    code_dgi = _infer_purchase_code_for_taux(
+                        taux_custom,
+                        int(item.get("code_dgi", 32)),
+                        allow_loyer=False,
+                    )
 
                     if not tiers.rs_applicable:
                         tiers.rs_applicable = True
@@ -1735,6 +1857,119 @@ class TejXmlExporter:
         except Exception as e:
             logger.error(f"Erreur export_to_file TEJ: {e}", exc_info=True)
             return False, str(e), []
+
+
+def _apply_saved_invoice_overrides(items: List[Dict[str, Any]], saved_invs: Dict[str, Any]) -> None:
+    """Réapplique sur les lignes chargées les choix mémorisés (sélection, taux, date paiement, réf., groupe)."""
+    if not saved_invs:
+        return
+    for inv in items:
+        fid = inv.get("facture_id")
+        if fid is None or str(fid) not in saved_invs:
+            continue
+        st = saved_invs[str(fid)]
+        if not isinstance(st, dict):
+            continue
+        if "selected" in st:
+            inv["selected"] = bool(st["selected"])
+        if st.get("code_dgi") is not None:
+            inv["code_dgi"] = int(st["code_dgi"])
+        if st.get("taux_rs_custom") is not None:
+            new_t = float(st["taux_rs_custom"])
+            inv["taux_rs_custom"] = new_t
+            inv["taux_rs"] = new_t
+            inv["montant_rs"] = round(float(inv.get("base_rs", 0.0) or 0.0) * new_t, 3)
+            inv["code_dgi"] = _infer_purchase_code_for_taux(
+                new_t,
+                int(inv.get("code_dgi", 32)),
+                allow_loyer=bool(inv.get("is_loyer")),
+            )
+        if st.get("date_paiement"):
+            raw_dp = str(st["date_paiement"]).strip()
+            if re.match(r"^\d{4}-\d{2}-\d{2}", raw_dp):
+                try:
+                    raw_dp = datetime.strptime(raw_dp[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
+                except Exception:
+                    pass
+            inv["date_paiement"] = raw_dp
+        if st.get("ref_declarant") is not None:
+            inv["ref_declarant"] = st["ref_declarant"]
+        if st.get("groupe_id") is not None:
+            inv["groupe_id"] = st["groupe_id"]
+        if st.get("rectif_action") in ("Ajouter", "Modifier", "Supprimer"):
+            inv["rectif_action"] = str(st["rectif_action"])
+
+
+def reconstruct_xml_from_saved_state(
+    db_manager,
+    declaration_id: int,
+    acte_depot: int = 0,
+) -> Optional[str]:
+    """Reconstruit le XML TEJ en mémoire à partir de l'état enregistré (`tej_export_state.json`) d'une déclaration."""
+    import json as _json
+
+    fp = TejExportDialog._state_file_path()
+    if not fp.exists():
+        return None
+    try:
+        raw = _json.loads(fp.read_text(encoding="utf-8"))
+    except Exception as e:
+        logger.debug(f"reconstruct_xml_from_saved_state read: {e}")
+        return None
+    if not isinstance(raw, dict):
+        return None
+    st = raw.get(str(declaration_id))
+    if not isinstance(st, dict):
+        return None
+    if st.get("source_mode") == "retenues":
+        return None
+
+    saved_invs = st.get("invoices") if isinstance(st.get("invoices"), dict) else {}
+    forced_ids: set[int] = set()
+    for k_fid, st_v in saved_invs.items():
+        if isinstance(st_v, dict) and st_v.get("selected"):
+            try:
+                forced_ids.add(int(k_fid))
+            except (TypeError, ValueError):
+                pass
+    if not forced_ids:
+        return None
+
+    exporter = TejXmlExporter(db_manager)
+    seuil = float(st.get("seuil_ttc", 1000.0) or 1000.0)
+    include_under = bool(st.get("include_under", False))
+    include_prev = bool(st.get("include_prev", False))
+    include_loyers = bool(st.get("include_loyers", True))
+    rectif_action = str(st.get("rectif_action") or "Ajouter")
+
+    items = exporter.load_invoices_for_tej(
+        declaration_id,
+        seuil_ttc=seuil,
+        include_under_threshold=include_under,
+        include_previous_months=include_prev,
+        force_include_ids=forced_ids,
+    )
+    if include_loyers:
+        items.extend(exporter.load_loyers_for_tej(declaration_id))
+
+    _apply_saved_invoice_overrides(items, saved_invs)
+    sel_items = [
+        inv
+        for inv in items
+        if inv.get("facture_id") is not None
+        and int(inv["facture_id"]) in forced_ids
+        and inv.get("selected", False)
+    ]
+    if not sel_items:
+        return None
+
+    xml_str, _ = exporter.generate_xml(
+        declaration_id,
+        acte_depot=acte_depot or 0,
+        custom_items=sel_items,
+        rectif_action=rectif_action,
+    )
+    return xml_str if xml_str and xml_str.strip() else None
 
 
 # ── Dialogue PyQt6 / PySide6 pour l'export TEJ ─────────────────────────────
@@ -1805,11 +2040,13 @@ class TejExportDialog(QDialog):
         self._cb_rectif_action.addItem("➕ Ajouter (<AjouterCertificats>)", userData="Ajouter")
         self._cb_rectif_action.addItem("✏️ Modifier (<ModifierCertificats>)", userData="Modifier")
         self._cb_rectif_action.addItem("🗑️ Supprimer (<SupprimerCertificats>)", userData="Supprimer")
+        self._cb_rectif_action.addItem("🔀 Mixte (Ajouter + Modifier + Supprimer)", userData="Mixte")
         self._cb_rectif_action.setToolTip(
             "Opération TEJ en mode Rectificatif (Cahier des charges TEJ v1.0) :\n"
             "• Ajouter : nouveaux certificats omis dans l'Initial\n"
             "• Modifier : rectifier des certificats déjà transmis\n"
-            "• Supprimer : annuler des certificats déjà transmis"
+            "• Supprimer : annuler des certificats déjà transmis\n"
+            "• Mixte : combiner Ajouter, Modifier et Supprimer ligne par ligne dans un même fichier XML"
         )
         self._cb_rectif_action.setVisible(False)
         self._cb_rectif_action.currentIndexChanged.connect(self._on_rectif_action_changed)
@@ -1997,12 +2234,12 @@ class TejExportDialog(QDialog):
 
         vl_c.addLayout(bar_search)
 
-        self._table = QTableWidget(0, 13)
+        self._table = QTableWidget(0, 14)
         self._table.setHorizontalHeaderLabels([
             "✅", "N° Facture", "Date Fac.", "Fournisseur / Bénéficiaire",
             "Identifiant (MF / CIN)", "Total TTC (D)", "Taux RS %", "Montant RS (D)",
             "📅 Date Paiement *", "📝 N° Déclarant *", "Statut Seuil",
-            "Base RS (D)", "Groupe"
+            "Base RS (D)", "Groupe", "⚡ Action Rectif."
         ])
         header_view = self._table.horizontalHeader()
         header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
@@ -2018,8 +2255,11 @@ class TejExportDialog(QDialog):
         header_view.setSectionResizeMode(10, QHeaderView.ResizeMode.ResizeToContents)
         header_view.setSectionResizeMode(11, QHeaderView.ResizeMode.ResizeToContents)
         header_view.setSectionResizeMode(12, QHeaderView.ResizeMode.ResizeToContents)
+        header_view.setSectionResizeMode(13, QHeaderView.ResizeMode.Interactive)
         self._table.setColumnWidth(8, 110)
         self._table.setColumnWidth(9, 130)
+        self._table.setColumnWidth(13, 130)
+        self._table.setColumnHidden(13, True)
         self._table.setAlternatingRowColors(True)
         self._table.itemChanged.connect(self._on_table_item_changed)
         self._table.cellDoubleClicked.connect(self._on_table_double_clicked)
@@ -2447,9 +2687,11 @@ class TejExportDialog(QDialog):
                 inv_map[str(fid)] = {
                     "selected": bool(inv.get("selected", False)),
                     "taux_rs_custom": inv.get("taux_rs_custom"),
+                    "code_dgi": inv.get("code_dgi"),
                     "date_paiement": dp_str or None,
                     "ref_declarant": inv.get("ref_declarant"),
                     "groupe_id": inv.get("groupe_id"),
+                    "rectif_action": inv.get("rectif_action"),
                 }
             all_data[str(self.declaration_id)] = {
                 "source_mode": "retenues" if self._rb_src_retenues.isChecked() else "factures",
@@ -2481,7 +2723,7 @@ class TejExportDialog(QDialog):
     def _current_rectif_action(self) -> str:
         if hasattr(self, "_cb_rectif_action"):
             val = self._cb_rectif_action.currentData()
-            if val in ("Ajouter", "Modifier", "Supprimer"):
+            if val in ("Ajouter", "Modifier", "Supprimer", "Mixte"):
                 return str(val)
         return "Ajouter"
 
@@ -2502,7 +2744,15 @@ class TejExportDialog(QDialog):
             return
         if self._rb_rectif.isChecked():
             act = self._current_rectif_action()
-            if act == "Modifier":
+            if act == "Mixte":
+                msg = (
+                    "🔀 <b>Mode Rectificatif — Mixte (Ajouter + Modifier + Supprimer) :</b> "
+                    "choisissez l'action par ligne dans la colonne <b>« ⚡ Action Rectif. »</b>. "
+                    "Le fichier XML générera automatiquement les blocs dans l'ordre officiel TEJ "
+                    "(&lt;AjouterCertificats&gt; → &lt;ModifierCertificats&gt; → &lt;SupprimerCertificats&gt;)."
+                )
+                bg, fg, bd = "#f5f3ff", "#5b21b6", "#c4b5fd"
+            elif act == "Modifier":
                 msg = (
                     "✏️ <b>Mode Rectificatif — Modifier (&lt;ModifierCertificats&gt;) :</b> "
                     "cochez uniquement les certificats <b>déjà déclarés</b> à corriger, modifiez leur taux ou date de paiement, "
@@ -2537,12 +2787,20 @@ class TejExportDialog(QDialog):
         if hasattr(self, "_cb_rectif_action"):
             self._cb_rectif_action.setVisible(is_rect)
         self._update_rectif_banner()
+        if hasattr(self, "_rb_src_factures") and self._rb_src_factures.isChecked() and self.invoices_data:
+            self._populate_table()
+        elif hasattr(self, "_table"):
+            self._table.setColumnHidden(13, True)
         self._regenerate_preview()
 
     def _on_rectif_action_changed(self):
-        """Met à jour le guide contextuel et ajuste le filtre/aperçu lors du changement Ajouter/Modifier/Supprimer."""
+        """Met à jour le guide contextuel et ajuste le filtre/aperçu lors du changement Ajouter/Modifier/Supprimer/Mixte."""
         self._restored_xml_name = ""
         self._update_rectif_banner()
+        if hasattr(self, "_rb_src_factures") and self._rb_src_factures.isChecked() and self.invoices_data:
+            self._populate_table()
+        elif hasattr(self, "_table"):
+            self._table.setColumnHidden(13, True)
         self._regenerate_preview()
 
     def _load_declared_refs_from_confirmed_logs(self) -> set[str]:
@@ -2645,9 +2903,15 @@ class TejExportDialog(QDialog):
             root = ET.fromstring(xml_str.encode("utf-8"))
             acte_txt = (root.findtext("./ReferenceDeclaration/ActeDepot") or "0").strip()
             acte_xml = int(acte_txt) if acte_txt.isdigit() else 0
-            if root.find("./ModifierCertificats") is not None:
+            has_add = root.find("./AjouterCertificats/Certificat") is not None
+            has_mod = root.find("./ModifierCertificats/Certificat") is not None
+            has_sup = root.find("./SupprimerCertificats/Certificat") is not None
+            nb_blocks = sum(1 for flag in (has_add, has_mod, has_sup) if flag)
+            if nb_blocks >= 2:
+                xml_action = "Mixte"
+            elif has_mod or root.find("./ModifierCertificats") is not None:
                 xml_action = "Modifier"
-            elif root.find("./SupprimerCertificats") is not None:
+            elif has_sup or root.find("./SupprimerCertificats") is not None:
                 xml_action = "Supprimer"
             else:
                 xml_action = "Ajouter"
@@ -2683,10 +2947,16 @@ class TejExportDialog(QDialog):
                         matched = inv
                         break
 
+            statut_cert = str(cert.get("statut_tej") or "").strip()
+            cert_rectif_act = (
+                "Supprimer" if statut_cert == "Annulé"
+                else ("Modifier" if statut_cert in ("Modifié", "Rectifié") else "Ajouter")
+            )
             if matched is not None:
                 matched["selected"] = True
                 matched["in_restored_xml"] = True
                 matched["already_declared_tej"] = True
+                matched["rectif_action"] = cert_rectif_act
                 if ref_c:
                     matched["ref_declarant"] = ref_c
                 if cert.get("date_paiement_str"):
@@ -2694,6 +2964,10 @@ class TejExportDialog(QDialog):
                 taux_c = float(cert.get("taux_calcule", 0.0) or 0.0)
                 if taux_c > 0:
                     matched["taux_rs_custom"] = round(taux_c, 6)
+                    matched["taux_rs"] = round(taux_c, 6)
+                xml_code = cert.get("code_attribue")
+                if xml_code is not None:
+                    matched["code_dgi"] = int(xml_code)
                 matched["montant_rs"] = rs_val
             else:
                 synth_idx += 1
@@ -2720,6 +2994,7 @@ class TejExportDialog(QDialog):
                     "selected": True,
                     "in_restored_xml": True,
                     "already_declared_tej": True,
+                    "rectif_action": cert_rectif_act,
                     "date_paiement": str(cert.get("date_paiement_str") or cert.get("date_str") or ""),
                     "ref_declarant": ref_c or f"CERT-{synth_idx:03d}",
                 })
@@ -2863,28 +3138,7 @@ class TejExportDialog(QDialog):
                 self.invoices_data.extend(self.exporter.load_loyers_for_tej(self.declaration_id))
 
             # Réappliquer les sélections, taux, dates de paiement, références et groupes sauvegardés
-            if saved_invs:
-                for inv in self.invoices_data:
-                    fid = inv.get("facture_id")
-                    if fid is not None and str(fid) in saved_invs:
-                        st = saved_invs[str(fid)]
-                        if "selected" in st:
-                            inv["selected"] = bool(st["selected"])
-                        if st.get("taux_rs_custom") is not None:
-                            inv["taux_rs_custom"] = st["taux_rs_custom"]
-                            inv["montant_rs"] = round(float(inv.get("base_rs", 0.0) or 0.0) * float(st["taux_rs_custom"]), 3)
-                        if st.get("date_paiement"):
-                            raw_dp = str(st["date_paiement"]).strip()
-                            if re.match(r"^\d{4}-\d{2}-\d{2}", raw_dp):
-                                try:
-                                    raw_dp = datetime.strptime(raw_dp[:10], "%Y-%m-%d").strftime("%d/%m/%Y")
-                                except Exception:
-                                    pass
-                            inv["date_paiement"] = raw_dp
-                        if st.get("ref_declarant") is not None:
-                            inv["ref_declarant"] = st["ref_declarant"]
-                        if st.get("groupe_id") is not None:
-                            inv["groupe_id"] = st["groupe_id"]
+            _apply_saved_invoice_overrides(self.invoices_data, saved_invs)
 
             # Identifier les certificats déjà déclarés (dépôts XML confirmés + certificats saisis manuellement sur TEJ et importés)
             self._declared_refs_set = self._load_declared_refs_from_confirmed_logs()
@@ -3035,9 +3289,11 @@ class TejExportDialog(QDialog):
                 saved_states[fid] = {
                     "selected": inv.get("selected"),
                     "taux_rs_custom": inv.get("taux_rs_custom"),
+                    "code_dgi": inv.get("code_dgi"),
                     "date_paiement": inv.get("date_paiement"),
                     "ref_declarant": inv.get("ref_declarant"),
                     "groupe_id": inv.get("groupe_id"),
+                    "rectif_action": inv.get("rectif_action"),
                 }
 
         forced_ids: set[int] = {
@@ -3059,15 +3315,26 @@ class TejExportDialog(QDialog):
                 st = saved_states[fid]
                 if st["selected"] is not None:
                     inv["selected"] = st["selected"]
+                if st.get("code_dgi") is not None:
+                    inv["code_dgi"] = int(st["code_dgi"])
                 if st["taux_rs_custom"] is not None:
-                    inv["taux_rs_custom"] = st["taux_rs_custom"]
-                    inv["montant_rs"] = inv.get("base_rs", 0.0) * float(st["taux_rs_custom"])
+                    new_t = float(st["taux_rs_custom"])
+                    inv["taux_rs_custom"] = new_t
+                    inv["taux_rs"] = new_t
+                    inv["montant_rs"] = inv.get("base_rs", 0.0) * new_t
+                    inv["code_dgi"] = _infer_purchase_code_for_taux(
+                        new_t,
+                        int(inv.get("code_dgi", 32)),
+                        allow_loyer=bool(inv.get("is_loyer")),
+                    )
                 if st["date_paiement"]:
                     inv["date_paiement"] = st["date_paiement"]
                 if st["ref_declarant"]:
                     inv["ref_declarant"] = st["ref_declarant"]
                 if st["groupe_id"] is not None:
                     inv["groupe_id"] = st["groupe_id"]
+                if st.get("rectif_action") in ("Ajouter", "Modifier", "Supprimer"):
+                    inv["rectif_action"] = st["rectif_action"]
 
         self.invoices_data = new_invoices
         if self._chk_group_supplier.isChecked():
@@ -3154,6 +3421,8 @@ class TejExportDialog(QDialog):
             self._table.setRowCount(0)
 
             group_mode = self._chk_group_supplier.isChecked()
+            is_mixte = self._rb_rectif.isChecked() and self._current_rectif_action() == "Mixte"
+            self._table.setColumnHidden(13, not is_mixte)
 
             for idx, inv in enumerate(self.invoices_data):
                 r = self._table.rowCount()
@@ -3245,6 +3514,31 @@ class TejExportDialog(QDialog):
                 self._table.setItem(r, 11, ro_item(base_rs_val, Qt.AlignmentFlag.AlignRight))
                 # Col 12 : Groupe — read-only
                 self._table.setItem(r, 12, ro_item(groupe_txt, Qt.AlignmentFlag.AlignCenter))
+                # Col 13 : Action Rectif. par ligne (affichée uniquement en mode Rectificatif Mixte)
+                if is_mixte:
+                    cur_ra = inv.get("rectif_action")
+                    if cur_ra not in ("Ajouter", "Modifier", "Supprimer"):
+                        cur_ra = "Modifier" if inv.get("already_declared_tej") else "Ajouter"
+                        inv["rectif_action"] = cur_ra
+                    cb_row_act = QComboBox()
+                    cb_row_act.addItem("➕ Ajouter", userData="Ajouter")
+                    cb_row_act.addItem("✏️ Modifier", userData="Modifier")
+                    cb_row_act.addItem("🗑️ Supprimer", userData="Supprimer")
+                    idx_ra_row = cb_row_act.findData(cur_ra)
+                    if idx_ra_row >= 0:
+                        cb_row_act.setCurrentIndex(idx_ra_row)
+
+                    def _on_row_rectif_changed(_idx, _inv_ref=inv, _cb=cb_row_act):
+                        if self._block_signals:
+                            return
+                        _inv_ref["rectif_action"] = str(_cb.currentData() or "Ajouter")
+                        self._save_dialog_state()
+                        self._regenerate_preview()
+
+                    cb_row_act.currentIndexChanged.connect(_on_row_rectif_changed)
+                    self._table.setCellWidget(r, 13, cb_row_act)
+                else:
+                    self._table.setItem(r, 13, ro_item("", Qt.AlignmentFlag.AlignCenter))
         finally:
             self._table.setSortingEnabled(True)
             self._table.blockSignals(False)
@@ -3273,6 +3567,7 @@ class TejExportDialog(QDialog):
 
         try:
             self._table.setRowCount(0)
+            self._table.setColumnHidden(13, True)
             decl = (session.query(DeclarationMensuelle)
                     .options(
                         selectinload(DeclarationMensuelle.retenue_source)
@@ -3366,6 +3661,12 @@ class TejExportDialog(QDialog):
                 new_taux_pct = float(txt)
                 new_taux = new_taux_pct / 100.0
                 inv["taux_rs_custom"] = new_taux
+                inv["taux_rs"] = new_taux
+                inv["code_dgi"] = _infer_purchase_code_for_taux(
+                    new_taux,
+                    int(inv.get("code_dgi", 32)),
+                    allow_loyer=bool(inv.get("is_loyer")),
+                )
                 new_rs = inv.get("base_rs", 0.0) * new_taux
                 inv["montant_rs"] = new_rs
                 # Rafraîchir la colonne Montant RS (col 7) sans retriggerer le signal
@@ -3500,6 +3801,11 @@ class TejExportDialog(QDialog):
 
             group_mode = self._chk_group_supplier.isChecked()
             mode_txt = " | 🔗 Mode groupé" if group_mode else " | 📄 Mode individuel"
+            if self._rb_rectif.isChecked() and self._current_rectif_action() == "Mixte":
+                n_add = sum(1 for inv in selected_invoices if (inv.get("rectif_action") or ("Modifier" if inv.get("already_declared_tej") else "Ajouter")) == "Ajouter")
+                n_mod = sum(1 for inv in selected_invoices if (inv.get("rectif_action") or ("Modifier" if inv.get("already_declared_tej") else "Ajouter")) == "Modifier")
+                n_sup = sum(1 for inv in selected_invoices if (inv.get("rectif_action") or ("Modifier" if inv.get("already_declared_tej") else "Ajouter")) == "Supprimer")
+                mode_txt += f" | 🔀 Mixte (+{n_add} / ✏️{n_mod} / 🗑️{n_sup})"
 
             if n_prev > 0:
                 recap_txt = f"📌 {n_sel} facture(s) sélectionnée(s) ({n_curr} mois en cours + {n_prev} mois préc.) sur {n_tot}"
@@ -3629,14 +3935,21 @@ class TejExportDialog(QDialog):
                     r_ref = str(it_c.get("ref_declarant") or it_c.get("facture_numero") or "").strip().upper()
                     if not r_ref:
                         continue
-                    if rectif_act == "Ajouter" and r_ref in self._declared_refs_set:
+                    if rectif_act == "Mixte":
+                        eff_act = str(
+                            it_c.get("rectif_action")
+                            or ("Modifier" if it_c.get("already_declared_tej") else "Ajouter")
+                        )
+                    else:
+                        eff_act = rectif_act
+                    if eff_act == "Ajouter" and r_ref in self._declared_refs_set:
                         warnings.append(
                             f"Rectificatif Ajouter : le certificat « {r_ref} » ({it_c.get('fournisseur_nom', '')}) "
                             "est déjà présent dans un dépôt TEJ confirmé (risque de rejet doublon — décochez-le ou utilisez Modifier)."
                         )
-                    elif rectif_act in ("Modifier", "Supprimer") and r_ref not in self._declared_refs_set:
+                    elif eff_act in ("Modifier", "Supprimer") and r_ref not in self._declared_refs_set:
                         warnings.append(
-                            f"Rectificatif {rectif_act} : le N° Déclarant « {r_ref} » ({it_c.get('fournisseur_nom', '')}) "
+                            f"Rectificatif {eff_act} : le N° Déclarant « {r_ref} » ({it_c.get('fournisseur_nom', '')}) "
                             "n'a pas été trouvé dans les dépôts confirmés. Vérifiez qu'il correspond exactement à la référence initiale."
                         )
             self.generated_xml = xml_str
@@ -4837,6 +5150,9 @@ class TejDashboardDialog(QDialog):
     @staticmethod
     def _parse_tej_xml_root_metadata(root: ET.Element, filename: str = "") -> Dict[str, Any]:
         """Extrait les métadonnées d'un élément racine XML TEJ (<DeclarationsRS>)."""
+        for elem in root.iter():
+            if isinstance(elem.tag, str) and "}" in elem.tag:
+                elem.tag = elem.tag.split("}", 1)[1]
         mf_raw = (root.findtext("./Declarant/Identifiant") or "").strip()
         mf_c, _ = parse_matricule_fiscal(mf_raw)
         acte_txt = (root.findtext("./ReferenceDeclaration/ActeDepot") or "").strip()
@@ -4880,7 +5196,7 @@ class TejDashboardDialog(QDialog):
     @classmethod
     def _parse_tej_xml_metadata_str(cls, xml_str: str, filename: str = "") -> Dict[str, Any]:
         """Extrait les métadonnées d'une chaîne XML TEJ (<DeclarationsRS>)."""
-        root = ET.fromstring(xml_str.encode("utf-8") if isinstance(xml_str, str) else xml_str)
+        root = ET.fromstring((xml_str or "").lstrip("\ufeff").encode("utf-8") if isinstance(xml_str, str) else xml_str)
         return cls._parse_tej_xml_root_metadata(root, filename=filename)
 
     def _integrate_xml_to_history(self) -> None:
@@ -4997,41 +5313,106 @@ class TejDashboardDialog(QDialog):
         """Intègre les certificats du dépôt sélectionné dans les Retenues selon la société, l'année et le mois du fichier."""
         fp: Optional[str] = None
         xml_db: Optional[str] = None
+        log_id: Optional[int] = None
+        log_decl_id: Optional[int] = None
+        log_acte: int = 0
         log_soc_id: Optional[int] = None
         log_annee: Optional[int] = None
         log_mois: Optional[int] = None
         log_fname: str = ""
+        cand_fp_raw: str = ""
+        from_saved_state: bool = False
 
         rows = self._table.selectionModel().selectedRows()
         if rows:
             r = rows[0].row()
             it0 = self._table.item(r, self.COL_ID)
             if it0 is not None:
-                log_id = it0.data(Qt.ItemDataRole.UserRole)
+                raw_lid = it0.data(Qt.ItemDataRole.UserRole)
+                log_id = int(raw_lid) if raw_lid is not None else None
                 xml_db, log_fname = self._load_log_xml_content(log_id)
                 cand_fp = it0.data(Qt.ItemDataRole.UserRole + 1)
-                if cand_fp and os.path.exists(str(cand_fp)):
-                    fp = str(cand_fp)
+                raw_did = it0.data(Qt.ItemDataRole.UserRole + 2)
+                log_decl_id = int(raw_did) if raw_did is not None else None
+                raw_acte = it0.data(Qt.ItemDataRole.UserRole + 3)
+                log_acte = int(raw_acte) if raw_acte is not None else 0
+                cand_fp_raw = str(cand_fp or "").strip()
+                if cand_fp_raw and os.path.exists(cand_fp_raw):
+                    fp = cand_fp_raw
                 # Récupérer société/année/mois mémorisés sur la ligne de log
                 s_meta = self.db_manager.get_session() if self.db_manager is not None else None
                 if s_meta:
                     try:
-                        from models import TejSubmissionLog
+                        from models import DeclarationMensuelle as _DM, TejSubmissionLog
                         lg = s_meta.query(TejSubmissionLog).filter_by(id=log_id).first()
                         if lg:
                             log_soc_id = int(lg.societe_id) if lg.societe_id is not None else None
                             log_annee = int(lg.annee) if lg.annee is not None else None
                             log_mois = int(lg.mois) if lg.mois is not None else None
+                            if log_decl_id is None and lg.declaration_id is not None:
+                                log_decl_id = int(lg.declaration_id)
+                            if lg.acte_depot is not None:
+                                log_acte = int(lg.acte_depot)
                             if not log_fname and lg.filename:
                                 log_fname = str(lg.filename)
+                        if log_decl_id is None and log_soc_id is not None and log_annee and log_mois:
+                            dm_row = s_meta.query(_DM).filter_by(
+                                societe_id=log_soc_id, annee=log_annee, mois=log_mois
+                            ).first()
+                            if dm_row is not None:
+                                log_decl_id = int(dm_row.id)
                     finally:
                         s_meta.close()
 
+        # Si le XML n'est pas encore archivé en base et le chemin d'origine est introuvable,
+        # rechercher le fichier par son nom dans les dossiers courants avant de solliciter l'utilisateur.
+        if not xml_db and not fp and log_fname:
+            home_d = os.path.expanduser("~")
+            cand_dirs = [
+                os.path.dirname(cand_fp_raw) if cand_fp_raw else "",
+                os.getcwd(),
+                os.path.join(home_d, "Desktop"),
+                os.path.join(home_d, "OneDrive", "Desktop"),
+                os.path.join(home_d, "OneDrive", "Bureau"),
+                os.path.join(home_d, "Documents"),
+                os.path.join(home_d, "Downloads"),
+                os.path.join(home_d, "Téléchargements"),
+            ]
+            for d_cand in cand_dirs:
+                if not d_cand:
+                    continue
+                p_try = os.path.join(d_cand, log_fname)
+                if os.path.isfile(p_try):
+                    fp = p_try
+                    break
+
+        # Si aucun XML n'est disponible (ni en base ni sur disque), tenter la reconstruction depuis l'état enregistré
         if not xml_db and not fp:
+            state_decl_id = log_decl_id if log_decl_id is not None else self.declaration_id
+            if state_decl_id is not None and self.db_manager is not None:
+                try:
+                    xml_state = reconstruct_xml_from_saved_state(
+                        self.db_manager, state_decl_id, acte_depot=log_acte
+                    )
+                    if xml_state:
+                        xml_db = xml_state
+                        from_saved_state = True
+                except Exception as e_st:
+                    logger.debug(f"_integrate_selected_to_retenues saved_state fallback: {e_st}")
+
+        if not xml_db and not fp:
+            start_dir = ""
+            if cand_fp_raw and os.path.isdir(os.path.dirname(cand_fp_raw)):
+                start_dir = os.path.dirname(cand_fp_raw)
+            dlg_title = (
+                f"Fichier XML introuvable sur disque — Sélectionner {log_fname}"
+                if log_fname
+                else "Sélectionner le fichier TEJ à intégrer aux Retenues"
+            )
             fp, _ = QFileDialog.getOpenFileName(
                 self,
-                "Sélectionner le fichier TEJ à intégrer aux Retenues",
-                "",
+                dlg_title,
+                start_dir,
                 "Fichiers TEJ (*.xml *.xlsx *.xls *.csv);;XML TEJ (*.xml);;Excel (*.xlsx *.xls);;CSV (*.csv)",
             )
             if not fp:
@@ -5041,12 +5422,13 @@ class TejDashboardDialog(QDialog):
             from import_tej_qt import TejImportPreviewDialog, apply_tej_import_to_db, read_tej_certificates, read_tej_xml_string
             from msgbox_qt import styled_question
 
+            is_xml_source = bool(xml_db or (fp and fp.lower().endswith(".xml")))
             certs = read_tej_xml_string(xml_db) if xml_db else read_tej_certificates(fp or "")
             if not certs:
                 styled_warning(self, "Aucun certificat", "Aucun certificat valide trouvé dans le fichier sélectionné.")
                 return
 
-            # 1. Extraire MF, année et mois directement depuis le fichier de dépôt
+            # 1. Extraire MF, année et mois depuis le fichier de dépôt (ou depuis la ligne d'historique pour Excel/CSV)
             file_meta: Dict[str, Any] = {}
             try:
                 if xml_db:
@@ -5056,11 +5438,18 @@ class TejDashboardDialog(QDialog):
             except Exception:
                 file_meta = {}
 
-            file_mf = (file_meta.get("mf") or "").strip()
-            file_annee = file_meta.get("annee") or (int(certs[0]["annee"]) if certs[0].get("annee") else None) or log_annee
-            file_mois = file_meta.get("mois") or (int(certs[0]["mois"]) if certs[0].get("mois") else None) or log_mois
+            raw_decl_mf = (file_meta.get("mf") or str(certs[0].get("declarant") or "")).strip()
+            file_mf, _ = parse_matricule_fiscal(raw_decl_mf) if raw_decl_mf else ("", "")
+            if not file_mf and file_meta.get("mf"):
+                file_mf = str(file_meta.get("mf")).strip()
+            if is_xml_source:
+                file_annee = file_meta.get("annee") or (int(certs[0]["annee"]) if certs[0].get("annee") else None) or log_annee
+                file_mois = file_meta.get("mois") or (int(certs[0]["mois"]) if certs[0].get("mois") else None) or log_mois
+            else:
+                file_annee = file_meta.get("annee") or log_annee or (int(certs[0]["annee"]) if certs[0].get("annee") else None)
+                file_mois = file_meta.get("mois") or log_mois or (int(certs[0]["mois"]) if certs[0].get("mois") else None)
 
-            from models import DeclarationMensuelle, Societe
+            from models import DeclarationMensuelle, Societe, TejSubmissionLog
             session = self.db_manager.get_session() if self.db_manager is not None else None
             if not session:
                 return
@@ -5099,6 +5488,26 @@ class TejDashboardDialog(QDialog):
                 soc_nom = target_soc.raison_sociale or ""
                 mois_nom = MOIS_NOMS.get(int(file_mois), f"Mois {file_mois}")
 
+                # Archiver le XML sur l'entrée d'historique sélectionnée si elle n'en avait pas encore
+                if log_id is not None and fp and fp.lower().endswith(".xml") and not from_saved_state and not (xml_db and not fp):
+                    try:
+                        lg_upd = session.query(TejSubmissionLog).filter_by(id=log_id).first()
+                        if lg_upd is not None and (lg_upd.societe_id in (None, target_soc_id)):
+                            with open(fp, "r", encoding="utf-8", errors="replace") as f_arch:
+                                lg_upd.xml_content = f_arch.read()
+                            lg_upd.filepath = fp
+                            if not lg_upd.filename:
+                                lg_upd.filename = os.path.basename(fp)
+                    except Exception:
+                        pass
+                elif log_id is not None and from_saved_state and xml_db:
+                    try:
+                        lg_upd = session.query(TejSubmissionLog).filter_by(id=log_id).first()
+                        if lg_upd is not None and not lg_upd.xml_content and (lg_upd.societe_id in (None, target_soc_id)):
+                            lg_upd.xml_content = xml_db
+                    except Exception:
+                        pass
+
                 # 3. Résoudre la déclaration cible strictement par (société, année, mois) du fichier
                 decl = session.query(DeclarationMensuelle).filter_by(
                     societe_id=target_soc_id,
@@ -5115,6 +5524,7 @@ class TejDashboardDialog(QDialog):
                         "Cette déclaration mensuelle n'existe pas encore.\n"
                         "Voulez-vous la créer en brouillon pour y intégrer ces retenues ?",
                     ):
+                        session.rollback()
                         return
                     decl = DeclarationMensuelle(
                         societe_id=target_soc_id,
@@ -5127,6 +5537,12 @@ class TejDashboardDialog(QDialog):
                 dlg = TejImportPreviewDialog(
                     self, certs, default_mois=int(decl.mois), default_annee=int(decl.annee), societe_nom=soc_nom
                 )
+                if from_saved_state:
+                    dlg.setWindowTitle(f"{dlg.windowTitle()} — depuis l'état enregistré")
+                # Si un export portail (ex. Excel daté du mois de dépôt) n'a aucun certificat filtré sur default_mois,
+                # afficher automatiquement tous les certificats du fichier sélectionné au lieu d'un tableau vide.
+                if not dlg.filtered_certificates and certs and hasattr(dlg, "_chk_all_periods"):
+                    dlg._chk_all_periods.setChecked(True)
                 # L'import depuis l'historique des dépôts TEJ n'écrase jamais les retenues déjà importées :
                 # mode fusion anti-doublon imposé.
                 if hasattr(dlg, "_rad_merge") and hasattr(dlg, "_rad_replace"):
@@ -5140,6 +5556,12 @@ class TejDashboardDialog(QDialog):
                 canc_certs = dlg.cancelled_certificates
                 if not sel_certs and not canc_certs:
                     session.rollback()
+                    styled_warning(
+                        self,
+                        "Aucun certificat sélectionné",
+                        "Aucun certificat actif ne correspond à la période sélectionnée dans la fenêtre d'aperçu.\n"
+                        "Cochez « Tous les mois du fichier » si la date des certificats diffère du mois de déclaration.",
+                    )
                     return
                 summary = apply_tej_import_to_db(
                     session=session,
@@ -5156,6 +5578,9 @@ class TejDashboardDialog(QDialog):
                 raise
             finally:
                 session.close()
+
+            self._load_data()
+            self._notify_parent_export_dialog()
 
             nb_tot = int(summary.get("total_certs", 0))
             nb_dup = int(summary.get("deja_existants_maj", 0))

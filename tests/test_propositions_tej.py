@@ -109,3 +109,603 @@ def test_group_mode_selected_invoices_only():
 
     # Facture 4 (seule facture sélectionnée de STE B) ne doit PAS être groupée
     assert d.invoices_data[3]["groupe_id"] is None
+
+
+def test_read_xml_and_integrate_dashboard_to_retenues(tmp_path, monkeypatch):
+    """Vérifie :
+    1) qu'un XML TEJ (même avec xmlns et DatePayement du mois précédent) conserve MoisDepot/AnneeDepot;
+    2) que TejDashboardDialog._integrate_selected_to_retenues retrouve le XML archivé ou sélectionné,
+       l'intègre dans la déclaration correspondante (société + année + mois) et archive xml_content.
+    """
+    from typing import Any
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from PySide6.QtWidgets import QDialog, QFileDialog
+    import export_tej
+    import msgbox_qt
+    from import_tej_qt import read_tej_xml_string
+    from models import Base, DeclarationMensuelle, RetenueDetail, Societe, TejSubmissionLog
+
+    xml_sample = """<?xml version="1.0" encoding="utf-8"?>
+<DeclarationsRS xmlns="http://tej.finances.gov.tn" VersionSchema="1.0">
+  <Declarant>
+    <TypeIdentifiant>1</TypeIdentifiant>
+    <Identifiant>1920307V</Identifiant>
+    <CategorieContribuable>PM</CategorieContribuable>
+  </Declarant>
+  <ReferenceDeclaration>
+    <ActeDepot>0</ActeDepot>
+    <AnneeDepot>2026</AnneeDepot>
+    <MoisDepot>11</MoisDepot>
+  </ReferenceDeclaration>
+  <AjouterCertificats>
+    <Certificat>
+      <Beneficiaire>
+        <IdTaxpayer>
+          <MatriculeFiscal>
+            <TypeIdentifiant>1</TypeIdentifiant>
+            <Identifiant>1406273K</Identifiant>
+            <CategorieContribuable>PM</CategorieContribuable>
+          </MatriculeFiscal>
+        </IdTaxpayer>
+        <NometprenonOuRaisonsociale>FOURNISSEUR TEST SARL</NometprenonOuRaisonsociale>
+      </Beneficiaire>
+      <DatePayement>25/10/2026</DatePayement>
+      <Ref_certif_chez_declarant>FAC-NOV-001</Ref_certif_chez_declarant>
+      <ListeOperations>
+        <Operation IdTypeOperation="RS7_000001"/>
+      </ListeOperations>
+      <TotalPayement>
+        <TotalMontantHT>1000000</TotalMontantHT>
+        <TotalMontantTVA>190000</TotalMontantTVA>
+        <TotalMontantTTC>1190000</TotalMontantTTC>
+        <TotalMontantRS>17850</TotalMontantRS>
+      </TotalPayement>
+    </Certificat>
+  </AjouterCertificats>
+</DeclarationsRS>
+"""
+    certs = read_tej_xml_string(xml_sample)
+    assert len(certs) == 1
+    assert certs[0]["mois"] == 11 and certs[0]["annee"] == 2026
+    assert certs[0]["mois_creation"] == 11 and certs[0]["annee_creation"] == 2026
+    assert certs[0]["benef_id"] == "1406273K"
+
+    # Le dialogue d'aperçu pour Novembre 2026 ne doit PAS filtrer ce certificat malgré DatePayement en octobre
+    dlg_prev = TejImportPreviewDialog(None, certs, default_mois=11, default_annee=2026, societe_nom="FIVESTARS")
+    assert len(dlg_prev.filtered_certificates) == 1
+
+    # DB en mémoire avec un log d'accusé PDF sans xml_content ni filepath existant
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+
+    class _DummyDb:
+        def get_session(self):
+            return Session()
+
+    db = _DummyDb()
+    with db.get_session() as s:
+        soc: Any = Societe(raison_sociale="ESPACE LOISIR FIVESTARS CLUB", identifiant_fiscal="1920307V/A/M/000")
+        s.add(soc)
+        s.flush()
+        decl: Any = DeclarationMensuelle(societe_id=soc.id, mois=11, annee=2026)
+        s.add(decl)
+        s.flush()
+        log: Any = TejSubmissionLog(
+            declaration_id=decl.id,
+            societe_id=soc.id,
+            acte_depot=0,
+            annee=2026,
+            mois=11,
+            filename="1920307V-2026-11-0.xml",
+            filepath=str(tmp_path / "manquant" / "1920307V-2026-11-0.xml"),
+            statut="Déposé sur TEJ",
+            xml_content=None,
+        )
+        s.add(log)
+        s.commit()
+        soc_id: int = int(soc.id)
+        decl_id: int = int(decl.id)
+        log_id: int = int(log.id)
+
+    xml_disk = tmp_path / "1920307V-2026-11-0.xml"
+    xml_disk.write_text(xml_sample, encoding="utf-8")
+
+    monkeypatch.setattr(TejExportDialog, "_state_file_path", staticmethod(lambda: tmp_path / "no_state.json"))
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", staticmethod(lambda *a, **kw: (str(xml_disk), "XML")))
+    monkeypatch.setattr(TejImportPreviewDialog, "exec", lambda self: QDialog.DialogCode.Accepted)
+    monkeypatch.setattr(export_tej, "styled_info", lambda *a, **kw: None)
+    monkeypatch.setattr(msgbox_qt, "styled_info", lambda *a, **kw: None)
+
+    dash = TejDashboardDialog(None, db, societe_id=soc_id, declaration_id=decl_id)
+    dash._table.selectRow(0)
+    dash._integrate_selected_to_retenues()
+
+    with db.get_session() as s:
+        rds: list[Any] = s.query(RetenueDetail).filter_by(declaration_id=decl_id).all()
+        assert len(rds) == 1
+        assert rds[0].num_cert == "FAC-NOV-001"
+        assert abs(float(rds[0].montant_retenue or 0.0) - 17.850) < 0.001
+        lg_after: Any = s.query(TejSubmissionLog).filter_by(id=log_id).first()
+        assert lg_after is not None
+        assert (lg_after.xml_content or "").strip() != ""
+        assert lg_after.filepath == str(xml_disk)
+
+
+def test_integrate_dashboard_from_saved_state_without_xml(tmp_path, monkeypatch):
+    """Vérifie l'intégration dans Retenues depuis l'état enregistré (`tej_export_state.json`) sans fichier XML."""
+    from datetime import date
+    import json
+    from typing import Any
+    from PySide6.QtWidgets import QDialog, QFileDialog
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import export_tej
+    import msgbox_qt
+    from models import Base, DeclarationMensuelle, FactureAchat, RetenueDetail, Societe, TejSubmissionLog, Tiers
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+
+    class _DummyDb:
+        def get_session(self):
+            return Session()
+
+    db = _DummyDb()
+    with db.get_session() as s:
+        soc: Any = Societe(raison_sociale="FIVESTARS TEST", identifiant_fiscal="1920307V/A/M/000")
+        s.add(soc)
+        s.flush()
+        decl: Any = DeclarationMensuelle(societe_id=soc.id, mois=11, annee=2026)
+        s.add(decl)
+        s.flush()
+        fourn: Any = Tiers(
+            societe_id=soc.id,
+            nom="FOURNISSEUR SAVED",
+            identifiant_fiscal="1406273K/P/M/000",
+            type_tiers="Fournisseur",
+            rs_applicable=True,
+            rs_defaut_taux=0.015,
+            rs_defaut_code="32",
+        )
+        s.add(fourn)
+        s.flush()
+        fac1: Any = FactureAchat(
+            societe_id=soc.id,
+            declaration_id=decl.id,
+            fournisseur="FOURNISSEUR SAVED",
+            fournisseur_tiers_id=fourn.id,
+            facture_numero="FAC-ST-001",
+            date_facture=date(2026, 11, 10),
+            total_ht=2000.0,
+            total_tva=380.0,
+            timbre=0.0,
+            total_ttc=2380.0,
+        )
+        fac2: Any = FactureAchat(
+            societe_id=soc.id,
+            declaration_id=decl.id,
+            fournisseur="FOURNISSEUR SAVED",
+            fournisseur_tiers_id=fourn.id,
+            facture_numero="FAC-ST-002",
+            date_facture=date(2026, 11, 12),
+            total_ht=1500.0,
+            total_tva=285.0,
+            timbre=0.0,
+            total_ttc=1785.0,
+        )
+        fac3_post: Any = FactureAchat(
+            societe_id=soc.id,
+            declaration_id=decl.id,
+            fournisseur="FOURNISSEUR SAVED",
+            fournisseur_tiers_id=fourn.id,
+            facture_numero="FAC-POST-003",
+            date_facture=date(2026, 11, 28),
+            total_ht=2500.0,
+            total_tva=475.0,
+            timbre=0.0,
+            total_ttc=2975.0,
+        )
+        s.add_all([fac1, fac2, fac3_post])
+        s.flush()
+        log: Any = TejSubmissionLog(
+            declaration_id=decl.id,
+            societe_id=soc.id,
+            acte_depot=0,
+            annee=2026,
+            mois=11,
+            filename="1920307V-2026-11-0.xml",
+            filepath=str(tmp_path / "absent" / "1920307V-2026-11-0.xml"),
+            statut="Déposé sur TEJ",
+            xml_content=None,
+        )
+        s.add(log)
+        s.commit()
+        soc_id: int = int(soc.id)
+        decl_id: int = int(decl.id)
+        log_id: int = int(log.id)
+        fac1_id: int = int(fac1.id)
+        fac2_id: int = int(fac2.id)
+
+    state_path = tmp_path / "tej_export_state.json"
+    state_payload = {
+        str(decl_id): {
+            "source_mode": "factures",
+            "group_supplier": False,
+            "seuil_ttc": 1000.0,
+            "include_under": False,
+            "include_prev": False,
+            "include_loyers": True,
+            "rectif_action": "Ajouter",
+            "invoices": {
+                str(fac1_id): {
+                    "selected": True,
+                    "taux_rs_custom": 0.01,
+                    "date_paiement": "20/11/2026",
+                    "ref_declarant": "FAC-ST-001",
+                    "groupe_id": None,
+                },
+                str(fac2_id): {
+                    "selected": False,
+                    "taux_rs_custom": None,
+                    "date_paiement": "20/11/2026",
+                    "ref_declarant": "FAC-ST-002",
+                    "groupe_id": None,
+                },
+            },
+        }
+    }
+    state_path.write_text(json.dumps(state_payload), encoding="utf-8")
+
+    monkeypatch.setattr(TejExportDialog, "_state_file_path", staticmethod(lambda: state_path))
+    monkeypatch.setattr(
+        QFileDialog,
+        "getOpenFileName",
+        staticmethod(lambda *a, **kw: pytest.fail("QFileDialog ne doit pas s'ouvrir si l'état enregistré est valide")),
+    )
+    monkeypatch.setattr(TejImportPreviewDialog, "exec", lambda self: QDialog.DialogCode.Accepted)
+    monkeypatch.setattr(export_tej, "styled_info", lambda *a, **kw: None)
+    monkeypatch.setattr(msgbox_qt, "styled_info", lambda *a, **kw: None)
+
+    dash = TejDashboardDialog(None, db, societe_id=soc_id, declaration_id=decl_id)
+    dash._table.selectRow(0)
+    dash._integrate_selected_to_retenues()
+
+    with db.get_session() as s:
+        rds: list[Any] = s.query(RetenueDetail).filter_by(declaration_id=decl_id).all()
+        assert len(rds) == 1
+        assert rds[0].num_cert == "FAC-ST-001"
+        assert abs(float(rds[0].montant_retenue or 0.0) - 23.800) < 0.001
+        lg_after: Any = s.query(TejSubmissionLog).filter_by(id=log_id).first()
+        assert lg_after is not None
+        assert "FAC-ST-001" in (lg_after.xml_content or "")
+
+
+def test_dual_role_bailleur_fournisseur_and_xml_code_priority(tmp_path, monkeypatch):
+    """Vérifie qu'un fournisseur cumulant un rôle Bailleur (Case 5 / 10%) ne classe pas
+    une facture d'achat à 1% sous l'onglet Loyer 10%, et que le code du XML prime sur la fiche fournisseur."""
+    from datetime import date
+    from typing import Any
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from export_tej import TejExportDialog, TejXmlExporter
+    from import_tej_qt import apply_tej_import_to_db, read_tej_xml_string
+    from models import Base, DeclarationMensuelle, FactureAchat, RetenueDetail, RetenueSource, Societe, Tiers
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+
+    class _DummyDb:
+        def get_session(self):
+            return Session()
+
+    db = _DummyDb()
+    with db.get_session() as s:
+        soc: Any = Societe(raison_sociale="STE RESTAURANT", identifiant_fiscal="1917557M/A/M/000")
+        s.add(soc)
+        s.flush()
+        decl: Any = DeclarationMensuelle(societe_id=soc.id, mois=11, annee=2026)
+        s.add(decl)
+        s.flush()
+        fourn: Any = Tiers(
+            societe_id=soc.id,
+            nom="STE VICTORIA",
+            identifiant_fiscal="1064983H/B/M/000",
+            type_tiers="Fournisseur",
+            is_fournisseur=True,
+            is_bailleur=True,
+            rs_applicable=True,
+            rs_defaut_taux=0.1,
+            rs_defaut_code=5,  # Ancien code bailleur sur la fiche Tiers !
+        )
+        s.add(fourn)
+        s.flush()
+        fac: Any = FactureAchat(
+            societe_id=soc.id,
+            declaration_id=decl.id,
+            fournisseur="STE VICTORIA",
+            fournisseur_tiers_id=fourn.id,
+            facture_numero="20261291",
+            date_facture=date(2026, 11, 29),
+            total_ht=4961.0,
+            total_tva=0.0,
+            timbre=1.0,
+            total_ttc=4962.0,
+        )
+        s.add(fac)
+        s.flush()
+        # Simuler une ancienne ligne erronée stockée en Case 5 (Loyer 10%) avec montant 1% (49.610)
+        rs5: Any = RetenueSource(
+            declaration_id=decl.id,
+            code=5,
+            intitule="Commissions, courtages, loyers et activités non commerciales (Résidents - PM)",
+            assiette=4961.0,
+            taux=0.10,
+            montant=49.61,
+        )
+        s.add(rs5)
+        s.flush()
+        rd_bad: Any = RetenueDetail(
+            retenue_id=rs5.id,
+            declaration_id=decl.id,
+            tiers_id=fourn.id,
+            nom_beneficiaire="STE VICTORIA",
+            identifiant_fiscal_beneficiaire="1064983H/B/M/000",
+            num_cert="20261291",
+            base_retenue=4961.0,
+            taux_retenue=0.1,
+            montant_retenue=49.61,
+            code_retenue=5,
+            statut_tej="Actif",
+        )
+        s.add(rd_bad)
+        s.commit()
+        soc_id: int = int(soc.id)
+        decl_id: int = int(decl.id)
+
+    # 1. load_invoices_for_tej ne doit PAS attribuer le code loyer 5 ni le taux 10% à la facture d'achat
+    exporter = TejXmlExporter(db)
+    loaded = exporter.load_invoices_for_tej(decl_id)
+    assert len(loaded) == 1
+    assert abs(float(loaded[0]["taux_rs"]) - 0.01) < 0.0001
+    assert loaded[0]["code_dgi"] == 29
+
+    # 2. La synchronisation vers RetenueDetail avec taux_rs_custom=1% enregistre bien en Case 29 (pas Case 5)
+    loaded[0]["taux_rs_custom"] = 0.01
+    loaded[0]["montant_rs"] = 49.61
+    assert exporter.sync_invoices_to_retenue_details(decl_id, loaded) == 1
+    with db.get_session() as s:
+        rd_synced: Any = s.query(RetenueDetail).filter_by(declaration_id=decl_id, num_cert="20261291").first()
+        assert rd_synced is not None
+        assert rd_synced.code_retenue == 29
+        assert abs(float(rd_synced.taux_retenue or 0.0) - 1.0) < 0.01
+
+    # 3. _restore_from_xml_content applique le code du XML (RS7_000002 -> Case 29) même si la fiche Tiers a code=5
+    xml_ok = """<?xml version="1.0" encoding="utf-8"?>
+<DeclarationsRS VersionSchema="1.0">
+  <Declarant><TypeIdentifiant>1</TypeIdentifiant><Identifiant>1917557M</Identifiant><CategorieContribuable>PM</CategorieContribuable></Declarant>
+  <ReferenceDeclaration><ActeDepot>0</ActeDepot><AnneeDepot>2026</AnneeDepot><MoisDepot>11</MoisDepot></ReferenceDeclaration>
+  <AjouterCertificats>
+    <Certificat>
+      <Beneficiaire>
+        <IdTaxpayer><MatriculeFiscal><TypeIdentifiant>1</TypeIdentifiant><Identifiant>1064983H</Identifiant><CategorieContribuable>PM</CategorieContribuable></MatriculeFiscal></IdTaxpayer>
+        <Resident>1</Resident>
+        <NometprenonOuRaisonsociale>STE VICTORIA</NometprenonOuRaisonsociale>
+      </Beneficiaire>
+      <DatePayement>29/11/2026</DatePayement>
+      <Ref_certif_chez_declarant>20261291</Ref_certif_chez_declarant>
+      <ListeOperations>
+        <Operation IdTypeOperation="RS7_000002">
+          <AnneeFacturation>2026</AnneeFacturation><CNPC>0</CNPC><P_Charge>0</P_Charge>
+          <MontantHT>4961000</MontantHT><TauxRS>1</TauxRS><TauxTVA>0</TauxTVA>
+          <MontantTVA>0</MontantTVA><MontantTTC>4961000</MontantTTC><MontantRS>49610</MontantRS><MontantNetServi>4911390</MontantNetServi>
+        </Operation>
+      </ListeOperations>
+      <TotalPayement><TotalMontantHT>4961000</TotalMontantHT><TotalMontantTVA>0</TotalMontantTVA><TotalMontantTTC>4961000</TotalMontantTTC><TotalMontantRS>49610</TotalMontantRS><TotalMontantNetServi>4911390</TotalMontantNetServi></TotalPayement>
+    </Certificat>
+  </AjouterCertificats>
+</DeclarationsRS>"""
+
+    monkeypatch.setattr(TejExportDialog, "_state_file_path", staticmethod(lambda: tmp_path / "no_state.json"))
+    exp_dlg = TejExportDialog(None, db, decl_id, initial_xml_content=xml_ok, initial_xml_name="test.xml")
+    assert exp_dlg.invoices_data[0]["code_dgi"] == 29
+
+    # 4. Remettre sciemment la ligne en Case 5 en base, puis importer le XML en mode fusion -> doit reclasser en Case 29
+    with db.get_session() as s:
+        rd_bad2: Any = s.query(RetenueDetail).filter_by(declaration_id=decl_id, num_cert="20261291").first()
+        rs5_row: Any = s.query(RetenueSource).filter_by(declaration_id=decl_id, code=5).first()
+        rd_bad2.code_retenue = 5
+        rd_bad2.retenue_id = rs5_row.id
+        rd_bad2.taux_retenue = 0.1
+        rs5_row.assiette = 4961.0
+        rs5_row.montant = 49.61
+        s.commit()
+
+    certs_xml = read_tej_xml_string(xml_ok)
+    assert certs_xml[0]["code_attribue"] == 29
+    with db.get_session() as s:
+        apply_tej_import_to_db(s, decl_id, soc_id, certs_xml, replace_existing=False)
+        s.commit()
+        rd_fixed: Any = s.query(RetenueDetail).filter_by(declaration_id=decl_id, num_cert="20261291").first()
+        rs5_after: Any = s.query(RetenueSource).filter_by(declaration_id=decl_id, code=5).first()
+        rs29_after: Any = s.query(RetenueSource).filter_by(declaration_id=decl_id, code=29).first()
+        assert rd_fixed is not None
+        assert rd_fixed.code_retenue == 29
+        assert abs(float(rd_fixed.taux_retenue or 0.0) - 1.0) < 0.01
+        assert rd_fixed.retenue_id == rs29_after.id
+        assert rs5_after.montant == 0.0
+        assert abs(float(rs29_after.montant or 0.0) - 49.61) < 0.001
+
+
+def test_rectificative_mixte_xml_generation_and_import(tmp_path, monkeypatch):
+    """Vérifie la génération XML rectificative mixte (Ajouter + Modifier + Supprimer dans l'ordre XSD TEJ),
+    sa relecture via read_tej_xml_string, son intégration en base et sa restauration dans TejExportDialog."""
+    from datetime import date
+    from typing import Any
+    import xml.etree.ElementTree as ET
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from export_tej import TejExportDialog, TejXmlExporter
+    from import_tej_qt import apply_tej_import_to_db, read_tej_xml_string
+    from models import Base, DeclarationMensuelle, FactureAchat, RetenueDetail, RetenueSource, Societe, Tiers
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+
+    class _DummyDb:
+        def get_session(self):
+            return Session()
+
+    db = _DummyDb()
+    with db.get_session() as s:
+        soc: Any = Societe(raison_sociale="MIXTE SARL", identifiant_fiscal="1920307V/A/M/000")
+        s.add(soc)
+        s.flush()
+        decl: Any = DeclarationMensuelle(societe_id=soc.id, mois=11, annee=2026)
+        s.add(decl)
+        s.flush()
+        f1: Any = Tiers(
+            societe_id=soc.id, nom="FOURN ALPHA", identifiant_fiscal="1406273K/P/M/000",
+            type_tiers="Fournisseur", rs_applicable=True, rs_defaut_taux=0.015, rs_defaut_code="32",
+        )
+        f2: Any = Tiers(
+            societe_id=soc.id, nom="FOURN BETA", identifiant_fiscal="1064983H/A/M/000",
+            type_tiers="Fournisseur", rs_applicable=True, rs_defaut_taux=0.015, rs_defaut_code="32",
+        )
+        f3: Any = Tiers(
+            societe_id=soc.id, nom="FOURN GAMMA", identifiant_fiscal="1234567A/P/M/000",
+            type_tiers="Fournisseur", rs_applicable=True, rs_defaut_taux=0.015, rs_defaut_code="32",
+        )
+        s.add_all([f1, f2, f3])
+        s.flush()
+
+        # Retenues initiales déjà présentes en base (MOD et SUP)
+        rs32: Any = RetenueSource(declaration_id=decl.id, code=32, intitule="Achats 1.5%", assiette=4000.0, taux=0.015, montant=60.0)
+        s.add(rs32)
+        s.flush()
+        s.add_all([
+            RetenueDetail(
+                declaration_id=decl.id, retenue_id=rs32.id, tiers_id=f1.id, code_retenue=32,
+                nom_beneficiaire="FOURN ALPHA", identifiant_fiscal_beneficiaire="1406273K/P/M/000",
+                base_retenue=2000.0, taux_retenue=0.015, montant_retenue=30.0,
+                num_cert="FAC-MOD-001", ref_tej="FAC-MOD-001", statut_tej="Actif",
+            ),
+            RetenueDetail(
+                declaration_id=decl.id, retenue_id=rs32.id, tiers_id=f2.id, code_retenue=32,
+                nom_beneficiaire="FOURN BETA", identifiant_fiscal_beneficiaire="1064983H/A/M/000",
+                base_retenue=2000.0, taux_retenue=0.015, montant_retenue=30.0,
+                num_cert="FAC-SUP-002", ref_tej="FAC-SUP-002", statut_tej="Actif",
+            ),
+        ])
+
+        fac_mod: Any = FactureAchat(
+            societe_id=soc.id, declaration_id=decl.id, fournisseur="FOURN ALPHA", fournisseur_tiers_id=f1.id,
+            facture_numero="FAC-MOD-001", date_facture=date(2026, 11, 5),
+            total_ht=2000.0, total_tva=0.0, timbre=0.0, total_ttc=2000.0,
+        )
+        fac_sup: Any = FactureAchat(
+            societe_id=soc.id, declaration_id=decl.id, fournisseur="FOURN BETA", fournisseur_tiers_id=f2.id,
+            facture_numero="FAC-SUP-002", date_facture=date(2026, 11, 8),
+            total_ht=2000.0, total_tva=0.0, timbre=0.0, total_ttc=2000.0,
+        )
+        fac_add: Any = FactureAchat(
+            societe_id=soc.id, declaration_id=decl.id, fournisseur="FOURN GAMMA", fournisseur_tiers_id=f3.id,
+            facture_numero="FAC-ADD-003", date_facture=date(2026, 11, 15),
+            total_ht=1500.0, total_tva=0.0, timbre=0.0, total_ttc=1500.0,
+        )
+        s.add_all([fac_mod, fac_sup, fac_add])
+        s.commit()
+        soc_id: int = int(soc.id)
+        decl_id: int = int(decl.id)
+
+    exporter = TejXmlExporter(db)
+    items = exporter.load_invoices_for_tej(decl_id, seuil_ttc=1000.0)
+    assert len(items) == 3
+    by_num = {it["facture_numero"]: it for it in items}
+
+    # Configurer les 3 opérations dans une même rectificative mixte
+    by_num["FAC-ADD-003"]["selected"] = True
+    by_num["FAC-ADD-003"]["rectif_action"] = "Ajouter"
+    by_num["FAC-ADD-003"]["date_paiement"] = "18/11/2026"
+
+    by_num["FAC-MOD-001"]["selected"] = True
+    by_num["FAC-MOD-001"]["rectif_action"] = "Modifier"
+    by_num["FAC-MOD-001"]["taux_rs_custom"] = 0.01
+    by_num["FAC-MOD-001"]["taux_rs"] = 0.01
+    by_num["FAC-MOD-001"]["code_dgi"] = 29
+    by_num["FAC-MOD-001"]["montant_rs"] = 20.0
+    by_num["FAC-MOD-001"]["date_paiement"] = "10/11/2026"
+
+    by_num["FAC-SUP-002"]["selected"] = True
+    by_num["FAC-SUP-002"]["rectif_action"] = "Supprimer"
+    by_num["FAC-SUP-002"]["date_paiement"] = "12/11/2026"
+
+    xml_str, _warns = exporter.generate_xml(
+        decl_id,
+        acte_depot=1,
+        custom_items=list(by_num.values()),
+        rectif_action="Mixte",
+    )
+
+    # 1. Vérifier la structure et l'ordre strict XSD TEJ
+    root = ET.fromstring(xml_str.encode("utf-8"))
+    child_tags = [c.tag for c in list(root)]
+    assert child_tags == [
+        "Declarant",
+        "ReferenceDeclaration",
+        "AjouterCertificats",
+        "ModifierCertificats",
+        "SupprimerCertificats",
+    ]
+    assert root.findtext("./ReferenceDeclaration/ActeDepot") == "1"
+    add_refs = [c.findtext("Ref_certif_chez_declarant") for c in root.findall("./AjouterCertificats/Certificat")]
+    mod_refs = [c.findtext("Ref_certif_chez_declarant") for c in root.findall("./ModifierCertificats/Certificat")]
+    sup_refs = [c.findtext("Ref_certif_chez_declarant") for c in root.findall("./SupprimerCertificats/Certificat")]
+    assert add_refs == ["FAC-ADD-003"]
+    assert mod_refs == ["FAC-MOD-001"]
+    assert sup_refs == ["FAC-SUP-002"]
+
+    # 2. Vérifier la relecture XML et l'application en base (ajout + modification + annulation)
+    parsed = read_tej_xml_string(xml_str)
+    assert len(parsed) == 3
+    by_cert = {c["num_cert"]: c for c in parsed}
+    assert by_cert["FAC-ADD-003"]["statut_tej"] == "Actif"
+    assert by_cert["FAC-MOD-001"]["statut_tej"] == "Rectifié"
+    assert by_cert["FAC-SUP-002"]["statut_tej"] == "Annulé"
+
+    active_certs = [c for c in parsed if c["statut_tej"] != "Annulé"]
+    cancelled_certs = [c for c in parsed if c["statut_tej"] == "Annulé"]
+    with db.get_session() as s:
+        summary = apply_tej_import_to_db(
+            s, decl_id, soc_id, active_certs, replace_existing=False, cancelled_certificates=cancelled_certs
+        )
+        s.commit()
+        rd_add: Any = s.query(RetenueDetail).filter_by(declaration_id=decl_id, num_cert="FAC-ADD-003").first()
+        rd_mod: Any = s.query(RetenueDetail).filter_by(declaration_id=decl_id, num_cert="FAC-MOD-001").first()
+        rd_sup: Any = s.query(RetenueDetail).filter_by(declaration_id=decl_id, num_cert="FAC-SUP-002").first()
+        assert rd_add is not None and rd_add.statut_tej == "Actif"
+        assert abs(float(rd_add.montant_retenue or 0.0) - 22.5) < 0.001
+        assert rd_mod is not None and rd_mod.statut_tej in ("Actif", "Rectifié")
+        assert rd_mod.code_retenue == 29
+        assert abs(float(rd_mod.montant_retenue or 0.0) - 20.0) < 0.001
+        assert rd_sup is None or rd_sup.statut_tej == "Annulé"
+
+    # 3. Vérifier la restauration d'un XML mixte dans TejExportDialog
+    monkeypatch.setattr(TejExportDialog, "_state_file_path", staticmethod(lambda: tmp_path / "no_state.json"))
+    dlg = TejExportDialog(None, db, decl_id, initial_xml_content=xml_str, initial_xml_name="mixte.xml")
+    assert dlg._current_rectif_action() == "Mixte"
+    dlg_by_num = {inv["facture_numero"]: inv for inv in dlg.invoices_data}
+    assert dlg_by_num["FAC-ADD-003"]["rectif_action"] == "Ajouter"
+    assert dlg_by_num["FAC-MOD-001"]["rectif_action"] == "Modifier"
+    assert dlg_by_num["FAC-SUP-002"]["rectif_action"] == "Supprimer"
+
+
+
+

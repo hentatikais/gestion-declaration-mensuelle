@@ -285,7 +285,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-beta.1"
+            APP_VERSION = "1.0.0-beta.2"
         try:
             import PySide6
             qt_ver = PySide6.__version__
@@ -360,7 +360,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-beta.1"
+            APP_VERSION = "1.0.0-beta.2"
 
         vl = QVBoxLayout(self)
         vl.setSpacing(12)
@@ -462,21 +462,20 @@ class AboutDialog(QDialog):
         pl.addWidget(pres_view)
         tabs.addTab(tab_pres, tr("📌 Présentation"))
 
-        # Onglet 2 : Nouveautés v1.0.0-beta.1
+        # Onglet 2 : Nouveautés v1.0.0-beta.2
         tab_news = QWidget()
         nl = QVBoxLayout(tab_news)
         nl.setContentsMargins(12, 12, 12, 12)
         news_view = QTextBrowser()
         news_view.setStyleSheet(pres_view.styleSheet())
         news_view.setHtml(
-            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-beta.1 :')}</b></p>"
+            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-beta.2 :')}</b></p>"
             "<ul>"
-            f"<li><b>{tr('Grilles de salaires (Matrice Catégories × Échelons) & Primes datées')}</b> — {tr('Grilles trans-dossier, revalorisations datées (% / +DT / manuel), avancement d’échelon par ancienneté, régime CNSS / Imposable par prime et application automatique à la date d’effet en paie.')}</li>"
-            f"<li><b>{tr('Congés payés & Absences exceptionnelles payées')}</b> — {tr('Calcul automatique du solde de congés (majoration Art. 115), saisie séparée des congés et absences payées (mariage, circoncision, naissance, décès…), recalcul automatique des jours travaillés et affichage dédié sur le bulletin PDF.')}</li>"
-            f"<li><b>{tr('Paramétrage Paie & CNSS par dossier')}</b> — {tr('Régime horaire (48h/40h), base jours/calendrier, IRPP cumulatif annuel et grille de salaires configurables individuellement dans chaque Fiche Dossier.')}</li>"
-            f"<li><b>{tr('350 municipalités officielles tunisiennes (TCL Page 11)')}</b> — {tr('Classement par 24 gouvernorats avec code commune, établissement principal/secondaire et défalcation Section 1 (Superficie m²) & Section 2 (CA Local 0,2 % + Export 0,1 %).')}</li>"
-            f"<li><b>{tr('Rapprochement TEJ, Journal d’audit & PDF Arabe')}</b> — {tr('Validation rapide par ligne, factures < 1 000 DT, journal des transactions utilisateurs, sous-menus Studio Interface et prise en charge complète de l’arabe dans les PDF.')}</li>"
-            f"<li><b>{tr('Contrats de location Charges/Produits, CNSS DS & Multilingue')}</b> — {tr('Échéancier loyers, déclaration trimestrielle CNSS (DS), multilingue FR/AR/EN et mises à jour automatiques Velopack.')}</li>"
+            f"<li><b>{tr('Rectificative mixte TEJ (Ajouter + Modifier + Supprimer)')}</b> — {tr('Un seul fichier XML rectificatif (ActeDepot = 1) peut désormais combiner les blocs AjouterCertificats, ModifierCertificats et SupprimerCertificats dans l’ordre officiel XSD TEJ, avec sélecteur d’action par ligne, persistance et restauration automatique.')}</li>"
+            f"<li><b>{tr('Intégration TEJ depuis l’état enregistré & priorité code XML')}</b> — {tr('Intégration directe dans les Retenues depuis l’état sauvegardé même sans fichier XML sur disque, et correction du double rôle Bailleur/Fournisseur (priorité au taux/code XML sur factures d’achat).')}</li>"
+            f"<li><b>{tr('Anti-doublons Tiers trans-dossier')}</b> — {tr('Détection automatique par MF racine normalisé (zéros initiaux), CIN ou nom lors des imports TEJ, création/fusion tiers, contrats et paie, avec rattachement automatique au dossier.')}</li>"
+            f"<li><b>{tr('Primes par convention collective & formules tunisiennes configurables')}</b> — {tr('Barèmes de primes liés à la convention collective indépendants des augmentations de grille, et configuration par prime (Prorata payé, Jours travaillés uniquement, Journalier travaillé ex. Lait/Panier sans congés/fériés, Forfait fixe, CNSS/IRPP).')}</li>"
+            f"<li><b>{tr('Grilles de salaires, Congés payés, 350 municipalités TCL & PDF Arabe')}</b> — {tr('Toutes les fonctionnalités de la branche 1.0.0-beta (matrice Catégories × Échelons, congés/absences payées Art. 115, 350 municipalités par 24 gouvernorats, CNSS DS, multilingue FR/AR/EN et mises à jour Velopack).')}</li>"
             "</ul>"
         )
         nl.addWidget(news_view)

@@ -1441,8 +1441,20 @@ class ContratEditDialogQt(QDialog):
                             if _norm_b_name(cand.nom) == nom_search:
                                 t_bailleur = cand
                                 break
+                    # Recherche globale (tous dossiers) avant toute création : évite les doublons inter-sociétés
+                    if t_bailleur is None:
+                        from models import find_existing_tiers
+                        t_bailleur = find_existing_tiers(
+                            session,
+                            mf=self._txt_mf_bailleur.text().strip() or None,
+                            cin=self._txt_cin_bailleur.text().strip() or None,
+                            nom=bailleur,
+                        )
 
                 if t_bailleur:
+                    from models import associate_tiers_to_societe
+                    associate_tiers_to_societe(session, t_bailleur, self.societe_id)
+                    t_bailleur.is_bailleur = True
                     t_bailleur.nom = bailleur
                     cin_b = self._txt_cin_bailleur.text().strip() or None
                     if cin_b:

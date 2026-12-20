@@ -671,37 +671,91 @@ def calculer_bases_primes(
     }
 
 
+def _resolve_active_bareme_primes(
+    session: Any,
+    societe_id: Optional[int] = None,
+    ref_date: Optional[date] = None,
+    grille_salaire_id: Optional[int] = None,
+) -> Optional[BaremePrimes]:
+    """Résout le barème de primes actif à `ref_date` selon la convention collective / grille :
+      1. Barème rattaché directement à `grille_salaire_id` (prioritaire, trans-dossier)
+      2. Barème rattaché à la même `convention` (si la grille porte un libellé de convention)
+      3. Barème général de la société (`societe_id == soc`, sans grille)
+      4. Barème général global (`societe_id IS NULL`, sans grille)
+    Les revalorisations de la grille de salaires n'affectent jamais ce barème : les primes
+    restent fixes jusqu'à la date d'effet d'une nouvelle version de `BaremePrimes`.
+    """
+    if session is None:
+        return None
+    gid = grille_salaire_id
+    if gid is None and societe_id is not None:
+        try:
+            soc_obj = session.query(Societe).filter_by(id=societe_id).first()
+            if soc_obj is not None:
+                raw_gid = getattr(soc_obj, "grille_salaire_id", None)
+                gid = int(raw_gid) if raw_gid else None
+        except Exception:
+            gid = None
+
+    conv_norm = ""
+    if gid is not None:
+        try:
+            g_obj = session.query(GrilleSalaire).filter_by(id=gid).first()
+            if g_obj is not None:
+                conv_norm = str(getattr(g_obj, "convention", None) or "").strip().lower()
+        except Exception:
+            conv_norm = ""
+
+    bps = session.query(BaremePrimes).all()
+    if ref_date is not None:
+        bps = [b for b in bps if getattr(b, "date_effet", None) and b.date_effet <= ref_date]
+    if not bps:
+        return None
+
+    def _scope_priority(b: Any) -> int:
+        b_gid = getattr(b, "grille_salaire_id", None)
+        b_conv = str(getattr(b, "convention", None) or "").strip().lower()
+        b_soc = getattr(b, "societe_id", None)
+        if gid is not None and b_gid == gid:
+            return 4
+        if conv_norm and b_conv and b_conv == conv_norm:
+            return 3
+        if b_gid is None and societe_id is not None and b_soc == societe_id:
+            return 2
+        if b_gid is None and b_soc is None:
+            return 1
+        return 0
+
+    candidates = [b for b in bps if _scope_priority(b) > 0]
+    if not candidates:
+        return None
+
+    candidates.sort(
+        key=lambda b: (
+            _scope_priority(b),
+            getattr(b, "date_effet", date.min),
+            int(getattr(b, "id", 0) or 0),
+        ),
+        reverse=True,
+    )
+    return candidates[0]
+
+
 def get_active_regimes_primes(
     session: Any,
     societe_id: Optional[int] = None,
     ref_date: Optional[date] = None,
+    grille_salaire_id: Optional[int] = None,
 ) -> Dict[str, Dict[str, bool]]:
-    """Charge les régimes CNSS/Imposable du barème des primes actif à `ref_date`."""
+    """Charge les régimes CNSS/Imposable du barème des primes actif à `ref_date` (selon la convention/grille)."""
     if session is None:
         return default_regimes_primes()
     try:
-        q = session.query(BaremePrimes).filter(
-            (BaremePrimes.societe_id == societe_id) | (BaremePrimes.societe_id.is_(None))
+        chosen = _resolve_active_bareme_primes(
+            session, societe_id=societe_id, ref_date=ref_date, grille_salaire_id=grille_salaire_id
         )
-        bps = q.order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc()).all()
-        if not bps:
-            return default_regimes_primes()
-        chosen = None
-        if ref_date is not None:
-            eligible = [b for b in bps if getattr(b, "date_effet", None) and b.date_effet <= ref_date]
-            if eligible:
-                # Priorité au plus récent, puis spécifique à la société avant partagé
-                eligible.sort(
-                    key=lambda b: (
-                        b.date_effet,
-                        1 if getattr(b, "societe_id", None) == societe_id and societe_id is not None else 0,
-                        int(getattr(b, "id", 0) or 0),
-                    ),
-                    reverse=True,
-                )
-                chosen = eligible[0]
         if chosen is None:
-            chosen = bps[0]
+            return default_regimes_primes()
         return get_regimes_primes(chosen)
     except Exception:
         return default_regimes_primes()
@@ -776,7 +830,7 @@ def resoudre_remuneration_a_date(
         except Exception as e:
             logger.debug(f"resoudre_remuneration_a_date(grille): {e}")
 
-    # Primes datées (barème commun actif à ref_date)
+    # Primes datées (barème lié à la convention collective / grille, indépendant des augmentations de la grille)
     primes_out: Dict[str, float] = {
         k: round(float(getattr(tiers_obj, k, 0.0) or 0.0), 3)
         for k, _ in PRIME_FIELDS
@@ -785,29 +839,24 @@ def resoudre_remuneration_a_date(
     source_primes = "Fiche Tiers"
     if session is not None:
         try:
-            bps = (
-                session.query(BaremePrimes)
-                .filter(
-                    (BaremePrimes.societe_id == soc_id_eff) | (BaremePrimes.societe_id.is_(None)),
-                    BaremePrimes.date_effet <= ref_date,
-                )
-                .all()
+            bp = _resolve_active_bareme_primes(
+                session,
+                societe_id=int(soc_id_eff) if soc_id_eff is not None else None,
+                ref_date=ref_date,
+                grille_salaire_id=int(gid) if gid is not None else None,
             )
-            if bps:
-                bps.sort(
-                    key=lambda b: (
-                        getattr(b, "date_effet", date.min),
-                        1 if (soc_id_eff is not None and getattr(b, "societe_id", None) == soc_id_eff) else 0,
-                        int(getattr(b, "id", 0) or 0),
-                    ),
-                    reverse=True,
-                )
-                bp = bps[0]
+            if bp is not None:
                 for k, _ in PRIME_FIELDS:
                     primes_out[k] = round(float(getattr(bp, k, 0.0) or 0.0), 3)
                 regimes_out = get_regimes_primes(bp)
                 d_bp = getattr(bp, "date_effet", None)
-                source_primes = f"Barème primes ({d_bp.strftime('%d/%m/%Y')})" if d_bp else "Barème primes"
+                conv_lbl = str(getattr(bp, "convention", None) or "").strip()
+                tag_conv = f" · {conv_lbl}" if conv_lbl else ""
+                source_primes = (
+                    f"Barème primes{tag_conv} ({d_bp.strftime('%d/%m/%Y')})"
+                    if d_bp
+                    else f"Barème primes{tag_conv}"
+                )
         except Exception as e:
             logger.debug(f"resoudre_remuneration_a_date(primes): {e}")
 
@@ -835,14 +884,33 @@ def creer_bareme_primes(
     primes_manuelles: Optional[Dict[str, float]] = None,
     motif: str = "",
     regimes: Optional[Dict[str, Dict[str, bool]]] = None,
+    grille_salaire_id: Optional[int] = None,
+    convention: Optional[str] = None,
 ) -> BaremePrimes:
-    """Crée un nouveau barème daté des primes communes à toutes les catégories."""
-    prev = (
-        session.query(BaremePrimes)
-        .filter((BaremePrimes.societe_id == societe_id) | (BaremePrimes.societe_id.is_(None)))
-        .order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc())
-        .first()
-    )
+    """Crée un nouveau barème daté des primes (lié à une convention collective / grille, ou général)."""
+    conv_val = (convention or "").strip() or None
+    if grille_salaire_id is not None and not conv_val:
+        g_obj = session.query(GrilleSalaire).filter_by(id=grille_salaire_id).first()
+        if g_obj is not None:
+            conv_val = str(getattr(g_obj, "convention", None) or getattr(g_obj, "nom", None) or "").strip() or None
+
+    if grille_salaire_id is not None:
+        prev = (
+            session.query(BaremePrimes)
+            .filter(BaremePrimes.grille_salaire_id == grille_salaire_id)
+            .order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc())
+            .first()
+        )
+    else:
+        prev = (
+            session.query(BaremePrimes)
+            .filter(
+                BaremePrimes.grille_salaire_id.is_(None),
+                (BaremePrimes.societe_id == societe_id) | (BaremePrimes.societe_id.is_(None)),
+            )
+            .order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc())
+            .first()
+        )
     vals: Dict[str, float] = {}
     if mode_augmentation in ("POURCENTAGE", "MONTANT_FIXE") and prev is not None:
         for k, _ in PRIME_FIELDS:
@@ -864,7 +932,9 @@ def creer_bareme_primes(
         reg_clean = default_regimes_primes()
 
     bp = BaremePrimes(
-        societe_id=societe_id,
+        societe_id=None if grille_salaire_id is not None else societe_id,
+        grille_salaire_id=grille_salaire_id,
+        convention=conv_val,
         date_effet=date_effet,
         mode_augmentation=mode_augmentation,
         taux_pourcentage=float(valeur) if mode_augmentation == "POURCENTAGE" else 0.0,
@@ -1262,16 +1332,28 @@ class GrillesSalairesDialogQt(QDialog):
         vl.setSpacing(8)
 
         info = QLabel(
-            "ℹ️  Les primes ont les mêmes valeurs pour toutes les catégories et sont indexées à une date d'effet. "
-            "Chaque prime peut être paramétrée individuellement comme assujettie à la CNSS ou non, et imposable à l'IRPP ou non "
-            "(appliqué automatiquement au calcul de la paie)."
+            "ℹ️  Les primes sont liées à la convention collective (trans-dossier) et sont communes à toutes les catégories. "
+            "Leurs augmentations sont indépendantes des grilles de salaires : par exemple, une grille peut être revalorisée "
+            "de +5 % sur 2026–2027–2028 tandis que les primes de la convention restent fixes (ou évoluent à leurs propres dates)."
         )
         info.setWordWrap(True)
         info.setStyleSheet(f"color:{COLORS['info']}; font-style:italic;")
         vl.addWidget(info)
 
+        # Sélecteur de la convention collective / grille
+        conv_bar = QHBoxLayout()
+        conv_bar.addWidget(QLabel("<b>Convention collective / Grille :</b>"))
+        self._bp_grille_combo = QComboBox()
+        self._bp_grille_combo.setMinimumWidth(340)
+        self._bp_grille_combo.currentIndexChanged.connect(self._on_bp_grille_changed)
+        conv_bar.addWidget(self._bp_grille_combo, stretch=1)
+        self._lbl_bp_conv_hint = QLabel("")
+        self._lbl_bp_conv_hint.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:8.8pt;")
+        conv_bar.addWidget(self._lbl_bp_conv_hint)
+        vl.addLayout(conv_bar)
+
         # Formulaire de saisie / augmentation datée des primes
-        box = QGroupBox("Enregistrer ou modifier un barème daté des primes (commun à tous les salariés)")
+        box = QGroupBox("Enregistrer ou modifier un barème daté des primes (indépendant des augmentations de la grille)")
         bl = QVBoxLayout(box)
         bl.setSpacing(6)
 
@@ -1360,9 +1442,9 @@ class GrillesSalairesDialogQt(QDialog):
         vl.addWidget(box)
 
         # Tableau historique des barèmes datés des primes
-        self._tbl_bp = QTableWidget(0, 11)
+        self._tbl_bp = QTableWidget(0, 12)
         self._tbl_bp.setHorizontalHeaderLabels([
-            "Date d'effet", "Mode", "Transport", "Présence",
+            "Date d'effet", "Convention / Grille", "Mode", "Transport", "Présence",
             "Rendement", "Ancienneté", "Autres Primes",
             "Total Primes", "Base CNSS", "Base Imposable", "Motif",
         ])
@@ -1373,8 +1455,8 @@ class GrillesSalairesDialogQt(QDialog):
         self._tbl_bp.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self._tbl_bp.itemSelectionChanged.connect(self._on_bp_row_selected)
         hdr_bp = self._tbl_bp.horizontalHeader()
-        hdr_bp.setSectionResizeMode(10, QHeaderView.ResizeMode.Stretch)
-        for c, w_col in ((0, 92), (1, 98), (2, 88), (3, 88), (4, 88), (5, 88), (6, 92), (7, 98), (8, 95), (9, 102)):
+        hdr_bp.setSectionResizeMode(11, QHeaderView.ResizeMode.Stretch)
+        for c, w_col in ((0, 88), (1, 165), (2, 92), (3, 82), (4, 82), (5, 82), (6, 82), (7, 88), (8, 92), (9, 90), (10, 96)):
             self._tbl_bp.setColumnWidth(c, w_col)
         vl.addWidget(self._tbl_bp, stretch=1)
 
@@ -1649,11 +1731,14 @@ class GrillesSalairesDialogQt(QDialog):
         with self._db_session() as s:
             # Les grilles de salaires sont partagées entre tous les dossiers (trans-dossier)
             grilles = s.query(GrilleSalaire).order_by(GrilleSalaire.nom.asc()).all()
-            g_list = [(int(g.id), str(g.nom or ""), str(g.regime_horaire or "48h")) for g in grilles]  # type: ignore[arg-type]
+            g_list = [
+                (int(g.id), str(g.nom or ""), str(g.regime_horaire or "48h"), str(g.convention or ""))  # type: ignore[arg-type]
+                for g in grilles
+            ]
 
         self._combo_grille.blockSignals(True)
         self._combo_grille.clear()
-        for gid, gnom, reg in g_list:
+        for gid, gnom, reg, _conv in g_list:
             star = " ⭐ (Dossier)" if self._societe_grille_id and gid == self._societe_grille_id else ""
             self._combo_grille.addItem(f"{gnom} ({reg}){star}", gid)
         if cur_id is not None:
@@ -1662,10 +1747,27 @@ class GrillesSalairesDialogQt(QDialog):
                 self._combo_grille.setCurrentIndex(idx)
         self._combo_grille.blockSignals(False)
 
+        if hasattr(self, "_bp_grille_combo"):
+            cur_bp_gid = self._bp_grille_combo.currentData() if self._bp_grille_combo.count() > 0 else self._societe_grille_id
+            self._bp_grille_combo.blockSignals(True)
+            self._bp_grille_combo.clear()
+            for gid, gnom, _reg, conv in g_list:
+                star = " ⭐ (Dossier)" if self._societe_grille_id and gid == self._societe_grille_id else ""
+                lbl_c = f"{conv} — {gnom}" if (conv and conv.lower() != gnom.lower()) else gnom
+                self._bp_grille_combo.addItem(f"📜 {lbl_c}{star}", gid)
+            self._bp_grille_combo.addItem("🌐 Barème général (toutes conventions / dossier)", None)
+            if cur_bp_gid is not None:
+                idx_bp = self._bp_grille_combo.findData(cur_bp_gid)
+                if idx_bp >= 0:
+                    self._bp_grille_combo.setCurrentIndex(idx_bp)
+            elif self._bp_grille_combo.count() > 0:
+                self._bp_grille_combo.setCurrentIndex(0)
+            self._bp_grille_combo.blockSignals(False)
+
         self._aff_grille.blockSignals(True)
         self._aff_grille.clear()
         self._aff_grille.addItem("— Sans grille —", None)
-        for gid, gnom, _reg in g_list:
+        for gid, gnom, _reg, _conv in g_list:
             self._aff_grille.addItem(gnom, gid)
         if self._societe_grille_id is not None:
             idx_a = self._aff_grille.findData(self._societe_grille_id)
@@ -1675,6 +1777,7 @@ class GrillesSalairesDialogQt(QDialog):
 
         self._on_grille_selected()
         self._on_aff_grille_changed()
+        self._load_baremes_primes_table()
 
     @Slot()
     def _on_grille_selected(self, select_ver_id: Optional[int] = None) -> None:
@@ -2380,19 +2483,42 @@ class GrillesSalairesDialogQt(QDialog):
             self._bp_val.setSuffix(" DT")
             self._on_bp_calc_preview()
 
+    def _selected_bp_grille_id(self) -> Optional[int]:
+        if not hasattr(self, "_bp_grille_combo"):
+            return None
+        val = self._bp_grille_combo.currentData()
+        return int(val) if val is not None else None
+
+    @Slot()
+    def _on_bp_grille_changed(self) -> None:
+        self._load_baremes_primes_table()
+        self._on_bp_calc_preview()
+
     @Slot()
     def _on_bp_calc_preview(self) -> None:
         m = str(self._bp_mode.currentData() or "MANUEL")
         if m == "MANUEL":
             return
         val = float(self._bp_val.value())
+        gid = self._selected_bp_grille_id()
         with self._db_session() as s:
-            prev = (
-                s.query(BaremePrimes)
-                .filter((BaremePrimes.societe_id == self.societe_id) | (BaremePrimes.societe_id.is_(None)))
-                .order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc())
-                .first()
-            )
+            if gid is not None:
+                prev = (
+                    s.query(BaremePrimes)
+                    .filter(BaremePrimes.grille_salaire_id == gid)
+                    .order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc())
+                    .first()
+                )
+            else:
+                prev = (
+                    s.query(BaremePrimes)
+                    .filter(
+                        BaremePrimes.grille_salaire_id.is_(None),
+                        (BaremePrimes.societe_id == self.societe_id) | (BaremePrimes.societe_id.is_(None)),
+                    )
+                    .order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc())
+                    .first()
+                )
             if not prev:
                 return
             for k, _ in PRIME_FIELDS:
@@ -2424,21 +2550,44 @@ class GrillesSalairesDialogQt(QDialog):
     def _load_baremes_primes_table(self) -> None:
         if not hasattr(self, "_tbl_bp"):
             return
+        gid = self._selected_bp_grille_id()
         with self._db_session() as s:
-            bps = (
-                s.query(BaremePrimes)
-                .filter((BaremePrimes.societe_id == self.societe_id) | (BaremePrimes.societe_id.is_(None)))
-                .order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc())
-                .all()
-            )
+            g_names = {
+                int(g.id): str(g.convention or g.nom or "")  # type: ignore[arg-type]
+                for g in s.query(GrilleSalaire).all()
+            }
+            if gid is not None:
+                bps = (
+                    s.query(BaremePrimes)
+                    .filter(BaremePrimes.grille_salaire_id == gid)
+                    .order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc())
+                    .all()
+                )
+            else:
+                bps = (
+                    s.query(BaremePrimes)
+                    .filter(
+                        BaremePrimes.grille_salaire_id.is_(None),
+                        (BaremePrimes.societe_id == self.societe_id) | (BaremePrimes.societe_id.is_(None)),
+                    )
+                    .order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc())
+                    .all()
+                )
             rows_data = []
             for bp in bps:
                 reg = get_regimes_primes(bp)
                 p_vals = {k: float(getattr(bp, k, 0.0) or 0.0) for k, _ in PRIME_FIELDS}
                 bases = calculer_bases_primes(p_vals, reg)
+                b_gid = getattr(bp, "grille_salaire_id", None)
+                conv_lbl = str(getattr(bp, "convention", None) or "").strip()
+                if not conv_lbl and b_gid is not None:
+                    conv_lbl = g_names.get(int(b_gid), f"Grille #{b_gid}")
+                if not conv_lbl:
+                    conv_lbl = "Général"
                 rows_data.append((
                     int(bp.id),  # type: ignore[arg-type]
                     bp.date_effet,
+                    conv_lbl,
                     str(bp.mode_augmentation or "MANUEL"),
                     float(bp.taux_pourcentage or 0.0),
                     p_vals,
@@ -2447,11 +2596,17 @@ class GrillesSalairesDialogQt(QDialog):
                     str(bp.motif or ""),
                 ))
 
+        if hasattr(self, "_lbl_bp_conv_hint"):
+            if gid is not None:
+                self._lbl_bp_conv_hint.setText(f"{len(rows_data)} version(s) datée(s) · partagée entre tous les dossiers")
+            else:
+                self._lbl_bp_conv_hint.setText(f"{len(rows_data)} version(s) générale(s)")
+
         self._tbl_bp.setRowCount(0)
         R = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         C = Qt.AlignmentFlag.AlignCenter
         L = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        for bid, dt_e, mod, tx, p_vals, reg, bases, motif in rows_data:
+        for bid, dt_e, conv_lbl, mod, tx, p_vals, reg, bases, motif in rows_data:
             r = self._tbl_bp.rowCount()
             self._tbl_bp.insertRow(r)
             dt_s = dt_e.strftime("%d/%m/%Y") if dt_e else "—"
@@ -2461,9 +2616,13 @@ class GrillesSalairesDialogQt(QDialog):
             it0.setTextAlignment(C)
             self._tbl_bp.setItem(r, 0, it0)
 
+            it_conv = QTableWidgetItem(conv_lbl)
+            it_conv.setTextAlignment(L)
+            self._tbl_bp.setItem(r, 1, it_conv)
+
             it_mod = QTableWidgetItem(mod_lbl)
             it_mod.setTextAlignment(C)
-            self._tbl_bp.setItem(r, 1, it_mod)
+            self._tbl_bp.setItem(r, 2, it_mod)
 
             for p_idx, (k, lbl_p) in enumerate(PRIME_FIELDS):
                 v = p_vals[k]
@@ -2480,13 +2639,13 @@ class GrillesSalairesDialogQt(QDialog):
                 it_p.setToolTip(f"{lbl_p} : {_fmt_dt(v)} DT\n• {tip_cnss}\n• {tip_imp}")
                 if tags and v > 0:
                     it_p.setForeground(QBrush(QColor("#0F766E")))
-                self._tbl_bp.setItem(r, 2 + p_idx, it_p)
+                self._tbl_bp.setItem(r, 3 + p_idx, it_p)
 
             for col, (txt, al, bold) in (
-                (7, (_fmt_dt(bases["total_primes"]), R, True)),
-                (8, (_fmt_dt(bases["primes_cnss"]), R, False)),
-                (9, (_fmt_dt(bases["primes_imposables"]), R, False)),
-                (10, (motif or "—", L, False)),
+                (8, (_fmt_dt(bases["total_primes"]), R, True)),
+                (9, (_fmt_dt(bases["primes_cnss"]), R, False)),
+                (10, (_fmt_dt(bases["primes_imposables"]), R, False)),
+                (11, (motif or "—", L, False)),
             ):
                 it = QTableWidgetItem(txt)
                 it.setTextAlignment(al)
@@ -2536,10 +2695,18 @@ class GrillesSalairesDialogQt(QDialog):
         primes_man = {k: round(sp.value(), 3) for k, sp in self._bp_spins.items()}
         reg_json = json.dumps(self._collect_bp_regimes(), ensure_ascii=False)
         motif = self._bp_motif.text().strip()
+        gid = self._selected_bp_grille_id()
         with self._db_session() as s:
+            conv_lbl = None
+            if gid is not None:
+                g_obj = s.query(GrilleSalaire).filter_by(id=gid).first()
+                if g_obj is not None:
+                    conv_lbl = str(getattr(g_obj, "convention", None) or getattr(g_obj, "nom", None) or "").strip() or None
             # Toujours utiliser les valeurs affichées (l'utilisateur a pu les ajuster manuellement)
             bp = BaremePrimes(
-                societe_id=self.societe_id,
+                societe_id=None if gid is not None else self.societe_id,
+                grille_salaire_id=gid,
+                convention=conv_lbl,
                 date_effet=d_eff,
                 mode_augmentation=mode,
                 taux_pourcentage=float(self._bp_val.value()) if mode == "POURCENTAGE" else 0.0,
@@ -2599,9 +2766,15 @@ class GrillesSalairesDialogQt(QDialog):
         if not bid:
             styled_warning(self, "Sélection requise", "Veuillez sélectionner un barème des primes dans le tableau.")
             return
+        gid = self._selected_bp_grille_id()
+        cible_txt = (
+            "aux salariés actifs rattachés à cette convention / grille"
+            if gid is not None
+            else "à TOUS les salariés actifs de la société"
+        )
         if QMessageBox.question(
-            self, "Appliquer à tous les salariés",
-            "Appliquer ce barème commun des primes à TOUS les salariés actifs de la société\n"
+            self, "Appliquer le barème des primes",
+            f"Appliquer ce barème des primes {cible_txt}\n"
             "(toutes catégories confondues) et enregistrer dans l'historique ?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         ) != QMessageBox.StandardButton.Yes:
@@ -2611,12 +2784,19 @@ class GrillesSalairesDialogQt(QDialog):
             if not bp:
                 return
             sals = self._query_salaries(s, include_anciens=False)
+            bp_gid = getattr(bp, "grille_salaire_id", None)
+            if bp_gid is not None:
+                sals = [
+                    x for x in sals
+                    if (x.grille_salaire_id == bp_gid)
+                    or (x.grille_salaire_id is None and self._societe_grille_id == bp_gid)
+                ]
             n = appliquer_bareme_primes_salaries(s, bp, sals, societe_id=self.societe_id)
         self.salaries_modified = True
         self._load_affectation_table()
         self._refresh_aug_preview()
         self._load_historique_table()
-        styled_info(self, "Primes appliquées ✅", f"{n} salarié(s) mis à jour avec le barème commun des primes.")
+        styled_info(self, "Primes appliquées ✅", f"{n} salarié(s) mis à jour avec le barème des primes.")
 
     # -------------------------------------------------------------------------
     #  ACTIONS ONGLET 2 : AFFECTATION CATÉGORIES & ÉCHELONS

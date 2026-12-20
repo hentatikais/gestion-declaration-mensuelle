@@ -201,13 +201,17 @@ def sync_tiers_from_tej_csv_file(
         by_cin: dict[str, Any] = {}
         by_name: dict[str, Any] = {}
 
+        from models import _norm_tiers_mf_root, associate_tiers_to_societe
+
         def _index_tier(t):
             nmf = _norm_mf(t.identifiant_fiscal)
-            if len(nmf) >= 7:
+            if len(nmf) >= 6:
                 if nmf.isdigit() and len(nmf) in (7, 8):
                     by_cin.setdefault(nmf.zfill(8), t)
                 else:
-                    by_mf_root.setdefault(nmf[:8], t)
+                    rmf = _norm_tiers_mf_root(t.identifiant_fiscal)
+                    if rmf:
+                        by_mf_root.setdefault(rmf, t)
             ncin = _norm_cin(t.cin)
             if len(ncin) == 8:
                 by_cin.setdefault(ncin, t)
@@ -245,11 +249,11 @@ def sync_tiers_from_tej_csv_file(
             )
             cin_val = _norm_cin(ident) if (is_cin and ident) else None
             mf_val = ident.upper() if (not is_cin and ident) else None
-            mf_root = _norm_mf(mf_val)[:8] if mf_val else ""
+            mf_root = _norm_tiers_mf_root(mf_val) if mf_val else ""
 
             # Recherche du tiers existant
             target = None
-            if mf_root and len(mf_root) >= 7:
+            if mf_root:
                 target = by_mf_root.get(mf_root)
             if target is None and cin_val and len(cin_val) == 8:
                 target = by_cin.get(cin_val)
@@ -257,10 +261,10 @@ def sync_tiers_from_tej_csv_file(
                 cand_by_name = by_name.get(_norm_name_core(nom))
                 if cand_by_name is not None:
                     # Vérifier absence de conflit d'identifiant
-                    c_mf = _norm_mf(cand_by_name.identifiant_fiscal)[:8]
+                    c_mf = _norm_tiers_mf_root(cand_by_name.identifiant_fiscal)
                     c_cin = _norm_cin(cand_by_name.cin)
                     conflict = (
-                        (len(mf_root) >= 7 and len(c_mf) >= 7 and mf_root[:7] != c_mf[:7])
+                        (bool(mf_root) and bool(c_mf) and mf_root != c_mf)
                         or (cin_val and len(c_cin) == 8 and cin_val != c_cin)
                     )
                     if not conflict:
@@ -322,8 +326,9 @@ def sync_tiers_from_tej_csv_file(
 
                 # Association au dossier courant si non encore lié
                 if soc_obj is not None and target.societe_id is not None and target.societe_id != societe_id:
-                    if soc_obj not in target.societes_associees:
-                        target.societes_associees.append(soc_obj)
+                    was_linked = soc_obj in target.societes_associees
+                    associate_tiers_to_societe(session, target, societe_id)
+                    if not was_linked:
                         changes.append("Dossier")
 
                 if changes:
@@ -336,6 +341,7 @@ def sync_tiers_from_tej_csv_file(
                 new_t = Tiers(
                     societe_id=societe_id,
                     type_tiers=TypeTiers.FOURNISSEUR,
+                    is_fournisseur=True,
                     nom=nom or ident,
                     identifiant_fiscal=mf_val,
                     cin=cin_val,
@@ -595,8 +601,8 @@ def transferer_paies_avant_fusion_tiers(session, keep_id: int, delete_id: int) -
     """
     from models import PaieMensuelle, RetenueDetail, Societe, Tiers, TypeTiers
 
-    keep_t = session.get(Tiers, int(keep_id))
-    del_t = session.get(Tiers, int(delete_id))
+    keep_t = session.get(Tiers, keep_id)
+    del_t = session.get(Tiers, delete_id)
     if keep_t is None or del_t is None:
         return {
             "paies_transferees": 0,
@@ -606,13 +612,13 @@ def transferer_paies_avant_fusion_tiers(session, keep_id: int, delete_id: int) -
         }
 
     # Pré-charger les paies et retenues des deux fiches pour récupérer tout CIN/CNSS présent
-    keep_paies = session.query(PaieMensuelle).filter(PaieMensuelle.tiers_id == int(keep_id)).all()
-    del_paies = session.query(PaieMensuelle).filter(PaieMensuelle.tiers_id == int(delete_id)).all()
+    keep_paies = session.query(PaieMensuelle).filter(PaieMensuelle.tiers_id == keep_id).all()
+    del_paies = session.query(PaieMensuelle).filter(PaieMensuelle.tiers_id == delete_id).all()
     all_paies_both = list(keep_paies) + list(del_paies)
 
     ret_details_both = (
         session.query(RetenueDetail)
-        .filter(RetenueDetail.tiers_id.in_([int(keep_id), int(delete_id)]))
+        .filter(RetenueDetail.tiers_id.in_([keep_id, delete_id]))
         .all()
     )
 
@@ -746,7 +752,7 @@ def transferer_paies_avant_fusion_tiers(session, keep_id: int, delete_id: int) -
         key = (int(dp.declaration_id), str(getattr(dp, "type_paie", None) or "MENSUEL").upper())
         kp = keep_by_key.get(key)
         if kp is None:
-            dp.tiers_id = int(keep_id)
+            dp.tiers_id = keep_id
             if best_cin and not _clean_valid_cin(getattr(dp, "cin", None)):
                 dp.cin = best_cin
             if best_cnss and not _clean_valid_cnss(getattr(dp, "matricule_cnss", None)):
@@ -758,7 +764,7 @@ def transferer_paies_avant_fusion_tiers(session, keep_id: int, delete_id: int) -
             dp_closed = bool(getattr(dp, "est_cloturee", False))
             if dp_closed and not kp_closed:
                 session.delete(kp)
-                dp.tiers_id = int(keep_id)
+                dp.tiers_id = keep_id
                 if best_cin and not _clean_valid_cin(getattr(dp, "cin", None)):
                     dp.cin = best_cin
                 if best_cnss and not _clean_valid_cnss(getattr(dp, "matricule_cnss", None)):
@@ -784,8 +790,8 @@ def transferer_paies_avant_fusion_tiers(session, keep_id: int, delete_id: int) -
     # 4. Réaffecter RetenueDetail (détails nominatifs IRPP / CSS / RS)
     ret_det_updated = (
         session.query(RetenueDetail)
-        .filter(RetenueDetail.tiers_id == int(delete_id))
-        .update({"tiers_id": int(keep_id)}, synchronize_session=False)
+        .filter(RetenueDetail.tiers_id == delete_id)
+        .update({"tiers_id": keep_id}, synchronize_session=False)
     )
 
     session.flush()
@@ -801,10 +807,10 @@ def transferer_paies_avant_fusion_tiers(session, keep_id: int, delete_id: int) -
     # 5. Transférer les primes personnalisées (paie_config.json) si absentes sur keep_id
     try:
         from config_manager import get_primes_salarie, save_primes_salarie
-        if not get_primes_salarie(int(keep_id)):
-            del_primes = get_primes_salarie(int(delete_id))
+        if not get_primes_salarie(keep_id):
+            del_primes = get_primes_salarie(delete_id)
             if del_primes:
-                save_primes_salarie(int(keep_id), del_primes)
+                save_primes_salarie(keep_id, del_primes)
     except Exception:
         pass
 
@@ -823,7 +829,7 @@ def restaurer_champs_apres_fusion_tiers(session, keep_id: int, preserved: dict[s
         return
     from models import Tiers
 
-    keep_t = session.get(Tiers, int(keep_id))
+    keep_t = session.get(Tiers, keep_id)
     if keep_t is None:
         return
 
@@ -2107,12 +2113,16 @@ class TiersSearchDialogQt(QDialog):
             QMessageBox.StandardButton.No
         ) != QMessageBox.StandardButton.Yes:
             return
+        if keep_id is None or delete_id is None:
+            return
+        keep_id_int = int(keep_id)
+        delete_id_int = int(delete_id)
         try:
             with self._db_session() as s_paie:
-                p_res = transferer_paies_avant_fusion_tiers(s_paie, keep_id, delete_id)
-            result = self.db_manager.merge_tiers(keep_id, delete_id)
+                p_res = transferer_paies_avant_fusion_tiers(s_paie, keep_id_int, delete_id_int)
+            result = self.db_manager.merge_tiers(keep_id_int, delete_id_int)
             with self._db_session() as s_post:
-                restaurer_champs_apres_fusion_tiers(s_post, keep_id, p_res.get("preserved", {}))
+                restaurer_champs_apres_fusion_tiers(s_post, keep_id_int, p_res.get("preserved", {}))
             QMessageBox.information(
                 self, "Fusion réussie",
                 f"✔ Fusion effectuée avec succès !\n\n"

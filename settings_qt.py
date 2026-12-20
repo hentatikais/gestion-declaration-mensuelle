@@ -540,30 +540,35 @@ class SettingsDialog(QDialog):
         vl.setSpacing(8)
 
         info = QLabel(
-            "🎁 Définissez ici le catalogue des primes (Transport, Présence, Caisse, Panier…), puis "
-            "cochez les primes à attribuer à chaque salarié en personnalisant librement leurs montants."
+            "🎁 Configurez librement chaque prime : libellé, rubrique bulletin, formule de calcul "
+            "(jours travaillés seuls pour Lait/Panier/Transport ou jours payés), assujettissement CNSS et IRPP, "
+            "puis attribuez-les à chaque salarié avec leurs montants."
         )
         info.setWordWrap(True)
         info.setStyleSheet(f"color:{COLORS['info']}; font-style:italic;")
         vl.addWidget(info)
 
         # ── 1. Catalogue global des primes ──
-        grp_cat = QGroupBox("📋 Catalogue des primes (Paramétrage)")
+        grp_cat = QGroupBox("📋 Catalogue et configuration des primes")
         vc = QVBoxLayout(grp_cat)
         vc.setSpacing(6)
 
         self._updating_primes_cat = False
-        self._primes_cat_table = QTableWidget(0, 4)
+        self._primes_cat_table = QTableWidget(0, 7)
         self._primes_cat_table.setHorizontalHeaderLabels([
-            "Libellé de la prime", "Rubrique paie (Bulletin)", "Montant défaut (DT)", "Par défaut"
+            "Libellé de la prime", "Rubrique paie", "Formule de calcul",
+            "Montant (DT)", "CNSS", "IRPP", "Défaut"
         ])
         self._primes_cat_table.setAlternatingRowColors(True)
         self._primes_cat_table.verticalHeader().setVisible(False)
         hdr_c = self._primes_cat_table.horizontalHeader()
         hdr_c.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self._primes_cat_table.setColumnWidth(1, 175)
-        self._primes_cat_table.setColumnWidth(2, 120)
-        self._primes_cat_table.setColumnWidth(3, 75)
+        self._primes_cat_table.setColumnWidth(1, 150)
+        self._primes_cat_table.setColumnWidth(2, 225)
+        self._primes_cat_table.setColumnWidth(3, 95)
+        self._primes_cat_table.setColumnWidth(4, 52)
+        self._primes_cat_table.setColumnWidth(5, 52)
+        self._primes_cat_table.setColumnWidth(6, 58)
         self._primes_cat_table.setMinimumHeight(145)
         self._primes_cat_table.itemChanged.connect(self._on_primes_cat_changed)
         vc.addWidget(self._primes_cat_table)
@@ -571,6 +576,7 @@ class SettingsDialog(QDialog):
         cbar = QHBoxLayout()
         cbar.addWidget(self._small_btn("➕ Ajouter une prime", COLORS['success'], self._add_prime_cat_row))
         cbar.addWidget(self._small_btn("🗑 Supprimer", COLORS['error'], self._del_prime_cat_row))
+        cbar.addWidget(self._small_btn("💾 Enregistrer le catalogue", COLORS['info'], self._save_primes_catalogue_now))
         cbar.addStretch()
         cbar.addWidget(self._small_btn("↺ Primes standard", COLORS['primary'], self._reset_primes_cat_default))
         vc.addLayout(cbar)
@@ -591,17 +597,18 @@ class SettingsDialog(QDialog):
         va.addLayout(sal_row)
 
         self._updating_sal_primes = False
-        self._sal_primes_table = QTableWidget(0, 4)
+        self._sal_primes_table = QTableWidget(0, 5)
         self._sal_primes_table.setHorizontalHeaderLabels([
-            "Attribuer", "Prime", "Rubrique paie", "Montant salarié (DT)"
+            "Attribuer", "Prime", "Rubrique · Formule", "Régime", "Montant salarié (DT)"
         ])
         self._sal_primes_table.setAlternatingRowColors(True)
         self._sal_primes_table.verticalHeader().setVisible(False)
         hdr_s = self._sal_primes_table.horizontalHeader()
         hdr_s.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self._sal_primes_table.setColumnWidth(0, 72)
-        self._sal_primes_table.setColumnWidth(2, 165)
-        self._sal_primes_table.setColumnWidth(3, 130)
+        self._sal_primes_table.setColumnWidth(0, 68)
+        self._sal_primes_table.setColumnWidth(2, 235)
+        self._sal_primes_table.setColumnWidth(3, 105)
+        self._sal_primes_table.setColumnWidth(4, 125)
         self._sal_primes_table.setMinimumHeight(145)
         self._sal_primes_table.itemChanged.connect(self._on_sal_prime_item_changed)
         va.addWidget(self._sal_primes_table)
@@ -630,7 +637,18 @@ class SettingsDialog(QDialog):
         cb.currentIndexChanged.connect(self._on_primes_cat_combo_changed)
         return cb
 
+    def _make_mode_calcul_combo(self, selected_mode: str) -> QComboBox:
+        from config_manager import MODES_CALCUL_PRIMES
+        cb = QComboBox()
+        for k, lbl in MODES_CALCUL_PRIMES:
+            cb.addItem(lbl, userData=k)
+        idx = cb.findData(selected_mode)
+        cb.setCurrentIndex(idx if idx >= 0 else 0)
+        cb.currentIndexChanged.connect(self._on_primes_cat_combo_changed)
+        return cb
+
     def _populate_primes_cat_table(self, catalogue: list[dict]):
+        from config_manager import infer_mode_calcul_prime
         self._updating_primes_cat = True
         try:
             t = self._primes_cat_table
@@ -641,7 +659,10 @@ class SettingsDialog(QDialog):
                 lib = str(item.get("libelle", "")).strip()
                 code = str(item.get("code", "")).strip()
                 rub = str(item.get("rubrique", "autres_primes")).strip()
+                mode_c = infer_mode_calcul_prime(code, lib, str(item.get("mode_calcul", "") or ""))
                 mnt = float(item.get("montant", 0.0) or 0.0)
+                soumis_c = bool(item.get("soumis_cnss", True))
+                imp_c = bool(item.get("imposable", True))
                 par_def = bool(item.get("par_defaut", False))
 
                 it_lib = QTableWidgetItem(lib)
@@ -649,20 +670,27 @@ class SettingsDialog(QDialog):
                 t.setItem(r, 0, it_lib)
 
                 t.setCellWidget(r, 1, self._make_rubrique_combo(rub))
+                t.setCellWidget(r, 2, self._make_mode_calcul_combo(mode_c))
 
                 it_mnt = QTableWidgetItem(f"{mnt:.3f}")
                 it_mnt.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                t.setItem(r, 2, it_mnt)
+                t.setItem(r, 3, it_mnt)
 
-                it_def = QTableWidgetItem("")
-                it_def.setFlags(
-                    Qt.ItemFlag.ItemIsSelectable
-                    | Qt.ItemFlag.ItemIsEnabled
-                    | Qt.ItemFlag.ItemIsUserCheckable
-                )
-                it_def.setCheckState(Qt.CheckState.Checked if par_def else Qt.CheckState.Unchecked)
-                it_def.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                t.setItem(r, 3, it_def)
+                for col_chk, val_chk, tip_chk in (
+                    (4, soumis_c, "Cocher si cette prime est assujettie aux cotisations CNSS"),
+                    (5, imp_c, "Cocher si cette prime est imposable à l'IRPP / CSS"),
+                    (6, par_def, "Cocher pour attribuer cette prime par défaut"),
+                ):
+                    it_chk = QTableWidgetItem("")
+                    it_chk.setFlags(
+                        Qt.ItemFlag.ItemIsSelectable
+                        | Qt.ItemFlag.ItemIsEnabled
+                        | Qt.ItemFlag.ItemIsUserCheckable
+                    )
+                    it_chk.setCheckState(Qt.CheckState.Checked if val_chk else Qt.CheckState.Unchecked)
+                    it_chk.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    it_chk.setToolTip(tip_chk)
+                    t.setItem(r, col_chk, it_chk)
         finally:
             self._updating_primes_cat = False
 
@@ -691,23 +719,44 @@ class SettingsDialog(QDialog):
             cb = t.cellWidget(r, 1)
             rub = str(cb.currentData() or "autres_primes") if isinstance(cb, QComboBox) else "autres_primes"
 
-            it_mnt = t.item(r, 2)
+            cb_mode = t.cellWidget(r, 2)
+            mode_c = str(cb_mode.currentData() or "PRORATA_PAYE") if isinstance(cb_mode, QComboBox) else "PRORATA_PAYE"
+
+            it_mnt = t.item(r, 3)
             raw_m = (it_mnt.text() if it_mnt else "0").replace(" ", "").replace("DT", "").replace("D", "").replace(",", ".")
             try:
                 mnt = round(max(0.0, float(raw_m or 0.0)), 3)
             except ValueError:
                 mnt = 0.0
 
-            it_def = t.item(r, 3)
+            it_cnss = t.item(r, 4)
+            soumis_c = (it_cnss.checkState() == Qt.CheckState.Checked) if it_cnss is not None else True
+            it_imp = t.item(r, 5)
+            imp_c = (it_imp.checkState() == Qt.CheckState.Checked) if it_imp is not None else True
+            it_def = t.item(r, 6)
             par_def = (it_def.checkState() == Qt.CheckState.Checked) if it_def is not None else False
             out.append({
                 "code": code,
                 "libelle": lib,
                 "rubrique": rub,
+                "mode_calcul": mode_c,
                 "montant": mnt,
+                "soumis_cnss": soumis_c,
+                "imposable": imp_c,
                 "par_defaut": par_def,
             })
         return out
+
+    def _save_primes_catalogue_now(self):
+        from config_manager import save_primes_catalogue
+        cat = self._collect_primes_catalogue()
+        save_primes_catalogue(cat)
+        self._refresh_sal_primes_table()
+        styled_info(
+            self,
+            "Catalogue des primes enregistré ✅",
+            f"{len(cat)} prime(s) enregistrée(s) avec leurs formules de calcul et régimes CNSS/IRPP.",
+        )
 
     def _add_prime_cat_row(self):
         self._updating_primes_cat = True
@@ -719,16 +768,18 @@ class SettingsDialog(QDialog):
             it_lib.setData(Qt.ItemDataRole.UserRole, "")
             t.setItem(r, 0, it_lib)
             t.setCellWidget(r, 1, self._make_rubrique_combo("autres_primes"))
+            t.setCellWidget(r, 2, self._make_mode_calcul_combo("PRORATA_PAYE"))
             it_mnt = QTableWidgetItem("0.000")
             it_mnt.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-            t.setItem(r, 2, it_mnt)
-            it_def = QTableWidgetItem("")
-            it_def.setFlags(
-                Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable
-            )
-            it_def.setCheckState(Qt.CheckState.Unchecked)
-            it_def.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            t.setItem(r, 3, it_def)
+            t.setItem(r, 3, it_mnt)
+            for col_chk, val_chk in ((4, True), (5, True), (6, False)):
+                it_chk = QTableWidgetItem("")
+                it_chk.setFlags(
+                    Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable
+                )
+                it_chk.setCheckState(Qt.CheckState.Checked if val_chk else Qt.CheckState.Unchecked)
+                it_chk.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                t.setItem(r, col_chk, it_chk)
         finally:
             self._updating_primes_cat = False
         self._primes_cat_table.setCurrentCell(r, 0)
@@ -764,7 +815,7 @@ class SettingsDialog(QDialog):
     def _on_primes_cat_changed(self, item: QTableWidgetItem):
         if getattr(self, "_updating_primes_cat", False):
             return
-        if item.column() == 2:
+        if item.column() == 3:
             raw = item.text().replace(" ", "").replace("DT", "").replace("D", "").replace(",", ".")
             try:
                 val = round(max(0.0, float(raw or 0.0)), 3)
@@ -897,20 +948,44 @@ class SettingsDialog(QDialog):
                 )
                 it_chk.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
                 it_chk.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-                it_chk.setData(Qt.ItemDataRole.UserRole, {"code": code, "libelle": lib, "rubrique": rub})
+                it_chk.setData(
+                    Qt.ItemDataRole.UserRole,
+                    {
+                        "code": code,
+                        "libelle": lib,
+                        "rubrique": rub,
+                        "mode_calcul": item.get("mode_calcul", "PRORATA_PAYE"),
+                        "soumis_cnss": bool(item.get("soumis_cnss", True)),
+                        "imposable": bool(item.get("imposable", True)),
+                    },
+                )
                 t.setItem(r, 0, it_chk)
 
                 it_lib = QTableWidgetItem(lib)
                 it_lib.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
                 t.setItem(r, 1, it_lib)
 
-                it_rub = QTableWidgetItem(rub_labels.get(rub, rub))
+                mode_short = {
+                    "PRORATA_PAYE": "Jrs payés",
+                    "JOURS_TRAVAILLES_SEULEMENT": "Jrs trav. seuls",
+                    "JOURNALIER_TRAVAILLE": "DT/j × Jrs trav.",
+                    "FORFAIT_FIXE": "Forfait fixe",
+                }.get(str(item.get("mode_calcul", "PRORATA_PAYE")), "Jrs payés")
+                it_rub = QTableWidgetItem(f"{rub_labels.get(rub, rub)} · {mode_short}")
                 it_rub.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
                 t.setItem(r, 2, it_rub)
 
+                reg_tags = []
+                reg_tags.append("CNSS" if item.get("soumis_cnss", True) else "Hors CNSS")
+                reg_tags.append("IRPP" if item.get("imposable", True) else "Non imp.")
+                it_reg = QTableWidgetItem(" · ".join(reg_tags))
+                it_reg.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+                it_reg.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                t.setItem(r, 3, it_reg)
+
                 it_mnt = QTableWidgetItem(f"{mnt_val:.3f}")
                 it_mnt.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
-                t.setItem(r, 3, it_mnt)
+                t.setItem(r, 4, it_mnt)
         finally:
             self._updating_sal_primes = False
         self._update_sal_primes_total_label()
@@ -927,7 +1002,7 @@ class SettingsDialog(QDialog):
             meta = it_chk.data(Qt.ItemDataRole.UserRole)
             if not isinstance(meta, dict):
                 continue
-            it_mnt = t.item(r, 3)
+            it_mnt = t.item(r, 4)
             raw = (it_mnt.text() if it_mnt else "0").replace(" ", "").replace("DT", "").replace("D", "").replace(",", ".")
             try:
                 mnt = round(max(0.0, float(raw or 0.0)), 3)
@@ -937,6 +1012,9 @@ class SettingsDialog(QDialog):
                 "code": meta["code"],
                 "libelle": meta["libelle"],
                 "rubrique": meta["rubrique"],
+                "mode_calcul": meta.get("mode_calcul", "PRORATA_PAYE"),
+                "soumis_cnss": bool(meta.get("soumis_cnss", True)),
+                "imposable": bool(meta.get("imposable", True)),
                 "montant": mnt,
             })
         return out
@@ -962,7 +1040,7 @@ class SettingsDialog(QDialog):
     def _on_sal_prime_item_changed(self, item: QTableWidgetItem):
         if getattr(self, "_updating_sal_primes", False):
             return
-        if item.column() == 3:
+        if item.column() == 4:
             raw = item.text().replace(" ", "").replace("DT", "").replace("D", "").replace(",", ".")
             try:
                 val = round(max(0.0, float(raw or 0.0)), 3)
@@ -1026,7 +1104,15 @@ class SettingsDialog(QDialog):
             return
         cat = self._collect_primes_catalogue()
         def_primes = [
-            {"code": p["code"], "libelle": p["libelle"], "rubrique": p["rubrique"], "montant": p["montant"]}
+            {
+                "code": p["code"],
+                "libelle": p["libelle"],
+                "rubrique": p["rubrique"],
+                "mode_calcul": p.get("mode_calcul", "PRORATA_PAYE"),
+                "soumis_cnss": bool(p.get("soumis_cnss", True)),
+                "imposable": bool(p.get("imposable", True)),
+                "montant": p["montant"],
+            }
             for p in cat if p.get("par_defaut") and float(p.get("montant", 0.0) or 0.0) > 0.0
         ]
         if not def_primes:

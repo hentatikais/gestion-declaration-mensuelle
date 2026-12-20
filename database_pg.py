@@ -1295,6 +1295,8 @@ class DatabaseManager:  # noqa: SIM115
             ("grilles_salaires",        "duree_avancement_mois", "INTEGER DEFAULT 24"),
             ("grilles_salaires_lignes", "duree_mois_echelon",    "INTEGER"),
             ("baremes_primes",          "regimes_json",          "TEXT"),
+            ("baremes_primes",          "grille_salaire_id",     "INTEGER"),
+            ("baremes_primes",          "convention",            "VARCHAR(150)"),
             ("taxes_municipales", "tcl_ca_export",           "FLOAT DEFAULT 0"),
             ("taxes_municipales", "tcl_repartition",         "TEXT"),
             # Paramètres Paie & Imposition par dossier (CNSS, AT & Barème IRPP)
@@ -1629,12 +1631,15 @@ class DatabaseManager:  # noqa: SIM115
         import re, unicodedata
         from difflib import SequenceMatcher
         from collections import defaultdict
-        from models import Tiers, FactureAchat, FactureVente, RetenueDetail
+        from models import Tiers, FactureAchat, FactureVente, RetenueDetail, _norm_tiers_mf_root
 
         def norm_mf(val: str | None) -> str:
             if not val:
                 return ""
             return re.sub(r"[^A-Z0-9]", "", val.upper())
+
+        def norm_mf_root(val: str | None) -> str:
+            return _norm_tiers_mf_root(val)
 
         def norm_cin(val: str | None) -> str:
             if not val:
@@ -1671,8 +1676,8 @@ class DatabaseManager:  # noqa: SIM115
 
         def _compatible_ids(t1, t2) -> bool:
             """Retourne False si les deux tiers ont des MF ou CIN explicitement différents."""
-            mf1, mf2 = norm_mf(t1.identifiant_fiscal)[:8], norm_mf(t2.identifiant_fiscal)[:8]
-            if len(mf1) >= 7 and len(mf2) >= 7 and mf1[:7] != mf2[:7]:
+            mf1, mf2 = norm_mf_root(t1.identifiant_fiscal), norm_mf_root(t2.identifiant_fiscal)
+            if mf1 and mf2 and mf1[:7] != mf2[:7]:
                 return False
             c1, c2 = norm_cin(t1.cin), norm_cin(t2.cin)
             if len(c1) == 8 and len(c2) == 8 and c1 != c2:
@@ -1719,12 +1724,12 @@ class DatabaseManager:  # noqa: SIM115
 
             for t in tiers_list:
                 nmf = norm_mf(t.identifiant_fiscal)
-                if nmf and len(nmf) >= 7:
+                rmf = norm_mf_root(t.identifiant_fiscal)
+                if nmf and nmf.isdigit() and len(nmf) in (7, 8):
                     # Si l'IF est purement numérique de 7-8 chiffres, c'est probablement un CIN saisi dans IF
-                    if nmf.isdigit() and len(nmf) in (7, 8):
-                        cin_map[nmf.zfill(8)].append(t)
-                    else:
-                        mf_map[nmf[:8]].append(t)
+                    cin_map[nmf.zfill(8)].append(t)
+                elif rmf:
+                    mf_map[rmf].append(t)
 
                 ncin = norm_cin(t.cin)
                 if ncin and len(ncin) == 8:

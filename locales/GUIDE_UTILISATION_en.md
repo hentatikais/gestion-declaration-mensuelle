@@ -1,4 +1,4 @@
-# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-beta.1 (Qt Edition)
+# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-beta.2 (Qt Edition)
 
 > **Target Audience:** Accountants, financial managers, accounting firms, and business owners in Tunisia.  
 > **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Multi-role Third-Party Directory, Payroll (CNSS · IRPP · CSS), IRPP / Corporate Tax & Provisional Installments, Annual Dashboard, and Accounting Exports.
@@ -25,6 +25,7 @@
 16. [FAQ & Advanced Troubleshooting](#16-faq--advanced-troubleshooting)
 17. [What's New in Version 0.9.6](#17-whats-new-in-version-096)
 18. [What's New in Version 1.0.0-beta.1](#18-whats-new-in-version-100-beta1)
+19. [What's New in Version 1.0.0-beta.2](#19-whats-new-in-version-100-beta2)
 
 ---
 
@@ -522,3 +523,23 @@ Accessible from the **Declaration** menu:
 * **Official 350 Tunisian municipalities** grouped by 24 governorates (with municipality code & governorate), **Main / Secondary establishment** flag, and official **Page 11** TCL split (**Section 1: Area m²** & **Section 2: Local 0.2% + Export 0.1%**).
 * **Enhanced TEJ Reconciliation**: single-row validation on double-click, same-supplier & date checks, support for invoices < 1,000 DT, and WHT beneficiary detail PDF.
 * **User Transaction Audit Log** (personal transactions by default, or global view with permission), **UI Studio submenus**, and full **Arabic script support** in PDF exports.
+
+---
+
+## 19. What's New in Version 1.0.0-beta.2
+
+### 19.1 Mixed Rectificative TEJ Export (`Add` + `Modify` + `Delete`)
+* **`🔀 Mixte` mode in TEJ Export** (`ActeDepot = 1`): combine `<AjouterCertificats>`, `<ModifierCertificats>`, and `<SupprimerCertificats>` in a **single rectificative XML file** in strict TEJ XSD order.
+* **Per-row `⚡ Action Rectif.` column**: automatically displayed in Mixte mode with smart defaults (`Modify` for already-declared certificates, `Add` for new ones), per-row validation warnings, state persistence, and automatic restoration when reopening multi-block XMLs.
+
+### 19.2 TEJ Integration from Saved State & XML Code Priority
+* **Integrate without XML file on disk**: from the TEJ Dashboard (*Integrate into WHT*), certificates can be reconstructed and integrated directly from the saved dialog state (`tej_export_state.json`).
+* **Dual-role Landlord / Supplier & XML priority**: purchase invoices from a supplier who is also a landlord keep their purchase WHT rate/code (e.g., `1%` Code 29) instead of switching to rent (`10%` Code 5); XML merge imports prioritize the XML code and rate.
+* **Manual TEJ portal certificates**: once imported, manually filed certificates are recognized as already declared to prevent duplicates on rectificative filings.
+
+### 19.3 Cross-Company Anti-Duplicate Third Parties
+* **Unified cross-company lookup (`find_existing_tiers`)**: during TEJ imports, third-party creation/merge, lease contracts, and payroll, existing records are matched across companies by normalized root Tax ID (including leading zeros), CIN, or normalized name, and automatically linked to the active company without creating duplicates.
+
+### 19.4 Collective-Agreement Allowances & Configurable Tunisian Formulas
+* **Allowances scales linked to collective agreements**: managed independently from annual salary grid increases.
+* **Per-allowance calculation configuration** (*Settings → Payroll & Calendar → Allowances*): configure each allowance's calculation formula (*Prorated paid days*, *Worked days only*, *Daily worked* e.g. Milk/Meal excluding leave & public holidays, or *Fixed monthly*) as well as **CNSS-subject** and **IRPP-taxable** flags.
