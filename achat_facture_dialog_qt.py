@@ -1128,7 +1128,8 @@ class AchatFactureDialogQt(BaseDialogQt):
         # Info RS
         if hasattr(self, '_fourn_rs_lbl'):
             if getattr(tiers, 'rs_applicable', False) and getattr(tiers, 'rs_defaut_taux', None) is not None:
-                taux_pct = tiers.rs_defaut_taux * 100
+                raw_rt = float(tiers.rs_defaut_taux)
+                taux_pct = raw_rt if raw_rt > 0.5 else (raw_rt * 100.0)
                 code_txt = f" (Case {tiers.rs_defaut_code})" if getattr(tiers, 'rs_defaut_code', None) else ""
                 self._fourn_rs_lbl.setText(f"ℹ️ Fournisseur assujetti RS : {taux_pct:.1f}%{code_txt}")
                 self._fourn_rs_lbl.setVisible(True)
@@ -1350,6 +1351,9 @@ class AchatFactureDialogQt(BaseDialogQt):
         if getattr(f_obj, "retenue_detail_id", None):
             styled_info(self, "Information", "Cette facture est déjà liée à un certificat RS déclaré.")
             return
+        if (getattr(f_obj, "type_facture", "Normal") or "").strip().lower().startswith("avoir"):
+            styled_warning(self, "Attention", "Une facture d'avoir ne génère pas de retenue à la source.")
+            return
         try:
             ttc_val = float(self._total_ttc_lbl.text().replace(" D", "").replace(" ", "").replace(",", "."))
         except ValueError:
@@ -1367,7 +1371,11 @@ class AchatFactureDialogQt(BaseDialogQt):
 
         taux_dec = round(rs_montant / base_rs, 4)
         tiers = self._get_fournisseur_frais()
-        code_rs = int(getattr(tiers, "rs_defaut_code", None) or 9) if tiers is not None else 9
+        from export_tej import _infer_purchase_code_for_taux
+        raw_code_t = getattr(tiers, "rs_defaut_code", None) if tiers is not None else None
+        code_rs = _infer_purchase_code_for_taux(
+            taux_dec, int(raw_code_t) if raw_code_t is not None else None, allow_loyer=False
+        )
         nom_ben = (
             getattr(tiers, "nom", None)
             or getattr(f_obj, "fournisseur", None)
@@ -1378,7 +1386,7 @@ class AchatFactureDialogQt(BaseDialogQt):
         tiers_id = getattr(tiers, "id", None) if tiers is not None else getattr(f_obj, "fournisseur_tiers_id", None)
 
         try:
-            from models import FactureAchat, RetenueSource, RetenueDetail
+            from models import DeclarationMensuelle, FactureAchat, RetenueSource, RetenueDetail
             from constants import CODES_RETENUES
             intitule_map = CODES_RETENUES
             decl_id = getattr(f_obj, "declaration_id", None) or getattr(self, "declaration_id", None)
@@ -1387,12 +1395,14 @@ class AchatFactureDialogQt(BaseDialogQt):
                 return
 
             with self._db_session() as session:
+                dm_obj = session.get(DeclarationMensuelle, decl_id)
+                intitule_rs = intitule_map.get(code_rs, f"Retenue à la source (Code {code_rs})")
                 rs_row = session.query(RetenueSource).filter_by(declaration_id=decl_id, code=code_rs).first()
                 if rs_row is None:
                     rs_row = RetenueSource(
                         declaration_id=decl_id,
                         code=code_rs,
-                        intitule=intitule_map.get(code_rs, f"Retenue à la source (Code {code_rs})"),
+                        intitule=intitule_rs,
                         assiette=0.0,
                         taux=taux_dec,
                         montant=0.0,
@@ -1400,6 +1410,10 @@ class AchatFactureDialogQt(BaseDialogQt):
                     session.add(rs_row)
                     session.flush()
 
+                dt_fac = getattr(f_obj, "date_facture", None)
+                dt_pay = getattr(f_obj, "date_paiement", None)
+                dt_crea_str = dt_fac.strftime("%d/%m/%Y") if hasattr(dt_fac, "strftime") else None
+                dt_pay_str = dt_pay.strftime("%d/%m/%Y") if hasattr(dt_pay, "strftime") else dt_crea_str
                 det = RetenueDetail(
                     retenue_id=rs_row.id,
                     declaration_id=decl_id,
@@ -1409,6 +1423,11 @@ class AchatFactureDialogQt(BaseDialogQt):
                     identifiant_fiscal_beneficiaire=if_ben,
                     cin_beneficiaire=cin_ben,
                     num_cert=getattr(f_obj, "facture_numero", None),
+                    code_retenue=code_rs,
+                    intitule_retenue=intitule_rs,
+                    date_creation=dt_crea_str,
+                    date_paiement=dt_pay_str,
+                    mois=getattr(dm_obj, "mois", None) if dm_obj is not None else None,
                     base_retenue=base_rs,
                     taux_retenue=taux_dec,
                     montant_retenue=round(rs_montant, 3),
@@ -1423,10 +1442,12 @@ class AchatFactureDialogQt(BaseDialogQt):
                     fa_db.is_rapproche_tej = True
                     fa_db.rapprochement_decl_id = decl_id
 
-                # Recalculer le total de la rubrique RetenueSource
+                # Recalculer le total de la rubrique RetenueSource et de la déclaration
                 all_dets = session.query(RetenueDetail).filter_by(retenue_id=rs_row.id).all()
                 rs_row.assiette = round(sum(float(d.base_retenue or 0.0) for d in all_dets), 3)
                 rs_row.montant = round(sum(float(d.montant_retenue or 0.0) for d in all_dets), 3)
+                if dm_obj is not None:
+                    dm_obj.calculate_total()
                 det_id_created = det.id
 
             f_obj.retenue_detail_id = det_id_created

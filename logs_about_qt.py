@@ -285,7 +285,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-beta.2"
+            APP_VERSION = "1.0.0-beta.3"
         try:
             import PySide6
             qt_ver = PySide6.__version__
@@ -360,7 +360,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-beta.2"
+            APP_VERSION = "1.0.0-beta.3"
 
         vl = QVBoxLayout(self)
         vl.setSpacing(12)
@@ -462,20 +462,20 @@ class AboutDialog(QDialog):
         pl.addWidget(pres_view)
         tabs.addTab(tab_pres, tr("📌 Présentation"))
 
-        # Onglet 2 : Nouveautés v1.0.0-beta.2
+        # Onglet 2 : Nouveautés v1.0.0-beta.3
         tab_news = QWidget()
         nl = QVBoxLayout(tab_news)
         nl.setContentsMargins(12, 12, 12, 12)
         news_view = QTextBrowser()
         news_view.setStyleSheet(pres_view.styleSheet())
         news_view.setHtml(
-            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-beta.2 :')}</b></p>"
+            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-beta.3 :')}</b></p>"
             "<ul>"
-            f"<li><b>{tr('Rectificative mixte TEJ (Ajouter + Modifier + Supprimer)')}</b> — {tr('Un seul fichier XML rectificatif (ActeDepot = 1) peut désormais combiner les blocs AjouterCertificats, ModifierCertificats et SupprimerCertificats dans l’ordre officiel XSD TEJ, avec sélecteur d’action par ligne, persistance et restauration automatique.')}</li>"
-            f"<li><b>{tr('Intégration TEJ depuis l’état enregistré & priorité code XML')}</b> — {tr('Intégration directe dans les Retenues depuis l’état sauvegardé même sans fichier XML sur disque, et correction du double rôle Bailleur/Fournisseur (priorité au taux/code XML sur factures d’achat).')}</li>"
-            f"<li><b>{tr('Anti-doublons Tiers trans-dossier')}</b> — {tr('Détection automatique par MF racine normalisé (zéros initiaux), CIN ou nom lors des imports TEJ, création/fusion tiers, contrats et paie, avec rattachement automatique au dossier.')}</li>"
-            f"<li><b>{tr('Primes par convention collective & formules tunisiennes configurables')}</b> — {tr('Barèmes de primes liés à la convention collective indépendants des augmentations de grille, et configuration par prime (Prorata payé, Jours travaillés uniquement, Journalier travaillé ex. Lait/Panier sans congés/fériés, Forfait fixe, CNSS/IRPP).')}</li>"
-            f"<li><b>{tr('Grilles de salaires, Congés payés, 350 municipalités TCL & PDF Arabe')}</b> — {tr('Toutes les fonctionnalités de la branche 1.0.0-beta (matrice Catégories × Échelons, congés/absences payées Art. 115, 350 municipalités par 24 gouvernorats, CNSS DS, multilingue FR/AR/EN et mises à jour Velopack).')}</li>"
+            f"<li><b>{tr('Circuit de validation TEJ & Exclusion stricte des salaires')}</b> — {tr('L’import d’Accusé PDF TEJ marque automatiquement les retenues en « Déposé sur TEJ » (badge + colonne Statut TEJ dans l’onglet Retenues + rattrapage auto des anciens dépôts au démarrage). Les retenues sur salaires (Codes 1, 2, 3) sont strictement exclues du TEJ et identifiées « 📋 Décl. Employeur ».')}</li>"
+            f"<li><b>{tr('Fiabilisation complète Fiscalité Mensuelle & Workflow')}</b> — {tr('Correction de la sauvegarde manuelle TVA, de la validation/paiement des déclarations, du verrouillage après VALIDEE/PAYEE, de la TFP avec avance formation, de la TCL export, du Droit de consommation et du PDF DGI Pages 5, 8 et 9.')}</li>"
+            f"<li><b>{tr('Fiabilisation RS, TEJ, Factures, Loyers & Tiers')}</b> — {tr('Unification décimal/% des taux RS, correction TEJ Loyers & mode Retenues saisies, déduction exacte des avoirs dans le solde Tiers, exclusion des certificats annulés et intégrité des liens factures/loyers.')}</li>"
+            f"<li><b>{tr('Fiabilisation Paie, CNSS DS, Congés, IRPP/IS & Déclaration Employeur')}</b> — {tr('Anti-double-comptage des rectificatives sur tous les cumuls annuels, préservation des primes non imposables dans le Net, liquidation IRPP décembre pour entrées en cours d’année, assiette CNSS hors primes exonérées, solde congés Art. 115 et import Résultat Comptable vers IRPP/IS.')}</li>"
+            f"<li><b>{tr('Compilation CI/CD optimisée')}</b> — {tr('Build GitHub Actions accéléré (uv, cache Velopack & Nuitka glissant, 337 tests automatisés 100 % verts).')}</li>"
             "</ul>"
         )
         nl.addWidget(news_view)

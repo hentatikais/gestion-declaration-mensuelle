@@ -728,7 +728,7 @@ class MainWindowQt(QMainWindow):
             return
         try:
             from workflow_dialogs_qt import ValidationDialog
-            dlg = ValidationDialog(self, self.db_manager, self.current_declaration)
+            dlg = ValidationDialog(self, self.db_manager, self.current_declaration, current_user=self.current_user)
             if dlg.exec():
                 self.bridge.declaration_changed.emit(self.current_declaration.id)
         except Exception as e:
@@ -740,7 +740,7 @@ class MainWindowQt(QMainWindow):
             return
         try:
             from workflow_dialogs_qt import PaiementDialog
-            dlg = PaiementDialog(self, self.db_manager, self.current_declaration)
+            dlg = PaiementDialog(self, self.db_manager, self.current_declaration, current_user=self.current_user)
             if dlg.exec():
                 self.bridge.declaration_changed.emit(self.current_declaration.id)
         except Exception as e:
@@ -2901,6 +2901,15 @@ class MainWindowQt(QMainWindow):
         if not self.current_declaration:
             return
         if not self._require_write():
+            return
+        from models import StatutDeclaration
+        if getattr(self.current_declaration, "statut", None) in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+            styled_warning(
+                self,
+                "Déclaration verrouillée",
+                "Cette déclaration est déjà validée ou payée et ne peut plus être modifiée.\n"
+                "Créez une déclaration rectificative pour apporter des corrections.",
+            )
             return
 
         self.bridge.status_message.emit("Sauvegarde en cours...")

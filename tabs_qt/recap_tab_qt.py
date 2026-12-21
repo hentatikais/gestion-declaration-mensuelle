@@ -562,11 +562,13 @@ class RecapTabQt(QWidget):
                     .scalar() or 0.0)
                 marge_annee = float(ventes_annee) - float(achats_annee)
 
-                # ── Loyers contractuels pour la Marge Nette ──
-                contrats = session.query(ContratLocation).filter(
-                    ContratLocation.societe_id == decl.societe_id,
-                    ContratLocation.is_actif.is_(True)
-                ).all()
+                # ── Loyers contractuels CHARGE (613) pour la Marge Nette (inclut résiliés avec date_fin) ──
+                contrats = [
+                    c for c in session.query(ContratLocation).filter(
+                        ContratLocation.societe_id == decl.societe_id,
+                    ).all()
+                    if not getattr(c, "is_produit", False)
+                ]
 
                 loyer_mois = float(sum(c.get_loyer_mois(decl.annee, decl.mois) for c in contrats)) if contrats else 0.0
 
@@ -590,11 +592,17 @@ class RecapTabQt(QWidget):
                     loyers_annee = float(rs_loyers)
 
                 # ── Charges de personnel (Paie : Salaires bruts + CNSS patronale) pour la Marge Nette ──
-                paies_ytd = session.query(PaieMensuelle).filter(
+                q_paies_ytd = session.query(PaieMensuelle).filter(
                     PaieMensuelle.societe_id == decl.societe_id,
                     PaieMensuelle.annee == decl.annee,
                     PaieMensuelle.mois <= decl.mois,
-                ).all()
+                )
+                if decl_ids_ytd:
+                    q_paies_ytd = q_paies_ytd.filter(
+                        (PaieMensuelle.declaration_id.is_(None))
+                        | (PaieMensuelle.declaration_id.in_(decl_ids_ytd))
+                    )
+                paies_ytd = q_paies_ytd.all()
                 paie_mois = 0.0
                 paie_annee = 0.0
                 for p in paies_ytd:
@@ -732,7 +740,7 @@ class RecapTabQt(QWidget):
         tfp_taux = float(getattr(d.tfp, "taux", 0.02) or 0.02) if d.tfp else 0.02
         tfp_taux_pct = tfp_taux * 100.0 if tfp_taux <= 0.1 else tfp_taux
         self._detail_data["tfp"] = {
-            "montant": tm,
+            "montant": tfp_reste,
             "kv": [
                 ("Base d'imposition (Masse salariale)", fmt(tb), False),
                 ("Taux TFP appliqué", f"{tfp_taux_pct:.2f} %", False),
@@ -762,11 +770,11 @@ class RecapTabQt(QWidget):
         self._detail_data["dc"] = {
             "montant": dc,
             "kv": [
-                ("DC sur ventes", fmt(getattr(dc_obj, "dc_ventes", 0.0)), False),
-                ("DC achats locaux", fmt(getattr(dc_obj, "dc_achats_locaux", 0.0)), False),
-                ("DC achats importés", fmt(getattr(dc_obj, "dc_achats_importes", 0.0)), False),
-                ("DC déductible", fmt(getattr(dc_obj, "dc_deductible", 0.0)), False),
-                ("Report mois précédent", fmt(getattr(dc_obj, "report_precedent", 0.0)), False),
+                ("DC sur ventes", fmt(getattr(dc_obj, "total_ventes_dc", 0.0)), False),
+                ("DC achats locaux", fmt(getattr(dc_obj, "achats_locaux_montant", None) or getattr(dc_obj, "achats_locaux_base", 0.0)), False),
+                ("DC achats importés", fmt(getattr(dc_obj, "achats_importes_montant", None) or getattr(dc_obj, "achats_importes_base", 0.0)), False),
+                ("DC déductible (achats)", fmt(getattr(dc_obj, "total_achats_dc", 0.0)), False),
+                ("Report mois précédent", fmt(getattr(dc_obj, "report_mois_precedent", 0.0)), False),
                 ("DC à payer", fmt(dc), True),
             ] if dc_obj else [],
             "note": None if dc_obj else "Aucune donnée de Droit de consommation pour cette période.",
@@ -883,21 +891,22 @@ class RecapTabQt(QWidget):
         tmun = d.taxes_municipales
         tcl_restant = (tmun.tcl_restant_du or 0) if tmun else 0
         tcl_base = (tmun.tcl_base or 0) if tmun else 0
+        tcl_export = (getattr(tmun, "tcl_ca_export", 0) or 0) if tmun else 0
 
-        if (tcl_restant == 0 or tcl_base == 0) and (d.factures_vente):
+        if tcl_restant == 0 and tcl_base == 0 and tcl_export == 0 and d.factures_vente:
             ca_ventes = sum(
                 (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1) * abs(float(f.total_ttc or 0))
                 for f in d.factures_vente
             )
             if ca_ventes > 0:
-                if tcl_base == 0:
-                    tcl_base = ca_ventes
-                if tcl_restant == 0:
-                    tcl_restant = round(ca_ventes * 0.002, 3)
+                tcl_base = ca_ventes
+                tcl_restant = round(ca_ventes * 0.002, 3)
 
         if tcl_restant > 0:
-            tcl_base_str = f"{tcl_base:,.3f}".replace(",", " ")
-            mun_rows.append(["TCL", tcl_base_str, "0.2%", f"{tcl_restant:.3f}"])
+            tcl_base_tot = tcl_base + tcl_export
+            tcl_base_str = f"{tcl_base_tot:,.3f}".replace(",", " ")
+            tcl_taux_lbl = "0.1% Exp." if (tcl_export > 0 and tcl_base == 0) else ("0.2%/0.1%" if tcl_export > 0 else "0.2%")
+            mun_rows.append(["TCL", tcl_base_str, tcl_taux_lbl, f"{tcl_restant:.3f}"])
             mun_m += tcl_restant
 
         if tmun:
@@ -974,18 +983,20 @@ class RecapTabQt(QWidget):
         }
 
         # ── Total Général ────────────────────────────────────────────────────
-        total_gen = round(rm + tm + fm + dc + tva_m + am + tm_m + mun_m, 3)
+        total_gen = round(rm + tfp_reste + fm + dc + tva_m + am + tm_m + mun_m, 3)
         self._total_lbl.setText(f"{total_gen:.3f} D")
         logger.info(f"RecapTabQt: total calculé = {total_gen:.3f} D")
 
-        # Synchroniser montant_total en mémoire, en base et dans la barre de statut
-        if abs((d.montant_total or 0.0) - total_gen) > 0.0001:
+        # Synchroniser montant_total en mémoire, en base et dans la barre de statut (uniquement hors VALIDEE/PAYEE)
+        from models import StatutDeclaration
+        _is_locked = getattr(d, "statut", None) in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE)
+        if not _is_locked and abs((d.montant_total or 0.0) - total_gen) > 0.0001:
             d.montant_total = total_gen
             try:
                 with self._db_session() as session:
                     from models import DeclarationMensuelle
                     dm = session.query(DeclarationMensuelle).filter_by(id=d.id).first()
-                    if dm:
+                    if dm and dm.statut not in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
                         dm.montant_total = total_gen
             except Exception as e:
                 logger.warning(f"RecapTabQt: mise à jour montant_total échouée: {e}")
@@ -996,7 +1007,7 @@ class RecapTabQt(QWidget):
 
         # ── Pourcentages des Taxes par rapport au Total Général ──
         taxes_kpis = [
-            ("ret", rm), ("tfp", tm), ("fopro", fm), ("dc", dc),
+            ("ret", rm), ("tfp", tfp_reste), ("fopro", fm), ("dc", dc),
             ("tva", tva_m), ("autres", am), ("timbre", tm_m), ("mun", mun_m)
         ]
         for key, val in taxes_kpis:

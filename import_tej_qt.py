@@ -1031,7 +1031,7 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
       - RECTIFIÉ sur TEJ → l'ancienne RetenueDetail est remplacée par la nouvelle (nouvelle date création).
       - ACTIF           → création normale.
     """
-    from models import RetenueSource, RetenueDetail, Tiers, TypeTiers
+    from models import FactureAchat, RetenueSource, RetenueDetail, Tiers, TypeTiers
 
     if not certificates and not cancelled_certificates:
         return {'total_certs': 0, 'codes': {},
@@ -1090,6 +1090,10 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
                             sub_montant = float(getattr(d_obj, "montant_retenue", 0.0) or 0.0)
                             setattr(rs_par_obj, "assiette", round(max(0.0, cur_assiette - sub_base), 3))
                             setattr(rs_par_obj, "montant", round(max(0.0, cur_montant - sub_montant), 3))
+                    # Délier toute FactureAchat pointant sur ce RetenueDetail avant suppression
+                    for fa_lnk in session.query(FactureAchat).filter_by(retenue_detail_id=d.id).all():
+                        fa_lnk.retenue_detail_id = None
+                        fa_lnk.is_rapproche_tej = False
                     session.delete(d)
                     n_annules_supprimes += 1
             session.flush()
@@ -1103,11 +1107,18 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
     affected_codes = {c.get('code_attribue') or 32 for c in active_certs}
 
     if replace_existing:
-        # Supprimer les RetenueSource existantes pour ces codes (les détails seront supprimés en cascade)
+        # Supprimer les RetenueSource existantes pour ces codes (délier les FactureAchat avant cascade)
         existing_ret = session.query(RetenueSource).filter(
             RetenueSource.declaration_id == declaration_id,
             RetenueSource.code.in_(affected_codes)
         ).all()
+        existing_rd_ids = [
+            d.id for r in existing_ret for d in (getattr(r, "details", None) or []) if getattr(d, "id", None) is not None
+        ]
+        if existing_rd_ids:
+            for fa_lnk in session.query(FactureAchat).filter(FactureAchat.retenue_detail_id.in_(existing_rd_ids)).all():
+                fa_lnk.retenue_detail_id = None
+                fa_lnk.is_rapproche_tej = False
         for r in existing_ret:
             session.delete(r)
         session.flush()
@@ -1250,8 +1261,8 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
         code_cert = int(c.get('code_attribue', 32))
         is_dual_fourn = bool(getattr(t, 'is_fournisseur', False)) and getattr(t, 'rs_defaut_code', None) in (29, 30, 32)
         if not (is_dual_fourn and code_cert in (1, 4, 5, 11)):
-            if taux_cert_pct > 0 and abs(taux_cert_pct - taux_base_pct) > 0.01:
-                t.rs_defaut_taux = round(taux_cert_pct, 3)
+            if taux_cert_pct > 0 and (abs(taux_cert_pct - taux_base_pct) > 0.01 or taux_base_actuel > 0.5):
+                t.rs_defaut_taux = round(taux_cert_pct / 100.0, 6)
                 changed.append(f"Taux RS={taux_cert_pct:.2f}%")
 
             if t.rs_defaut_code != code_cert:
@@ -1467,7 +1478,12 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
                     identifiant_fiscal=if_val,
                     cin=cin_val,
                     rs_applicable=True,
-                    rs_defaut_taux=round(float(c.get('taux_calcule', 0.0)) * 100.0, 3),
+                    rs_defaut_taux=round(
+                        (float(c.get('taux_calcule', 0.0)) / 100.0)
+                        if float(c.get('taux_calcule', 0.0)) > 0.5
+                        else float(c.get('taux_calcule', 0.0)),
+                        6,
+                    ),
                     rs_defaut_code=int(c.get('code_attribue', 32))
                 )
                 session.add(tiers_obj)
@@ -1573,8 +1589,12 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
                             old_q_other = old_q_other.filter(~RetenueDetail.id.in_(created_detail_ids))
                         old_det = old_q_other.filter(_or_r(*conds_r)).first()
 
+                    rel_facs_to_relink = []
                     if old_det:
                         saved_facture_id = old_det.facture_achat_id
+                        rel_facs_to_relink = session.query(FactureAchat).filter_by(retenue_detail_id=old_det.id).all()
+                        for fa_r in rel_facs_to_relink:
+                            fa_r.retenue_detail_id = None
                         if old_det.retenue_id and old_det.retenue_id != ret_obj.id:
                             old_rs = session.get(RetenueSource, old_det.retenue_id)
                             if old_rs:
@@ -1607,6 +1627,11 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
                 facture_achat_id=saved_facture_id
             )
             session.add(det)
+            if statut_t == 'Actif' and locals().get('rel_facs_to_relink'):
+                session.flush()
+                for fa_r in rel_facs_to_relink:
+                    fa_r.retenue_detail_id = det.id
+                rel_facs_to_relink = []
 
         session.flush()
         # Recalculer l'assiette et le montant exacts de la RetenueSource d'après ses détails

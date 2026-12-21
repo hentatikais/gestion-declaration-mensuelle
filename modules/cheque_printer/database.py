@@ -32,8 +32,14 @@ logger = logging.getLogger(__name__)
 # ── Dossier des images de fond (persistant dans APP_DIR, survivant aux MAJ Velopack) ──
 def _get_backgrounds_dir() -> str:
     d = config_manager.APP_DIR / "cheque_printer" / "backgrounds"
-    d.mkdir(parents=True, exist_ok=True)
-    return str(d)
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        return str(d)
+    except OSError:
+        import tempfile
+        fb = Path(tempfile.gettempdir()) / "GestionDeclarations" / "cheque_printer" / "backgrounds"
+        fb.mkdir(parents=True, exist_ok=True)
+        return str(fb)
 
 
 def _get_bundled_backgrounds_dir() -> Optional[Path]:

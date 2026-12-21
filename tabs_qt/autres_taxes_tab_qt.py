@@ -269,11 +269,16 @@ class AutresTaxesTabQt(QWidget):
         ) != QMessageBox.StandardButton.Yes:
             return
         try:
-            from models import AutresTaxesCA
+            from models import AutresTaxesCA, DeclarationMensuelle
             with self._db_session() as session:
                 tx = session.query(AutresTaxesCA).filter_by(id=taxe_id).first()
                 if tx:
+                    did = tx.declaration_id
                     session.delete(tx)
+                    session.flush()
+                    dm = session.query(DeclarationMensuelle).filter_by(id=did).first()
+                    if dm:
+                        dm.calculate_total()
             self.load_data()
             self.refresh_callback()
         except Exception as e:

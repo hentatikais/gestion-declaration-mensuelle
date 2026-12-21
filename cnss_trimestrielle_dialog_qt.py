@@ -1420,16 +1420,19 @@ class CnssTrimestrielleDialogQt(QDialog):
 
         session = self.db_manager.get_session()
         try:
-            lignes = (
-                session.query(PaieMensuelle)
-                .filter(
-                    PaieMensuelle.societe_id == self.societe_id,
-                    PaieMensuelle.annee == self._annee,
-                    PaieMensuelle.mois.in_(mois_list),
-                )
-                .order_by(PaieMensuelle.salarie_nom.asc(), PaieMensuelle.mois.asc())
-                .all()
+            from utils_fiscal import active_declarations_for_year
+            active_decl_ids = list(active_declarations_for_year(session, self.societe_id, self._annee).keys())
+            q_paie = session.query(PaieMensuelle).filter(
+                PaieMensuelle.societe_id == self.societe_id,
+                PaieMensuelle.annee == self._annee,
+                PaieMensuelle.mois.in_(mois_list),
             )
+            if active_decl_ids:
+                q_paie = q_paie.filter(
+                    (PaieMensuelle.declaration_id.is_(None))
+                    | (PaieMensuelle.declaration_id.in_(active_decl_ids))
+                )
+            lignes = q_paie.order_by(PaieMensuelle.salarie_nom.asc(), PaieMensuelle.mois.asc()).all()
             tiers_map: dict[int, Any] = {}
             t_ids = {l.tiers_id for l in lignes if l.tiers_id}
             if t_ids:
@@ -1466,7 +1469,18 @@ class CnssTrimestrielleDialogQt(QDialog):
                         "m3": 0.0,
                     }
                 rec = grouped[gkey]
-                brut = round(float(l.salaire_brut or 0.0), 3)
+                brut_raw = round(float(l.salaire_brut or 0.0), 3)
+                # Exclure les primes exonérées de CNSS (reconstituer l'assiette soumise si retenue_cnss < brut * taux)
+                p_non_cnss = float(getattr(l, "primes_non_cnss", 0.0) or 0.0)
+                if p_non_cnss > 0.0:
+                    brut = round(max(0.0, brut_raw - p_non_cnss), 3)
+                else:
+                    ret_cnss = float(getattr(l, "retenue_cnss", 0.0) or 0.0)
+                    t_cnss = float(getattr(l, "taux_cnss_salarie", 0.0) or 0.0)
+                    if ret_cnss > 0.0 and t_cnss > 0.0 and abs(brut_raw * (t_cnss / 100.0) - ret_cnss) > 0.05:
+                        brut = min(brut_raw, round(ret_cnss / (t_cnss / 100.0), 3))
+                    else:
+                        brut = brut_raw
                 if l.mois == m1_i:
                     rec["m1"] = round(rec["m1"] + brut, 3)
                 elif l.mois == m2_i:

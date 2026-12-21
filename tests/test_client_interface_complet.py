@@ -197,8 +197,8 @@ def test_ui_crud_paie_erreurs_et_synchro(qapp_session, tmp_path, isolated_popups
     paie_ui._load_data()
     assert paie_ui._table.rowCount() == 1
 
-    # C) Clic réel sur "Synchroniser vers RS, TFP & FOPROLOS"
-    QTest.mouseClick(_find_btn(paie_ui, "Synchroniser"), Qt.MouseButton.LeftButton)
+    # C) Clic réel sur "Enregistrer & Sync RS/CSS/TFP/FOPRO"
+    QTest.mouseClick(_find_btn(paie_ui, "Sync"), Qt.MouseButton.LeftButton)
     assert any("Synchronisation" in t for t, _ in isolated_popups["infos"])
 
     with _open_sess(db) as s:
@@ -347,7 +347,7 @@ def test_ui_mainwindow_navigation_antiboucle_theme_i18n(qapp_session, tmp_path, 
     sess.close()
 
     mw = MainWindowQt(db, current_user=user)
-    menu_titles = [a.text() for a in mw.menuBar().actions()]
+    menu_titles = [a.text().replace("&&", "&") for a in mw.menuBar().actions()]
     assert any("Tiers & Bénéficiaires" in t for t in menu_titles)
     assert "Bénéficiaires" not in menu_titles
 

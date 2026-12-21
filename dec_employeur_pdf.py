@@ -227,12 +227,12 @@ ANNEXE_TITRES: Dict[int, str] = {
 
 CODE_TO_ANNEXE: Dict[int, int] = {}
 for _c in [1, 2, 3]:                                                       CODE_TO_ANNEXE[_c] = 1
-for _c in [4, 5, 6, 7, 8, 9, 10, 11, 12, 24]:                              CODE_TO_ANNEXE[_c] = 2
-for _c in [13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 25, 26, 27, 28]:    CODE_TO_ANNEXE[_c] = 3
-for _c in [35, 36, 37, 40, 41, 42, 43, 44]:                                CODE_TO_ANNEXE[_c] = 4
-for _c in [29, 30, 31, 32, 38]:                                            CODE_TO_ANNEXE[_c] = 5
+for _c in [4, 5, 8, 9, 10, 11, 12, 24]:                                    CODE_TO_ANNEXE[_c] = 2
+for _c in [13, 14, 15, 18, 19, 20, 21, 26]:                                CODE_TO_ANNEXE[_c] = 3
+for _c in [6, 7, 16, 17, 22, 23, 25, 27, 28, 35, 36, 37, 40, 41, 42, 43, 44]: CODE_TO_ANNEXE[_c] = 4
+for _c in [29, 30, 31, 32, 38, 39]:                                        CODE_TO_ANNEXE[_c] = 5
 for _c in [33, 34]:                                                        CODE_TO_ANNEXE[_c] = 6
-for _c in [45, 46, 48, 49]:                                                CODE_TO_ANNEXE[_c] = 7
+for _c in [45, 46, 47, 48, 49]:                                            CODE_TO_ANNEXE[_c] = 7
 
 
 _AR_FONT_REG: Optional[str] = None
@@ -335,14 +335,11 @@ def charger_declaration_employeur_annuelle(
             if nk and nk not in tiers_by_key:
                 tiers_by_key[nk] = t
 
-    decls = (
-        session.query(DeclarationMensuelle)
-        .filter_by(societe_id=societe_id, annee=annee)
-        .order_by(DeclarationMensuelle.mois.asc())
-        .all()
-    )
-    decl_ids = [int(d.id) for d in decls]
-    mois_declares = sorted({int(d.mois) for d in decls})
+    from utils_fiscal import active_declarations_for_year
+    decls_map = active_declarations_for_year(session, societe_id, annee)
+    decl_ids = list(decls_map.keys())
+    decl_id_set = set(decl_ids)
+    mois_declares = sorted(set(decls_map.values()))
 
     # 1) Cumul RetenueSource par code DGI
     rs_by_code: Dict[int, Dict[str, Any]] = {}
@@ -370,12 +367,16 @@ def charger_declaration_employeur_annuelle(
             rs_by_code[code]["montant"] = round(rs_by_code[code]["montant"] + float(r.montant or 0.0), 3)
 
     # 2) Annexe I — Consolidation prioritaire depuis PaieMensuelle (fusion IRPP + CSS par salarié)
-    paie_rows = (
-        session.query(PaieMensuelle)
-        .filter(PaieMensuelle.societe_id == societe_id, PaieMensuelle.annee == annee)
-        .order_by(PaieMensuelle.mois.asc(), PaieMensuelle.id.asc())
-        .all()
+    q_paie = session.query(PaieMensuelle).filter(
+        PaieMensuelle.societe_id == societe_id,
+        PaieMensuelle.annee == annee,
     )
+    if decl_id_set:
+        q_paie = q_paie.filter(
+            (PaieMensuelle.declaration_id.is_(None))
+            | (PaieMensuelle.declaration_id.in_(decl_ids))
+        )
+    paie_rows = q_paie.order_by(PaieMensuelle.mois.asc(), PaieMensuelle.id.asc()).all()
 
     annexes: Dict[int, List[Dict[str, Any]]] = {i: [] for i in range(1, 8)}
     has_paie_annexe1 = False
@@ -534,7 +535,12 @@ def charger_declaration_employeur_annuelle(
                 "ecart": diff_m,
             })
 
-    total_base = round(sum(r["base"] for r in retenues_list), 3)
+    # Éviter de compter 2× la masse salariale imposable lorsque Code 1 (IRPP) et Code 3 (CSS) coexistent
+    has_code1_sal = any(r["code"] == 1 and r["base"] > 0 for r in retenues_list)
+    total_base = round(
+        sum(r["base"] for r in retenues_list if not (has_code1_sal and r["code"] == 3)),
+        3,
+    )
     total_montant = round(sum(r["montant"] for r in retenues_list), 3)
     nb_bens_total = sum(len(v) for v in annexes.values())
 

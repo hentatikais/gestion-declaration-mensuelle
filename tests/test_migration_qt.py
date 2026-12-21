@@ -520,7 +520,7 @@ class TestConstants:
 
     def test_timbre_facture(self):
         from constants import TIMBRE_FACTURE
-        assert TIMBRE_FACTURE == 0.600
+        assert TIMBRE_FACTURE == 1.000
 
     def test_no_local_mois_noms_definitions(self):
         """Aucun fichier principal ne doit redéfinir MOIS_NOMS localement."""

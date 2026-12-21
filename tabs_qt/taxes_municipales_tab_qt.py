@@ -1504,8 +1504,10 @@ class TaxesMunicipalesTabQt(QWidget):
                     default_meth, default_ratios = ("ca", []) if has_saved_rep else self._fetch_default_tcl_ratios(session, decl)
                     self._populate(decl, default_ratios=default_ratios, default_methode=default_meth)
 
-            # ✅ Toujours recalculer la TCL depuis les factures de vente (automatique)
-            self._recalc_tcl_from_ventes(silent=True)
+            # ✅ Recalculer la TCL depuis les factures de vente uniquement si la déclaration n'est pas verrouillée
+            from models import StatutDeclaration
+            if getattr(declaration, "statut", None) not in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+                self._recalc_tcl_from_ventes(silent=True)
 
         except Exception as e:
             logger.error(f"TaxesMunicipalesTabQt.load_data: {e}")

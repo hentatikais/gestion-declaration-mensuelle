@@ -255,10 +255,16 @@ def calculer_etat_resultat_annuel(
                 nb_loyers_doublon_suspect += 1
     loyers_doublon_suspect = round(loyers_doublon_suspect, 3)
 
-    # 4. Charges de personnel (Paie mensuelle : Salaires bruts + CNSS patronale)
+    # 4. Charges de personnel (Paie mensuelle : Salaires bruts + CNSS patronale — sans double comptage rectificatives)
     salaires_bruts = 0.0
     cnss_patronale = 0.0
-    for p in session.query(PaieMensuelle).filter_by(societe_id=societe_id, annee=annee).all():
+    q_paie_er = session.query(PaieMensuelle).filter_by(societe_id=societe_id, annee=annee)
+    if decl_ids:
+        q_paie_er = q_paie_er.filter(
+            (PaieMensuelle.declaration_id.is_(None))
+            | (PaieMensuelle.declaration_id.in_(decl_ids))
+        )
+    for p in q_paie_er.all():
         b = float(p.salaire_brut or 0.0)
         salaires_bruts += b
         pat = getattr(p, "cnss_patronale", None)
@@ -1225,6 +1231,14 @@ class EtatResultatDialogQt(QDialog):
                 )
                 session.add(rec)
             rec.benefice_fiscal = rf
+            if rec.regime == "IS":
+                loy_prod = round(float(self._last_res.get("loyers_produits_annuels", 0.0) or 0.0), 3)
+                prod_fin = round(float(self._last_res.get("produits_financiers", 0.0) or 0.0), 3)
+                if loy_prod > 0.0:
+                    rec.is_produits_fonciers = loy_prod
+                if prod_fin > 0.0:
+                    rec.is_produits_financiers = prod_fin
+                rec.is_produits_inclus_benefice = True
             session.commit()
         except Exception as e:
             session.rollback()

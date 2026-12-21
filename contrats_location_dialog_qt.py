@@ -179,6 +179,7 @@ def synchroniser_retenues_loyers(session, declaration_id: Any) -> dict:
 
         if det:
             det.retenue_id = rs_obj.id
+            det.code_retenue = code_ret
             det.base_retenue = base
             det.taux_retenue = taux
             det.montant_retenue = montant
@@ -220,14 +221,34 @@ def synchroniser_retenues_loyers(session, declaration_id: Any) -> dict:
         total_loyers += base
         total_rs += montant
 
+    # Nettoyer les anciens détails de contrats résiliés / passés en PRODUIT pour ce mois
+    traites_ids = {item["contrat_id"] for item in contrats_traites}
+    old_contrat_dets = (
+        session.query(RetenueDetail)
+        .filter(
+            RetenueDetail.declaration_id == decl.id,
+            RetenueDetail.contrat_location_id.isnot(None),
+        )
+        .all()
+    )
+    rs_ids_touched: set[int] = set()
+    for od in old_contrat_dets:
+        if od.contrat_location_id not in traites_ids:
+            if od.retenue_id:
+                rs_ids_touched.add(int(od.retenue_id))
+            session.delete(od)
+
     session.flush()
 
-    # Recalculer toutes les lignes RetenueSource impactées
+    # Recalculer toutes les lignes RetenueSource impactées (remettre à 0 si vidée de ses contrats)
     for rs in session.query(RetenueSource).filter_by(declaration_id=decl.id).all():
         details_actifs = [d for d in rs.details if getattr(d, 'statut_tej', 'Actif') != 'Annulé']
         if details_actifs:
             rs.assiette = round(sum(d.base_retenue or 0 for d in details_actifs), 3)
             rs.montant = round(sum(d.montant_retenue or 0 for d in details_actifs), 3)
+        elif rs.id in rs_ids_touched or rs.code in (4, 5, 11):
+            rs.assiette = 0.0
+            rs.montant = 0.0
 
     # Recalculer le total de la déclaration
     decl.calculate_total()

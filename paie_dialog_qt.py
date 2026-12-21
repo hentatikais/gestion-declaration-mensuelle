@@ -330,7 +330,11 @@ def calculer_irpp_css_formule2(
     nb_prev = max(0, nb_mois_prev or 0) if has_prev else 0
     nb_payes = min(nb_an, nb_prev + 1)
     cum_imp_courant = (float(cum_imp_prev or 0.0) if has_prev else 0.0) + imp_m
-    rev_annuel = round(cum_imp_courant + imp_m * max(0, nb_an - nb_payes), 3)
+    # En mode cumulatif sur un mois calendrier connu (ex: décembre pour un salarié entré en cours d'année),
+    # ne pas extrapoler au-delà de la fin de l'exercice fiscal (mois restants = nb_an - max(nb_payes, mois)).
+    mois_eff = max(nb_payes, int(mois)) if (use_cumul and mois is not None and int(mois) >= 1) else nb_payes
+    nb_restants = max(0, nb_an - mois_eff)
+    rev_annuel = round(cum_imp_courant + imp_m * nb_restants, 3)
 
     # Frais professionnels : 10 % plafonné à 2 000 D (tronqué à 3 décimales comme PolyPaye)
     frais_pro = min(2000.0, math.floor(rev_annuel * 0.10 * 1000.0 + 1e-9) / 1000.0)
@@ -377,8 +381,8 @@ def calculer_irpp_css_formule2(
     css_pct = max(0.0, float(css_taux_pct or 0.0))
     css_an = round(rev_net_arr * (css_pct / 100.0), 3) if rev_net_arr > 5000.0 else 0.0
 
-    # Prorata mensuel Formule N°2 : liquidation au 12e mois payé, sinon prorata imp_m / rev_annuel
-    is_liquidation = has_prev and (nb_payes >= nb_an) and ((mois or 1) >= nb_an)
+    # Prorata mensuel Formule N°2 : liquidation au 12e mois (ou dernier mois de l'exercice), sinon prorata imp_m / rev_annuel
+    is_liquidation = has_prev and ((nb_payes >= nb_an) or (mois is not None and int(mois) >= nb_an))
     if is_liquidation:
         irpp_m = round(max(0.0, irpp_an - float(cum_irpp_prev or 0.0)), 3)
         css_m = round(max(0.0, css_an - float(cum_css_prev or 0.0)), 3)
@@ -653,16 +657,19 @@ def recalculer_paies_suivantes(
     import json as _json
     import config_manager
     from models import PaieMensuelle
+    from utils_fiscal import active_declarations_for_year
 
-    all_rows = (
-        session.query(PaieMensuelle)
-        .filter(
-            PaieMensuelle.societe_id == societe_id,
-            PaieMensuelle.annee == annee,
-        )
-        .order_by(PaieMensuelle.mois.asc(), PaieMensuelle.id.asc())
-        .all()
+    active_decl_ids = list(active_declarations_for_year(session, societe_id, annee).keys())
+    q_all = session.query(PaieMensuelle).filter(
+        PaieMensuelle.societe_id == societe_id,
+        PaieMensuelle.annee == annee,
     )
+    if active_decl_ids:
+        q_all = q_all.filter(
+            (PaieMensuelle.declaration_id.is_(None))
+            | (PaieMensuelle.declaration_id.in_(active_decl_ids))
+        )
+    all_rows = q_all.order_by(PaieMensuelle.mois.asc(), PaieMensuelle.id.asc()).all()
     if not all_rows:
         return {"mois_recalcules": [], "lignes_maj": 0}
 
@@ -739,7 +746,10 @@ def recalculer_paies_suivantes(
                 )
                 row.rs_irpp = f2["irpp_mois"]
                 row.css_salarie = f2["css_mois"]
-                row.net_a_payer = round(max(0.0, imp_m - row.rs_irpp - row.css_salarie), 3)
+                brut_r = float(row.salaire_brut or 0.0)
+                cnss_r = float(row.retenue_cnss or 0.0)
+                base_net = (brut_r - cnss_r) if brut_r > 0.0 else imp_m
+                row.net_a_payer = round(max(0.0, base_net - row.rs_irpp - row.css_salarie), 3)
                 lignes_maj += 1
             _add_cumul(row)
             if row.declaration_id:
@@ -2271,7 +2281,12 @@ class PaieDialogQt(QDialog):
                 if imp_v <= 0.0:
                     continue
                 rs_v, css_v = self._calc_irpp_css_for_row(r, imp_v)
-                net_v = round(max(0.0, imp_v - rs_v - css_v), 3)
+                it_b = self._table.item(r, self.COL_BRUT)
+                it_c = self._table.item(r, self.COL_CNSS_SAL)
+                brut_v = _parse_float_cell(it_b.text()) if it_b is not None else 0.0
+                cnss_v = _parse_float_cell(it_c.text()) if it_c is not None else 0.0
+                base_net_v = (brut_v - cnss_v) if brut_v > 0.0 else imp_v
+                net_v = round(max(0.0, base_net_v - rs_v - css_v), 3)
                 for col_i, num_v in ((self.COL_RS, rs_v), (self.COL_CSS, css_v), (self.COL_NET, net_v)):
                     it_x = self._table.item(r, col_i)
                     if it_x is not None:
@@ -2332,7 +2347,14 @@ class PaieDialogQt(QDialog):
                 def _g_col(col_i: int) -> float:
                     it = self._table.item(row, col_i) if hasattr(self, "_table") else None
                     return _parse_float_cell(it.text()) if it is not None else 0.0
-                base_jrs = float(getattr(self, "_base_jours", 26.0) or 26.0)
+                base_jrs = 26.0
+                if hasattr(self, "_cb_base_jrs"):
+                    try:
+                        b_data = self._cb_base_jrs.currentData()
+                        if isinstance(b_data, (int, float)) and float(b_data) > 0:
+                            base_jrs = float(b_data)
+                    except Exception:
+                        pass
                 res_p = calculer_primes_selon_pointage(
                     primes_detail=p_detail,
                     jours_travailles=_g_col(self.COL_JRS_TRAV),
@@ -2482,26 +2504,32 @@ class PaieDialogQt(QDialog):
                     # Salaire Brut modifié -> calcul auto CNSS Sal. & Pat. + Imposable + IRPP & CSS + Net
                     _cascade_from_brut(val)
                 elif c == self.COL_CNSS_SAL:
-                    # CNSS Salariale rectifiée manuellement -> recalc Imposable, IRPP, CSS & Net
+                    # CNSS Salariale rectifiée manuellement -> recalc Imposable (hors primes non imposables), IRPP, CSS & Net
                     brut_cur = _get_num(self.COL_BRUT)
-                    imp = round(max(0.0, brut_cur - val), 3)
+                    _, p_non_imp = self._calc_primes_exclusions_for_row(r)
+                    imp = round(max(0.0, brut_cur - p_non_imp - val), 3)
                     rs_auto, css_auto = self._calc_irpp_css_for_row(r, imp)
-                    net = round(max(0.0, imp - rs_auto - css_auto), 3)
+                    net = round(max(0.0, brut_cur - val - rs_auto - css_auto), 3)
                     _set_num(self.COL_IMP, imp)
                     _set_num(self.COL_RS, rs_auto)
                     _set_num(self.COL_CSS, css_auto)
                     _set_num(self.COL_NET, net)
                 elif c == self.COL_IMP:
-                    # Salaire Imposable rectifié manuellement -> recalc IRPP, CSS & Net
+                    # Salaire Imposable rectifié manuellement -> recalc IRPP, CSS & Net (préserve primes non imposables)
                     rs_auto, css_auto = self._calc_irpp_css_for_row(r, val)
-                    net = round(max(0.0, val - rs_auto - css_auto), 3)
+                    brut_cur = _get_num(self.COL_BRUT)
+                    cnss_cur = _get_num(self.COL_CNSS_SAL)
+                    base_net = (brut_cur - cnss_cur) if brut_cur > 0.0 else val
+                    net = round(max(0.0, base_net - rs_auto - css_auto), 3)
                     _set_num(self.COL_RS, rs_auto)
                     _set_num(self.COL_CSS, css_auto)
                     _set_num(self.COL_NET, net)
                 elif c in (self.COL_RS, self.COL_CSS):
                     # RS/IRPP ou CSS rectifié manuellement -> conserve la valeur manuelle et recalc Net à payer
-                    imp = _get_num(self.COL_IMP)
-                    net = round(max(0.0, imp - _get_num(self.COL_RS) - _get_num(self.COL_CSS)), 3)
+                    brut_cur = _get_num(self.COL_BRUT)
+                    cnss_cur = _get_num(self.COL_CNSS_SAL)
+                    base_net = (brut_cur - cnss_cur) if brut_cur > 0.0 else _get_num(self.COL_IMP)
+                    net = round(max(0.0, base_net - _get_num(self.COL_RS) - _get_num(self.COL_CSS)), 3)
                     _set_num(self.COL_NET, net)
         finally:
             self._loading_grid = False

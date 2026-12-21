@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-beta.2 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-beta.3 (Édition Qt)
 
 > **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
 > **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
@@ -26,6 +26,7 @@
 17. [Nouveautés de la Version 0.9.6](#17-nouveautés-de-la-version-096)
 18. [Nouveautés de la Version 1.0.0-beta.1](#18-nouveautés-de-la-version-100-beta1)
 19. [Nouveautés de la Version 1.0.0-beta.2](#19-nouveautés-de-la-version-100-beta2)
+20. [Nouveautés de la Version 1.0.0-beta.3](#20-nouveautés-de-la-version-100-beta3)
 
 ---
 
@@ -587,3 +588,16 @@ Accessibles depuis le menu **Déclaration** :
 * **Configuration complète des formules de calcul des primes** (*Paramètres → Paie & Calendrier → Primes*) : pour chaque prime (*Transport, Présence, Panier, Lait, Salissure, Outillage, Fonction, Rendement, Logement…*), choisissez :
   * le **mode de calcul** : *Prorata jours payés*, *Jours travaillés uniquement* (exclut congés et fériés), *Journalier travaillé* (montant × jours travaillés, ex. prime de lait / panier sans congés ni fériés) ou *Forfait fixe mensuel* ;
   * le régime **Assujettie CNSS** (oui/non) et **Imposable IRPP** (oui/non).
+
+---
+
+## 20. Nouveautés de la Version 1.0.0-beta.3
+
+### 20.1 Circuit de Validation TEJ & Exclusion Stricte des Salaires (Codes 1, 2, 3)
+* **Propagation automatique de l'Accusé PDF TEJ** : l'import d'un Accusé de Dépôt PDF (ou la confirmation manuelle avec N° de confirmation) passe immédiatement les retenues éligibles en **`✅ Déposé sur TEJ`** (badge global + colonne **`Statut TEJ`** dans l'onglet *Retenues*), avec **rattrapage automatique au démarrage** pour tous les anciens dépôts déjà confirmés.
+* **Retenues sur salaires strictement hors TEJ** : les Codes **1** (IRPP salaires), **2** (salaires étrangers) et **3** (CSS salaires) sont exclus de l'export XML TEJ et du marquage TEJ, et s'affichent **`📋 Décl. Employeur`** (déclarés uniquement dans la Déclaration Mensuelle et l'Annexe 1 de la Déclaration Employeur).
+
+### 20.2 Audit & Fiabilisation Générale du Logiciel (337 tests 100 % verts)
+* **Fiscalité mensuelle & Workflow** : fiabilisation de la sauvegarde manuelle TVA (format décimal français), de la validation (`VALIDEE`) et du paiement (`PAYEE`), du verrouillage en lecture seule après validation, de la TFP avec avance formation (couverture à 100 %), de la TCL exportateurs totaux, du Droit de consommation et de la cohérence du PDF DGI (Pages 5, 8 et 9).
+* **RS, TEJ, Factures, Loyers & Tiers** : normalisation uniforme `%`/décimal des taux RS sur `Tiers` et `RetenueDetail`, correction de l'export TEJ Loyers (codes `RS1`), respect du mode « Retenues saisies », déduction exacte des avoirs dans le solde Tiers, exclusion des certificats annulés et nettoyage automatique des loyers résiliés.
+* **Paie, CNSS DS, Congés, IRPP/IS & Déclaration Employeur** : anti-double-comptage des rectificatives sur tous les cumuls annuels (`active_declarations_for_year`), préservation des primes non imposables dans le Net à payer, liquidation IRPP décembre pour les salariés entrés en cours d'année, assiette CNSS trimestrielle hors primes exonérées, calcul mensuel exact du solde de congés (Art. 115), plafond légal 4 enfants combiné sur les étudiants (Art. 40), import Résultat Comptable vers IRPP/IS et suppression du double comptage de la masse salariale dans le RECAP Employeur.

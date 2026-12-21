@@ -34,7 +34,11 @@ from compat_bridge import require_write
 logger = logging.getLogger(__name__)
 
 # Codes et taux importés depuis constants.py (49 codes officiels DGI)
-from constants import CODES_RETENUES as _CODES_RETENUES, TAUX_RETENUES as _TAUX_RETENUES
+from constants import (
+    CODES_RETENUES as _CODES_RETENUES,
+    RS_CODES_SALAIRES_HORS_TEJ,
+    TAUX_RETENUES as _TAUX_RETENUES,
+)
 RETENUE_CODES = sorted(_CODES_RETENUES.items())   # [(code, intitulé), ...]
 RETENUE_TAUX  = _TAUX_RETENUES                    # {code: taux}
 
@@ -59,6 +63,7 @@ DET_COLS = [
     ("Base (D)",      110, Qt.AlignmentFlag.AlignRight),
     ("Taux",           70, Qt.AlignmentFlag.AlignCenter),
     ("Montant (D)",   110, Qt.AlignmentFlag.AlignRight),
+    ("Statut TEJ",    135, Qt.AlignmentFlag.AlignCenter),
 ]
 
 def _fmt_date_fr(val) -> str:
@@ -102,6 +107,7 @@ class RetenueSourceTabQt(QWidget):
         self.db_manager = db_manager
         self.get_current_declaration = current_declaration_callback
         self.refresh_callback = refresh_callback
+        self._decl_tej_conf: str = ""
         self._build_ui()
 
     # ── Construction ─────────────────────────────────────────────────────────
@@ -133,6 +139,12 @@ class RetenueSourceTabQt(QWidget):
         bar_tej.setSpacing(6)
         for b in [self._btn_tej, self._btn_export_tej, self._btn_tej_dashboard, self._btn_sage]:
             bar_tej.addWidget(b)
+        self._lbl_tej_status = QLabel("")
+        self._lbl_tej_status.setStyleSheet(
+            "padding: 3px 10px; border-radius: 10px; font-size: 8.5pt; font-weight: 600;"
+        )
+        self._lbl_tej_status.setVisible(False)
+        bar_tej.addWidget(self._lbl_tej_status)
         bar_tej.addStretch()
         vl.addLayout(bar_tej)
 
@@ -233,7 +245,7 @@ class RetenueSourceTabQt(QWidget):
         if not declaration:
             return
         try:
-            from models import DeclarationMensuelle, PaieMensuelle, RetenueSource, StatutDeclaration
+            from models import DeclarationMensuelle, PaieMensuelle, RetenueSource, StatutDeclaration, TejSubmissionLog
             from sqlalchemy.orm import selectinload
             with self._db_session() as session:
                 decl = (session.query(DeclarationMensuelle)
@@ -262,6 +274,23 @@ class RetenueSourceTabQt(QWidget):
                                         )
                                         .filter_by(id=declaration.id).first())
                     if decl:
+                        # Vérifier s'il existe un dépôt TEJ confirmé (Accusé PDF / N° Confirmation)
+                        self._decl_tej_conf = ""
+                        conf_logs = (
+                            session.query(TejSubmissionLog)
+                            .filter(
+                                TejSubmissionLog.declaration_id == decl.id,
+                                TejSubmissionLog.statut.in_(["Déposé sur TEJ", "Confirmé"]),
+                            )
+                            .order_by(TejSubmissionLog.date_soumission.desc(), TejSubmissionLog.id.desc())
+                            .all()
+                        )
+                        for lg in conf_logs:
+                            cn = (getattr(lg, "confirmation_num", None) or "").strip()
+                            if cn:
+                                self._decl_tej_conf = cn
+                                break
+                        self._update_tej_status_badge(decl.retenue_source)
                         self._populate(decl.retenue_source)
         except Exception as e:
             logger.error(f"RetenueSourceTabQt.load_data: {e}")
@@ -370,11 +399,38 @@ class RetenueSourceTabQt(QWidget):
                      .options(selectinload(RetenueSource.details))
                      .filter_by(id=retenue_id).first())
                 if r:
-                    self._populate_detail(r.details)
+                    self._populate_detail(r.details, retenue_code=r.code)
         except Exception as e:
             logger.error(f"_on_retenue_select: {e}")
 
-    def _populate_detail(self, details):
+    def _update_tej_status_badge(self, retenues) -> None:
+        """Met à jour le badge de statut de dépôt TEJ de la déclaration courante."""
+        if not hasattr(self, "_lbl_tej_status"):
+            return
+        if self._decl_tej_conf:
+            short_ref = self._decl_tej_conf if len(self._decl_tej_conf) <= 18 else f"{self._decl_tej_conf[:15]}…"
+            self._lbl_tej_status.setText(f"✅ Déposé sur TEJ (N° {short_ref})")
+            self._lbl_tej_status.setToolTip(f"Dépôt TEJ confirmé — N° confirmation : {self._decl_tej_conf}")
+            self._lbl_tej_status.setStyleSheet(
+                "background: #dcfce7; color: #166534; border: 1px solid #86efac; "
+                "padding: 3px 10px; border-radius: 10px; font-size: 8.5pt; font-weight: 700;"
+            )
+            self._lbl_tej_status.setVisible(True)
+        elif any(
+            (r.montant or 0) > 0 and r.code not in RS_CODES_SALAIRES_HORS_TEJ
+            for r in (retenues or [])
+        ):
+            self._lbl_tej_status.setText("⏳ Non déposé sur TEJ")
+            self._lbl_tej_status.setToolTip("Aucun accusé de dépôt TEJ confirmé pour cette déclaration.")
+            self._lbl_tej_status.setStyleSheet(
+                "background: #fef9c3; color: #854d0e; border: 1px solid #fde047; "
+                "padding: 3px 10px; border-radius: 10px; font-size: 8.5pt; font-weight: 600;"
+            )
+            self._lbl_tej_status.setVisible(True)
+        else:
+            self._lbl_tej_status.setVisible(False)
+
+    def _populate_detail(self, details, retenue_code: Optional[int] = None):
         t = self._det_table
         t.setSortingEnabled(False)
         t.setUpdatesEnabled(False)
@@ -386,6 +442,33 @@ class RetenueSourceTabQt(QWidget):
                 t.insertRow(row)
                 raw_t = float(d.taux_retenue or 0.0)
                 taux_disp = raw_t * 100.0 if 0.0 < raw_t < 0.5 else raw_t
+                st_tej_raw = (getattr(d, "statut_tej", None) or "").strip()
+                ref_tej_val = (getattr(d, "ref_tej", None) or "").strip()
+                code_ret = getattr(d, "code_retenue", None)
+                if code_ret is None:
+                    code_ret = retenue_code
+                if code_ret in RS_CODES_SALAIRES_HORS_TEJ:
+                    tej_lbl = "📋 Décl. Employeur"
+                    tej_color = QColor("#2563eb")
+                    tej_tip = (
+                        "Retenue sur salaires (Hors TEJ) : déclarée uniquement dans la "
+                        "Déclaration Mensuelle et la Déclaration Employeur (Annexe 1)."
+                    )
+                elif st_tej_raw == "Annulé":
+                    tej_lbl = "❌ Annulé TEJ"
+                    tej_color = QColor("#dc2626")
+                    tej_tip = f"Certificat annulé sur TEJ ({ref_tej_val or self._decl_tej_conf or '—'})"
+                elif ref_tej_val or self._decl_tej_conf:
+                    if st_tej_raw == "Rectifié":
+                        tej_lbl = "✅ Déposé TEJ (Rect.)"
+                    else:
+                        tej_lbl = "✅ Déposé sur TEJ"
+                    tej_color = QColor("#15803d")
+                    tej_tip = f"Déposé sur TEJ — Réf / Confirmation : {ref_tej_val or self._decl_tej_conf}"
+                else:
+                    tej_lbl = "⏳ Non déposé"
+                    tej_color = QColor("#b45309")
+                    tej_tip = "En attente de dépôt TEJ / import d'accusé PDF"
                 vals = [
                     d.nom_beneficiaire or "",
                     d.cin_beneficiaire or "",
@@ -395,9 +478,14 @@ class RetenueSourceTabQt(QWidget):
                     f"{d.base_retenue or 0:.3f}",
                     f"{taux_disp:.1f}%",
                     f"{d.montant_retenue or 0:.3f}",
+                    tej_lbl,
                 ]
                 for c, (v, (_, _, align)) in enumerate(zip(vals, DET_COLS)):
-                    t.setItem(row, c, self._item(v, align))
+                    it_cell = self._item(v, align)
+                    if c == len(DET_COLS) - 1:
+                        it_cell.setForeground(tej_color)
+                        it_cell.setToolTip(tej_tip)
+                    t.setItem(row, c, it_cell)
                 it_det = t.item(row, 0)
                 if it_det:
                     it_det.setData(Qt.ItemDataRole.UserRole, d.id)

@@ -79,8 +79,11 @@ def calculer_irpp_annuel(
     rev = max(0.0, float(revenu_net_avant_deductions or 0.0))
     frais_pro = min(rev * 0.10, 2_000.0) if frais_pro_auto else 0.0
     ded_chef = 300.0 if chef_famille else 0.0
-    ded_enf = min(max(0, nb_enfants or 0), 4) * 100.0
-    ded_etud = max(0, nb_enfants_etudiants or 0) * 1_000.0
+    # Art. 40 CIRPPIS : plafond global de 4 premiers enfants pour (étudiants 1 000 DT + autres enfants 100 DT)
+    nb_etud_cap = min(4, max(0, nb_enfants_etudiants or 0))
+    nb_enf_cap = min(max(0, 4 - nb_etud_cap), max(0, nb_enfants or 0))
+    ded_enf = nb_enf_cap * 100.0
+    ded_etud = nb_etud_cap * 1_000.0
     ded_hand = max(0, nb_enfants_handicapes or 0) * 2_000.0
     nb_par = min(max(0, parents_charge or 0), 2)
     ded_parents = nb_par * min(rev * 0.05, 450.0)
@@ -914,8 +917,30 @@ class IrppIsAcomptesDialogQt(QDialog):
             return
         try:
             from etat_resultat_dialog_qt import calculer_etat_resultat_annuel
-            er = calculer_etat_resultat_annuel(session, self.societe_id, self._spin_annee.value())
-            res_av_imp = max(0.0, round(float(er.get("resultat_avant_impot", 0.0) or 0.0), 3))
+            from models import EtatResultatAnnuel
+            annee_imp = self._spin_annee.value()
+            er_row = session.query(EtatResultatAnnuel).filter_by(
+                societe_id=self.societe_id, annee=annee_imp
+            ).first()
+            er_params = None
+            if er_row is not None:
+                er_params = {
+                    col.name: getattr(er_row, col.name)
+                    for col in EtatResultatAnnuel.__table__.columns
+                    if col.name not in ("id", "societe_id", "annee", "updated_at")
+                }
+            er = calculer_etat_resultat_annuel(session, self.societe_id, annee_imp, params=er_params)
+            res_av_imp = max(
+                0.0,
+                round(
+                    float(
+                        er.get("resultat_comptable")
+                        if er.get("resultat_comptable") is not None
+                        else (er.get("resultat_avant_impot", 0.0) or 0.0)
+                    ),
+                    3,
+                ),
+            )
             reg = self._combo_regime.currentData() or "IS"
             loyers_prod_er = round(float(er.get("loyers_produits_annuels", 0.0) or 0.0), 3)
             if reg == "IS":
@@ -955,19 +980,36 @@ class IrppIsAcomptesDialogQt(QDialog):
         try:
             from models import FactureVente
             from utils_fiscal import active_declarations_for_year
-            decl_ids = list(active_declarations_for_year(session, self.societe_id, self._spin_annee.value()).keys())
-            if not decl_ids:
+            from utils_math import ratio_exercice_n
+            an_imp = self._spin_annee.value()
+            decl_ids = list(active_declarations_for_year(session, self.societe_id, an_imp).keys())
+            decl_ids_n1 = list(active_declarations_for_year(session, self.societe_id, an_imp + 1).keys())
+            if not decl_ids and not decl_ids_n1:
                 styled_info(self, "Information", "Aucune déclaration mensuelle trouvée pour cet exercice.")
                 return
-            fvs = session.query(FactureVente).filter(FactureVente.declaration_id.in_(decl_ids)).all()
+            fvs = session.query(FactureVente).filter(FactureVente.declaration_id.in_(decl_ids)).all() if decl_ids else []
+            fvs_n1 = (
+                session.query(FactureVente)
+                .filter(FactureVente.declaration_id.in_(decl_ids_n1), FactureVente.is_facture_n1.is_(True))
+                .all()
+                if decl_ids_n1 else []
+            )
             ca_loc = 0.0
             ca_exp = 0.0
             for fv in fvs:
                 sign = -1.0 if (getattr(fv, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
+                ratio = ratio_exercice_n(fv)
                 if (getattr(fv, "type_vente", "normale") or "").lower() == "export":
-                    ca_exp += sign * float(fv.total_ttc or 0.0)
+                    ca_exp += sign * float(fv.total_ttc or 0.0) * ratio
                 else:
-                    ca_loc += sign * float(fv.total_ttc or 0.0)
+                    ca_loc += sign * float(fv.total_ttc or 0.0) * ratio
+            for fv in fvs_n1:
+                sign = -1.0 if (getattr(fv, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
+                ratio_n1 = float(getattr(fv, "pourcentage_n1", 100.0) or 100.0) / 100.0
+                if (getattr(fv, "type_vente", "normale") or "").lower() == "export":
+                    ca_exp += sign * float(fv.total_ttc or 0.0) * ratio_n1
+                else:
+                    ca_loc += sign * float(fv.total_ttc or 0.0) * ratio_n1
             self._sp_ca_loc.setValue(max(0.0, round(ca_loc, 3)))
             self._sp_ca_exp.setValue(max(0.0, round(ca_exp, 3)))
             self._recalc()
@@ -1022,9 +1064,11 @@ class IrppIsAcomptesDialogQt(QDialog):
             self._lbl_ha_pen_net.setText(f"Abatt. −{ha['abatt_pensions']:,.3f} D → Net : {ha['pensions_net']:,.3f} D")
 
             rev_act = self._sp_rev_irpp.value()
-            # Les frais pro 10% (case) s'appliquent sur le revenu principal uniquement si aucun salaire séparé n'est saisi
+            # Les frais pro 10% (max 2 000 D) ne s'appliquent QUE sur le revenu principal (jamais sur foncier/pensions/capitaux)
             frais_pro_principal = self._chk_frais_pro.isChecked() and (self._sp_rev_sal.value() <= 0.0)
-            rev_global_brut = round(rev_act + ha["total_hors_activite_net"], 3)
+            abatt_frais_pro_act = round(min(max(0.0, rev_act) * 0.10, 2_000.0), 3) if frais_pro_principal else 0.0
+            rev_act_net = max(0.0, round(rev_act - abatt_frais_pro_act, 3))
+            rev_global_brut = round(rev_act_net + ha["total_hors_activite_net"], 3)
             self._lbl_ha_total.setText(
                 f"Total revenus nets hors activité : {ha['total_hors_activite_net']:,.3f} D  |  "
                 f"Revenu net global (Activité + Hors activité) : {rev_global_brut:,.3f} D"
@@ -1033,7 +1077,7 @@ class IrppIsAcomptesDialogQt(QDialog):
                 revenu_net_avant_deductions=rev_global_brut,
                 chef_famille=self._chk_chef.isChecked(),
                 nb_enfants=self._sp_enfants.value(),
-                frais_pro_auto=frais_pro_principal,
+                frais_pro_auto=False,
                 autres_deductions=self._sp_autres_ded.value(),
                 css_taux_pct=self._sp_css_irpp.value(),
                 bareme=self._bareme_irpp,

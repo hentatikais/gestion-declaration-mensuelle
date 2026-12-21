@@ -475,8 +475,9 @@ class TiersFacturesWidget(QWidget):
                 for fa, mois, annee in achats:
                     if not can_access_societe(_cur_user, fa.societe_id):
                         continue
-                    # Récupérer le détail de retenue associé à la facture
-                    rd = rd_map.get(fa.retenue_detail_id) if fa.retenue_detail_id else None
+                    # Récupérer le détail de retenue associé à la facture (ignorer les certificats Annulés)
+                    rd_raw = rd_map.get(fa.retenue_detail_id) if fa.retenue_detail_id else None
+                    rd = None if (rd_raw is not None and (getattr(rd_raw, "statut_tej", "Actif") or "Actif") == "Annulé") else rd_raw
                     rs_taux = float(rd.taux_retenue or 0.0) if rd else None
                     rs_montant = float(rd.montant_retenue or 0.0) if rd else None
                     rs_decl_id = (rd.declaration_id or fa.declaration_id) if rd else None
@@ -634,12 +635,14 @@ class TiersFacturesWidget(QWidget):
             self._table.insertRow(row)
 
             sens_str = "📉 Achat" if it["sens"] == "Achat" else "📈 Vente"
-            ht = it["ht"]
-            tva = it["tva"]
-            ttc = it["ttc"]
-            tot_ht += ht
-            tot_tva += tva
-            tot_ttc += ttc
+            is_avoir = str(it.get("type", "")).strip().lower().startswith("avoir")
+            sign = -1.0 if is_avoir else 1.0
+            ht = float(it["ht"] or 0.0)
+            tva = float(it["tva"] or 0.0)
+            ttc = float(it["ttc"] or 0.0)
+            tot_ht += sign * abs(ht)
+            tot_tva += sign * abs(tva)
+            tot_ttc += sign * abs(ttc)
             # La RS n'est soustraite du solde fournisseur QU'après dépôt TEJ confirmé
             # (avec N° de confirmation), et un certificat groupé (N factures) n'est
             # compté QU'UNE SEULE FOIS pour son montant déclaré.

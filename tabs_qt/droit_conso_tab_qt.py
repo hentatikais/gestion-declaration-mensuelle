@@ -322,9 +322,12 @@ class DroitConsoTabQt(QWidget):
                     setattr(dc, q_attr, self._prod_spins[q_attr].value())
                     setattr(dc, t_attr, self._prod_taux[t_attr].value())
                     setattr(dc, m_attr, round(self._prod_spins[q_attr].value() * self._prod_taux[t_attr].value(), 3))
-                for b_attr in ("achats_locaux_base", "achats_importes_base"):
-                    if b_attr in self._prod_spins:
-                        setattr(dc, b_attr, self._prod_spins[b_attr].value())
+                ach_loc_val = self._prod_spins.get("achats_locaux_base", _NullSpin()).value()
+                ach_imp_val = self._prod_spins.get("achats_importes_base", _NullSpin()).value()
+                dc.achats_locaux_base = ach_loc_val
+                dc.achats_importes_base = ach_imp_val
+                dc.achats_locaux_montant = ach_loc_val
+                dc.achats_importes_montant = ach_imp_val
                 dc.report_mois_precedent = self._report_spin.value()
                 dc.montants_recuperes    = self._recuperes_spin.value()
                 try:
@@ -334,8 +337,9 @@ class DroitConsoTabQt(QWidget):
                 dc.dc_a_payer = dc_val
                 dc.reste_du   = dc_val
                 dc.total_ventes_dc = sum(float(self._prod_lbls[m_attr].text().replace(" D", "")) for _, _, _, m_attr, _, _ in DC_PRODUCTS)
-                dc.total_achats_dc = (self._prod_spins.get("achats_locaux_base", _NullSpin()).value() +
-                                      self._prod_spins.get("achats_importes_base", _NullSpin()).value())
+                dc.total_achats_dc = round(ach_loc_val + ach_imp_val, 3)
+                session.flush()
+                d.calculate_total()
             self.refresh_callback()
             return True
         except Exception as e:

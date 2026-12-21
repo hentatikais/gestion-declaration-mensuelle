@@ -542,17 +542,19 @@ class PDFGenerator:
             self._draw_text(c, 5, 'tva_13_tva', self.format_number(declaration.tva.ca_taux_13_tva))
             self._draw_text(c, 5, 'tva_19_base', self.format_number(declaration.tva.ca_taux_19_base))
             self._draw_text(c, 5, 'tva_19_tva', self.format_number(declaration.tva.ca_taux_19_tva))
-            # Total base TVA collectée (somme des 3 bases)
+            # Total base TVA collectée (somme des bases 7%, 13%, 19% + autres taux)
             tva_total_base_col = (
                 (declaration.tva.ca_taux_7_base  or 0) +
                 (declaration.tva.ca_taux_13_base or 0) +
-                (declaration.tva.ca_taux_19_base or 0)
+                (declaration.tva.ca_taux_19_base or 0) +
+                (getattr(declaration.tva, 'ca_taux_autre_base', 0) or 0)
             )
-            # Total montant TVA collectée
+            # Total montant TVA collectée (inclut autres taux)
             tva_total_col = (
                 (declaration.tva.ca_taux_7_tva  or 0) +
                 (declaration.tva.ca_taux_13_tva or 0) +
-                (declaration.tva.ca_taux_19_tva or 0)
+                (declaration.tva.ca_taux_19_tva or 0) +
+                (getattr(declaration.tva, 'ca_taux_autre_tva', 0) or 0)
             )
             self._draw_text(c, 5, 'tva_total_base_collectee', self.format_number(tva_total_base_col))
             self._draw_text(c, 5, 'tva_total_collectee',      self.format_number(tva_total_col))
@@ -725,10 +727,11 @@ class PDFGenerator:
         # --- Page 8 : Timbre fiscal, Taxe hôtelière, TCL ---
         if declaration.taxes_municipales:
             tm = declaration.taxes_municipales
-            self._draw_text(c, 8, 'tcl_assiette', self.format_number(tm.tcl_base))
+            tcl_assiette_tot = float(tm.tcl_base or 0.0) + float(getattr(tm, 'tcl_ca_export', 0.0) or 0.0)
+            self._draw_text(c, 8, 'tcl_assiette', self.format_number(tcl_assiette_tot))
             self._draw_text(c, 8, 'tcl_taxe_due', self.format_number(tm.tcl_taxe_due))
             if not getattr(tm, 'hotel_exonere', False) and (tm.hotel_montant or 0) > 0:
-                hotel_base = getattr(tm, 'hotel_ca', None) or (tm.hotel_montant / 0.02)
+                hotel_base = getattr(tm, 'hotel_base_nuitees', None) or getattr(tm, 'hotel_ca', None) or 0.0
                 self._draw_text(c, 8, 'hotel_base_p8', self.format_number(hotel_base))
                 self._draw_text(c, 8, 'hotel_montant_p8', self.format_number(tm.hotel_montant))
 
@@ -754,9 +757,11 @@ class PDFGenerator:
             self._draw_text(c, 9, 'tcl_restant_du', self.format_number(tm.tcl_restant_du))
 
         # ── Droit de licence (معلوم الإجازة — page 9) ──
-        licence_montant = sum((t.montant or 0) for t in declaration.autres_taxes_ca if t.code == 18)
-        if licence_montant <= 0 and declaration.taxes_municipales:
-            licence_montant = getattr(declaration.taxes_municipales, 'licence_montant', 0) or 0
+        licence_montant = (
+            (getattr(declaration.taxes_municipales, 'licence_montant', 0) or 0)
+            if declaration.taxes_municipales
+            else 0
+        )
         if licence_montant > 0:
             self._draw_text(c, 9, 'licence_commune_p9', getattr(declaration.societe, 'ville', '') or 'Tunis')
             self._draw_text(c, 9, 'licence_total_p9', self.format_number(licence_montant))
@@ -788,11 +793,7 @@ class PDFGenerator:
         total_tva = declaration.tva.tva_a_payer if declaration.tva else 0
         _draw_recap_row('total_tva', total_tva)
 
-        codes_taxes_mun = [17, 18]
-        total_autres = sum(
-            t.montant or 0 for t in declaration.autres_taxes_ca
-            if t.code not in codes_taxes_mun
-        )
+        total_autres = sum(t.montant or 0 for t in declaration.autres_taxes_ca)
         _draw_recap_row('total_autres_taxes', total_autres)
 
         _draw_recap_row('total_timbre', timbre_total)
@@ -802,8 +803,6 @@ class PDFGenerator:
             if (declaration.taxes_municipales and not declaration.taxes_municipales.hotel_exonere)
             else 0
         )
-        if hotel_montant <= 0:
-            hotel_montant = sum(t.montant or 0 for t in declaration.autres_taxes_ca if t.code == 17)
         _draw_recap_row('total_taxes_hotelieres', hotel_montant)
 
         tcl_montant = declaration.taxes_municipales.tcl_restant_du if declaration.taxes_municipales else 0

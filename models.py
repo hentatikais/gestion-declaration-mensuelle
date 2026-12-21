@@ -404,7 +404,7 @@ class DeclarationMensuelle(Base):
         d: Any = self
         d.statut = StatutDeclaration.VALIDEE
         d.date_validation = datetime.now()
-        d.validee_par = user.id
+        d.validee_par = getattr(user, "id", None) if user is not None else None
         return self
     
     @property
@@ -429,9 +429,10 @@ class DeclarationMensuelle(Base):
         if self.retenue_source:
             total += sum(r.montant for r in self.retenue_source if r.montant)
             
-        # 3. TFP (net après avance formation)
+        # 3. TFP (net après avance formation — 0.0 si entièrement couverte)
         if self.tfp:
-            total += (self.tfp.reste_a_payer or self.tfp.taxe_due or 0.0)
+            tfp_due = self.tfp.reste_a_payer if self.tfp.reste_a_payer is not None else (self.tfp.taxe_due or 0.0)
+            total += float(tfp_due or 0.0)
             
         # 4. FOPROLOS
         if self.foprolos:
@@ -454,18 +455,17 @@ class DeclarationMensuelle(Base):
         tmun = self.taxes_municipales
         tcl_restant = (tmun.tcl_restant_du or 0.0) if tmun else 0.0
         tcl_base = (tmun.tcl_base or 0.0) if tmun else 0.0
+        tcl_export = (getattr(tmun, "tcl_ca_export", 0.0) or 0.0) if tmun else 0.0
 
-        if (tcl_restant == 0.0 or tcl_base == 0.0) and self.factures_vente:
+        if tcl_restant == 0.0 and tcl_base == 0.0 and tcl_export == 0.0 and self.factures_vente:
             ca_ventes = sum(
                 (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1)
                 * abs(float(f.total_ttc or 0.0))
                 for f in self.factures_vente
             )
             if ca_ventes > 0:
-                if tcl_base == 0.0:
-                    tcl_base = ca_ventes
-                if tcl_restant == 0.0:
-                    tcl_restant = round(ca_ventes * 0.002, 3)
+                tcl_base = ca_ventes
+                tcl_restant = round(ca_ventes * 0.002, 3)
 
         if tcl_restant > 0.0:
             mun_total += tcl_restant
@@ -616,7 +616,7 @@ class DeclarationMensuelle(Base):
         d.mode_paiement = mode
         d.reference_paiement = reference
         d.banque = banque
-        d.payee_par = user.id
+        d.payee_par = getattr(user, "id", None) if user is not None else None
         
         if d.montant_paye >= d.montant_total:
             d.statut = StatutDeclaration.PAYEE
@@ -652,8 +652,6 @@ class DeclarationMensuelle(Base):
             montant_total=self.montant_total,
             date_creation=datetime.now(),
         )
-        d: Any = self
-        d.type_declaration = TypeDeclaration.RECTIFICATIVE
         session.add(rectif)
         session.flush()
 

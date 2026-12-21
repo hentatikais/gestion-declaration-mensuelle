@@ -707,5 +707,208 @@ def test_rectificative_mixte_xml_generation_and_import(tmp_path, monkeypatch):
     assert dlg_by_num["FAC-SUP-002"]["rectif_action"] == "Supprimer"
 
 
+def test_import_accuse_pdf_marks_retenues_deposees_tej(tmp_path, monkeypatch):
+    """Vérifie que l'import d'un Accusé de Dépôt PDF TEJ passe les RetenueDetail en 'Déposé sur TEJ'
+    (ref_tej renseigné, badge et colonne Statut TEJ dans RetenueSourceTabQt, et already_declared_tej dans TejExportDialog)."""
+    from datetime import date
+    from typing import Any
+    from PySide6.QtWidgets import QFileDialog
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    import export_tej
+    import msgbox_qt
+    from export_tej import TejDashboardDialog, TejExportDialog
+    from models import Base, DeclarationMensuelle, FactureAchat, RetenueDetail, RetenueSource, Societe, TejSubmissionLog, Tiers
+    from tabs_qt.retenue_source_tab_qt import RetenueSourceTabQt
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+
+    class _DummyDb:
+        def get_session(self):
+            return Session()
+
+    db = _DummyDb()
+    with db.get_session() as s:
+        soc: Any = Societe(raison_sociale="ACCUSE TEST SARL", identifiant_fiscal="1920307V/A/M/000")
+        s.add(soc)
+        s.flush()
+        decl: Any = DeclarationMensuelle(societe_id=soc.id, mois=11, annee=2026)
+        s.add(decl)
+        s.flush()
+        f1: Any = Tiers(
+            societe_id=soc.id, nom="FOURN ACCUSE", identifiant_fiscal="1406273K/P/M/000",
+            type_tiers="Fournisseur", rs_applicable=True, rs_defaut_taux=0.015, rs_defaut_code="32",
+        )
+        s.add(f1)
+        s.flush()
+        rs32: Any = RetenueSource(declaration_id=decl.id, code=32, intitule="Achats 1.5%", assiette=2000.0, taux=0.015, montant=30.0)
+        rs1_sal: Any = RetenueSource(declaration_id=decl.id, code=1, intitule="Traitements et salaires", assiette=1500.0, taux=0.0, montant=120.0)
+        s.add_all([rs32, rs1_sal])
+        s.flush()
+        rd1: Any = RetenueDetail(
+            declaration_id=decl.id, retenue_id=rs32.id, tiers_id=f1.id, code_retenue=32,
+            nom_beneficiaire="FOURN ACCUSE", identifiant_fiscal_beneficiaire="1406273K/P/M/000",
+            base_retenue=2000.0, taux_retenue=0.015, montant_retenue=30.0,
+            num_cert="FAC-ACC-001", ref_tej=None, statut_tej="Actif",
+        )
+        rd_sal: Any = RetenueDetail(
+            declaration_id=decl.id, retenue_id=rs1_sal.id, tiers_id=None, code_retenue=1,
+            nom_beneficiaire="SALARIE TEST", cin_beneficiaire="01234567",
+            base_retenue=1500.0, taux_retenue=0.08, montant_retenue=120.0,
+            num_cert=None, ref_tej=None, statut_tej="Actif",
+        )
+        s.add_all([rd1, rd_sal])
+        s.flush()
+        fac1: Any = FactureAchat(
+            societe_id=soc.id, declaration_id=decl.id, fournisseur="FOURN ACCUSE", fournisseur_tiers_id=f1.id,
+            facture_numero="FAC-ACC-001", date_facture=date(2026, 11, 10),
+            total_ht=2000.0, total_tva=0.0, timbre=0.0, total_ttc=2000.0,
+            retenue_detail_id=rd1.id,
+        )
+        s.add(fac1)
+        s.commit()
+        soc_id: int = int(soc.id)
+        decl_id: int = int(decl.id)
+
+    fake_pdf = tmp_path / "accuse_tej.pdf"
+    fake_pdf.write_bytes(b"%PDF-1.4")
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **kw: (str(fake_pdf), "PDF"))
+    monkeypatch.setattr(
+        TejDashboardDialog,
+        "_parse_accuse_pdf",
+        staticmethod(lambda _fp: {
+            "reference": "CONF202611009988",
+            "filename": "1920307V-2026-11-0.xml",
+            "mf": "1920307V",
+            "annee": 2026,
+            "mois": 11,
+            "acte_depot": 0,
+            "nb_certificats": 1,
+            "total_rs": 30.0,
+        }),
+    )
+    monkeypatch.setattr(export_tej, "styled_info", lambda *a, **kw: None)
+    monkeypatch.setattr(msgbox_qt, "styled_info", lambda *a, **kw: None)
+
+    dash = TejDashboardDialog(None, db, societe_id=soc_id, declaration_id=decl_id)
+    dash._import_accuse_pdf()
+
+    # 1. Vérifier que TejSubmissionLog et RetenueDetail sont bien passés en Déposé sur TEJ
+    with db.get_session() as s:
+        lg: Any = s.query(TejSubmissionLog).filter_by(declaration_id=decl_id).first()
+        assert lg is not None
+        assert lg.statut == "Déposé sur TEJ"
+        assert lg.confirmation_num == "CONF202611009988"
+
+        rd_after: Any = s.query(RetenueDetail).filter_by(declaration_id=decl_id, num_cert="FAC-ACC-001").first()
+        assert rd_after is not None
+        assert rd_after.ref_tej == "CONF202611009988"
+        assert rd_after.statut_tej == "Actif"
+
+        # La RS sur salaires (Code 1) est hors TEJ et ne doit pas recevoir de ref_tej
+        rd_sal_after: Any = s.query(RetenueDetail).filter_by(declaration_id=decl_id, code_retenue=1).first()
+        assert rd_sal_after is not None
+        assert rd_sal_after.ref_tej is None
+
+    # 2. Vérifier l'affichage dans RetenueSourceTabQt (badge + colonne Statut TEJ)
+    with db.get_session() as s:
+        decl_obj: Any = s.query(DeclarationMensuelle).filter_by(id=decl_id).first()
+    tab = RetenueSourceTabQt(db, lambda: decl_obj, lambda: None)
+    tab.load_data(decl_obj)
+    assert "Déposé sur TEJ" in tab._lbl_tej_status.text()
+    # Retrouver les lignes par code (indépendant du sens de tri Qt)
+    row_by_code = {}
+    for r_idx in range(tab._ret_table.rowCount()):
+        it_c = tab._ret_table.item(r_idx, 0)
+        if it_c is not None:
+            row_by_code[it_c.text().strip()] = r_idx
+    assert "1" in row_by_code and "32" in row_by_code
+
+    tab._on_retenue_select(row_by_code["1"])
+    assert tab._det_table.rowCount() == 1
+    item_sal = tab._det_table.item(0, 8)
+    assert item_sal is not None
+    assert "Décl. Employeur" in item_sal.text()
+
+    tab._on_retenue_select(row_by_code["32"])
+    assert tab._det_table.rowCount() == 1
+    item_tej = tab._det_table.item(0, 8)
+    assert item_tej is not None
+    assert "Déposé sur TEJ" in item_tej.text()
+
+    # 3. Vérifier que TejExportDialog reconnaît immédiatement la facture comme déjà déclarée TEJ
+    monkeypatch.setattr(TejExportDialog, "_state_file_path", staticmethod(lambda: tmp_path / "no_state.json"))
+    exp_dlg = TejExportDialog(None, db, decl_id)
+    assert exp_dlg._rb_rectif.isChecked()
+    assert exp_dlg.invoices_data[0]["already_declared_tej"] is True
+
+
+def test_backfill_old_confirmed_tej_deposits():
+    """Vérifie que le rattrapage automatique au démarrage (_backfill_confirmed_tej_deposits)
+    met bien à jour ref_tej sur les anciens dépôts déjà confirmés (hors salaires codes 1/2/3)."""
+    from typing import Any
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from database_pg import DatabaseManager
+    from models import Base, DeclarationMensuelle, RetenueDetail, RetenueSource, Societe, TejSubmissionLog
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+
+    mgr = object.__new__(DatabaseManager)
+    mgr.get_session = lambda: Session()  # type: ignore[method-assign]
+
+    with mgr.get_session() as s:
+        soc: Any = Societe(raison_sociale="OLD DEPOT SARL", identifiant_fiscal="1920307V/A/M/000")
+        s.add(soc)
+        s.flush()
+        decl: Any = DeclarationMensuelle(societe_id=soc.id, mois=10, annee=2026)
+        s.add(decl)
+        s.flush()
+        rs32: Any = RetenueSource(declaration_id=decl.id, code=32, intitule="Achats 1.5%", assiette=2000.0, taux=0.015, montant=30.0)
+        rs1: Any = RetenueSource(declaration_id=decl.id, code=1, intitule="Salaires", assiette=1500.0, taux=0.0, montant=100.0)
+        s.add_all([rs32, rs1])
+        s.flush()
+        s.add_all([
+            RetenueDetail(
+                declaration_id=decl.id, retenue_id=rs32.id, code_retenue=32,
+                nom_beneficiaire="OLD FOURN", base_retenue=2000.0, taux_retenue=0.015, montant_retenue=30.0,
+                num_cert="FAC-OLD-01", ref_tej=None, statut_tej="Actif",
+            ),
+            RetenueDetail(
+                declaration_id=decl.id, retenue_id=rs1.id, code_retenue=1,
+                nom_beneficiaire="OLD SALARIE", base_retenue=1500.0, taux_retenue=0.0, montant_retenue=100.0,
+                num_cert=None, ref_tej=None, statut_tej="Actif",
+            ),
+            TejSubmissionLog(
+                declaration_id=decl.id, societe_id=soc.id, acte_depot=0, annee=2026, mois=10,
+                filename="1920307V-2026-10-0.xml", statut="Déposé sur TEJ",
+                confirmation_num="OLDCONF202610",
+            ),
+        ])
+        s.commit()
+        decl_id: int = int(decl.id)
+
+    n1 = mgr._backfill_confirmed_tej_deposits()
+    assert n1 == 1
+    # Idempotence : un second passage ne modifie rien
+    n2 = mgr._backfill_confirmed_tej_deposits()
+    assert n2 == 0
+
+    with mgr.get_session() as s:
+        rd_ach: Any = s.query(RetenueDetail).filter_by(declaration_id=decl_id, code_retenue=32).first()
+        rd_sal: Any = s.query(RetenueDetail).filter_by(declaration_id=decl_id, code_retenue=1).first()
+        assert rd_ach is not None and rd_ach.ref_tej == "OLDCONF202610"
+        assert rd_sal is not None and rd_sal.ref_tej is None
+
+
+
+
 
 

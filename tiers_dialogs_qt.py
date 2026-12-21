@@ -1459,8 +1459,10 @@ class TiersSearchDialogQt(QDialog):
                 type_str = tiers_roles_label(tiers, societe_id=selected_soc_id)
                 if getattr(tiers, 'rs_applicable', False) and getattr(tiers, 'rs_defaut_taux', None) is not None:
                     code_str = f" (C{tiers.rs_defaut_code})" if getattr(tiers, 'rs_defaut_code', None) else ""
-                    rs_str = f"{tiers.rs_defaut_taux * 100:.1f}%{code_str}"
-                    rs_sort = float(tiers.rs_defaut_taux)
+                    rs_raw = float(tiers.rs_defaut_taux)
+                    rs_dec = (rs_raw / 100.0) if rs_raw > 0.5 else rs_raw
+                    rs_str = f"{rs_dec * 100:.1f}%{code_str}"
+                    rs_sort = rs_dec
                 elif getattr(tiers, 'rs_applicable', False):
                     rs_str = "Oui"
                     rs_sort = 0.0
@@ -3973,9 +3975,10 @@ class TiersCreateDialogQt(QDialog):
                     rs_taux = getattr(t, 'rs_defaut_taux', None)
                     rs_code = getattr(t, 'rs_defaut_code', None)
                     if rs_taux is not None:
+                        rs_taux_dec = (float(rs_taux) / 100.0) if float(rs_taux) > 0.5 else float(rs_taux)
                         for i in range(self._rs_taux_combo.count()):
                             d = self._rs_taux_combo.itemData(i)
-                            if d and isinstance(d, dict) and abs(d.get("taux", 0) - rs_taux) < 0.0001:
+                            if d and isinstance(d, dict) and abs(d.get("taux", 0) - rs_taux_dec) < 0.0001:
                                 if rs_code is None or d.get("code") == rs_code:
                                     self._rs_taux_combo.setCurrentIndex(i)
                                     break

@@ -367,17 +367,19 @@ class TFPFoprolosTabQt(QWidget):
             self._recalc_tfp()
 
     def _compute_annual_tfp(self, session, decl):
-        """TFP annuelle et avance déjà consommée (autres mois)."""
+        """TFP annuelle et avance déjà consommée (autres mois actifs — sans double comptage rectificatives)."""
         from models import DeclarationMensuelle
         from sqlalchemy.orm import joinedload
+        from utils_fiscal import active_declarations_for_year
+        active_map = active_declarations_for_year(session, decl.societe_id, decl.annee)
+        other_ids = [did for did, m in active_map.items() if did != decl.id and m != decl.mois]
+        if not other_ids:
+            return 0.0, 0.0
         autres = (
             session.query(DeclarationMensuelle)
             .options(joinedload(DeclarationMensuelle.tfp))
-            .filter(
-                DeclarationMensuelle.societe_id == decl.societe_id,
-                DeclarationMensuelle.annee == decl.annee,
-                DeclarationMensuelle.id != decl.id,
-            ).all()
+            .filter(DeclarationMensuelle.id.in_(other_ids))
+            .all()
         )
         tfp_total = sum(d.tfp.taxe_due or 0 for d in autres if d.tfp)
         avance_total = sum(
@@ -547,6 +549,8 @@ class TFPFoprolosTabQt(QWidget):
                 fopro.taux              = self._fopro_taux_spin.value()
                 fopro.contribution_due  = round(
                     fopro.base_contribution * fopro.taux, 3)
+                session.flush()
+                decl_obj.calculate_total()
 
             self.refresh_callback()
             return True

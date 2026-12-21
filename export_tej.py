@@ -1058,6 +1058,7 @@ class TejXmlExporter:
         acte_depot: int = 0,
         custom_items: Optional[List[Dict[str, Any]]] = None,
         rectif_action: str = "Ajouter",
+        force_retenues: bool = False,
     ) -> Tuple[str, List[str]]:
         """Génère le document XML conforme au cahier des charges TEJ pour une déclaration.
         
@@ -1424,16 +1425,20 @@ class TejXmlExporter:
                         root.append(buckets_xml["Ajouter"])
 
             else:
-                # ── Cas B : Fallback automatique : Factures d'achat >= 1000 DT ou Retenues existantes ──
-                auto_invoices = self.load_invoices_for_tej(declaration_id, seuil_ttc=1000.0, include_under_threshold=False)
-                if auto_invoices:
-                    return self.generate_xml(
-                        declaration_id, acte_depot, custom_items=auto_invoices, rectif_action=rectif_action
-                    )
+                # ── Cas B : Fallback automatique (sauf si l'utilisateur a choisi explicitement "Retenues saisies") ──
+                if not force_retenues:
+                    auto_invoices = self.load_invoices_for_tej(declaration_id, seuil_ttc=1000.0, include_under_threshold=False)
+                    if auto_invoices:
+                        return self.generate_xml(
+                            declaration_id, acte_depot, custom_items=auto_invoices, rectif_action=rectif_action
+                        )
 
-                # Si aucune facture d'achat >= 1000 DT, lire les lignes RetenueDetail
+                # Si aucune facture d'achat >= 1000 DT, lire les lignes RetenueDetail (hors salaires codes 1/2/3)
+                from constants import RS_CODES_SALAIRES_HORS_TEJ
                 all_details: List[RetenueDetail] = []
                 for rs in decl.retenue_source:
+                    if rs.code in RS_CODES_SALAIRES_HORS_TEJ:
+                        continue
                     for det in rs.details:
                         if getattr(det, 'statut_tej', 'Actif') != 'Annulé':
                             all_details.append(det)
@@ -1558,7 +1563,8 @@ class TejXmlExporter:
                     for det in details_list:
                         d_any: Any = det
                         base = float(d_any.base_retenue or 0.0)
-                        taux = float(d_any.taux_retenue or 0.0)
+                        raw_t_b = float(d_any.taux_retenue or 0.0)
+                        taux = (raw_t_b / 100.0) if raw_t_b > 0.5 else raw_t_b
                         code_dgi = int(d_any.code_retenue or 29)
 
                         id_type_op = DGI_TO_TEJ_OPERATION.get(code_dgi)
@@ -1805,17 +1811,14 @@ class TejXmlExporter:
                         tiers.rs_applicable = True
                         changed_fields.append("RS applicable=Oui")
 
-                    # Mettre à jour le taux si l'utilisateur l'a corrigé dans le dialog
-                    taux_en_pct = taux_custom * 100.0  # stocké en % dans la base (ex: 1.5)
+                    # Mettre à jour le taux si l'utilisateur l'a corrigé dans le dialog (stocké en décimal ex: 0.015)
+                    taux_dec = (taux_custom / 100.0) if taux_custom > 0.5 else taux_custom
+                    taux_en_pct = taux_dec * 100.0
                     taux_base_actuel = float(tiers.rs_defaut_taux or 0.0)
-                    # Normaliser la valeur en base (peut être stockée en % ou en décimal)
-                    if taux_base_actuel > 0.5:
-                        taux_base_norm = taux_base_actuel  # déjà en %
-                    else:
-                        taux_base_norm = taux_base_actuel * 100.0
+                    taux_base_norm = taux_base_actuel if taux_base_actuel > 0.5 else (taux_base_actuel * 100.0)
 
-                    if abs(taux_en_pct - taux_base_norm) > 0.001:
-                        tiers.rs_defaut_taux = taux_en_pct
+                    if abs(taux_en_pct - taux_base_norm) > 0.001 or taux_base_actuel > 0.5:
+                        tiers.rs_defaut_taux = round(taux_dec, 6)
                         changed_fields.append(f"Taux RS={taux_en_pct:.2f}%")
 
                     if tiers.rs_defaut_code != code_dgi:
@@ -1844,11 +1847,16 @@ class TejXmlExporter:
         acte_depot: int = 0,
         custom_items: Optional[List[Dict[str, Any]]] = None,
         rectif_action: str = "Ajouter",
+        force_retenues: bool = False,
     ) -> Tuple[bool, str, List[str]]:
         """Génère et sauvegarde le fichier XML TEJ sur le disque."""
         try:
             xml_content, warnings = self.generate_xml(
-                declaration_id, acte_depot, custom_items=custom_items, rectif_action=rectif_action
+                declaration_id,
+                acte_depot,
+                custom_items=custom_items,
+                rectif_action=rectif_action,
+                force_retenues=force_retenues,
             )
             os.makedirs(os.path.dirname(os.path.abspath(filepath)), exist_ok=True)
             with open(filepath, "w", encoding="utf-8") as f:
@@ -1857,6 +1865,128 @@ class TejXmlExporter:
         except Exception as e:
             logger.error(f"Erreur export_to_file TEJ: {e}", exc_info=True)
             return False, str(e), []
+
+
+def marquer_retenues_deposees_tej(
+    session,
+    declaration_id: Optional[int],
+    confirmation_num: str,
+    xml_content: str = "",
+    filepath: str = "",
+) -> int:
+    """Met à jour les lignes RetenueDetail de la déclaration suite à un dépôt TEJ confirmé
+    (import d'Accusé de Dépôt PDF ou validation manuelle avec N° de confirmation).
+
+    - Si le XML du dépôt est disponible, met à jour précisément les certificats présents dans
+      AjouterCertificats / ModifierCertificats (ref_tej + statut_tej) et marque Annulé ceux
+      de SupprimerCertificats.
+    - Si le XML n'est pas archivé ou qu'aucune référence ne correspond, marque l'ensemble des
+      RetenueDetail actives de la déclaration comme déposées sur TEJ (ref_tej = confirmation_num).
+    """
+    if not declaration_id or not (confirmation_num or "").strip():
+        return 0
+
+    from constants import RS_CODES_SALAIRES_HORS_TEJ
+    from models import FactureAchat, RetenueDetail
+
+    conf = confirmation_num.strip()
+    refs_add: set[str] = set()
+    refs_mod: set[str] = set()
+    refs_del: set[str] = set()
+
+    xml_raw = (xml_content or "").strip()
+    root = None
+    try:
+        if xml_raw:
+            root = ET.fromstring(xml_raw.encode("utf-8"))
+        elif filepath and os.path.exists(filepath):
+            root = ET.parse(filepath).getroot()
+    except Exception:
+        root = None
+
+    if root is not None:
+        for elem in root.iter():
+            if isinstance(elem.tag, str) and "}" in elem.tag:
+                elem.tag = elem.tag.split("}", 1)[1]
+        for tag_name, target_set in (
+            ("AjouterCertificats", refs_add),
+            ("ModifierCertificats", refs_mod),
+            ("SupprimerCertificats", refs_del),
+        ):
+            cont = root.find(f"./{tag_name}")
+            if cont is not None:
+                for c_el in cont.findall("./Certificat"):
+                    ref_t = (c_el.findtext("./Ref_certif_chez_declarant") or "").strip().upper()
+                    if ref_t:
+                        target_set.add(ref_t)
+
+    rds = [
+        rd for rd in session.query(RetenueDetail).filter_by(declaration_id=declaration_id).all()
+        if getattr(rd, "code_retenue", None) not in RS_CODES_SALAIRES_HORS_TEJ
+    ]
+    if not rds:
+        return 0
+
+    # Précharger les numéros de factures liées pour fiabiliser la correspondance
+    fac_nums_by_rd: Dict[int, set[str]] = {}
+    rd_ids = [rd.id for rd in rds if getattr(rd, "id", None) is not None]
+    if rd_ids:
+        facs = session.query(FactureAchat).filter(FactureAchat.retenue_detail_id.in_(rd_ids)).all()
+        for f in facs:
+            rid = getattr(f, "retenue_detail_id", None)
+            num_f = (getattr(f, "facture_numero", None) or "").strip()
+            if rid is not None and num_f:
+                s_set = fac_nums_by_rd.setdefault(rid, set())
+                s_set.add(num_f.upper())
+                san_f = sanitize_tej_ref(num_f, max_len=15).upper()
+                if san_f:
+                    s_set.add(san_f)
+
+    updated = 0
+    has_xml_refs = bool(refs_add or refs_mod or refs_del)
+
+    if has_xml_refs:
+        for rd in rds:
+            candidates: set[str] = set()
+            for raw_r in (getattr(rd, "num_cert", None), getattr(rd, "ref_tej", None)):
+                txt = (raw_r or "").strip()
+                if txt:
+                    candidates.add(txt.upper())
+                    san = sanitize_tej_ref(txt, max_len=15).upper()
+                    if san:
+                        candidates.add(san)
+            if getattr(rd, "id", None) in fac_nums_by_rd:
+                candidates.update(fac_nums_by_rd[rd.id])
+
+            if candidates & refs_del:
+                rd.statut_tej = "Annulé"
+                if not (rd.ref_tej or "").strip():
+                    rd.ref_tej = conf
+                updated += 1
+            elif candidates & refs_mod:
+                rd.statut_tej = "Rectifié"
+                if not (rd.ref_tej or "").strip():
+                    rd.ref_tej = conf
+                updated += 1
+            elif candidates & refs_add:
+                if not (rd.statut_tej or "").strip():
+                    rd.statut_tej = "Actif"
+                if not (rd.ref_tej or "").strip():
+                    rd.ref_tej = conf
+                updated += 1
+
+    # Repli : si aucun XML archivé ou aucune correspondance par référence, marquer toutes les lignes actives
+    if updated == 0:
+        for rd in rds:
+            if (getattr(rd, "statut_tej", "Actif") or "Actif") == "Annulé":
+                continue
+            if not (rd.statut_tej or "").strip():
+                rd.statut_tej = "Actif"
+            if not (rd.ref_tej or "").strip():
+                rd.ref_tej = conf
+            updated += 1
+
+    return updated
 
 
 def _apply_saved_invoice_overrides(items: List[Dict[str, Any]], saved_invs: Dict[str, Any]) -> None:
@@ -3144,9 +3274,11 @@ class TejExportDialog(QDialog):
             self._declared_refs_set = self._load_declared_refs_from_confirmed_logs()
             for inv in self.invoices_data:
                 r_chk = str(inv.get("ref_declarant") or inv.get("facture_numero") or "").strip().upper()
+                r_chk_san = sanitize_tej_ref(r_chk, max_len=15).upper() if r_chk else ""
                 fid_chk = inv.get("facture_id")
                 inv["already_declared_tej"] = (
                     (bool(r_chk) and r_chk in self._declared_refs_set)
+                    or (bool(r_chk_san) and r_chk_san in self._declared_refs_set)
                     or (fid_chk is not None and int(fid_chk) in self._declared_facture_ids)
                 )
 
@@ -3577,8 +3709,11 @@ class TejExportDialog(QDialog):
             if not decl:
                 return
 
+            from constants import RS_CODES_SALAIRES_HORS_TEJ
             cert_idx = 1
             for rs in decl.retenue_source:
+                if rs.code in RS_CODES_SALAIRES_HORS_TEJ:
+                    continue
                 for det in rs.details:
                     if getattr(det, 'statut_tej', 'Actif') == 'Annulé':
                         continue
@@ -3596,7 +3731,8 @@ class TejExportDialog(QDialog):
                     nom = det.nom_beneficiaire or "—"
                     ident = det.identifiant_fiscal_beneficiaire or det.cin_beneficiaire or "—"
                     base_val = det.base_retenue or 0.0
-                    taux_val = (det.taux_retenue or 0.0) * 100
+                    raw_t_det = float(det.taux_retenue or 0.0)
+                    taux_val = raw_t_det if raw_t_det > 0.5 else (raw_t_det * 100.0)
                     rs_val = det.montant_retenue or 0.0
 
                     source_tag = "🏢 Loyer" if getattr(det, 'contrat_location_id', None) else "📑 Onglet RS"
@@ -3918,8 +4054,9 @@ class TejExportDialog(QDialog):
         try:
             if self._rb_src_factures.isChecked():
                 self._sync_table_edits_to_invoices()
+            use_factures_src = self._rb_src_factures.isChecked()
             custom_items = None
-            if self._rb_src_factures.isChecked():
+            if use_factures_src:
                 custom_items = [inv for inv in self.invoices_data if inv.get("selected", False)]
 
             rectif_act = self._current_rectif_action()
@@ -3928,6 +4065,7 @@ class TejExportDialog(QDialog):
                 acte_depot=acte,
                 custom_items=custom_items,
                 rectif_action=rectif_act,
+                force_retenues=(not use_factures_src),
             )
             # Contrôles métier Rectificatif (éviter doublons Ajouter / références inconnues Modifier-Supprimer)
             if acte == 1 and custom_items and self._declared_refs_set:
@@ -4012,10 +4150,11 @@ class TejExportDialog(QDialog):
         if not filepath:
             return
 
-        if self._rb_src_factures.isChecked():
+        use_factures_src = self._rb_src_factures.isChecked()
+        if use_factures_src:
             self._sync_table_edits_to_invoices()
         custom_items = None
-        if self._rb_src_factures.isChecked():
+        if use_factures_src:
             custom_items = [inv for inv in self.invoices_data if inv.get("selected", False)]
 
         ok, msg, warnings = self.exporter.export_to_file(
@@ -4024,6 +4163,7 @@ class TejExportDialog(QDialog):
             acte_depot=acte,
             custom_items=custom_items,
             rectif_action=self._current_rectif_action(),
+            force_retenues=(not use_factures_src),
         )
         if ok:
             # ── Synchronisation des fiches Tiers depuis les données TEJ ──
@@ -4892,13 +5032,39 @@ class TejDashboardDialog(QDialog):
             if chk_depose.isChecked():
                 num = edit.text().strip()
                 self._update_log_field(log_id, confirmation_num=num, statut="Déposé sur TEJ")
+                # Marquer également les RetenueDetail de cette déclaration comme déposées sur TEJ
+                try:
+                    from models import TejSubmissionLog
+                    s_rd = self.db_manager.get_session() if self.db_manager is not None else None
+                    if s_rd:
+                        try:
+                            lg_cur = s_rd.query(TejSubmissionLog).filter_by(id=log_id).first()
+                            if lg_cur and lg_cur.declaration_id:
+                                marquer_retenues_deposees_tej(
+                                    s_rd,
+                                    lg_cur.declaration_id,
+                                    num,
+                                    xml_content=getattr(lg_cur, "xml_content", None) or "",
+                                    filepath=lg_cur.filepath or "",
+                                )
+                                s_rd.commit()
+                        finally:
+                            s_rd.close()
+                except Exception as e_rd:
+                    logger.warning(f"_mark_depose_and_confirm marquer_retenues_deposees_tej: {e_rd}")
+                try:
+                    from compat_bridge import QtSignalBridge
+                    QtSignalBridge.instance().data_refreshed.emit()
+                except Exception:
+                    pass
                 self._load_data()
                 self._notify_parent_export_dialog()
                 styled_info(
                     self,
                     "Dépôt TEJ confirmé",
                     f"Statut : Déposé sur TEJ\nN° de confirmation : {num}\n\n"
-                    "Les prochains exports TEJ de cette déclaration passeront automatiquement en « 1 - Rectificatif ».",
+                    "Les retenues correspondantes ont été marquées « Déposé sur TEJ » et "
+                    "les prochains exports TEJ de cette déclaration passeront automatiquement en « 1 - Rectificatif ».",
                 )
             else:
                 self._update_log_field(log_id, confirmation_num=None, statut="Généré")
@@ -5127,6 +5293,14 @@ class TejDashboardDialog(QDialog):
             if info.get("total_rs") is not None:
                 target_log.total_rs = float(info["total_rs"])
             target_log.notes = f"Accusé PDF importé ({os.path.basename(fp)})"
+            session.flush()
+            nb_ret_maj = marquer_retenues_deposees_tej(
+                session,
+                target_log.declaration_id,
+                ref_conf,
+                xml_content=getattr(target_log, "xml_content", None) or "",
+                filepath=target_log.filepath or "",
+            )
             session.commit()
         except Exception as e:
             session.rollback()
@@ -5136,6 +5310,11 @@ class TejDashboardDialog(QDialog):
         finally:
             session.close()
 
+        try:
+            from compat_bridge import QtSignalBridge
+            QtSignalBridge.instance().data_refreshed.emit()
+        except Exception:
+            pass
         self._load_data()
         self._notify_parent_export_dialog()
         styled_info(
@@ -5144,7 +5323,8 @@ class TejDashboardDialog(QDialog):
             f"Statut mis à jour : Déposé sur TEJ\n"
             f"Référence : {ref_conf}\n"
             f"Fichier : {info.get('filename', '—')}\n"
-            f"Certificats : {info.get('nb_certificats', '—')}  |  Total RS : {info.get('total_rs', 0.0):.3f} DT",
+            f"Certificats : {info.get('nb_certificats', '—')}  |  Total RS : {info.get('total_rs', 0.0):.3f} DT\n"
+            f"Retenues marquées « Déposé sur TEJ » : {nb_ret_maj}",
         )
 
     @staticmethod
@@ -5875,6 +6055,7 @@ class TejLoyersExportDialog(QDialog):
                     "bases_tva": [{"taux": taux_tva, "ht": loyer_ht, "tva": tva_val, "ttc": ttc_val}],
                     "date_paiement": dp_str,
                     "date_facture_str": dp_str,
+                    "is_loyer": True,
                     "selected": True,
                 })
                 idx_l += 1
@@ -5920,6 +6101,7 @@ class TejLoyersExportDialog(QDialog):
                     "bases_tva": [{"taux": 0.0, "ht": loyer_ht, "tva": 0.0, "ttc": loyer_ht}],
                     "date_paiement": dp_str,
                     "date_facture_str": dp_str,
+                    "is_loyer": True,
                     "selected": True,
                 })
                 idx_l += 1

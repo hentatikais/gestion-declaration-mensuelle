@@ -86,7 +86,7 @@ TCL_MINIMUM_DEFAUT: float = 50.0     # 50 DT minimum
 TAUX_FODEC: float = 0.01             # 1%
 
 # ── Droit de timbre ───────────────────────────────────────────────────────────
-TIMBRE_FACTURE: float = 0.600        # 0.600 DT par facture
+TIMBRE_FACTURE: float = 1.000        # 1.000 DT par facture (LF 2023+)
 
 # ── Statuts déclaration ───────────────────────────────────────────────────────
 STATUT_LABELS: dict[str, str] = {
@@ -107,6 +107,10 @@ TYPE_DECL_LABELS: dict[int, str] = {
 }
 
 # ── Codes retenues à la source (description courte) ──────────────────────────
+# Codes RS sur salaires / pensions : déclarés uniquement dans la Déclaration Mensuelle
+# (global) et la Déclaration Employeur (Annexe 1) — strictement HORS plateforme TEJ.
+RS_CODES_SALAIRES_HORS_TEJ: frozenset[int] = frozenset({1, 2, 3})
+
 # ── 49 codes officiels DGI (formulaire déclaration mensuelle des retenues) ──
 CODES_RETENUES: dict[int, str] = {
     # Page 1 — codes 1-12
@@ -239,7 +243,7 @@ HOTEL_TAUX: dict[str, float] = {
 }
 
 # ── Version application ───────────────────────────────────────────────────────
-APP_VERSION    = "1.0.0-beta.2"
+APP_VERSION    = "1.0.0-beta.3"
 APP_NAME       = "GestionDeclarations"
 APP_ID         = "GestionDeclarations"
 APP_ORG        = "CinqEtoiles"

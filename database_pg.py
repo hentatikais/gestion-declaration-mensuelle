@@ -1458,6 +1458,102 @@ class DatabaseManager:  # noqa: SIM115
         except Exception as e:
             logger.debug(f"Harmonisation type_tiers (ignore si table inexistante) : {e}")
 
+        # Rattrapage idempotent des anciens dépôts TEJ confirmés :
+        # propage ref_tej / statut_tej sur les RetenueDetail hors salaires (codes != 1, 2, 3)
+        try:
+            self._backfill_confirmed_tej_deposits()
+        except Exception as e:
+            logger.debug(f"Backfill anciens dépôts TEJ : {e}")
+
+    def _backfill_confirmed_tej_deposits(self) -> int:
+        """Rattrape automatiquement les anciens dépôts TEJ déjà confirmés (Accusé PDF ou N° Confirmation)
+        dont les RetenueDetail hors salaires n'avaient pas encore reçu ref_tej."""
+        from constants import RS_CODES_SALAIRES_HORS_TEJ
+        from export_tej import marquer_retenues_deposees_tej
+        from models import RetenueDetail, TejSubmissionLog
+
+        session = self.get_session()
+        if session is None:
+            return 0
+        total_updated = 0
+        try:
+            confirmed_logs = (
+                session.query(TejSubmissionLog)
+                .filter(
+                    TejSubmissionLog.declaration_id.isnot(None),
+                    TejSubmissionLog.statut.in_(["Déposé sur TEJ", "Confirmé"]),
+                    TejSubmissionLog.confirmation_num.isnot(None),
+                )
+                .order_by(TejSubmissionLog.date_soumission.asc(), TejSubmissionLog.id.asc())
+                .all()
+            )
+            if not confirmed_logs:
+                return 0
+
+            # Ne traiter que les déclarations ayant au moins une RetenueDetail active hors salaires sans ref_tej
+            decl_ids_with_logs = {lg.declaration_id for lg in confirmed_logs if lg.declaration_id is not None}
+            pending_rds = (
+                session.query(RetenueDetail.declaration_id)
+                .filter(
+                    RetenueDetail.declaration_id.in_(decl_ids_with_logs),
+                    (RetenueDetail.code_retenue.is_(None))
+                    | (RetenueDetail.code_retenue.notin_(list(RS_CODES_SALAIRES_HORS_TEJ))),
+                    (RetenueDetail.statut_tej.is_(None)) | (RetenueDetail.statut_tej != "Annulé"),
+                    (RetenueDetail.ref_tej.is_(None)) | (RetenueDetail.ref_tej == ""),
+                )
+                .all()
+            )
+            pending_decl_ids = {row[0] for row in pending_rds}
+            if not pending_decl_ids:
+                return 0
+
+            for lg in confirmed_logs:
+                if lg.declaration_id not in pending_decl_ids:
+                    continue
+                conf = (getattr(lg, "confirmation_num", None) or "").strip()
+                if not conf:
+                    continue
+                n_upd = marquer_retenues_deposees_tej(
+                    session,
+                    lg.declaration_id,
+                    conf,
+                    xml_content=getattr(lg, "xml_content", None) or "",
+                    filepath=getattr(lg, "filepath", None) or "",
+                )
+                total_updated += n_upd
+
+            # Sécurité : s'assurer qu'aucune RS sur salaires (codes 1, 2, 3) ne porte un ref_tej de dépôt TEJ
+            conf_nums = {
+                (getattr(lg, "confirmation_num", None) or "").strip()
+                for lg in confirmed_logs
+                if (getattr(lg, "confirmation_num", None) or "").strip()
+            }
+            if conf_nums:
+                sal_rds = (
+                    session.query(RetenueDetail)
+                    .filter(
+                        RetenueDetail.code_retenue.in_(list(RS_CODES_SALAIRES_HORS_TEJ)),
+                        RetenueDetail.ref_tej.in_(list(conf_nums)),
+                    )
+                    .all()
+                )
+                for rd_s in sal_rds:
+                    rd_s.ref_tej = None
+
+            if total_updated > 0:
+                session.commit()
+                logger.info(
+                    f"Backfill TEJ : {total_updated} retenue(s) d'anciens dépôts confirmés marquée(s) « Déposé sur TEJ »."
+                )
+            else:
+                session.rollback()
+        except Exception as e:
+            session.rollback()
+            logger.debug(f"_backfill_confirmed_tej_deposits : {e}")
+        finally:
+            session.close()
+        return total_updated
+
     def _create_default_admin(self) -> None:
         try:
             from models import User

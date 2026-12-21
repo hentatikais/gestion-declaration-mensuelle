@@ -606,17 +606,20 @@ class TVATabQt(QWidget):
                     and not getattr(f, 'is_suspension', False)
                 ), 3)
 
-                # Report précédent
+                # Report précédent (choisir la déclaration active M-1 si une rectificative existe)
                 report = 0.0
                 decl_obj = session.query(DeclarationMensuelle).filter_by(
                     id=decl.id).first()
                 if decl_obj:
+                    from utils_fiscal import active_declarations_for_year
                     m_prec = 12 if decl_obj.mois == 1 else decl_obj.mois - 1
                     y_prec = decl_obj.annee - 1 if decl_obj.mois == 1 else decl_obj.annee
-                    prec = session.query(DeclarationMensuelle).filter_by(
-                        societe_id=decl_obj.societe_id,
-                        mois=m_prec,
-                        annee=y_prec).first()
+                    active_prec = active_declarations_for_year(session, decl_obj.societe_id, y_prec, max_mois=m_prec)
+                    prec_id = next((did for did, m_v in active_prec.items() if m_v == m_prec), None)
+                    prec = (
+                        session.query(DeclarationMensuelle).filter_by(id=prec_id).first()
+                        if prec_id is not None else None
+                    )
                     if prec and prec.tva:
                         report = prec.tva.montant_restituable or 0
 
@@ -768,18 +771,23 @@ class TVATabQt(QWidget):
         if not decl:
             return False
         try:
-            from models import TVA, DeclarationMensuelle
+            from models import TVA, DeclarationMensuelle, StatutDeclaration
+            from ui_components_qt import to_decimal
 
             def _parse(lbl: QLabel) -> float:
                 try:
-                    return float(lbl.text().replace(" D", "").strip())
-                except ValueError:
+                    return float(to_decimal(lbl.text()))
+                except Exception:
                     return 0.0
 
             with self._db_session() as session:
                 decl_obj = session.query(DeclarationMensuelle).filter_by(
                     id=decl.id).first()
-                tva: Any = decl_obj.tva if decl_obj else None
+                if not decl_obj:
+                    return False
+                if decl_obj.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+                    return False
+                tva: Any = decl_obj.tva
                 if tva is None:
                     tva = TVA(declaration_id=decl.id)
                     session.add(tva)
@@ -799,6 +807,8 @@ class TVATabQt(QWidget):
                 tva.montant_restituable = _parse(self._nouveau_report_lbl)
                 tva.total_tva_collectee  = _parse(self._total_collectee_lbl)
                 tva.total_tva_deductible = _parse(self._total_deductible_lbl)
+                session.flush()
+                decl_obj.calculate_total()
             
             self.refresh_callback()
             return True

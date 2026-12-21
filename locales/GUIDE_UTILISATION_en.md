@@ -1,4 +1,4 @@
-# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-beta.2 (Qt Edition)
+# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-beta.3 (Qt Edition)
 
 > **Target Audience:** Accountants, financial managers, accounting firms, and business owners in Tunisia.  
 > **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Multi-role Third-Party Directory, Payroll (CNSS · IRPP · CSS), IRPP / Corporate Tax & Provisional Installments, Annual Dashboard, and Accounting Exports.
@@ -26,6 +26,7 @@
 17. [What's New in Version 0.9.6](#17-whats-new-in-version-096)
 18. [What's New in Version 1.0.0-beta.1](#18-whats-new-in-version-100-beta1)
 19. [What's New in Version 1.0.0-beta.2](#19-whats-new-in-version-100-beta2)
+20. [What's New in Version 1.0.0-beta.3](#20-whats-new-in-version-100-beta3)
 
 ---
 
@@ -543,3 +544,16 @@ Accessible from the **Declaration** menu:
 ### 19.4 Collective-Agreement Allowances & Configurable Tunisian Formulas
 * **Allowances scales linked to collective agreements**: managed independently from annual salary grid increases.
 * **Per-allowance calculation configuration** (*Settings → Payroll & Calendar → Allowances*): configure each allowance's calculation formula (*Prorated paid days*, *Worked days only*, *Daily worked* e.g. Milk/Meal excluding leave & public holidays, or *Fixed monthly*) as well as **CNSS-subject** and **IRPP-taxable** flags.
+
+---
+
+## 20. What's New in Version 1.0.0-beta.3
+
+### 20.1 TEJ Validation Workflow & Strict Salary Exclusion (Codes 1, 2, 3)
+* **Automatic TEJ PDF Receipt Propagation**: importing a TEJ PDF Deposit Receipt (or confirming with a confirmation number) immediately marks eligible WHT lines as **`✅ Déposé sur TEJ`** (status badge + **`Statut TEJ`** column in the *Withholding Tax* tab), with **automatic startup backfill** for all previously confirmed deposits.
+* **Salary WHT strictly excluded from TEJ**: Codes **1** (IRPP), **2** (foreign salaries), and **3** (CSS) are excluded from TEJ XML exports and TEJ status marking, and display **`📋 Décl. Employeur`** (Monthly Declaration & Employer Declaration Annex 1 only).
+
+### 20.2 Full Software Logic Audit & Hardening (337 tests passing)
+* **Monthly Taxes & Workflow**: hardened manual VAT saving, declaration validation/payment (`VALIDEE`/`PAYEE`) locking, TFP training advance (`0.000` balance), export-only TCL, Excise Duty, and DGI PDF consistency (Pages 5, 8, 9).
+* **WHT, TEJ, Invoices, Leases & Third Parties**: unified decimal/% WHT rate handling, fixed TEJ Rent export codes (`RS1`), honored "Entered WHT" export source, subtracted credit notes in third-party balances, excluded cancelled certificates, and cleaned up terminated lease syncs.
+* **Payroll, CNSS DS, Leave, IRPP/IS & Employer Declaration**: eliminated rectificative double-counting across annual totals, preserved non-taxable allowances in Net pay, fixed December cumulative IRPP for mid-year hires, excluded CNSS-exempt allowances from quarterly DS base, fixed Art. 115 leave accrual, enforced combined 4-child student cap (Art. 40), fixed Accounting Profit import to IRPP/IS, and fixed Employer RECAP salary base.
