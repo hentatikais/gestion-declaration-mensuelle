@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-beta.3 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-beta.4 (Édition Qt)
 
 > **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
 > **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
@@ -26,7 +26,7 @@
 17. [Nouveautés de la Version 0.9.6](#17-nouveautés-de-la-version-096)
 18. [Nouveautés de la Version 1.0.0-beta.1](#18-nouveautés-de-la-version-100-beta1)
 19. [Nouveautés de la Version 1.0.0-beta.2](#19-nouveautés-de-la-version-100-beta2)
-20. [Nouveautés de la Version 1.0.0-beta.3](#20-nouveautés-de-la-version-100-beta3)
+20. [Nouveautés de la Version 1.0.0-beta.4](#20-nouveautés-de-la-version-100-beta4)
 
 ---
 
@@ -591,7 +591,16 @@ Accessibles depuis le menu **Déclaration** :
 
 ---
 
-## 20. Nouveautés de la Version 1.0.0-beta.3
+## 20. Nouveautés de la Version 1.0.0-beta.4
+
+### 20.1 Audit Logique & Sécurité (Passes 2 & 3 — 337 tests verts)
+* **Sécurité & Verrouillage** : contrôle d'accès *fail-closed* en lecture seule, protection `require_write` sur le workflow de validation, les charges diverses et les paramètres de primes, verrouillage strict des déclarations `VALIDEE`/`PAYEE` sur la saisie/import de factures, la TVA, le timbre et le FODEC, masquage de `reset_code` dans le journal d'audit et détection automatique des mises à jour bêta Velopack.
+* **Paiements, Sage 100 & Intégrité Base** : correction du bloc Tiré/Bénéficiaire sur Traites, écritures comptables tunisiennes SCE équilibrées (`4366619`/`4366613`/`4366607`, `665400`), export Sage 100 sans `DetachedInstanceError`, fusion/réindexation Tiers sur les 10 tables liées et restauration de sauvegarde dossier sans conflit de clés étrangères.
+* **Bénéficiaires RS, Paie & États PDF** : correction de la recherche Bénéficiaires RS, filtrage anti-double-comptage rectificatif sur `etat_annuel` et `fiche_beneficiaire`, ajout du Timbre fiscal dans le PDF récapitulatif, fiabilisation du recalcul des paies suivantes et du 13e mois, et sauvegarde correcte du taux TVA `0%`.
+
+---
+
+### 20.2 Rappel — Version 1.0.0-beta.3 (TEJ & Fiabilisation)
 
 ### 20.1 Circuit de Validation TEJ & Exclusion Stricte des Salaires (Codes 1, 2, 3)
 * **Propagation automatique de l'Accusé PDF TEJ** : l'import d'un Accusé de Dépôt PDF (ou la confirmation manuelle avec N° de confirmation) passe immédiatement les retenues éligibles en **`✅ Déposé sur TEJ`** (badge global + colonne **`Statut TEJ`** dans l'onglet *Retenues*), avec **rattrapage automatique au démarrage** pour tous les anciens dépôts déjà confirmés.

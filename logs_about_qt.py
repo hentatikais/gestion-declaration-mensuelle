@@ -285,7 +285,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-beta.3"
+            APP_VERSION = "1.0.0-beta.4"
         try:
             import PySide6
             qt_ver = PySide6.__version__
@@ -360,7 +360,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-beta.3"
+            APP_VERSION = "1.0.0-beta.4"
 
         vl = QVBoxLayout(self)
         vl.setSpacing(12)
@@ -462,20 +462,19 @@ class AboutDialog(QDialog):
         pl.addWidget(pres_view)
         tabs.addTab(tab_pres, tr("📌 Présentation"))
 
-        # Onglet 2 : Nouveautés v1.0.0-beta.3
+        # Onglet 2 : Nouveautés v1.0.0-beta.4
         tab_news = QWidget()
         nl = QVBoxLayout(tab_news)
         nl.setContentsMargins(12, 12, 12, 12)
         news_view = QTextBrowser()
         news_view.setStyleSheet(pres_view.styleSheet())
         news_view.setHtml(
-            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-beta.3 :')}</b></p>"
+            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-beta.4 :')}</b></p>"
             "<ul>"
-            f"<li><b>{tr('Circuit de validation TEJ & Exclusion stricte des salaires')}</b> — {tr('L’import d’Accusé PDF TEJ marque automatiquement les retenues en « Déposé sur TEJ » (badge + colonne Statut TEJ dans l’onglet Retenues + rattrapage auto des anciens dépôts au démarrage). Les retenues sur salaires (Codes 1, 2, 3) sont strictement exclues du TEJ et identifiées « 📋 Décl. Employeur ».')}</li>"
-            f"<li><b>{tr('Fiabilisation complète Fiscalité Mensuelle & Workflow')}</b> — {tr('Correction de la sauvegarde manuelle TVA, de la validation/paiement des déclarations, du verrouillage après VALIDEE/PAYEE, de la TFP avec avance formation, de la TCL export, du Droit de consommation et du PDF DGI Pages 5, 8 et 9.')}</li>"
-            f"<li><b>{tr('Fiabilisation RS, TEJ, Factures, Loyers & Tiers')}</b> — {tr('Unification décimal/% des taux RS, correction TEJ Loyers & mode Retenues saisies, déduction exacte des avoirs dans le solde Tiers, exclusion des certificats annulés et intégrité des liens factures/loyers.')}</li>"
-            f"<li><b>{tr('Fiabilisation Paie, CNSS DS, Congés, IRPP/IS & Déclaration Employeur')}</b> — {tr('Anti-double-comptage des rectificatives sur tous les cumuls annuels, préservation des primes non imposables dans le Net, liquidation IRPP décembre pour entrées en cours d’année, assiette CNSS hors primes exonérées, solde congés Art. 115 et import Résultat Comptable vers IRPP/IS.')}</li>"
-            f"<li><b>{tr('Compilation CI/CD optimisée')}</b> — {tr('Build GitHub Actions accéléré (uv, cache Velopack & Nuitka glissant, 337 tests automatisés 100 % verts).')}</li>"
+            f"<li><b>{tr('Audit logique complet & Sécurité (Passes 2 & 3)')}</b> — {tr('Permissions fail-closed en lecture seule, verrouillage strict des déclarations VALIDEE/PAYEE sur factures, TVA, timbre, FODEC et workflow, journalisation sans fuite de code reset et détection auto des pré-versions Velopack.')}</li>"
+            f"<li><b>{tr('Paiements, Traites, Sage 100 & Sauvegardes')}</b> — {tr('Correction du bloc Tiré/Bénéficiaire sur Traites, comptes comptables tunisiens SCE équilibrés, export Sage 100 sans DetachedInstanceError, fusion Tiers sur les 10 tables liées et restauration dossier sans blocage de clés étrangères.')}</li>"
+            f"<li><b>{tr('Bénéficiaires RS, Paie multi-mois & États PDF')}</b> — {tr('Correction de la recherche Bénéficiaires RS, anti-double-comptage rectificatif sur états PDF annuels et fiches bénéficiaires, ajout du Timbre fiscal au récapitulatif PDF, recalcul paies suivantes / 13e mois conforme et sauvegarde du taux TVA 0%.')}</li>"
+            f"<li><b>{tr('Circuit TEJ & Exclusion salaires')}</b> — {tr('Rattrapage systématique des anciens dépôts TEJ, nettoyage des références salaires (Codes 1, 2, 3) et validation stricte des rectificatives mixtes.')}</li>"
             "</ul>"
         )
         nl.addWidget(news_view)

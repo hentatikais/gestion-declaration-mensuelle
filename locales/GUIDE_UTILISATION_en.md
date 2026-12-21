@@ -1,4 +1,4 @@
-# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-beta.3 (Qt Edition)
+# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-beta.4 (Qt Edition)
 
 > **Target Audience:** Accountants, financial managers, accounting firms, and business owners in Tunisia.  
 > **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Multi-role Third-Party Directory, Payroll (CNSS · IRPP · CSS), IRPP / Corporate Tax & Provisional Installments, Annual Dashboard, and Accounting Exports.
@@ -26,7 +26,7 @@
 17. [What's New in Version 0.9.6](#17-whats-new-in-version-096)
 18. [What's New in Version 1.0.0-beta.1](#18-whats-new-in-version-100-beta1)
 19. [What's New in Version 1.0.0-beta.2](#19-whats-new-in-version-100-beta2)
-20. [What's New in Version 1.0.0-beta.3](#20-whats-new-in-version-100-beta3)
+20. [What's New in Version 1.0.0-beta.4](#20-whats-new-in-version-100-beta4)
 
 ---
 
@@ -547,7 +547,16 @@ Accessible from the **Declaration** menu:
 
 ---
 
-## 20. What's New in Version 1.0.0-beta.3
+## 20. What's New in Version 1.0.0-beta.4
+
+### 20.1 Full Logic & Security Audit (Passes 2 & 3 — 337 tests passing)
+* **Security & Locking**: fail-closed read-only permissions, `require_write` enforcement on workflow actions, miscellaneous expenses, and allowance settings, strict `VALIDEE`/`PAYEE` locking across invoices, VAT, stamp duty, and FODEC, masked `reset_code` in audit logs, and automatic beta update detection in Velopack.
+* **Payments, Sage 100 & DB Integrity**: fixed Drawee/Payee block on Bills of Exchange (*Traites*), balanced Tunisian SCE accounting exports, fixed `DetachedInstanceError` in Sage 100 exports, full 10-table FK handling in Third-Party merge/reindex, and FK-safe company backup restore.
+* **WHT Beneficiaries, Payroll & PDF Reports**: fixed WHT Beneficiary search, eliminated rectificative double-counting in annual WHT PDF reports and beneficiary sheets, added Stamp Duty to summary PDF, hardened subsequent-month & 13th-month payroll recalculation, and fixed saving `0%` default VAT.
+
+---
+
+### 20.2 Previous — Version 1.0.0-beta.3 (TEJ & Hardening)
 
 ### 20.1 TEJ Validation Workflow & Strict Salary Exclusion (Codes 1, 2, 3)
 * **Automatic TEJ PDF Receipt Propagation**: importing a TEJ PDF Deposit Receipt (or confirming with a confirmation number) immediately marks eligible WHT lines as **`✅ Déposé sur TEJ`** (status badge + **`Statut TEJ`** column in the *Withholding Tax* tab), with **automatic startup backfill** for all previously confirmed deposits.
