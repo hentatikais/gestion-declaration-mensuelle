@@ -71,12 +71,19 @@ def is_velopack_available() -> bool:
         return False
 
 
+def _default_allow_prereleases() -> bool:
+    """Active par défaut la détection des pré-versions si l'application installée est elle-même en alpha/beta/rc."""
+    v = (APP_VERSION or "").lower()
+    return any(tag in v for tag in ("-alpha", "-beta", "-rc"))
+
+
 def get_update_settings() -> dict[str, Any]:
     """Lit les préférences de mise à jour depuis `app_state.json` (avec valeurs par défaut)."""
+    default_pre = _default_allow_prereleases()
     defaults: dict[str, Any] = {
         "auto_check_updates": True,
         "update_source_url": GITHUB_REPO_URL,
-        "update_prereleases": False,
+        "update_prereleases": default_pre,
         "update_channel": "",
         "update_github_token": "",
         "update_github_token_encrypted": False,
@@ -89,7 +96,7 @@ def get_update_settings() -> dict[str, Any]:
         return {
             "auto_check_updates": bool(cfg.get("auto_check_updates", True)),
             "update_source_url": str(cfg.get("update_source_url") or GITHUB_REPO_URL).strip(),
-            "update_prereleases": bool(cfg.get("update_prereleases", False)),
+            "update_prereleases": bool(cfg.get("update_prereleases", default_pre)),
             "update_channel": str(cfg.get("update_channel") or "").strip(),
             "update_github_token": dec_tok.strip(),
             "update_github_token_encrypted": raw_tok.startswith("enc:") and bool(dec_tok),
