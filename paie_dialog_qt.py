@@ -332,7 +332,7 @@ def calculer_irpp_css_formule2(
     cum_imp_courant = (float(cum_imp_prev or 0.0) if has_prev else 0.0) + imp_m
     # En mode cumulatif sur un mois calendrier connu (ex: décembre pour un salarié entré en cours d'année),
     # ne pas extrapoler au-delà de la fin de l'exercice fiscal (mois restants = nb_an - max(nb_payes, mois)).
-    mois_eff = max(nb_payes, int(mois)) if (use_cumul and mois is not None and int(mois) >= 1) else nb_payes
+    mois_eff = max(nb_payes, mois) if (use_cumul and mois is not None and mois >= 1) else nb_payes
     nb_restants = max(0, nb_an - mois_eff)
     rev_annuel = round(cum_imp_courant + imp_m * nb_restants, 3)
 
@@ -382,7 +382,7 @@ def calculer_irpp_css_formule2(
     css_an = round(rev_net_arr * (css_pct / 100.0), 3) if rev_net_arr > 5000.0 else 0.0
 
     # Prorata mensuel Formule N°2 : liquidation au 12e mois (ou dernier mois de l'exercice), sinon prorata imp_m / rev_annuel
-    is_liquidation = has_prev and ((nb_payes >= nb_an) or (mois is not None and int(mois) >= nb_an))
+    is_liquidation = has_prev and ((nb_payes >= nb_an) or (mois is not None and mois >= nb_an))
     if is_liquidation:
         irpp_m = round(max(0.0, irpp_an - float(cum_irpp_prev or 0.0)), 3)
         css_m = round(max(0.0, css_an - float(cum_css_prev or 0.0)), 3)
@@ -708,6 +708,16 @@ def recalculer_paies_suivantes(
             for row in by_month[m]:
                 _add_cumul(row)
 
+    nb_an_cfg = max(1, round(float(pcfg.get("nb_mois_paie", 12.0) or 12.0)))
+    use_cumul_cfg = bool(pcfg.get("irpp_cumulatif", True))
+    try:
+        from models import Societe
+        soc_p = session.get(Societe, societe_id)
+        if soc_p is not None and getattr(soc_p, "paie_irpp_cumulatif", None) is not None:
+            use_cumul_cfg = bool(soc_p.paie_irpp_cumulatif)
+    except Exception:
+        pass
+
     mois_recalcules: list[int] = []
     lignes_maj = 0
     for m in sorted(by_month.keys()):
@@ -717,9 +727,12 @@ def recalculer_paies_suivantes(
         if any(bool(getattr(r, "est_cloturee", False)) for r in rows_m):
             break
 
-        restants = max(1, 13 - m)
         decl_ids: set[int] = set()
         for row in rows_m:
+            # Ne pas écraser l'IRPP différentiel des mois supplémentaires (13e/14e mois, primes annuelles)
+            if (getattr(row, "type_paie", None) or "MENSUEL") != "MENSUEL":
+                _add_cumul(row)
+                continue
             imp_m = round(float(row.salaire_imposable or 0.0), 3)
             if imp_m > 0.0:
                 nk = (row.salarie_nom or "").strip().lower()
@@ -734,6 +747,7 @@ def recalculer_paies_suivantes(
                     cum_css_prev=cum_css_prev,
                     nb_mois_prev=nb_mois_prev,
                     mois=m,
+                    nb_payes_an=nb_an_cfg,
                     chef_famille=bool(getattr(row, "chef_famille", False)),
                     nb_enfants=int(getattr(row, "nb_enfants", 0) or 0),
                     nb_enfants_etudiants=int(getattr(row, "nb_enfants_etudiants", 0) or 0),
@@ -742,7 +756,7 @@ def recalculer_paies_suivantes(
                     autres_deductions_irpp=float(getattr(row, "autres_deductions_irpp", 0.0) or 0.0),
                     css_taux_pct=css_pct,
                     bareme=bar,
-                    use_cumul=True,
+                    use_cumul=use_cumul_cfg,
                 )
                 row.rs_irpp = f2["irpp_mois"]
                 row.css_salarie = f2["css_mois"]
@@ -4101,10 +4115,24 @@ class PaieDialogQt(QDialog):
             ).order_by(Tiers.nom).all()
 
             # Cumul annuel imposable + nb de mois payés dans l'année par salarié
-            paies_an = session.query(PaieMensuelle).filter(
+            from utils_fiscal import active_declarations_for_year
+            active_decl_ids_ms = list(active_declarations_for_year(session, self._societe_id, self._annee).keys())
+            q_paies_an = session.query(PaieMensuelle).filter(
                 PaieMensuelle.societe_id == self._societe_id,
                 PaieMensuelle.annee == self._annee,
-            ).all()
+            )
+            if active_decl_ids_ms:
+                q_paies_an = q_paies_an.filter(
+                    (PaieMensuelle.declaration_id.is_(None))
+                    | (PaieMensuelle.declaration_id.in_(active_decl_ids_ms))
+                )
+            paies_an = q_paies_an.all()
+            existing_supp_tids = {
+                p.tiers_id for p in paies_an
+                if p.declaration_id == self.declaration_id
+                and (getattr(p, "type_paie", None) or "MENSUEL") == type_code
+                and p.tiers_id is not None
+            }
             mois_by_tid: dict[int, set[int]] = {}
             imp_an_by_tid: dict[int, float] = {}
             for p in paies_an:
@@ -4114,6 +4142,8 @@ class PaieDialogQt(QDialog):
                     imp_an_by_tid[p.tiers_id] = imp_an_by_tid.get(p.tiers_id, 0.0) + float(p.salaire_imposable or 0.0)
 
             for t in salaries:
+                if t.id in existing_supp_tids:
+                    continue
                 eligible, _, _ = verifier_eligibilite_et_prorata_entree(t, self._annee, self._mois)
                 if not eligible or getattr(t, "salarie_actif", True) is False:
                     continue
@@ -4205,6 +4235,10 @@ class PaieDialogQt(QDialog):
                     soumis_foprolos=True,
                     chef_famille=chef,
                     nb_enfants=nb_enf,
+                    nb_enfants_etudiants=nb_et,
+                    nb_enfants_handicapes=nb_ha,
+                    parents_charge=nb_pa,
+                    autres_deductions_irpp=aut_d,
                     notes=f"{type_label} (coef. {coefficient:.2f}, prorata {ratio_an*100:.0f}%)",
                 ))
                 added += 1

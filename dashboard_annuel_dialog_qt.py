@@ -244,15 +244,35 @@ def compute_annual_dashboard_data(db_manager, societe_id: Optional[int], annee: 
 
             from models import RetenueDetail
             nb_retard = 0
-            for fa in session.query(FactureAchat).filter(
+            all_due_fa = session.query(FactureAchat).filter(
                 FactureAchat.declaration_id.in_(decl_ids),
                 FactureAchat.date_echeance.isnot(None),
-            ).all():
+            ).all()
+            # Pré-calculer les bases groupées par retenue_detail_id pour proratiser les certificats multi-factures
+            grp_rd_ids = {fa.retenue_detail_id for fa in all_due_fa if getattr(fa, "retenue_detail_id", None)}
+            rd_by_id = {}
+            grp_base_by_rd: dict[int, float] = {}
+            if grp_rd_ids:
+                for rd_o in session.query(RetenueDetail).filter(RetenueDetail.id.in_(grp_rd_ids)).all():
+                    rd_by_id[rd_o.id] = rd_o
+                for fa_g in session.query(FactureAchat).filter(FactureAchat.retenue_detail_id.in_(grp_rd_ids)).all():
+                    if (getattr(fa_g, "type_facture", "Normal") or "").lower().startswith("avoir"):
+                        continue
+                    b_g = max(0.0, float(fa_g.total_ttc or 0.0) - float(fa_g.timbre or 0.0))
+                    grp_base_by_rd[fa_g.retenue_detail_id] = grp_base_by_rd.get(fa_g.retenue_detail_id, 0.0) + b_g
+
+            for fa in all_due_fa:
+                if (getattr(fa, "type_facture", "Normal") or "").lower().startswith("avoir"):
+                    continue
                 rs_ded = 0.0
-                if getattr(fa, "retenue_detail_id", None):
-                    rd = session.query(RetenueDetail).filter_by(id=fa.retenue_detail_id).first()
-                    if rd is not None:
-                        rs_ded = float(rd.montant_retenue or 0.0)
+                rid = getattr(fa, "retenue_detail_id", None)
+                if rid and rid in rd_by_id:
+                    rd = rd_by_id[rid]
+                    if (getattr(rd, "statut_tej", "Actif") or "Actif") != "Annulé":
+                        tot_b_rd = grp_base_by_rd.get(rid, 0.0)
+                        b_fa = max(0.0, float(fa.total_ttc or 0.0) - float(fa.timbre or 0.0))
+                        ratio_rd = (b_fa / tot_b_rd) if tot_b_rd > 0.0 else 1.0
+                        rs_ded = round(float(rd.montant_retenue or 0.0) * ratio_rd, 3)
                 net_du = max(0.0, float(fa.total_ttc or 0.0) - rs_ded)
                 if fa.date_echeance < today and float(fa.montant_paye or 0.0) + 0.005 < net_du:
                     nb_retard += 1

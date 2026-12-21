@@ -682,12 +682,14 @@ class RetenuesEtatPDF:
         try:
             with self._db_session() as session:
                 from models import DeclarationMensuelle, RetenueSource, Societe
+                from utils_fiscal import active_declarations_for_year
                 soc = session.query(Societe).filter_by(id=societe_id).first()
                 if not soc:
                     return None
+                active_ids = list(active_declarations_for_year(session, societe_id, annee).keys())
                 decls = (session.query(DeclarationMensuelle)
-                         .filter_by(societe_id=societe_id, annee=annee)
-                         .order_by(DeclarationMensuelle.mois).all())
+                         .filter(DeclarationMensuelle.id.in_(active_ids))
+                         .order_by(DeclarationMensuelle.mois).all()) if active_ids else []
 
                 if not decls:
                     logger.warning(f"etat_annuel: aucune déclaration pour société {societe_id} en {annee}")
@@ -803,13 +805,17 @@ class RetenuesEtatPDF:
         """Fiche individuelle annuelle (tous les mois) ou mensuelle."""
         try:
             with self._db_session() as session:
-                from models import DeclarationMensuelle, RetenueDetail, Societe
+                from models import RetenueDetail, Societe
+                from utils_fiscal import active_declarations_for_year
                 soc = session.query(Societe).filter_by(id=societe_id).first()
-                q = session.query(DeclarationMensuelle).filter_by(
-                    societe_id=societe_id, annee=annee)
+                active_map = active_declarations_for_year(session, societe_id, annee)
                 if mois:
-                    q = q.filter_by(mois=mois)
-                ids = [d.id for d in q.all()]
+                    ids = [did for did, m in active_map.items() if m == mois]
+                else:
+                    ids = list(active_map.keys())
+                if not ids:
+                    logger.warning(f"fiche_beneficiaire: aucune déclaration active pour {nom!r} en {annee}")
+                    return None
 
                 details = (session.query(RetenueDetail)
                            .filter(RetenueDetail.declaration_id.in_(ids),

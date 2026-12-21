@@ -1273,6 +1273,7 @@ class AchatFactureDialogQt(BaseDialogQt):
         if not hasattr(self, "_lbl_regl_rs") or not hasattr(self, "_lbl_regl_net"):
             return
         rs_montant, net_a_payer, rs_info = self._compute_rs_and_net(ttc_val)
+        self._net_a_payer_val = net_a_payer
         self._lbl_regl_rs.setText(f"- {rs_montant:,.3f} D  ({rs_info})".replace(",", " "))
         self._lbl_regl_net.setText(f"{net_a_payer:,.3f} D".replace(",", " "))
         if hasattr(self, "_btn_declarer_rs"):
@@ -1986,6 +1987,30 @@ class AchatFactureDialogQt(BaseDialogQt):
                         if hasattr(self, '_rb_non_assujetti'):
                             self._rb_non_assujetti.setChecked(True)
                         self._timbre_spin.setValue(1.0)
+                        if hasattr(self, '_chk_n1'):
+                            self._chk_n1.setChecked(False)
+                        if hasattr(self, '_spin_pct_n1'):
+                            self._spin_pct_n1.setValue(100.0)
+                        if hasattr(self, '_chk_reglee'):
+                            self._chk_reglee.setChecked(False)
+                        if hasattr(self, '_montant_paye_spin'):
+                            self._montant_paye_spin.setValue(0.0)
+                        if hasattr(self, '_mode_paiement_combo'):
+                            self._mode_paiement_combo.setCurrentIndex(0)
+                        if hasattr(self, '_ref_paiement_edit'):
+                            self._ref_paiement_edit.clear()
+                        if hasattr(self, '_chk_has_echeance'):
+                            self._chk_has_echeance.setChecked(False)
+                        if hasattr(self, '_chk_has_paiement'):
+                            self._chk_has_paiement.setChecked(False)
+                        if hasattr(self, '_chk_force_rs_under_1000'):
+                            self._chk_force_rs_under_1000.setChecked(False)
+                        if hasattr(self, '_btn_edit_fourn'):
+                            self._btn_edit_fourn.setEnabled(False)
+                        if hasattr(self, '_fourn_rs_lbl'):
+                            self._fourn_rs_lbl.setText("")
+                            self._fourn_rs_lbl.setVisible(False)
+                        self._last_prompted_fourn = ""
                         self._set_next_ordre()
                         self._recalc()
                         self._tabs.setCurrentIndex(0)

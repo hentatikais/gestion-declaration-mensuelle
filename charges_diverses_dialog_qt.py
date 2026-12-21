@@ -358,6 +358,9 @@ class ChargesDiversesDialogQt(QDialog):
             session.close()
 
     def _add_charge(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         if self.societe_id is None:
             return
         dlg = _ChargeEditDialog(self, self.annee)
@@ -380,6 +383,9 @@ class ChargesDiversesDialogQt(QDialog):
             session.close()
 
     def _edit_charge(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         r = self._table.currentRow()
         if r < 0:
             return
@@ -415,6 +421,9 @@ class ChargesDiversesDialogQt(QDialog):
             session.close()
 
     def _del_charge(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         r = self._table.currentRow()
         if r < 0:
             return

@@ -22,7 +22,7 @@ logger = logging.getLogger(__name__)
 _MACHINE_NAME = socket.gethostname()
 
 _SENSITIVE_FIELDS = frozenset({
-    "password", "password_hash", "salt", "secret", "token", "api_key",
+    "password", "password_hash", "salt", "secret", "token", "api_key", "reset_code",
 })
 
 _IGNORED_TABLES = frozenset({

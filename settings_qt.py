@@ -748,6 +748,9 @@ class SettingsDialog(QDialog):
         return out
 
     def _save_primes_catalogue_now(self):
+        from compat_bridge import require_write
+        if not require_write(self, feature_id="parametres"):
+            return
         from config_manager import save_primes_catalogue
         cat = self._collect_primes_catalogue()
         save_primes_catalogue(cat)
@@ -1059,6 +1062,9 @@ class SettingsDialog(QDialog):
         self._update_sal_primes_total_label()
 
     def _apply_primes_to_current_salarie(self):
+        from compat_bridge import require_write
+        if not require_write(self, feature_id="parametres"):
+            return
         from config_manager import save_primes_catalogue, save_primes_salarie, agreger_primes_par_rubrique
         sdata = self._cb_prime_sal.currentData() if hasattr(self, "_cb_prime_sal") else None
         if not isinstance(sdata, dict) or sdata.get("id") is None:
@@ -1099,6 +1105,9 @@ class SettingsDialog(QDialog):
             styled_critical(self, "Erreur", f"Impossible d'enregistrer les primes du salarié :\n{e}")
 
     def _apply_default_primes_to_all(self):
+        from compat_bridge import require_write
+        if not require_write(self, feature_id="parametres"):
+            return
         from config_manager import save_primes_catalogue, save_primes_salarie, agreger_primes_par_rubrique
         if not self.db_manager:
             return
@@ -2005,6 +2014,7 @@ class SettingsDialog(QDialog):
         try:
             if self.mode in ("fiscal", "all"):
                 # TVA & Timbre
+                _tva_def_raw = self._cb_tva_def.currentData() if hasattr(self, "_cb_tva_def") else None
                 tva_cfg = {
                     "tva_standard": [float(x.strip())
                                       for x in self._tva_std.text().split(",")
@@ -2012,7 +2022,7 @@ class SettingsDialog(QDialog):
                     "tva_majores":  [float(x.strip())
                                       for x in self._tva_maj.text().split(",")
                                       if x.strip()],
-                    "tva_defaut":    float(self._cb_tva_def.currentData() or 19.0) if hasattr(self, "_cb_tva_def") else 19.0,
+                    "tva_defaut":    float(_tva_def_raw) if _tva_def_raw is not None else 19.0,
                     "fodec_taux":    round(self._spin_fodec.value(), 2) if hasattr(self, "_spin_fodec") else 1.0,
                     "timbre_fiscal": round(self._spin_timbre.value(), 3) if hasattr(self, "_spin_timbre") else 1.0,
                 }

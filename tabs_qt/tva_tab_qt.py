@@ -519,12 +519,18 @@ class TVATabQt(QWidget):
             return  # ⚠️ appel automatique (chargement déclaration) : on ignore sans bloquer l'UI
         decl = self.get_current_declaration()
         if not decl:
-            styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+            if not silent:
+                styled_warning(self, "Attention", "Veuillez charger une déclaration.")
             return
         try:
             from models import (FactureAchat, FactureVente, TVA,
-                                DeclarationMensuelle, AutresTaxesCA)
+                                DeclarationMensuelle, AutresTaxesCA, StatutDeclaration)
+            if getattr(decl, "statut", None) in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+                return
             with self._db_session() as session:
+                decl_check = session.query(DeclarationMensuelle).filter_by(id=decl.id).first()
+                if decl_check and decl_check.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+                    return
                 factures_v = session.query(FactureVente).filter_by(
                     declaration_id=decl.id).all()
                 factures_a = session.query(FactureAchat).filter_by(

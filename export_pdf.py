@@ -138,14 +138,14 @@ class PDFExporter(QObject):
             story.append(Spacer(1, 10*mm))
             
             # Calculer les totaux
-            total_tva = tva.tva_a_payer if tva else 0
-            total_retenues = sum(r.montant or 0 for r in retenues)
-            total_tfp = tfp.taxe_due if tfp else 0
-            total_foprolos = foprolos.contribution_due if foprolos else 0
-            total_dc = droit_conso.total_dc if droit_conso else 0
-            total_mun = taxes_mun.total_municipal if taxes_mun else 0
-            total_autres = sum(t.montant or 0 for t in autres_taxes)
-            total_timbre = sum(f.timbre or 0 for f in declaration.factures_vente) if declaration.factures_vente else 0
+            total_tva = (tva.tva_a_payer or 0.0) if tva else 0.0
+            total_retenues = sum(r.montant or 0.0 for r in retenues)
+            total_tfp = (tfp.taxe_due or 0.0) if tfp else 0.0
+            total_foprolos = (foprolos.contribution_due or 0.0) if foprolos else 0.0
+            total_dc = (droit_conso.total_dc or 0.0) if droit_conso else 0.0
+            total_mun = (taxes_mun.total_municipal or 0.0) if taxes_mun else 0.0
+            total_autres = sum(t.montant or 0.0 for t in autres_taxes)
+            total_timbre = sum(f.timbre or 0.0 for f in declaration.factures_vente) if declaration.factures_vente else 0.0
             
             if hasattr(declaration, 'calculate_total'):
                 total_general = declaration.calculate_total()
@@ -155,13 +155,14 @@ class PDFExporter(QObject):
             # Tableau récapitulatif
             recap_data = [
                 ["Rubrique", "Base (D)", "Taux", "Montant (D)"],
-                ["TVA à payer", f"{tva.tva_a_payer if tva else 0:,.3f}" if tva else "0.000", "-", f"{total_tva:,.3f}"],
+                ["TVA à payer", f"{(tva.tva_a_payer or 0.0):,.3f}" if tva else "0.000", "-", f"{total_tva:,.3f}"],
                 ["Retenues à la source", "-", "-", f"{total_retenues:,.3f}"],
-                ["TFP", f"{tfp.base_imposition if tfp else 0:,.3f}" if tfp else "0.000", f"{tfp.taux*100 if tfp else 0:.1f}%" if tfp else "-", f"{total_tfp:,.3f}"],
-                ["FOPROLOS", f"{foprolos.base_contribution if foprolos else 0:,.3f}" if foprolos else "0.000", f"{foprolos.taux*100 if foprolos else 0:.1f}%" if foprolos else "-", f"{total_foprolos:,.3f}"],
+                ["TFP", f"{(tfp.base_imposition or 0.0):,.3f}" if tfp else "0.000", f"{(tfp.taux or 0.0)*100:.1f}%" if tfp else "-", f"{total_tfp:,.3f}"],
+                ["FOPROLOS", f"{(foprolos.base_contribution or 0.0):,.3f}" if foprolos else "0.000", f"{(foprolos.taux or 0.0)*100:.1f}%" if foprolos else "-", f"{total_foprolos:,.3f}"],
                 ["Droit de consommation", "-", "-", f"{total_dc:,.3f}"],
                 ["Taxes municipales", "-", "-", f"{total_mun:,.3f}"],
                 ["Autres taxes", "-", "-", f"{total_autres:,.3f}"],
+                ["Timbre fiscal", "-", "-", f"{total_timbre:,.3f}"],
                 ["", "", "", ""],
                 ["TOTAL GÉNÉRAL", "", "", f"{total_general:,.3f}"]
             ]
@@ -231,11 +232,13 @@ class PDFExporter(QObject):
                 
                 ret_data = [["Code", "Intitulé", "Base", "Taux", "Montant"]]
                 for r in retenues:
+                    raw_t = float(r.taux or 0.0)
+                    pct_t = raw_t * 100.0 if 0.0 < raw_t < 0.5 else raw_t
                     ret_data.append([
                         str(r.code),
                         r.intitule[:40] if r.intitule else "-",
                         f"{r.assiette or 0:,.3f}",
-                        f"{r.taux or 0:.2f}%",
+                        f"{pct_t:.2f}%",
                         f"{r.montant or 0:,.3f}"
                     ])
                 

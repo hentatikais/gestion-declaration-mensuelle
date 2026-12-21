@@ -891,6 +891,8 @@ def _setup_workflow_bar(main_win, legacy_db, current_user):
         def _validate():
             if not main_win.current_declaration or not has_dlg:
                 return
+            if hasattr(main_win, "_require_write") and not main_win._require_write():
+                return
             try:
                 d = ValidationDialog(main_win, legacy_db, main_win.current_declaration, current_user=current_user)
                 if d.exec() == QDialog.DialogCode.Accepted:
@@ -902,6 +904,8 @@ def _setup_workflow_bar(main_win, legacy_db, current_user):
         def _pay():
             if not main_win.current_declaration or not has_dlg:
                 return
+            if hasattr(main_win, "_require_write") and not main_win._require_write():
+                return
             try:
                 d = PaiementDialog(main_win, legacy_db, main_win.current_declaration, current_user=current_user)
                 if d.exec() == QDialog.DialogCode.Accepted:
@@ -912,6 +916,8 @@ def _setup_workflow_bar(main_win, legacy_db, current_user):
 
         def _rectify():
             if not main_win.current_declaration or not has_dlg:
+                return
+            if hasattr(main_win, "_require_write") and not main_win._require_write():
                 return
             try:
                 d = RectificativeDialog(main_win, legacy_db, main_win.current_declaration, current_user=current_user)

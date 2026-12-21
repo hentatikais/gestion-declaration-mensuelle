@@ -123,14 +123,15 @@ PERMISSION_PROFILES: dict[str, dict[str, Any]] = {
 }
 
 
-def default_permissions() -> dict[str, Any]:
-    """Permissions par défaut (accès complet Lecture / Écriture hors fonctionnalités opt-in)."""
-    feat_levels = {f: (ACCESS_NONE if f in _OPT_IN_FEATURES else ACCESS_RW) for f in ALL_FEATURE_IDS}
+def default_permissions(read_only: bool = False) -> dict[str, Any]:
+    """Permissions par défaut (accès complet Lecture / Écriture hors fonctionnalités opt-in, ou Lecture seule si read_only=True)."""
+    lvl = ACCESS_RO if read_only else ACCESS_RW
+    feat_levels = {f: (ACCESS_NONE if f in _OPT_IN_FEATURES else lvl) for f in ALL_FEATURE_IDS}
     return {
-        "read_only": False,
+        "read_only": read_only,
         "all_societes": True,
         "societe_ids": [],
-        "tab_levels": {t: ACCESS_RW for t in ALL_TAB_IDS},
+        "tab_levels": {t: lvl for t in ALL_TAB_IDS},
         "feature_levels": feat_levels,
         "allowed_tabs": list(ALL_TAB_IDS),
         "allowed_features": [f for f in ALL_FEATURE_IDS if feat_levels[f] != ACCESS_NONE],
@@ -160,10 +161,10 @@ def parse_permissions_json(raw: Optional[str]) -> dict[str, Any]:
     try:
         data = json.loads(raw)
         if not isinstance(data, dict):
-            return base
+            return default_permissions(read_only=True)
     except Exception as e:
-        logger.debug(f"parse_permissions_json: JSON invalide ({e})")
-        return base
+        logger.warning(f"parse_permissions_json: JSON invalide ({e}) -> repli lecture seule")
+        return default_permissions(read_only=True)
 
     legacy_ro = bool(data.get("read_only", False))
     default_allowed_level = ACCESS_RO if legacy_ro else ACCESS_RW
@@ -253,18 +254,20 @@ def get_tab_access(user: Any, tab_id: str) -> str:
     """Retourne le niveau d'accès (`'rw'`, `'ro'` ou `'none'`) pour l'onglet `tab_id`."""
     if user is None or is_admin_user(user):
         return ACCESS_RW
+    perms = get_user_permissions(user)
     if tab_id not in ALL_TAB_IDS:
-        return ACCESS_RO if is_guest(user) else ACCESS_RW
-    return get_user_permissions(user)["tab_levels"].get(tab_id, ACCESS_RW)
+        return ACCESS_RO if (is_guest(user) or perms.get("read_only")) else ACCESS_RW
+    return perms["tab_levels"].get(tab_id, ACCESS_RO if perms.get("read_only") else ACCESS_RW)
 
 
 def get_feature_access(user: Any, feature_id: str) -> str:
     """Retourne le niveau d'accès (`'rw'`, `'ro'` ou `'none'`) pour le module `feature_id`."""
     if user is None or is_admin_user(user):
         return ACCESS_RW
+    perms = get_user_permissions(user)
     if feature_id not in ALL_FEATURE_IDS:
-        return ACCESS_RO if is_guest(user) else ACCESS_RW
-    return get_user_permissions(user)["feature_levels"].get(feature_id, ACCESS_RW)
+        return ACCESS_RO if (is_guest(user) or perms.get("read_only")) else ACCESS_RW
+    return perms["feature_levels"].get(feature_id, ACCESS_RO if perms.get("read_only") else ACCESS_RW)
 
 
 def can_write_tab(user: Any, tab_id: str) -> bool:

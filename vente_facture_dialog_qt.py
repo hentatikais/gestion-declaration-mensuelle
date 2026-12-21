@@ -1401,6 +1401,30 @@ class VenteFactureDialogQt(BaseDialogQt):
                         self._timbre_spin.setValue(1.0)
                         self._export_spin.setValue(0.0)
                         self._base_vente_sp_spin.setValue(0.0)
+                        if hasattr(self, '_type_facture_combo'):
+                            self._type_facture_combo.setCurrentIndex(0)
+                        if hasattr(self, '_type_vente_combo'):
+                            self._type_vente_combo.setCurrentIndex(0)
+                        if hasattr(self, '_chk_vente_export'):
+                            self._chk_vente_export.setChecked(False)
+                        if hasattr(self, '_chk_n1'):
+                            self._chk_n1.setChecked(False)
+                        if hasattr(self, '_spin_pct_n1'):
+                            self._spin_pct_n1.setValue(100.0)
+                        if hasattr(self, '_chk_reglee'):
+                            self._chk_reglee.setChecked(False)
+                        if hasattr(self, '_montant_paye_spin'):
+                            self._montant_paye_spin.setValue(0.0)
+                        if hasattr(self, '_mode_paiement_combo'):
+                            self._mode_paiement_combo.setCurrentIndex(0)
+                        if hasattr(self, '_ref_paiement_edit'):
+                            self._ref_paiement_edit.clear()
+                        if hasattr(self, '_chk_has_echeance'):
+                            self._chk_has_echeance.setChecked(False)
+                        if hasattr(self, '_chk_has_paiement'):
+                            self._chk_has_paiement.setChecked(False)
+                        if hasattr(self, '_btn_edit_client'):
+                            self._btn_edit_client.setEnabled(False)
                         self._set_next_ordre()
                         self._recalc()
                         if hasattr(self, '_tabs'):

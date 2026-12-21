@@ -165,7 +165,7 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
 
         for idx, t in enumerate(all_tiers, start=1):
             tier_to_bkid[t.id] = idx
-            td = _model_to_dict(t, exclude_cols=("id", "societe_id"))
+            td = _model_to_dict(t, exclude_cols=("id", "societe_id", "salarie_societe_id", "grille_salaire_id"))
             td["_backup_tier_id"] = idx
             tiers_list.append(td)
 
@@ -188,7 +188,9 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
         global_rd_idx = 1
 
         for d_idx, d in enumerate(declarations, start=1):
-            decl_dict = _model_to_dict(d, exclude_cols=("id", "societe_id", "declaration_originale_id"))
+            decl_dict = _model_to_dict(
+                d, exclude_cols=("id", "societe_id", "declaration_originale_id", "validee_par", "payee_par")
+            )
             decl_dict["_backup_decl_id"] = d_idx
 
             # Sous-tables 1-to-1
@@ -214,7 +216,10 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
                 rs_d = _model_to_dict(rs, exclude_cols=("id", "declaration_id"))
                 details_list = []
                 for det in (rs.details or []):
-                    rd_d = _model_to_dict(det, exclude_cols=("id", "retenue_id", "declaration_id", "tiers_id", "facture_achat_id"))
+                    rd_d = _model_to_dict(
+                        det,
+                        exclude_cols=("id", "retenue_id", "declaration_id", "tiers_id", "facture_achat_id", "contrat_location_id"),
+                    )
                     rd_d["_backup_rd_id"] = global_rd_idx
                     rd_to_bkid[det.id] = global_rd_idx
                     if det.tiers_id in tier_to_bkid:
@@ -462,6 +467,24 @@ def restore_societe_complete(
             # 2. Suppression propre de l'arborescence existante (cascade manuelle respectant l'ordre FK)
             decl_ids = [d.id for d in session.query(DeclarationMensuelle.id).filter_by(societe_id=target_soc_id).all()]
             if decl_ids:
+                from models import EcheanceLoyer, Immobilisation, PaieMensuelle
+                # Détacher les FK externes (immobilisations, échéances loyers, auto-FK rectificatives) + purger paies liées
+                fa_ids = [r[0] for r in session.query(FactureAchat.id).filter(FactureAchat.declaration_id.in_(decl_ids)).all()]
+                if fa_ids:
+                    session.query(Immobilisation).filter(Immobilisation.facture_achat_id.in_(fa_ids)).update(
+                        {Immobilisation.facture_achat_id: None}, synchronize_session=False
+                    )
+                fv_ids = [r[0] for r in session.query(FactureVente.id).filter(FactureVente.declaration_id.in_(decl_ids)).all()]
+                if fv_ids:
+                    session.query(EcheanceLoyer).filter(EcheanceLoyer.facture_vente_id.in_(fv_ids)).update(
+                        {EcheanceLoyer.facture_vente_id: None}, synchronize_session=False
+                    )
+                session.query(PaieMensuelle).filter(PaieMensuelle.declaration_id.in_(decl_ids)).delete(
+                    synchronize_session=False
+                )
+                session.query(DeclarationMensuelle).filter(DeclarationMensuelle.id.in_(decl_ids)).update(
+                    {DeclarationMensuelle.declaration_originale_id: None}, synchronize_session=False
+                )
                 # Détacher d'abord les liaisons croisées entre factures et certificats TEJ
                 session.query(FactureAchat).filter(FactureAchat.declaration_id.in_(decl_ids)).update(
                     {FactureAchat.retenue_detail_id: None, FactureAchat.rapprochement_decl_id: None},

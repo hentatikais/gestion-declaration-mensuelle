@@ -1504,8 +1504,6 @@ class DatabaseManager:  # noqa: SIM115
                 .all()
             )
             pending_decl_ids = {row[0] for row in pending_rds}
-            if not pending_decl_ids:
-                return 0
 
             for lg in confirmed_logs:
                 if lg.declaration_id not in pending_decl_ids:
@@ -1539,6 +1537,7 @@ class DatabaseManager:  # noqa: SIM115
                 )
                 for rd_s in sal_rds:
                     rd_s.ref_tej = None
+                    total_updated += 1
 
             if total_updated > 0:
                 session.commit()
@@ -1692,6 +1691,34 @@ class DatabaseManager:  # noqa: SIM115
             for r in rd:
                 r.tiers_id = keep_id
             count_rd = len(rd)
+
+            # Réassigner contrats de location, paies, augmentations, congés, moyens de paiement et associations dossiers
+            from models import (
+                AugmentationSalariale,
+                CongeAbsence,
+                ContratLocation,
+                CpDocument,
+                CpEchelonnement,
+                PaieMensuelle,
+                associate_tiers_to_societe,
+            )
+            for c_loc in session.query(ContratLocation).filter_by(bailleur_tiers_id=delete_id).all():
+                c_loc.bailleur_tiers_id = keep_id
+            for pm in session.query(PaieMensuelle).filter_by(tiers_id=delete_id).all():
+                pm.tiers_id = keep_id
+            for aug in session.query(AugmentationSalariale).filter_by(tiers_id=delete_id).all():
+                aug.tiers_id = keep_id
+            for cg in session.query(CongeAbsence).filter_by(tiers_id=delete_id).all():
+                cg.tiers_id = keep_id
+            for cpd in session.query(CpDocument).filter_by(tiers_id=delete_id).all():
+                cpd.tiers_id = keep_id
+            for cpe in session.query(CpEchelonnement).filter_by(tiers_id=delete_id).all():
+                cpe.tiers_id = keep_id
+            for soc_a in list(getattr(delete, "societes_associees", None) or []):
+                associate_tiers_to_societe(session, keep, soc_a.id)
+            if getattr(delete, "societe_id", None) is not None:
+                associate_tiers_to_societe(session, keep, delete.societe_id)
+            session.flush()
 
             # Supprimer le doublon
             session.delete(delete)
@@ -1980,13 +2007,21 @@ class DatabaseManager:  # noqa: SIM115
         # Colonnes métier de la table tiers hors 'id'
         col_names = [c.name for c in Tiers.__table__.columns if c.name != "id"]
         cols_csv = ", ".join(col_names)
-        fk_updates = [
+        from sqlalchemy import inspect as _sa_inspect
+        existing_tables = set(_sa_inspect(self.engine).get_table_names())
+        all_fk_updates = [
             ("tiers_societes", "tiers_id"),
             ("retenue_details", "tiers_id"),
             ("contrats_location", "bailleur_tiers_id"),
             ("factures_achat", "fournisseur_tiers_id"),
             ("factures_vente", "client_tiers_id"),
+            ("paies_mensuelles", "tiers_id"),
+            ("augmentations_salariales", "tiers_id"),
+            ("conges_absences", "tiers_id"),
+            ("cp_echelonnements", "tiers_id"),
+            ("cp_documents", "tiers_id"),
         ]
+        fk_updates = [(tbl, col) for tbl, col in all_fk_updates if tbl in existing_tables]
 
         with self.engine.begin() as conn:
             rows = conn.execute(_text("SELECT id FROM tiers ORDER BY id ASC")).fetchall()
@@ -2618,6 +2653,8 @@ class DatabaseManager:  # noqa: SIM115
             user.reset_code = None
             user.reset_code_expires = None
             user.must_change_password = False
+            user.failed_login_attempts = 0
+            user.locked_until = None
             session.commit()
             logger.info(f"Mot de passe réinitialisé (avec vérification email) pour {user.username}")
             return True, ""

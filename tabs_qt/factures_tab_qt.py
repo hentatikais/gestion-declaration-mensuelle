@@ -4088,6 +4088,10 @@ class FacturesTabQt(QWidget):
         if not decl:
             styled_warning(self, "Attention", "Veuillez charger une déclaration.")
             return
+        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+            styled_warning(self, "Déclaration verrouillée",
+                           "Impossible d'ajouter une facture : la déclaration est validée ou payée.")
+            return
         try:
             from achat_facture_dialog_qt import AchatFactureDialogQt
             dlg = AchatFactureDialogQt(self, self.db_manager, decl.id,
@@ -4130,6 +4134,10 @@ class FacturesTabQt(QWidget):
         decl = self.get_current_declaration()
         if not decl:
             styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+            return
+        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+            styled_warning(self, "Déclaration verrouillée",
+                           "Impossible de modifier une facture : la déclaration est validée ou payée.")
             return
         try:
             self._opening_dialog = True
@@ -4875,6 +4883,10 @@ class FacturesTabQt(QWidget):
         if not decl:
             styled_warning(self, "Attention", "Veuillez charger une déclaration.")
             return
+        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+            styled_warning(self, "Déclaration verrouillée",
+                           "Impossible d'ajouter une facture : la déclaration est validée ou payée.")
+            return
         try:
             from vente_facture_dialog_qt import VenteFactureDialogQt
             dlg = VenteFactureDialogQt(self, self.db_manager, decl.id,
@@ -4910,6 +4922,10 @@ class FacturesTabQt(QWidget):
         decl = self.get_current_declaration()
         if not decl:
             styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+            return
+        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+            styled_warning(self, "Déclaration verrouillée",
+                           "Impossible de modifier une facture : la déclaration est validée ou payée.")
             return
         try:
             self._opening_dialog = True
@@ -5064,9 +5080,11 @@ class FacturesTabQt(QWidget):
             return
 
         try:
+            from sqlalchemy.orm import joinedload
             from models import FactureVente
             with self._db_session() as session:
                 factures = (session.query(FactureVente)
+                            .options(joinedload(FactureVente.tiers_client))
                             .filter_by(declaration_id=decl.id)
                             .order_by(FactureVente.ordre).all())
 
@@ -5198,9 +5216,11 @@ class FacturesTabQt(QWidget):
             return
 
         try:
+            from sqlalchemy.orm import joinedload
             from models import FactureAchat
             with self._db_session() as session:
                 factures = (session.query(FactureAchat)
+                            .options(joinedload(FactureAchat.tiers_fournisseur))
                             .filter_by(declaration_id=decl.id)
                             .order_by(FactureAchat.ordre).all())
 
@@ -5415,9 +5435,18 @@ class FacturesTabQt(QWidget):
     # ── Actions Taxes ──────────────────────────────────────────────────────────
     @Slot()
     def _recalc_timbre(self):
+        if not require_write(self):
+            return
+        decl = self.get_current_declaration()
+        if not decl:
+            styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+            return
+        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+            styled_warning(self, "Déclaration verrouillée",
+                           "Impossible de recalculer le timbre : la déclaration est validée ou payée.")
+            return
         try:
             with self._db_session() as session:
-                decl = self.get_current_declaration()
                 from models import FactureVente, TimbreFiscal
                 factures = session.query(FactureVente).filter_by(declaration_id=decl.id).all()
                 total = sum(f.timbre or 0 for f in factures)
@@ -5437,9 +5466,18 @@ class FacturesTabQt(QWidget):
 
     @Slot()
     def _recalc_fodec(self):
+        if not require_write(self):
+            return
+        decl = self.get_current_declaration()
+        if not decl:
+            styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+            return
+        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+            styled_warning(self, "Déclaration verrouillée",
+                           "Impossible de recalculer le FODEC : la déclaration est validée ou payée.")
+            return
         try:
             with self._db_session() as session:
-                decl = self.get_current_declaration()
                 from models import FactureVente, AutresTaxesCA
                 factures = session.query(FactureVente).filter_by(declaration_id=decl.id).all()
                 def _sign_v(f):
@@ -5480,6 +5518,10 @@ class FacturesTabQt(QWidget):
         decl = self.get_current_declaration()
         if not decl:
             styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+            return
+        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+            styled_warning(self, "Déclaration verrouillée",
+                           "Impossible d'importer des factures : la déclaration est validée ou payée.")
             return
 
         path, _ = QFileDialog.getOpenFileName(self, "Sélectionner Classeur1.xlsx", "", "Excel (*.xlsx *.xls)")
@@ -5681,7 +5723,7 @@ class FacturesTabQt(QWidget):
                         "client": str(row.get("raisoc", "") or row.get("codcli", "") or "").strip(),
                         "date": date_val,
                         "type_facture": type_facture,
-                        "ventes_export": b0,
+                        "ventes_export": 0.0,
                         "ventes_suspens": b0,
                         "base_7": b7, "tva_7": t7,
                         "base_13": b13, "tva_13": t13,
@@ -5750,8 +5792,8 @@ class FacturesTabQt(QWidget):
                     timbre_rec.taxe_due = tot_timbre
 
                 # Auto-sync FODEC
+                taxe_fodec = session.query(AutresTaxesCA).filter_by(declaration_id=decl.id, code=1).first()
                 if tot_fodec > 0:
-                    taxe_fodec = session.query(AutresTaxesCA).filter_by(declaration_id=decl.id, code=1).first()
                     if not taxe_fodec:
                         from constants import CODES_AUTRES_TAXES
                         intitule_fodec = CODES_AUTRES_TAXES.get(1, ("FODEC", 0.01, "%"))[0]
@@ -5763,6 +5805,9 @@ class FacturesTabQt(QWidget):
                     else:
                         taxe_fodec.base = tot_base_fodec
                         taxe_fodec.montant = tot_fodec
+                elif taxe_fodec is not None:
+                    taxe_fodec.base = 0.0
+                    taxe_fodec.montant = 0.0
 
                 # Auto-sync TVA collectée
                 def _sign(v_item):

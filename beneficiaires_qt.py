@@ -212,11 +212,13 @@ class BeneficiairesSearchDialog(QDialog):
         try:
             from models import RetenueDetail
             with self._db_session() as session:
-                details = (session.query(RetenueDetail)
-                           .filter_by(declaration_id=None)  # pour éviter une erreur
-                           .filter(RetenueDetail.declaration_id.in_(
-                               self._get_declaration_ids(session)
-                           )).all())
+                decl_ids = self._get_declaration_ids(session)
+                if decl_ids:
+                    details = (session.query(RetenueDetail)
+                               .filter(RetenueDetail.declaration_id.in_(decl_ids))
+                               .all())
+                else:
+                    details = []
 
             # Grouper par bénéficiaire
             grouped: dict[str, dict] = {}
@@ -318,7 +320,7 @@ class BeneficiairesSearchDialog(QDialog):
                      str(d.code_retenue or "-"),
                      d.intitule_retenue or "-",
                      f"{d.base_retenue or 0:.3f}",
-                     f"{d.taux_retenue or 0:.1f}%",
+                     f"{((d.taux_retenue or 0) * 100 if 0 < (d.taux_retenue or 0) < 0.5 else (d.taux_retenue or 0)):.1f}%",
                      f"{d.montant_retenue or 0:.3f}"]
                     for d in details
                 ]

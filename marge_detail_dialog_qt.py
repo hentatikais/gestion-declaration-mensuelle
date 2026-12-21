@@ -439,12 +439,18 @@ class DetailMargeDialogQt(BaseDialogQt):
                         sign_tb = -1.0 if (getattr(fa_tb, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
                         monthly_data[m_tb]["impots_taxes"] += round(sign_tb * float(getattr(fa_tb, "timbre", 0.0) or 0.0), 3)
 
-            # Remplir les charges de personnel (Paie : Salaires bruts + CNSS patronale) par mois
-            paies_list = session.query(PaieMensuelle).filter(
+            # Remplir les charges de personnel (Paie : Salaires bruts + CNSS patronale — sans double comptage rectificatives)
+            q_paies_m = session.query(PaieMensuelle).filter(
                 PaieMensuelle.societe_id == decl.societe_id,
                 PaieMensuelle.annee == decl.annee,
                 PaieMensuelle.mois <= decl.mois,
-            ).all()
+            )
+            if decl_ids:
+                q_paies_m = q_paies_m.filter(
+                    (PaieMensuelle.declaration_id.is_(None))
+                    | (PaieMensuelle.declaration_id.in_(decl_ids))
+                )
+            paies_list = q_paies_m.all()
             for p in paies_list:
                 if p.mois in monthly_data:
                     b = float(p.salaire_brut or 0.0)
@@ -463,16 +469,21 @@ class DetailMargeDialogQt(BaseDialogQt):
                     l_pr = sum(c.get_loyer_mois(decl.annee, m) for c in contrats if getattr(c, "is_produit", False))
                     l_val = round(l_ch - l_pr, 3)
                 else:
-                    # Fallback retenues à la source
-                    rs_q = session.query(RetenueSource).join(
-                        DeclarationMensuelle, RetenueSource.declaration_id == DeclarationMensuelle.id
-                    ).filter(
-                        DeclarationMensuelle.societe_id == decl.societe_id,
-                        DeclarationMensuelle.annee == decl.annee,
-                        DeclarationMensuelle.mois == m,
-                        (RetenueSource.code.in_(["4", "5"]) | RetenueSource.intitule.ilike("%loyer%"))
-                    ).all()
-                    l_val = sum(float(r.assiette or 0.0) for r in rs_q)
+                    # Fallback retenues à la source (uniquement sur les déclarations actives)
+                    rs_q = (
+                        session.query(RetenueSource)
+                        .filter(
+                            RetenueSource.declaration_id.in_(decl_ids),
+                            (RetenueSource.code.in_(["4", "5"]) | RetenueSource.intitule.ilike("%loyer%")),
+                        )
+                        .all()
+                        if decl_ids else []
+                    )
+                    l_val = sum(
+                        float(r.assiette or 0.0)
+                        for r in rs_q
+                        if decls_dict.get(r.declaration_id) == m
+                    )
                 monthly_data[m]["loyer"] = float(l_val)
 
             # Factures Ventes

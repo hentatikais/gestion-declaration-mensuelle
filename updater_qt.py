@@ -695,3 +695,11 @@ class UpdateDialogQt(QDialog):
                 f"Détail : {e}",
             )
             self.accept()
+
+    def closeEvent(self, event) -> None:
+        for attr in ("_check_thread", "_dl_thread"):
+            th = getattr(self, attr, None)
+            if th is not None and th.isRunning():
+                th.quit()
+                th.wait(3000)
+        super().closeEvent(event)

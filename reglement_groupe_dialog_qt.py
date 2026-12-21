@@ -1110,10 +1110,21 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         nums = [str(r.get("numero") or "").strip() for r, _m in sel_rows if r.get("numero")]
         motif = ("Règlement factures " + ", ".join(nums[:6]) + ("…" if len(nums) > 6 else "")) if nums else "Règlement groupé"
 
-        # Déterminer société & tiers éventuel
+        # Déterminer société & tiers éventuel (userData est une clé "id:<N>" ou "nom:<str>")
         soc = None
         tiers_id = None
-        sel_tiers_name = self._tiers_combo.currentData() if hasattr(self, "_tiers_combo") else None
+        sel_tiers_name = ""
+        sel_key = self._tiers_combo.currentData() if hasattr(self, "_tiers_combo") else None
+        if isinstance(sel_key, str) and sel_key.startswith("id:"):
+            try:
+                tiers_id = int(sel_key[3:])
+            except ValueError:
+                tiers_id = None
+        elif isinstance(sel_key, str) and sel_key.startswith("nom:"):
+            sel_tiers_name = sel_key[4:].strip()
+        elif isinstance(sel_key, str) and sel_key.strip():
+            sel_tiers_name = sel_key.strip()
+
         if not sel_tiers_name and sel_rows:
             names = {str(r.get("tiers") or "").strip() for r, _m in sel_rows if r.get("tiers")}
             if len(names) == 1:
@@ -1128,7 +1139,11 @@ class ReglementGroupeDialogQt(BaseDialogQt):
                     soc = s.query(Societe).filter_by(id=soc_id).first()
                     if soc is not None:
                         s.expunge(soc)
-                if sel_tiers_name:
+                if tiers_id is not None:
+                    t_obj = s.query(Tiers).filter_by(id=tiers_id).first()
+                    if t_obj is not None and not sel_tiers_name:
+                        sel_tiers_name = (t_obj.nom or "").strip()
+                elif sel_tiers_name:
                     t_obj = s.query(Tiers).filter(Tiers.nom == sel_tiers_name).first()
                     if t_obj is not None:
                         tiers_id = t_obj.id

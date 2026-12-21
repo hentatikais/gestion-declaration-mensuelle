@@ -236,7 +236,8 @@ class ExportReportsWidget(QWidget):
                         if tva22_5 > 0: add("VTE", num, dt, lib, "4367122", "", 0, tva22_5)
                         if fodec  > 0: add("VTE", num, dt, lib, "436781",  "", 0, fodec)
                         if timbre > 0: add("VTE", num, dt, lib, "436782",  "", 0, timbre)
-                        if ttc > 0: add("VTE", num, dt, lib, "411100", "0007", ttc, 0)
+                        ttc_bal = round(ht + tva19 + tva13 + tva7 + tva7_5 + tva15 + tva22_5 + fodec + timbre, 3)
+                        if ttc_bal > 0: add("VTE", num, dt, lib, "411100", "0007", ttc_bal, 0)
                     else:
                         if ht  > 0: add("VTE", num, dt, lib, "701103",  "",     ht,   0)
                         if tva19 > 0: add("VTE", num, dt, lib, "4367119", "", tva19, 0)
@@ -247,7 +248,8 @@ class ExportReportsWidget(QWidget):
                         if tva22_5 > 0: add("VTE", num, dt, lib, "4367122", "", tva22_5, 0)
                         if fodec  > 0: add("VTE", num, dt, lib, "436781",  "", fodec,  0)
                         if timbre > 0: add("VTE", num, dt, lib, "436782",  "", timbre, 0)
-                        if ttc > 0: add("VTE", num, dt, lib, "411100", "0007", 0, ttc)
+                        ttc_bal = round(ht + tva19 + tva13 + tva7 + tva7_5 + tva15 + tva22_5 + fodec + timbre, 3)
+                        if ttc_bal > 0: add("VTE", num, dt, lib, "411100", "0007", 0, ttc_bal)
 
                 # Achats
                 for fa in achats:
@@ -274,21 +276,22 @@ class ExportReportsWidget(QWidget):
                         tva7 = 0.0
 
                     charge = ht + tva_non_ded
+                    ttc_bal = round(charge + tva19 + tva13 + tva7 + timbre, 3)
 
                     if not is_av:
                         if charge > 0: add("ACH", num, dt, lib, "601100",  "",     charge,  0)
-                        if tva19 > 0: add("ACH", num, dt, lib, "4456619", "", tva19, 0)
-                        if tva13 > 0: add("ACH", num, dt, lib, "4456613", "", tva13, 0)
-                        if tva7  > 0: add("ACH", num, dt, lib, "4456607", "", tva7,  0)
-                        if timbre > 0: add("ACH", num, dt, lib, "436782",  "", timbre, 0)
-                        if ttc > 0: add("ACH", num, dt, lib, "401100", "0001", 0, ttc)
+                        if tva19 > 0: add("ACH", num, dt, lib, "4366619", "", tva19, 0)
+                        if tva13 > 0: add("ACH", num, dt, lib, "4366613", "", tva13, 0)
+                        if tva7  > 0: add("ACH", num, dt, lib, "4366607", "", tva7,  0)
+                        if timbre > 0: add("ACH", num, dt, lib, "665400",  "", timbre, 0)
+                        if ttc_bal > 0: add("ACH", num, dt, lib, "401100", "0001", 0, ttc_bal)
                     else:
                         if charge > 0: add("ACH", num, dt, lib, "601100",  "",     0,   charge)
-                        if tva19 > 0: add("ACH", num, dt, lib, "4456619", "", 0,   tva19)
-                        if tva13 > 0: add("ACH", num, dt, lib, "4456613", "", 0,   tva13)
-                        if tva7  > 0: add("ACH", num, dt, lib, "4456607", "", 0,   tva7)
-                        if timbre > 0: add("ACH", num, dt, lib, "436782",  "", 0,   timbre)
-                        if ttc > 0: add("ACH", num, dt, lib, "401100", "0001", ttc, 0)
+                        if tva19 > 0: add("ACH", num, dt, lib, "4366619", "", 0,   tva19)
+                        if tva13 > 0: add("ACH", num, dt, lib, "4366613", "", 0,   tva13)
+                        if tva7  > 0: add("ACH", num, dt, lib, "4366607", "", 0,   tva7)
+                        if timbre > 0: add("ACH", num, dt, lib, "665400",  "", 0,   timbre)
+                        if ttc_bal > 0: add("ACH", num, dt, lib, "401100", "0001", ttc_bal, 0)
 
                 if not lignes:
                     styled_warning(self, "Attention", "Aucune facture à exporter.")

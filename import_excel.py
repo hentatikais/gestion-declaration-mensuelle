@@ -555,14 +555,17 @@ class ExcelImporter:
                 timbre = float(timbre) if timbre else 0
                 total_ttc = float(total_ttc) if total_ttc else 0
 
+                decl_for_soc = self.session.get(DeclarationMensuelle, declaration_id)
+                soc_id_imp = decl_for_soc.societe_id if decl_for_soc else None
                 facture = FactureAchat(
+                    societe_id=soc_id_imp,
                     declaration_id=declaration_id,
                     ordre=ordre,
                     fournisseur=fournisseur,
                     facture_numero=facture_numero,
                     date_facture=date_facture,
-                    base_0=base_0,
-                    base_exonere=base_exonere,
+                    base_0=round(float(base_0 or 0) + float(base_exonere or 0), 3),
+                    is_exonere=bool(float(base_exonere or 0) > 0),
                     base_7=base_7,
                     tva_7=tva_7,
                     base_13=base_13,
@@ -743,6 +746,8 @@ class ExcelImporter:
         header_idx, col_map = result
         logger.info(f"📍 En-tête trouvé à la ligne {header_idx}. Mapping: {col_map}")
 
+        decl_for_soc_v = self.session.get(DeclarationMensuelle, declaration_id)
+        soc_id_v = decl_for_soc_v.societe_id if decl_for_soc_v else None
         nb_imported = 0
         for j in range(header_idx + 1, len(df)):
             parsed = self._parse_vente_row(df.iloc[j], col_map)
@@ -753,7 +758,7 @@ class ExcelImporter:
                 ordre = nb_imported + 1
             try:
                 self.session.add(FactureVente(
-                    declaration_id=declaration_id, ordre=ordre, **kwargs))
+                    societe_id=soc_id_v, declaration_id=declaration_id, ordre=ordre, **kwargs))
                 nb_imported += 1
             except Exception as e:
                 logger.debug(f"Erreur ligne {j}: {e}")

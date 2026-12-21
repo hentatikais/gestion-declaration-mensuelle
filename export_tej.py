@@ -1138,14 +1138,7 @@ class TejXmlExporter:
             is_mixed_rectif = (
                 acte_depot == 1
                 and custom_items is not None
-                and (
-                    rectif_action == "Mixte"
-                    or any(
-                        str(it.get("rectif_action") or "") in ("Ajouter", "Modifier", "Supprimer")
-                        for it in custom_items
-                        if it.get("selected")
-                    )
-                )
+                and rectif_action == "Mixte"
             )
             if is_mixed_rectif:
                 buckets_xml: Dict[str, ET.Element] = {
