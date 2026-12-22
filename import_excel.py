@@ -215,7 +215,7 @@ class ExcelImporter:
             base_imposition=base,
             taux=taux,
             taxe_due=due,
-            taxe_deductible=0,
+            avance_formation=0,
             reste_a_payer=due,
             nombre_beneficiaires=beneficiaires,
             societe_exoneree=exonere
@@ -260,8 +260,6 @@ class ExcelImporter:
             base_contribution=base,
             taux=0.01,
             contribution_due=due,
-            nombre_beneficiaires=beneficiaires,
-            societe_exoneree=exonere
         )
         return fopro
 
@@ -332,7 +330,7 @@ class ExcelImporter:
             for cell in row:
                 if pd.notna(cell) and 'TCL' in str(cell) and 'caractère industriel' in str(cell):
                     # L'assiette est souvent sur la même ligne que "Chiffre d'affaires brut"
-                    for j in range(idx, idx+5):
+                    for j in range(idx, min(idx+5, len(df))):
                         r = df.iloc[j]
                         for col, cell2 in enumerate(r):
                             if pd.notna(cell2) and 'Chiffre d\'affaires brut' in str(cell2):
