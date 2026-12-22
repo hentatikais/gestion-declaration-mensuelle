@@ -285,7 +285,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-beta.4"
+            APP_VERSION = "1.0.0-beta.5"
         try:
             import PySide6
             qt_ver = PySide6.__version__
@@ -360,7 +360,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-beta.4"
+            APP_VERSION = "1.0.0-beta.5"
 
         vl = QVBoxLayout(self)
         vl.setSpacing(12)
@@ -462,19 +462,19 @@ class AboutDialog(QDialog):
         pl.addWidget(pres_view)
         tabs.addTab(tab_pres, tr("📌 Présentation"))
 
-        # Onglet 2 : Nouveautés v1.0.0-beta.4
+        # Onglet 2 : Nouveautés v1.0.0-beta.5
         tab_news = QWidget()
         nl = QVBoxLayout(tab_news)
         nl.setContentsMargins(12, 12, 12, 12)
         news_view = QTextBrowser()
         news_view.setStyleSheet(pres_view.styleSheet())
         news_view.setHtml(
-            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-beta.4 :')}</b></p>"
+            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-beta.5 :')}</b></p>"
             "<ul>"
-            f"<li><b>{tr('Audit logique complet & Sécurité (Passes 2 & 3)')}</b> — {tr('Permissions fail-closed en lecture seule, verrouillage strict des déclarations VALIDEE/PAYEE sur factures, TVA, timbre, FODEC et workflow, journalisation sans fuite de code reset et détection auto des pré-versions Velopack.')}</li>"
-            f"<li><b>{tr('Paiements, Traites, Sage 100 & Sauvegardes')}</b> — {tr('Correction du bloc Tiré/Bénéficiaire sur Traites, comptes comptables tunisiens SCE équilibrés, export Sage 100 sans DetachedInstanceError, fusion Tiers sur les 10 tables liées et restauration dossier sans blocage de clés étrangères.')}</li>"
-            f"<li><b>{tr('Bénéficiaires RS, Paie multi-mois & États PDF')}</b> — {tr('Correction de la recherche Bénéficiaires RS, anti-double-comptage rectificatif sur états PDF annuels et fiches bénéficiaires, ajout du Timbre fiscal au récapitulatif PDF, recalcul paies suivantes / 13e mois conforme et sauvegarde du taux TVA 0%.')}</li>"
-            f"<li><b>{tr('Circuit TEJ & Exclusion salaires')}</b> — {tr('Rattrapage systématique des anciens dépôts TEJ, nettoyage des références salaires (Codes 1, 2, 3) et validation stricte des rectificatives mixtes.')}</li>"
+            f"<li><b>{tr('Avoirs fournisseurs dans Export TEJ & Règlement groupé')}</b> — {tr('Détection et déduction persistante des avoirs dans Export TEJ (avec bascule Rectificative auto Modifier/Supprimer/Mixte et restitution fidèle depuis XML) + affichage et déduction des avoirs dans le Règlement groupé (net à régler, RS nette et impression Chèque/Virement/Traite).')}</li>"
+            f"<li><b>{tr('RS manuelle < 1 000 DT & Historique complet des règlements')}</b> — {tr('Saisie manuelle directe de la RS sur factures < 1 000 DT en règlement groupé, affichage dans l’Historique de tous les règlements (Espèces, Virement, Chèque, Traite) et édition/suppression par double-clic depuis le Relevé Débit/Crédit.')}</li>"
+            f"<li><b>{tr('Statut XML TEJ & Réseau Tailscale IPv6')}</b> — {tr('Distinction claire entre brouillon XML non déposé et dépôt TEJ confirmé, et prise en charge native de la plage Tailscale IPv6 (fd7a:115c:a1e0::/48) dans pg_hba.conf.')}</li>"
+            f"<li><b>{tr('Fiabilisation Import Excel & Audit global')}</b> — {tr('Correction des champs ORM TFP/FOPROLOS dans import_excel.py et suite de tests automatisés 100 % verte.')}</li>"
             "</ul>"
         )
         nl.addWidget(news_view)

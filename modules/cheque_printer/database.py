@@ -822,11 +822,156 @@ def list_documents(type_filter: Optional[str] = None, tiers_id: Optional[int] = 
         if sid is not None:
             q = q.filter(CpDocument.societe_id == sid)
         q = q.order_by(CpDocument.created_at.desc())
-        return [
+        docs = [
             _doc_dict(d, t_nom or d.tiers_nom_snapshot, c_num or d.compte_numero_snapshot,
                       b_nom or d.banque_nom_snapshot, m_nom)
             for d, t_nom, c_num, b_nom, m_nom in q.all()
         ]
+
+        # Inclure également les règlements déjà enregistrés sur FactureAchat / FactureVente
+        # (Espèces, Virement, Chèque, Traite, Carte — groupés ou unitaires, passés et futurs)
+        # lorsqu'ils n'ont pas déjà fait l'objet d'un document imprimé dans cp_documents.
+        if compte_id is None and echelonnement_id is None:
+            from models import FactureAchat, FactureVente
+
+            def _mode_to_doc_type(mode_raw: Optional[str]) -> Optional[str]:
+                s_m = (mode_raw or "").strip().lower()
+                if not s_m:
+                    return None
+                if s_m.startswith("esp"):
+                    return "especes"
+                if "vir" in s_m:
+                    return "virement"
+                if "ch" in s_m and ("que" in s_m or "è" in s_m or "cheq" in s_m):
+                    return "cheque"
+                if "traite" in s_m or "effet" in s_m or "billet" in s_m:
+                    return "traite"
+                if "carte" in s_m:
+                    return "carte"
+                return None
+
+            existing_doc_keys = set()
+            existing_doc_keys_no_ref = set()
+            for doc in docs:
+                d_type = str(doc.get("type") or "").strip().lower()
+                d_sid = doc.get("societe_id")
+                d_tid = doc.get("tiers_id")
+                d_dt = str(doc.get("date_emission") or "")[:10]
+                d_num = str(doc.get("numero") or "").strip().upper()
+                d_mnt = round(float(doc.get("montant") or 0.0), 3)
+                existing_doc_keys.add((d_type, d_sid, d_tid, d_dt, d_num, d_mnt))
+                existing_doc_keys_no_ref.add((d_type, d_sid, d_tid, d_dt, d_mnt))
+
+            grouped_pay: dict[tuple, dict[str, Any]] = {}
+            for sens_lbl, model, tid_col, nom_col in (
+                ("Achat", FactureAchat, FactureAchat.fournisseur_tiers_id, "fournisseur"),
+                ("Vente", FactureVente, FactureVente.client_tiers_id, "client"),
+            ):
+                qf = s.query(model, Tiers.nom).outerjoin(Tiers, Tiers.id == tid_col).filter(
+                    model.montant_paye > 0.0005,
+                    model.mode_paiement.isnot(None),
+                )
+                if sid is not None:
+                    qf = qf.filter(model.societe_id == sid)
+                if tiers_id is not None:
+                    qf = qf.filter(tid_col == tiers_id)
+                for fac, t_nom_db in qf.all():
+                    doc_type = _mode_to_doc_type(getattr(fac, "mode_paiement", None))
+                    if not doc_type:
+                        continue
+                    if type_filter and doc_type != type_filter:
+                        continue
+                    dt_p = getattr(fac, "date_paiement", None) or getattr(fac, "date_facture", None)
+                    if dt_p is not None and hasattr(dt_p, "strftime"):
+                        dt_iso = dt_p.strftime("%Y-%m-%d")
+                    elif dt_p:
+                        dt_iso = str(dt_p)[:10]
+                    else:
+                        dt_iso = ""
+                    if date_debut and dt_iso and dt_iso < date_debut:
+                        continue
+                    if date_fin and dt_iso and dt_iso > date_fin:
+                        continue
+                    is_av = (getattr(fac, "type_facture", "Normal") or "").strip().lower().startswith("avoir")
+                    mp = round(abs(float(getattr(fac, "montant_paye", 0.0) or 0.0)), 3)
+                    mp_signed = -mp if is_av else mp
+                    ref_p = (getattr(fac, "reference_paiement", None) or "").strip()
+                    tid_v = getattr(fac, "fournisseur_tiers_id" if sens_lbl == "Achat" else "client_tiers_id", None)
+                    nom_v = (t_nom_db or getattr(fac, nom_col, None) or "").strip()
+                    num_f = getattr(fac, "facture_numero", None) or f"#{fac.id}"
+                    mode_lbl = (getattr(fac, "mode_paiement", None) or doc_type).strip()
+                    gkey = (doc_type, sens_lbl, fac.societe_id, tid_v, nom_v.upper(), dt_iso, ref_p.upper())
+                    if gkey not in grouped_pay:
+                        grouped_pay[gkey] = {
+                            "type": doc_type,
+                            "mode_lbl": mode_lbl,
+                            "sens": sens_lbl,
+                            "societe_id": fac.societe_id,
+                            "tiers_id": tid_v,
+                            "tiers_nom": nom_v,
+                            "date_emission": dt_iso,
+                            "numero": ref_p or mode_lbl.upper(),
+                            "montant": 0.0,
+                            "factures": [],
+                        }
+                    grouped_pay[gkey]["montant"] = round(grouped_pay[gkey]["montant"] + mp_signed, 3)
+                    grouped_pay[gkey]["factures"].append(num_f)
+
+            synth_idx = 0
+            for grp in grouped_pay.values():
+                mnt = round(float(grp["montant"]), 3)
+                if mnt <= 0.0005:
+                    continue
+                dedup_k = (
+                    grp["type"],
+                    grp["societe_id"],
+                    grp["tiers_id"],
+                    grp["date_emission"],
+                    grp["numero"].strip().upper(),
+                    mnt,
+                )
+                dedup_k_noref = (
+                    grp["type"],
+                    grp["societe_id"],
+                    grp["tiers_id"],
+                    grp["date_emission"],
+                    mnt,
+                )
+                if dedup_k in existing_doc_keys or dedup_k_noref in existing_doc_keys_no_ref:
+                    continue
+                synth_idx += 1
+                facs_list = grp["factures"]
+                facs_txt = ", ".join(facs_list[:6]) + ("…" if len(facs_list) > 6 else "")
+                docs.append({
+                    "id": -100000 - synth_idx,
+                    "type": grp["type"],
+                    "societe_id": grp["societe_id"],
+                    "modele_id": None,
+                    "compte_id": None,
+                    "tiers_id": grp["tiers_id"],
+                    "numero": grp["numero"],
+                    "montant": mnt,
+                    "montant_lettres": "",
+                    "date_emission": grp["date_emission"],
+                    "date_echeance": None,
+                    "lieu": "",
+                    "motif": f"Règlement {grp['sens']} — {grp['mode_lbl']} ({facs_txt})",
+                    "statut": "enregistre",
+                    "donnees_json": "{}",
+                    "lignes_json": None,
+                    "date_impression": grp["date_emission"],
+                    "created_at": grp["date_emission"],
+                    "echelonnement_id": None,
+                    "numero_echeance": None,
+                    "total_echeances": None,
+                    "tiers_nom": grp["tiers_nom"],
+                    "compte_numero": "",
+                    "banque_nom": "",
+                    "modele_nom": "",
+                })
+            docs.sort(key=lambda x: str(x.get("date_emission") or x.get("created_at") or ""), reverse=True)
+
+        return docs
 
 
 def get_document(doc_id: int) -> Optional[dict[str, Any]]:

@@ -11,16 +11,16 @@ from typing import Optional, Any, List, Dict
 from datetime import date as _date, datetime, datetime as _datetime
 
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
-    QTableWidget, QTableWidgetItem, QComboBox, QLineEdit,
+    QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel, QPushButton,
+    QTableWidget, QTableWidgetItem, QComboBox, QLineEdit, QDateEdit, QDoubleSpinBox,
     QHeaderView, QAbstractItemView, QFrame, QSizePolicy, QDialog, QStackedWidget,
 )
-from PySide6.QtCore import Qt, Slot
+from PySide6.QtCore import Qt, Slot, QDate
 from PySide6.QtGui import QColor, QFont
 
 from base_dialog_qt import BaseDialogQt
 from theme_qt import COLORS, apply_table_theme
-from msgbox_qt import styled_critical
+from msgbox_qt import styled_critical, styled_info, styled_question, styled_warning
 from models import FactureAchat, FactureVente, Tiers, Societe, DeclarationMensuelle, RetenueDetail
 
 logger = logging.getLogger(__name__)
@@ -142,6 +142,7 @@ def build_releve_debit_credit(
 
         mp = round(float(it.get("montant_paye", 0.0) or 0.0), 3)
         if mp > 0.0005:
+            mp_signed = -mp if is_avoir else mp
             dt_pay_obj = it.get("date_paiement_obj")
             dt_pay_str = _format_date_fr(dt_pay_obj) if dt_pay_obj else _format_date_fr(dt_str)
             mode_p = (it.get("mode_paiement") or "").strip()
@@ -152,28 +153,36 @@ def build_releve_debit_credit(
                     grouped_payments[gkey] = {
                         "sens": sens,
                         "date": dt_pay_str,
+                        "date_obj": dt_pay_obj,
                         "date_sort": _parse_date_sort(dt_pay_obj or dt_pay_str),
                         "dossier": dossier,
                         "mode": mode_p,
                         "ref": ref_p,
                         "montant": 0.0,
                         "factures": [],
+                        "facture_ids": [],
                     }
-                grouped_payments[gkey]["montant"] = round(grouped_payments[gkey]["montant"] + mp, 3)
+                grouped_payments[gkey]["montant"] = round(grouped_payments[gkey]["montant"] + mp_signed, 3)
                 grouped_payments[gkey]["factures"].append(num)
-            else:
+                if it.get("id") is not None:
+                    grouped_payments[gkey]["facture_ids"].append(int(it["id"]))
+            elif not is_avoir:
                 indiv_payments.append({
                     "sens": sens,
                     "date": dt_pay_str,
+                    "date_obj": dt_pay_obj,
                     "date_sort": _parse_date_sort(dt_pay_obj or dt_pay_str),
                     "dossier": dossier,
                     "mode": mode_p,
                     "ref": "",
                     "montant": mp,
                     "factures": [num],
+                    "facture_ids": [int(it["id"])] if it.get("id") is not None else [],
                 })
 
     for pay in list(grouped_payments.values()) + indiv_payments:
+        if pay["montant"] <= 0.0005:
+            continue
         mode_lbl = pay["mode"] or "Règlement"
         facs = pay["factures"]
         facs_txt = ", ".join(facs[:4]) + ("…" if len(facs) > 4 else "")
@@ -181,6 +190,11 @@ def build_releve_debit_credit(
         is_achat_pay = pay["sens"] == "Achat"
         entries.append({
             "kind": "reglement",
+            "sens": pay["sens"],
+            "mode": pay["mode"],
+            "ref": pay["ref"],
+            "date_obj": pay.get("date_obj"),
+            "facture_ids": list(pay.get("facture_ids") or []),
             "date": pay["date"],
             "date_sort": pay["date_sort"],
             "order": 2,
@@ -353,6 +367,10 @@ class TiersFacturesWidget(QWidget):
         self._releve_table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self._releve_table.verticalHeader().setVisible(False)
         self._releve_table.doubleClicked.connect(self._on_releve_double_clicked)
+        self._releve_table.setToolTip(
+            "Double-cliquez sur une ligne Règlement pour modifier/supprimer, "
+            "ou sur une ligne RS pour ouvrir l'affectation."
+        )
         apply_table_theme(self._releve_table)
 
         hr = self._releve_table.horizontalHeader()
@@ -851,6 +869,208 @@ class TiersFacturesWidget(QWidget):
             e = entries[row]
             if e.get("kind") == "rs":
                 self._open_affectation_rs(preselect_rd_id=e.get("retenue_detail_id"))
+            elif e.get("kind") == "reglement":
+                self._open_edit_reglement_from_releve(e)
+
+    def _open_edit_reglement_from_releve(self, entry: dict) -> None:
+        """Ouvre un dialogue permettant de modifier ou supprimer un règlement depuis le Relevé Débit/Crédit."""
+        from compat_bridge import require_feature
+        if not require_feature("reglements", self, write=True):
+            return
+
+        facture_ids = list(entry.get("facture_ids") or [])
+        if not facture_ids:
+            styled_warning(self, "Règlement", "Aucune facture associée à ce règlement.")
+            return
+
+        sens = str(entry.get("sens") or "Achat")
+        is_achat = sens.lower().startswith("achat")
+        model = FactureAchat if is_achat else FactureVente
+
+        with self._get_session() as session:
+            facs_db = (
+                session.query(model)
+                .filter(model.id.in_(facture_ids))
+                .order_by(model.date_facture.asc(), model.id.asc())
+                .all()
+            )
+            facs_info = [
+                {
+                    "id": int(f.id),
+                    "numero": getattr(f, "facture_numero", None) or f"#{f.id}",
+                    "type": getattr(f, "type_facture", "Normal") or "Normal",
+                    "is_avoir": (getattr(f, "type_facture", "Normal") or "").strip().lower().startswith("avoir"),
+                    "ttc": round(abs(float(f.total_ttc or 0.0)), 3),
+                    "montant_paye": round(abs(float(getattr(f, "montant_paye", 0.0) or 0.0)), 3),
+                    "mode": (getattr(f, "mode_paiement", None) or "").strip(),
+                    "date_pay": getattr(f, "date_paiement", None),
+                    "ref": (getattr(f, "reference_paiement", None) or "").strip(),
+                }
+                for f in facs_db
+            ]
+
+        if not facs_info:
+            styled_warning(self, "Règlement", "Les factures de ce règlement sont introuvables.")
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"💳 Modifier / Supprimer le règlement — {self.tiers_nom or 'Tiers'}")
+        dlg.resize(640, 400)
+        vl = QVBoxLayout(dlg)
+        vl.setSpacing(10)
+
+        form = QFormLayout()
+        form.setSpacing(8)
+
+        cb_mode = QComboBox()
+        modes = ["Espèces", "Chèque", "Virement", "Traite", "Carte"]
+        cb_mode.addItems(modes)
+        cur_mode = str(entry.get("mode") or facs_info[0]["mode"] or "Espèces").strip()
+        idx_m = cb_mode.findText(cur_mode, Qt.MatchFlag.MatchFixedString)
+        if idx_m >= 0:
+            cb_mode.setCurrentIndex(idx_m)
+        elif cur_mode:
+            cb_mode.addItem(cur_mode)
+            cb_mode.setCurrentText(cur_mode)
+        form.addRow("Mode de paiement :", cb_mode)
+
+        dt_edit = QDateEdit()
+        dt_edit.setCalendarPopup(True)
+        dt_edit.setDisplayFormat("dd/MM/yyyy")
+        dt_src = entry.get("date_obj") or facs_info[0]["date_pay"]
+        if isinstance(dt_src, (_date, _datetime)):
+            dt_edit.setDate(QDate(dt_src.year, dt_src.month, dt_src.day))
+        else:
+            dt_edit.setDate(QDate.currentDate())
+        form.addRow("Date de règlement :", dt_edit)
+
+        ed_ref = QLineEdit(str(entry.get("ref") or facs_info[0]["ref"] or ""))
+        ed_ref.setPlaceholderText("N° chèque, référence virement, reçu espèces...")
+        form.addRow("Référence :", ed_ref)
+        vl.addLayout(form)
+
+        tbl = QTableWidget(len(facs_info), 4)
+        tbl.setHorizontalHeaderLabels(["N° Pièce", "Type", "TTC (D)", "Montant réglé (D)"])
+        tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        tbl.verticalHeader().setVisible(False)
+        tbl.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+
+        spins: list[tuple[dict, QDoubleSpinBox]] = []
+        for r_i, fi in enumerate(facs_info):
+            it_n = QTableWidgetItem(fi["numero"])
+            it_n.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            tbl.setItem(r_i, 0, it_n)
+
+            it_t = QTableWidgetItem("Avoir" if fi["is_avoir"] else "Facture")
+            it_t.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            if fi["is_avoir"]:
+                it_t.setForeground(QColor("#B91C1C"))
+            tbl.setItem(r_i, 1, it_t)
+
+            ttc_txt = f"-{fi['ttc']:,.3f}" if fi["is_avoir"] else f"{fi['ttc']:,.3f}"
+            it_ttc = QTableWidgetItem(ttc_txt)
+            it_ttc.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            it_ttc.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            tbl.setItem(r_i, 2, it_ttc)
+
+            sp = QDoubleSpinBox()
+            sp.setDecimals(3)
+            sp.setRange(0.0, max(999_999_999.0, fi["ttc"]))
+            sp.setValue(fi["montant_paye"])
+            sp.setAlignment(Qt.AlignmentFlag.AlignRight)
+            sp.wheelEvent = lambda ev: ev.ignore()
+            tbl.setCellWidget(r_i, 3, sp)
+            spins.append((fi, sp))
+
+        vl.addWidget(tbl, stretch=1)
+
+        action_result = {"action": None}
+
+        btn_row = QHBoxLayout()
+        btn_del = QPushButton("🗑️ Supprimer ce règlement")
+        btn_del.setStyleSheet(
+            "QPushButton { background-color: #DC2626; color: white; font-weight: 600; "
+            "padding: 6px 12px; border-radius: 5px; border: none; }"
+            "QPushButton:hover { background-color: #B91C1C; }"
+        )
+
+        def _do_delete():
+            if not styled_question(
+                dlg,
+                "Supprimer le règlement ?",
+                f"Annuler ce règlement sur {len(facs_info)} pièce(s) ?\n"
+                "Le montant payé, le mode, la date et la référence de règlement seront remis à zéro.",
+            ):
+                return
+            action_result["action"] = "delete"
+            dlg.accept()
+
+        btn_del.clicked.connect(_do_delete)
+        btn_row.addWidget(btn_del)
+        btn_row.addStretch()
+
+        btn_cancel = QPushButton("Annuler")
+        btn_cancel.clicked.connect(dlg.reject)
+        btn_row.addWidget(btn_cancel)
+
+        btn_save = QPushButton("💾 Enregistrer")
+        btn_save.setStyleSheet(
+            "QPushButton { background-color: #059669; color: white; font-weight: 600; "
+            "padding: 6px 14px; border-radius: 5px; border: none; }"
+            "QPushButton:hover { background-color: #047857; }"
+        )
+
+        def _do_save():
+            action_result["action"] = "save"
+            dlg.accept()
+
+        btn_save.clicked.connect(_do_save)
+        btn_row.addWidget(btn_save)
+        vl.addLayout(btn_row)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        try:
+            with self._get_session() as session:
+                if action_result["action"] == "delete":
+                    for fi in facs_info:
+                        f_obj = session.query(model).filter_by(id=fi["id"]).first()
+                        if f_obj is not None:
+                            f_obj.montant_paye = 0.0
+                            f_obj.mode_paiement = None
+                            f_obj.date_paiement = None
+                            if hasattr(f_obj, "reference_paiement"):
+                                f_obj.reference_paiement = None
+                    session.commit()
+                    self.load_data()
+                    styled_info(self, "Règlement supprimé", f"Le règlement a été annulé sur {len(facs_info)} pièce(s).")
+                elif action_result["action"] == "save":
+                    new_mode = cb_mode.currentText().strip()
+                    qd = dt_edit.date()
+                    new_dt = _date(qd.year(), qd.month(), qd.day())
+                    new_ref = ed_ref.text().strip()[:100]
+                    for fi, sp in spins:
+                        f_obj = session.query(model).filter_by(id=fi["id"]).first()
+                        if f_obj is not None:
+                            val_p = round(float(sp.value()), 3)
+                            f_obj.montant_paye = val_p
+                            if val_p > 0.0005:
+                                f_obj.mode_paiement = new_mode
+                                f_obj.date_paiement = new_dt
+                                if hasattr(f_obj, "reference_paiement"):
+                                    f_obj.reference_paiement = new_ref or None
+                            else:
+                                f_obj.mode_paiement = None
+                                f_obj.date_paiement = None
+                                if hasattr(f_obj, "reference_paiement"):
+                                    f_obj.reference_paiement = None
+                    session.commit()
+                    self.load_data()
+                    styled_info(self, "Règlement modifié ✅", "Le règlement a été mis à jour.")
+        except Exception as e:
+            logger.error(f"_open_edit_reglement_from_releve: {e}", exc_info=True)
+            styled_critical(self, "Erreur", f"Impossible de mettre à jour le règlement :\n{e}")
 
     def _open_affectation_rs(self, preselect_rd_id: Optional[int] = None):
         if not self.tiers_id:

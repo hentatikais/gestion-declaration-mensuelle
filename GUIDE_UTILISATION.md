@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-beta.4 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-beta.5 (Édition Qt)
 
 > **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
 > **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
@@ -26,7 +26,7 @@
 17. [Nouveautés de la Version 0.9.6](#17-nouveautés-de-la-version-096)
 18. [Nouveautés de la Version 1.0.0-beta.1](#18-nouveautés-de-la-version-100-beta1)
 19. [Nouveautés de la Version 1.0.0-beta.2](#19-nouveautés-de-la-version-100-beta2)
-20. [Nouveautés de la Version 1.0.0-beta.4](#20-nouveautés-de-la-version-100-beta4)
+20. [Nouveautés de la Version 1.0.0-beta.5](#20-nouveautés-de-la-version-100-beta5)
 
 ---
 
@@ -591,7 +591,17 @@ Accessibles depuis le menu **Déclaration** :
 
 ---
 
-## 20. Nouveautés de la Version 1.0.0-beta.4
+## 20. Nouveautés de la Version 1.0.0-beta.5
+
+### 20.1 Avoirs, Règlement Groupé, Historique Paiements & Tailscale IPv6
+* **Avoirs dans Export TEJ** : détection automatique des avoirs fournisseurs avec fenêtre dédiée de déduction persistante (état de session + restitution XML), bascule Rectificative automatique (`Modifier` / `Supprimer` / `Mixte`) et distinction claire entre brouillon XML non déposé et dépôt TEJ confirmé.
+* **Règlement groupé enrichi** : affichage et déduction complète des avoirs (net à payer, RS nette, impression Chèque/Traite/Virement), saisie manuelle de la RS sur factures `< 1 000,000 DT` (colonne éditable + bouton *Appliquer RS*).
+* **Historique & Relevé Débit/Crédit** : affichage dans l'Historique des paiements de tous les règlements enregistrés (Espèces, Virement, Chèque, Traite, Carte) et modification/suppression d'un règlement par double-clic directement depuis le Relevé Débit/Crédit d'un tiers.
+* **Réseau & Import Excel** : ajout de la plage **Tailscale IPv6 (`fd7a:115c:a1e0::/48`)** dans `pg_hba.conf` et correction des champs ORM TFP/FOPROLOS dans `import_excel.py`.
+
+---
+
+### 20.2 Rappel — Version 1.0.0-beta.4
 
 ### 20.1 Audit Logique & Sécurité (Passes 2 & 3 — 337 tests verts)
 * **Sécurité & Verrouillage** : contrôle d'accès *fail-closed* en lecture seule, protection `require_write` sur le workflow de validation, les charges diverses et les paramètres de primes, verrouillage strict des déclarations `VALIDEE`/`PAYEE` sur la saisie/import de factures, la TVA, le timbre et le FODEC, masquage de `reset_code` dans le journal d'audit et détection automatique des mises à jour bêta Velopack.

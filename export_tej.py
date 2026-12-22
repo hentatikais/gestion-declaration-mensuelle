@@ -2159,6 +2159,13 @@ def _apply_saved_invoice_overrides(items: List[Dict[str, Any]], saved_invs: Dict
             continue
         if "selected" in st:
             inv["selected"] = bool(st["selected"])
+        if st.get("avoirs_deduits"):
+            inv["avoirs_deduits"] = list(st["avoirs_deduits"])
+            for k_num in ("total_ht", "total_tva", "total_ttc", "base_rs", "montant_rs"):
+                if st.get(k_num) is not None:
+                    inv[k_num] = round(float(st[k_num]), 3)
+            if isinstance(st.get("bases_tva"), list):
+                inv["bases_tva"] = list(st["bases_tva"])
         if st.get("code_dgi") is not None:
             inv["code_dgi"] = int(st["code_dgi"])
         if st.get("taux_rs_custom") is not None:
@@ -2997,7 +3004,7 @@ class TejExportDialog(QDialog):
                     continue
                 dp = inv.get("date_paiement")
                 dp_str = dp.strftime("%d/%m/%Y") if hasattr(dp, "strftime") else (str(dp).strip() if dp else "")
-                inv_map[str(fid)] = {
+                inv_entry: dict[str, Any] = {
                     "selected": bool(inv.get("selected", False)),
                     "taux_rs_custom": inv.get("taux_rs_custom"),
                     "code_dgi": inv.get("code_dgi"),
@@ -3006,6 +3013,15 @@ class TejExportDialog(QDialog):
                     "groupe_id": inv.get("groupe_id"),
                     "rectif_action": inv.get("rectif_action"),
                 }
+                if inv.get("avoirs_deduits"):
+                    inv_entry["avoirs_deduits"] = list(inv["avoirs_deduits"])
+                    inv_entry["total_ht"] = inv.get("total_ht")
+                    inv_entry["total_tva"] = inv.get("total_tva")
+                    inv_entry["total_ttc"] = inv.get("total_ttc")
+                    inv_entry["base_rs"] = inv.get("base_rs")
+                    inv_entry["montant_rs"] = inv.get("montant_rs")
+                    inv_entry["bases_tva"] = inv.get("bases_tva")
+                inv_map[str(fid)] = inv_entry
             all_data[str(self.declaration_id)] = {
                 "source_mode": "retenues" if self._rb_src_retenues.isChecked() else "factures",
                 "group_supplier": self._chk_group_supplier.isChecked(),
@@ -3014,6 +3030,7 @@ class TejExportDialog(QDialog):
                 "include_prev": self._chk_include_prev_months.isChecked() if hasattr(self, "_chk_include_prev_months") else False,
                 "include_loyers": self._chk_include_loyers.isChecked() if hasattr(self, "_chk_include_loyers") else True,
                 "rectif_action": self._current_rectif_action(),
+                "applied_avoir_ids": sorted(int(x) for x in getattr(self, "_applied_avoir_ids", set())),
                 "invoices": inv_map,
             }
             fp.parent.mkdir(parents=True, exist_ok=True)
@@ -3282,7 +3299,6 @@ class TejExportDialog(QDialog):
             if matched is not None:
                 matched["selected"] = True
                 matched["in_restored_xml"] = True
-                matched["already_declared_tej"] = True
                 matched["rectif_action"] = cert_rectif_act
                 if ref_c:
                     matched["ref_declarant"] = ref_c
@@ -3295,11 +3311,41 @@ class TejExportDialog(QDialog):
                 xml_code = cert.get("code_attribue")
                 if xml_code is not None:
                     matched["code_dgi"] = int(xml_code)
+                # Restituer fidèlement la base HT/TVA/TTC du XML si elle diffère (ex. avoir déduit avant export)
+                xml_base_ttc = round(float(cert.get("base_ttc", 0.0) or 0.0), 3)
+                xml_base_ht = round(float(cert.get("base_ht", 0.0) or 0.0), 3)
+                xml_base_tva = round(float(cert.get("base_tva", 0.0) or 0.0), 3)
+                old_base_rs = round(float(matched.get("base_rs", 0.0) or 0.0), 3)
+                if xml_base_ttc > 0.0 and abs(xml_base_ttc - old_base_rs) > 0.01:
+                    old_ht_m = float(matched.get("total_ht", 0.0) or 0.0)
+                    matched["base_rs"] = xml_base_ttc
+                    matched["total_ht"] = xml_base_ht if xml_base_ht > 0.0 else matched.get("total_ht", 0.0)
+                    matched["total_tva"] = xml_base_tva
+                    matched["total_ttc"] = xml_base_ttc
+                    if old_ht_m > 0.0 and matched.get("bases_tva"):
+                        ratio_xml = xml_base_ht / old_ht_m
+                        matched["bases_tva"] = [
+                            {
+                                "taux": float(b.get("taux", 0.0)),
+                                "ht": round(float(b.get("ht", 0.0) or 0.0) * ratio_xml, 3),
+                                "tva": round(float(b.get("tva", 0.0) or 0.0) * ratio_xml, 3),
+                                "ttc": round(
+                                    (float(b.get("ht", 0.0) or 0.0) + float(b.get("tva", 0.0) or 0.0)) * ratio_xml,
+                                    3,
+                                ),
+                            }
+                            for b in matched["bases_tva"]
+                        ]
                 matched["montant_rs"] = rs_val
             else:
                 synth_idx += 1
                 base_ttc = float(cert.get("base_ttc", 0.0) or 0.0)
                 taux_c = float(cert.get("taux_calcule", 0.0) or (rs_val / base_ttc if base_ttc > 0 else 0.015))
+                ref_san = sanitize_tej_ref(ref_c, max_len=15).upper() if ref_c else ""
+                is_confirmed_synth = (
+                    (bool(ref_u) and ref_u in self._declared_refs_set)
+                    or (bool(ref_san) and ref_san in self._declared_refs_set)
+                )
                 self.invoices_data.append({
                     "facture_id": -900000 - synth_idx,
                     "facture_numero": ref_c or f"CERT-{synth_idx:03d}",
@@ -3320,7 +3366,7 @@ class TejExportDialog(QDialog):
                     "is_ge_1000": base_ttc >= 1000.0,
                     "selected": True,
                     "in_restored_xml": True,
-                    "already_declared_tej": True,
+                    "already_declared_tej": is_confirmed_synth,
                     "rectif_action": cert_rectif_act,
                     "date_paiement": str(cert.get("date_paiement_str") or cert.get("date_str") or ""),
                     "ref_declarant": ref_c or f"CERT-{synth_idx:03d}",
@@ -3464,13 +3510,25 @@ class TejExportDialog(QDialog):
             if hasattr(self, "_chk_include_loyers") and self._chk_include_loyers.isChecked():
                 self.invoices_data.extend(self.exporter.load_loyers_for_tej(self.declaration_id))
 
-            # Détecter les factures d'avoir fournisseurs du mois courant
-            self._avoirs_data = self.exporter.load_avoirs_for_tej(self.declaration_id)
-            self._applied_avoir_ids = set()
-            self._refresh_avoirs_banner()
-
-            # Réappliquer les sélections, taux, dates de paiement, références et groupes sauvegardés
+            # Réappliquer les sélections, taux, dates de paiement, références, avoirs déduits et groupes sauvegardés
             _apply_saved_invoice_overrides(self.invoices_data, saved_invs)
+
+            # Détecter les factures d'avoir fournisseurs du mois courant et restaurer ceux déjà déduits
+            self._avoirs_data = self.exporter.load_avoirs_for_tej(self.declaration_id)
+            restored_av_ids: set[int] = set()
+            for raw_aid in (saved_state.get("applied_avoir_ids") or []):
+                try:
+                    restored_av_ids.add(int(raw_aid))
+                except (TypeError, ValueError):
+                    pass
+            for inv in self.invoices_data:
+                for raw_aid in (inv.get("avoirs_deduits") or []):
+                    try:
+                        restored_av_ids.add(int(raw_aid))
+                    except (TypeError, ValueError):
+                        pass
+            self._applied_avoir_ids = restored_av_ids
+            self._refresh_avoirs_banner()
 
             # Identifier les certificats déjà déclarés (dépôts XML confirmés + certificats saisis manuellement sur TEJ et importés)
             self._declared_refs_set = self._load_declared_refs_from_confirmed_logs()
@@ -3732,6 +3790,7 @@ class TejExportDialog(QDialog):
             self._populate_table()
             self._regenerate_preview()
             self._refresh_avoirs_banner()
+            self._save_dialog_state()
             styled_info(self, "Avoirs appliqués ✅", "\n".join(messages))
 
     def _detect_and_apply_acte_depot(self):

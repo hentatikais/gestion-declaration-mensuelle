@@ -1,4 +1,4 @@
-# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-beta.4 (Qt Edition)
+# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-beta.5 (Qt Edition)
 
 > **Target Audience:** Accountants, financial managers, accounting firms, and business owners in Tunisia.  
 > **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Multi-role Third-Party Directory, Payroll (CNSS · IRPP · CSS), IRPP / Corporate Tax & Provisional Installments, Annual Dashboard, and Accounting Exports.
@@ -26,7 +26,7 @@
 17. [What's New in Version 0.9.6](#17-whats-new-in-version-096)
 18. [What's New in Version 1.0.0-beta.1](#18-whats-new-in-version-100-beta1)
 19. [What's New in Version 1.0.0-beta.2](#19-whats-new-in-version-100-beta2)
-20. [What's New in Version 1.0.0-beta.4](#20-whats-new-in-version-100-beta4)
+20. [What's New in Version 1.0.0-beta.5](#20-whats-new-in-version-100-beta5)
 
 ---
 
@@ -547,7 +547,17 @@ Accessible from the **Declaration** menu:
 
 ---
 
-## 20. What's New in Version 1.0.0-beta.4
+## 20. What's New in Version 1.0.0-beta.5
+
+### 20.1 Credit Notes, Grouped Payments, Payment History & Tailscale IPv6
+* **Credit Notes in TEJ Export**: automatic detection of supplier credit notes with persistent deduction dialog (session state + XML restore), automatic Rectificative switching (`Modifier` / `Supprimer` / `Mixte`), and clear draft vs. confirmed TEJ XML status labels.
+* **Enhanced Grouped Payments**: full display and deduction of credit notes (net due, net WHT, Cheque/Bill/Wire printing) plus manual WHT entry on invoices `< 1,000.000 DT`.
+* **Payment History & Third-Party Statement**: all invoice-recorded payments (Cash, Wire, Cheque, Bill, Card) now appear in Payment History, and grouped/single payments can be edited or deleted by double-clicking directly in the Debit/Credit Statement.
+* **Networking & Excel Import**: added **Tailscale IPv6 (`fd7a:115c:a1e0::/48`)** to default `pg_hba.conf` CIDRs and fixed TFP/FOPROLOS ORM fields in `import_excel.py`.
+
+---
+
+### 20.2 Previous — Version 1.0.0-beta.4
 
 ### 20.1 Full Logic & Security Audit (Passes 2 & 3 — 337 tests passing)
 * **Security & Locking**: fail-closed read-only permissions, `require_write` enforcement on workflow actions, miscellaneous expenses, and allowance settings, strict `VALIDEE`/`PAYEE` locking across invoices, VAT, stamp duty, and FODEC, masked `reset_code` in audit logs, and automatic beta update detection in Velopack.

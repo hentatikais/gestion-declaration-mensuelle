@@ -28,7 +28,7 @@ class HistoriqueView(QWidget):
 
         toolbar = QHBoxLayout()
         self.combo_type = QComboBox()
-        self.combo_type.addItems(["Tous", "cheque", "traite", "virement"])
+        self.combo_type.addItems(["Tous", "cheque", "traite", "virement", "especes"])
         self.combo_type.currentTextChanged.connect(self.refresh)
 
         self.combo_tiers = QComboBox()
@@ -36,7 +36,9 @@ class HistoriqueView(QWidget):
         for t in db.list_tiers():
             self.combo_tiers.addItem(t["nom"], t["id"])
         rendre_filtrable(self.combo_tiers)
-        self.combo_tiers.lineEdit().setPlaceholderText("Rechercher un tiers...")
+        le_tiers = self.combo_tiers.lineEdit()
+        if le_tiers is not None:
+            le_tiers.setPlaceholderText("Rechercher un tiers...")
         self.combo_tiers.currentIndexChanged.connect(self.refresh)
 
         self.date_debut = QDateEdit(QDate.currentDate().addMonths(-3))
@@ -76,9 +78,9 @@ class HistoriqueView(QWidget):
             ["Type", "N°", "Échéance", "Tiers", "Compte", "Montant (DT)", "Date émission",
              "Statut", "Date impression", "Motif"]
         )
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         layout.addWidget(self.table)
 
     def refresh(self):
@@ -95,7 +97,8 @@ class HistoriqueView(QWidget):
         )
         self.table.setRowCount(len(self._rows))
         for i, d in enumerate(self._rows):
-            self.table.setItem(i, 0, QTableWidgetItem(d["type"]))
+            type_lbl = "Espèces" if d["type"] == "especes" else d["type"]
+            self.table.setItem(i, 0, QTableWidgetItem(type_lbl))
             self.table.setItem(i, 1, QTableWidgetItem(d["numero"] or ""))
             echeance_txt = (f"{d['numero_echeance']}/{d['total_echeances']}"
                              if d["numero_echeance"] and d["total_echeances"] else "")
@@ -115,7 +118,12 @@ class HistoriqueView(QWidget):
             self.table.setItem(i, 4, QTableWidgetItem(compte_txt))
             self.table.setItem(i, 5, QTableWidgetItem(f"{d['montant']:.3f}"))
             self.table.setItem(i, 6, QTableWidgetItem(d["date_emission"] or ""))
-            statut_txt = "À imprimer" if d["statut"] == "a_imprimer" else "Imprimé"
+            if d["statut"] == "a_imprimer":
+                statut_txt = "À imprimer"
+            elif d["statut"] == "enregistre":
+                statut_txt = "Enregistré"
+            else:
+                statut_txt = "Imprimé"
             self.table.setItem(i, 7, QTableWidgetItem(statut_txt))
             self.table.setItem(i, 8, QTableWidgetItem((d["date_impression"] or "")[:16]))
             self.table.setItem(i, 9, QTableWidgetItem(d["motif"] or ""))
@@ -131,10 +139,16 @@ class HistoriqueView(QWidget):
         if not row:
             QMessageBox.information(self, "Info", "Sélectionnez un document à réimprimer.")
             return
+        if row["type"] == "especes" or int(row.get("id") or 0) < 0:
+            QMessageBox.information(self, "Info", "Ce règlement a été saisi sans modèle bancaire imprimé.")
+            return
         if not row["modele_id"]:
             QMessageBox.warning(self, "Erreur", "Le modèle d'origine n'existe plus.")
             return
         modele = db.get_modele(row["modele_id"])
+        if not modele:
+            QMessageBox.warning(self, "Erreur", "Le modèle d'origine n'existe plus.")
+            return
         champs = json.loads(modele["champs_json"])
         valeurs = json.loads(row["donnees_json"] or "{}")
         print_service.print_preview(champs, valeurs, modele["largeur_mm"], modele["hauteur_mm"],
@@ -154,10 +168,10 @@ class HistoriqueView(QWidget):
             f"{numero_affiche} à maintenant ?\n\n"
             f"Répondez « Non » si vous avez seulement consulté l'aperçu "
             f"sans lancer d'impression.",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.Yes,
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
         )
-        if reponse == QMessageBox.Yes:
+        if reponse == QMessageBox.StandardButton.Yes:
             db.marquer_imprime(row["id"])
             self.refresh()
 
@@ -165,6 +179,9 @@ class HistoriqueView(QWidget):
         row = self._selected()
         if not row:
             QMessageBox.information(self, "Info", "Sélectionnez un document à exporter en PDF.")
+            return
+        if row["type"] == "especes" or int(row.get("id") or 0) < 0:
+            QMessageBox.information(self, "Info", "Ce règlement a été saisi sans modèle bancaire à exporter en PDF.")
             return
         if not row["modele_id"]:
             QMessageBox.warning(self, "Erreur",
@@ -205,9 +222,12 @@ class HistoriqueView(QWidget):
         if not row:
             QMessageBox.information(self, "Info", "Sélectionnez un paiement à modifier.")
             return
+        if row["type"] == "especes" or int(row.get("id") or 0) < 0:
+            QMessageBox.information(self, "Info", "Ce règlement provient des factures réglées ; modifiez-le directement sur les factures concernées.")
+            return
 
         dlg = ModifierDocumentDialog(self, document_row=row)
-        if dlg.exec() != QDialog.Accepted:
+        if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         data = dlg.get_data()
 
@@ -242,6 +262,13 @@ class HistoriqueView(QWidget):
         row = self._selected()
         if not row:
             return
-        if QMessageBox.question(self, "Confirmer", "Supprimer cet enregistrement de l'historique ?") == QMessageBox.Yes:
+        if int(row.get("id") or 0) < 0:
+            QMessageBox.information(
+                self, "Info",
+                "Ce règlement en espèces provient des factures réglées.\n"
+                "Modifiez ou annulez le règlement directement depuis les factures concernées.",
+            )
+            return
+        if QMessageBox.question(self, "Confirmer", "Supprimer cet enregistrement de l'historique ?") == QMessageBox.StandardButton.Yes:
             db.delete_document(row["id"])
             self.refresh()

@@ -1,4 +1,4 @@
-# GestionDeclarations — Guide Technique Qt & Build (v1.0.0-beta.4)
+# GestionDeclarations — Guide Technique Qt & Build (v1.0.0-beta.5)
 
 ## Structure du projet
 
@@ -74,8 +74,8 @@ python build_all_versions.py --full-only
 
 ### 3. Compilation & Release automatique sur GitHub
 ```powershell
-git tag -a v1.0.0-beta.4 -m "GestionDeclarations v1.0.0-beta.4"
-git push origin main v1.0.0-beta.4
+git tag -a v1.0.0-beta.5 -m "GestionDeclarations v1.0.0-beta.5"
+git push origin main v1.0.0-beta.5
 ```
 Le workflow GitHub Actions **Release Velopack (Windows)** compile, pack et publie automatiquement la release sur GitHub.
 

@@ -382,13 +382,15 @@ def _pg_stop(pg_ctl_path: Path, pgdata: Path, si, timeout: int = 35) -> None:
 
 
 DEFAULT_PG_NETWORK_ROLE = "gd_client"
-# Sous-réseaux autorisés par défaut en mode serveur (IPv4 uniquement ; pas de ::/0) :
-# - 100.64.0.0/10 : Tailscale (CGNAT)
-# - 26.0.0.0/8    : Radmin VPN
+# Sous-réseaux autorisés par défaut en mode serveur (pas de 0.0.0.0/0 ni ::/0) :
+# - 100.64.0.0/10        : Tailscale IPv4 (CGNAT)
+# - fd7a:115c:a1e0::/48  : Tailscale IPv6 (MagicDNS)
+# - 26.0.0.0/8           : Radmin VPN
 # - 192.168.0.0/16, 10.0.0.0/8, 172.16.0.0/12 : LAN / Wi-Fi privé (RFC 1918)
 # Surchargeable dans settings.json via "pg_allowed_cidrs": ["100.64.0.0/10", ...]
 DEFAULT_PG_ALLOWED_CIDRS: tuple[str, ...] = (
     "100.64.0.0/10",
+    "fd7a:115c:a1e0::/48",
     "26.0.0.0/8",
     "192.168.0.0/16",
     "10.0.0.0/8",
