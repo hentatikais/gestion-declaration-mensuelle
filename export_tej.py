@@ -39,7 +39,7 @@ from xml.dom import minidom
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
+    QDialog, QWidget, QFrame, QVBoxLayout, QHBoxLayout, QFormLayout, QLabel,
     QPushButton, QRadioButton, QButtonGroup, QTableWidget, QTableWidgetItem,
     QHeaderView, QTextEdit, QFileDialog, QMessageBox, QGroupBox, QTabWidget,
     QProgressBar, QSplitter, QCheckBox, QDoubleSpinBox, QAbstractItemView,
@@ -732,6 +732,170 @@ class TejXmlExporter:
             return invoices
         finally:
             session.close()
+
+    def load_avoirs_for_tej(self, declaration_id: int) -> List[Dict[str, Any]]:
+        """Charge les factures d'achat de type Avoir de la déclaration courante
+        pour avertir l'utilisateur dans l'écran Export TEJ et permettre leur déduction
+        d'une facture du même fournisseur (ou la génération d'une rectificative).
+        """
+        from models import FactureAchat, Tiers
+        from sqlalchemy.orm import joinedload
+
+        avoirs: List[Dict[str, Any]] = []
+        session = self.db_manager.get_session() if self.db_manager is not None else None
+        if not session:
+            return avoirs
+        try:
+            q = (
+                session.query(FactureAchat)
+                .options(joinedload(FactureAchat.tiers_fournisseur))
+                .filter(
+                    FactureAchat.declaration_id == declaration_id,
+                    FactureAchat.type_facture.ilike("avoir%"),
+                )
+                .order_by(FactureAchat.date_facture.asc(), FactureAchat.id.asc())
+            )
+            for fa in q.all():
+                ht = abs(float(fa.total_ht or 0.0))
+                tva = abs(float(fa.total_tva or 0.0))
+                timbre = abs(float(fa.timbre or 0.0))
+                ttc = abs(float(fa.total_ttc or 0.0))
+                if ttc <= 0.0:
+                    ttc = round(ht + tva + timbre, 3)
+
+                tiers = getattr(fa, "tiers_fournisseur", None)
+                if not tiers and fa.fournisseur_tiers_id:
+                    tiers = session.query(Tiers).filter_by(id=fa.fournisseur_tiers_id).first()
+                nom_f = (tiers.nom if tiers and tiers.nom else None) or fa.fournisseur or "Fournisseur"
+                nom_f = re.sub(r"\s*\((?:IF|CIN):.*?\)", "", nom_f, flags=re.IGNORECASE).strip() or nom_f
+                mf_f = (tiers.identifiant_fiscal if tiers and tiers.identifiant_fiscal else "") or ""
+
+                bases_tva: List[Dict[str, float]] = []
+                for rate, b_attr, t_attr in (
+                    (0.0, "base_0", None),
+                    (7.0, "base_7", "tva_7"),
+                    (13.0, "base_13", "tva_13"),
+                    (19.0, "base_19", "tva_19"),
+                ):
+                    bv = abs(float(getattr(fa, b_attr, 0.0) or 0.0))
+                    tv = abs(float(getattr(fa, t_attr, 0.0) or 0.0)) if t_attr else 0.0
+                    if bv > 0 or tv > 0:
+                        bases_tva.append({"taux": rate, "ht": bv, "tva": tv, "ttc": round(bv + tv, 3)})
+                if not bases_tva and ht > 0:
+                    t_rate = round((tva / ht) * 100) if tva > 0 else 0.0
+                    bases_tva.append({"taux": float(t_rate), "ht": ht, "tva": tva, "ttc": round(ht + tva, 3)})
+
+                dt_str = (
+                    fa.date_facture.strftime("%d/%m/%Y")
+                    if hasattr(fa.date_facture, "strftime")
+                    else (str(fa.date_facture) if fa.date_facture else "")
+                )
+                avoirs.append({
+                    "avoir_id": fa.id,
+                    "avoir_numero": fa.facture_numero or f"AV-{fa.id}",
+                    "date_facture_str": dt_str,
+                    "tiers_id": tiers.id if tiers else fa.fournisseur_tiers_id,
+                    "fournisseur_nom": sanitize_tej_text(nom_f),
+                    "fournisseur_mf": mf_f,
+                    "total_ht": round(ht, 3),
+                    "total_tva": round(tva, 3),
+                    "timbre": round(timbre, 3),
+                    "total_ttc": round(ttc, 3),
+                    "bases_tva": bases_tva,
+                })
+            return avoirs
+        finally:
+            session.close()
+
+    @staticmethod
+    def apply_avoir_to_invoice(inv: Dict[str, Any], avoir: Dict[str, Any]) -> Tuple[bool, str]:
+        """Déduit un avoir fournisseur d'une ligne facture TEJ (HT, TVA, TTC, base RS, montant RS).
+
+        Protège contre la double déduction d'un même avoir et adapte automatiquement le statut :
+        - Avoir total avant dépôt TEJ  → facture décochée (net à 0 DT)
+        - Avoir total après dépôt TEJ  → action rectificative 'Supprimer' pré-sélectionnée
+        - Avoir partiel après dépôt TEJ → action rectificative 'Modifier' pré-sélectionnée
+        """
+        avoir_id = avoir.get("avoir_id")
+        applied_ids = list(inv.get("avoirs_deduits") or [])
+        if avoir_id is not None and avoir_id in applied_ids:
+            return False, "Cet avoir a déjà été déduit de cette facture."
+
+        av_ht = abs(float(avoir.get("total_ht", 0.0) or 0.0))
+        av_tva = abs(float(avoir.get("total_tva", 0.0) or 0.0))
+        av_timbre = abs(float(avoir.get("timbre", 0.0) or 0.0))
+        av_ttc = abs(float(avoir.get("total_ttc", 0.0) or 0.0))
+        av_base_rs = round(max(0.0, av_ttc - av_timbre), 3) if av_ttc > 0 else round(av_ht + av_tva, 3)
+
+        old_ht = float(inv.get("total_ht", 0.0) or 0.0)
+        old_tva = float(inv.get("total_tva", 0.0) or 0.0)
+        old_ttc = float(inv.get("total_ttc", 0.0) or 0.0)
+        old_base_rs = float(inv.get("base_rs", 0.0) or 0.0)
+
+        new_ht = round(max(0.0, old_ht - av_ht), 3)
+        new_tva = round(max(0.0, old_tva - av_tva), 3)
+        new_ttc = round(max(0.0, old_ttc - av_ttc), 3)
+        new_base_rs = round(max(0.0, old_base_rs - av_base_rs), 3)
+
+        # Ajuster la ventilation bases_tva par taux (ou au prorata si les taux diffèrent)
+        old_bases = list(inv.get("bases_tva") or [])
+        av_by_rate = {round(float(b.get("taux", 0.0)), 1): b for b in (avoir.get("bases_tva") or [])}
+        new_bases: List[Dict[str, float]] = []
+        if new_ht <= 0.0 and new_tva <= 0.0:
+            new_bases = []
+        elif old_bases:
+            rem_ht = av_ht
+            rem_tva = av_tva
+            for b in old_bases:
+                rate_k = round(float(b.get("taux", 0.0)), 1)
+                b_ht = float(b.get("ht", 0.0) or 0.0)
+                b_tva = float(b.get("tva", 0.0) or 0.0)
+                if rate_k in av_by_rate:
+                    sub_ht = min(b_ht, float(av_by_rate[rate_k].get("ht", 0.0) or 0.0))
+                    sub_tva = min(b_tva, float(av_by_rate[rate_k].get("tva", 0.0) or 0.0))
+                    b_ht = round(max(0.0, b_ht - sub_ht), 3)
+                    b_tva = round(max(0.0, b_tva - sub_tva), 3)
+                    rem_ht = round(max(0.0, rem_ht - sub_ht), 3)
+                    rem_tva = round(max(0.0, rem_tva - sub_tva), 3)
+                if b_ht > 0.0 or b_tva > 0.0:
+                    new_bases.append({"taux": float(b.get("taux", 0.0)), "ht": b_ht, "tva": b_tva, "ttc": round(b_ht + b_tva, 3)})
+            # Si tout l'avoir n'a pas pu être imputé par taux exact, ajuster au prorata
+            if (rem_ht > 0.001 or rem_tva > 0.001) and old_ht > 0.0:
+                ratio = new_ht / old_ht
+                new_bases = []
+                for b in old_bases:
+                    b_ht = round(float(b.get("ht", 0.0) or 0.0) * ratio, 3)
+                    b_tva = round(float(b.get("tva", 0.0) or 0.0) * ratio, 3)
+                    if b_ht > 0.0 or b_tva > 0.0:
+                        new_bases.append({"taux": float(b.get("taux", 0.0)), "ht": b_ht, "tva": b_tva, "ttc": round(b_ht + b_tva, 3)})
+
+        taux = float(inv.get("taux_rs_custom", inv.get("taux_rs", 0.0)) or 0.0)
+        new_rs = round(new_base_rs * taux, 3)
+
+        inv["total_ht"] = new_ht
+        inv["total_tva"] = new_tva
+        inv["total_ttc"] = new_ttc
+        inv["base_rs"] = new_base_rs
+        inv["montant_rs"] = new_rs
+        inv["bases_tva"] = new_bases
+        if avoir_id is not None:
+            applied_ids.append(avoir_id)
+            inv["avoirs_deduits"] = applied_ids
+
+        already_decl = bool(inv.get("already_declared_tej"))
+        if new_base_rs <= 0.0:
+            if already_decl:
+                inv["rectif_action"] = "Supprimer"
+                inv["selected"] = True
+                return True, "Annulation totale après dépôt TEJ → action rectificative « Supprimer » sélectionnée."
+            inv["selected"] = False
+            return True, "Annulation totale → facture décochée (net à 0,000 DT)."
+
+        if already_decl:
+            inv["rectif_action"] = "Modifier"
+            inv["selected"] = True
+            return True, f"Réduction partielle après dépôt TEJ → action « Modifier » (nouvelle base : {new_base_rs:,.3f} DT)."
+        return True, f"Avoir déduit → nouvelle base RS : {new_base_rs:,.3f} DT (RS : {new_rs:,.3f} DT)."
 
     def load_loyers_for_tej(self, declaration_id: int) -> List[Dict[str, Any]]:
         """Charge les retenues sur loyers (Contrats de location actifs + RetenueDetail codes 4/5/11)
@@ -2300,6 +2464,32 @@ class TejExportDialog(QDialog):
         )
         vl_src.addWidget(self._lbl_summary)
 
+        # Bandeau alerte Avoirs fournisseurs détectés sur le mois (masqué si aucun avoir)
+        self._avoirs_data: List[Dict[str, Any]] = []
+        self._applied_avoir_ids: set[int] = set()
+        self._avoirs_banner = QFrame()
+        self._avoirs_banner.setStyleSheet(
+            "QFrame { background-color: #fffbeb; border: 1px solid #fcd34d; border-radius: 5px; }"
+        )
+        hl_av = QHBoxLayout(self._avoirs_banner)
+        hl_av.setContentsMargins(10, 5, 10, 5)
+        hl_av.setSpacing(10)
+        self._lbl_avoirs_banner = QLabel()
+        self._lbl_avoirs_banner.setWordWrap(True)
+        self._lbl_avoirs_banner.setStyleSheet("font-size: 9pt; font-weight: 600; color: #92400e; border: none;")
+        hl_av.addWidget(self._lbl_avoirs_banner, stretch=1)
+        self._btn_manage_avoirs = QPushButton("🧾 Gérer / Déduire les avoirs…")
+        self._btn_manage_avoirs.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_manage_avoirs.setStyleSheet(
+            "QPushButton { background-color: #d97706; color: white; font-weight: 700; "
+            "padding: 4px 10px; border-radius: 4px; border: none; font-size: 9pt; } "
+            "QPushButton:hover { background-color: #b45309; }"
+        )
+        self._btn_manage_avoirs.clicked.connect(self._open_avoirs_dialog)
+        hl_av.addWidget(self._btn_manage_avoirs)
+        self._avoirs_banner.setVisible(False)
+        vl_src.addWidget(self._avoirs_banner)
+
         vl.addWidget(gb_src)
 
         # ── 3. Onglets ───────────────────────────────────────────────
@@ -2855,14 +3045,28 @@ class TejExportDialog(QDialog):
             return
         if self._restored_xml_name:
             n_in = sum(1 for inv in self.invoices_data if inv.get("in_restored_xml"))
-            self._lbl_rectif_banner.setStyleSheet(
-                "font-size: 9pt; padding: 6px 10px; border-radius: 5px; "
-                "background-color: #eff6ff; color: #1e3a8a; border: 1px solid #93c5fd;"
+            is_deposited = any(
+                inv.get("in_restored_xml") and inv.get("already_declared_tej")
+                for inv in self.invoices_data
             )
-            self._lbl_rectif_banner.setText(
-                f"📂 <b>Fichier XML restauré :</b> {self._restored_xml_name} ({n_in} certificat(s) déclaré(s)). "
-                "Pour ajouter une retenue oubliée, basculez le filtre sur « 📋 Toutes les factures »."
-            )
+            if is_deposited:
+                self._lbl_rectif_banner.setStyleSheet(
+                    "font-size: 9pt; padding: 6px 10px; border-radius: 5px; "
+                    "background-color: #eff6ff; color: #1e3a8a; border: 1px solid #93c5fd;"
+                )
+                self._lbl_rectif_banner.setText(
+                    f"📂 <b>Fichier XML déposé restauré :</b> {self._restored_xml_name} ({n_in} certificat(s) déposé(s) sur TEJ). "
+                    "Pour ajouter une retenue oubliée, basculez le filtre sur « 📋 Toutes les factures »."
+                )
+            else:
+                self._lbl_rectif_banner.setStyleSheet(
+                    "font-size: 9pt; padding: 6px 10px; border-radius: 5px; "
+                    "background-color: #fffbeb; color: #92400e; border: 1px solid #fcd34d;"
+                )
+                self._lbl_rectif_banner.setText(
+                    f"📂 <b>Brouillon XML restauré (non encore déposé sur TEJ) :</b> {self._restored_xml_name} ({n_in} certificat(s) dans le fichier). "
+                    "Pour ajouter une retenue oubliée, basculez le filtre sur « 📋 Toutes les factures »."
+                )
             self._lbl_rectif_banner.setVisible(True)
             return
         if self._rb_rectif.isChecked():
@@ -3260,6 +3464,11 @@ class TejExportDialog(QDialog):
             if hasattr(self, "_chk_include_loyers") and self._chk_include_loyers.isChecked():
                 self.invoices_data.extend(self.exporter.load_loyers_for_tej(self.declaration_id))
 
+            # Détecter les factures d'avoir fournisseurs du mois courant
+            self._avoirs_data = self.exporter.load_avoirs_for_tej(self.declaration_id)
+            self._applied_avoir_ids = set()
+            self._refresh_avoirs_banner()
+
             # Réappliquer les sélections, taux, dates de paiement, références et groupes sauvegardés
             _apply_saved_invoice_overrides(self.invoices_data, saved_invs)
 
@@ -3328,6 +3537,202 @@ class TejExportDialog(QDialog):
         except Exception as e:
             logger.error(f"Erreur chargement export TEJ: {e}", exc_info=True)
             styled_critical(self, "Erreur", f"Échec du chargement des données TEJ :\n{e}")
+
+    def _refresh_avoirs_banner(self):
+        """Met à jour le bandeau d'alerte des avoirs fournisseurs détectés sur le mois."""
+        if not hasattr(self, "_avoirs_banner"):
+            return
+        avoirs = getattr(self, "_avoirs_data", None) or []
+        if not avoirs:
+            self._avoirs_banner.setVisible(False)
+            return
+        applied = getattr(self, "_applied_avoir_ids", set())
+        pending = [a for a in avoirs if a.get("avoir_id") not in applied]
+        tot_ttc = sum(float(a.get("total_ttc", 0.0) or 0.0) for a in avoirs)
+        if pending:
+            self._lbl_avoirs_banner.setText(
+                f"⚠️ {len(pending)} avoir(s) fournisseur(s) non déduit(s) sur {len(avoirs)} détecté(s) "
+                f"(Total : {tot_ttc:,.3f} DT TTC) — exclus de TEJ (montants négatifs interdits). "
+                "Déduisez-les d'une facture ou préparez une rectificative."
+            )
+            self._avoirs_banner.setStyleSheet(
+                "QFrame { background-color: #fffbeb; border: 1px solid #fcd34d; border-radius: 5px; }"
+            )
+            self._lbl_avoirs_banner.setStyleSheet("font-size: 9pt; font-weight: 600; color: #92400e; border: none;")
+        else:
+            self._lbl_avoirs_banner.setText(
+                f"✅ Tous les avoirs fournisseurs du mois ({len(avoirs)} · {tot_ttc:,.3f} DT TTC) ont été pris en compte."
+            )
+            self._avoirs_banner.setStyleSheet(
+                "QFrame { background-color: #f0fdf4; border: 1px solid #86efac; border-radius: 5px; }"
+            )
+            self._lbl_avoirs_banner.setStyleSheet("font-size: 9pt; font-weight: 600; color: #166534; border: none;")
+        self._avoirs_banner.setVisible(True)
+
+    @Slot()
+    def _open_avoirs_dialog(self):
+        """Ouvre une fenêtre permettant de déduire les avoirs fournisseurs des factures TEJ."""
+        avoirs = getattr(self, "_avoirs_data", None) or []
+        if not avoirs:
+            styled_info(self, "Avoirs fournisseurs", "Aucun avoir fournisseur détecté sur ce mois.")
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("🧾 Avoirs fournisseurs — Déduction / Rectificative TEJ")
+        dlg.resize(860, 420)
+        vl = QVBoxLayout(dlg)
+        vl.setSpacing(10)
+
+        lbl_info = QLabel(
+            "La plateforme TEJ (DGI) interdit les certificats à montant négatif.\n"
+            "Associez chaque avoir à la facture d'achat correspondante du même fournisseur pour :\n"
+            "• réduire la base/RS au montant net (ou décocher la facture si annulée totalement avant dépôt),\n"
+            "• ou pré-sélectionner automatiquement l'action Rectificative (Modifier / Supprimer) si déjà déposée sur TEJ."
+        )
+        lbl_info.setWordWrap(True)
+        lbl_info.setStyleSheet("color: #334155; font-size: 9pt; padding: 6px; background: #f8fafc; border-radius: 4px;")
+        vl.addWidget(lbl_info)
+
+        tbl = QTableWidget(len(avoirs), 6)
+        tbl.setHorizontalHeaderLabels([
+            "Avoir N°", "Date", "Fournisseur", "TTC Avoir (DT)", "Facture cible à ajuster", "Statut"
+        ])
+        tbl.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Interactive)
+        tbl.horizontalHeader().setStretchLastSection(True)
+        tbl.setColumnWidth(0, 100)
+        tbl.setColumnWidth(1, 85)
+        tbl.setColumnWidth(2, 180)
+        tbl.setColumnWidth(3, 110)
+        tbl.setColumnWidth(4, 260)
+        tbl.verticalHeader().setVisible(False)
+        tbl.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+
+        combos: List[Tuple[Dict[str, Any], QComboBox]] = []
+        applied = getattr(self, "_applied_avoir_ids", set())
+
+        for r, av in enumerate(avoirs):
+            av_id = av.get("avoir_id")
+            is_done = av_id in applied
+            av_tid = av.get("tiers_id")
+            av_nom = str(av.get("fournisseur_nom") or "").strip().lower()
+            av_ttc = float(av.get("total_ttc", 0.0) or 0.0)
+
+            it_num = QTableWidgetItem(str(av.get("avoir_numero") or ""))
+            it_num.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            tbl.setItem(r, 0, it_num)
+
+            it_dt = QTableWidgetItem(str(av.get("date_facture_str") or ""))
+            it_dt.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            it_dt.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            tbl.setItem(r, 1, it_dt)
+
+            it_frn = QTableWidgetItem(str(av.get("fournisseur_nom") or ""))
+            it_frn.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            tbl.setItem(r, 2, it_frn)
+
+            it_ttc = QTableWidgetItem(f"-{av_ttc:,.3f}")
+            it_ttc.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            it_ttc.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            it_ttc.setForeground(QColor("#b91c1c"))
+            tbl.setItem(r, 3, it_ttc)
+
+            cb = QComboBox()
+            cb.addItem("— Ignorer cet avoir —", None)
+            # Lister en priorité les factures du même fournisseur
+            matching_invs: List[Tuple[int, Dict[str, Any]]] = []
+            for idx_inv, inv in enumerate(self.invoices_data):
+                if inv.get("is_loyer"):
+                    continue
+                inv_tid = inv.get("tiers_id")
+                inv_nom = str(inv.get("fournisseur_nom") or "").strip().lower()
+                same_supplier = (
+                    (av_tid is not None and inv_tid is not None and int(av_tid) == int(inv_tid))
+                    or (bool(av_nom) and av_nom == inv_nom)
+                )
+                if same_supplier:
+                    matching_invs.append((idx_inv, inv))
+
+            best_cb_idx = 0
+            best_score = -1.0
+            for idx_inv, inv in matching_invs:
+                tag_tej = " [Déposé TEJ]" if inv.get("already_declared_tej") else ""
+                lbl_inv = (
+                    f"{inv.get('facture_numero', '')} · {float(inv.get('total_ttc', 0.0) or 0.0):,.3f} DT{tag_tej}"
+                )
+                cb.addItem(lbl_inv, idx_inv)
+                inv_ttc = float(inv.get("total_ttc", 0.0) or 0.0)
+                # Pré-sélectionner la facture couvrant l'avoir (priorité exact match puis montant >= avoir)
+                score = 2.0 if abs(inv_ttc - av_ttc) < 0.01 else (1.0 if inv_ttc >= av_ttc else 0.5)
+                if score > best_score:
+                    best_score = score
+                    best_cb_idx = cb.count() - 1
+
+            if not is_done and best_cb_idx > 0:
+                cb.setCurrentIndex(best_cb_idx)
+            cb.setEnabled(not is_done)
+            tbl.setCellWidget(r, 4, cb)
+            combos.append((av, cb))
+
+            statut_txt = "✅ Déjà déduit" if is_done else ("⏳ Prêt à déduire" if matching_invs else "⚠️ Aucune facture trouvée")
+            it_st = QTableWidgetItem(statut_txt)
+            it_st.setFlags(Qt.ItemFlag.ItemIsEnabled)
+            tbl.setItem(r, 5, it_st)
+
+        vl.addWidget(tbl)
+
+        hl_btn = QHBoxLayout()
+        hl_btn.addStretch()
+        btn_cancel = QPushButton("Fermer")
+        btn_cancel.clicked.connect(dlg.reject)
+        hl_btn.addWidget(btn_cancel)
+
+        btn_apply = QPushButton("✅ Appliquer les déductions sélectionnées")
+        btn_apply.setStyleSheet(
+            "QPushButton { background-color: #16a34a; color: white; font-weight: 700; "
+            "padding: 6px 14px; border-radius: 4px; }"
+        )
+        btn_apply.clicked.connect(dlg.accept)
+        hl_btn.addWidget(btn_apply)
+        vl.addLayout(hl_btn)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        messages: List[str] = []
+        needs_rectif = False
+        rectif_actions_used: set[str] = set()
+        for av, cb in combos:
+            av_id = av.get("avoir_id")
+            if av_id in applied:
+                continue
+            target_idx = cb.currentData()
+            if target_idx is None:
+                continue
+            inv = self.invoices_data[int(target_idx)]
+            ok, msg = TejXmlExporter.apply_avoir_to_invoice(inv, av)
+            if ok:
+                if av_id is not None:
+                    self._applied_avoir_ids.add(int(av_id))
+                messages.append(f"• {av.get('avoir_numero')} → {inv.get('facture_numero')} : {msg}")
+                if inv.get("already_declared_tej"):
+                    needs_rectif = True
+                    ra = str(inv.get("rectif_action") or "").strip()
+                    if ra:
+                        rectif_actions_used.add(ra)
+
+        if messages:
+            if needs_rectif and hasattr(self, "_rb_rectif"):
+                self._rb_rectif.setChecked(True)
+                if hasattr(self, "_cb_rectif_action"):
+                    self._cb_rectif_action.setVisible(True)
+                    target_mode = "Mixte" if len(rectif_actions_used) > 1 else (next(iter(rectif_actions_used)) if rectif_actions_used else "Modifier")
+                    idx_m = self._cb_rectif_action.findData(target_mode)
+                    if idx_m >= 0:
+                        self._cb_rectif_action.setCurrentIndex(idx_m)
+            self._populate_table()
+            self._regenerate_preview()
+            self._refresh_avoirs_banner()
+            styled_info(self, "Avoirs appliqués ✅", "\n".join(messages))
 
     def _detect_and_apply_acte_depot(self):
         """Auto-détecte si un dépôt TEJ effectivement déposé ET confirmé existe déjà.
@@ -3600,7 +4005,11 @@ class TejExportDialog(QDialog):
                 rs_str = f"{montant_rs_calc:.3f}"
                 statut_badge = "🟢 ≥ 1 000 DT" if is_ge else "🟡 < 1 000 DT"
                 if inv.get("in_restored_xml"):
-                    statut = "📜 Déclaré (XML restauré)"
+                    statut = (
+                        "📤 Déposé sur TEJ (XML restauré)"
+                        if inv.get("already_declared_tej")
+                        else "📝 Dans XML (non déposé TEJ)"
+                    )
                 elif inv.get("already_declared_tej"):
                     statut = "📤 Déjà déclaré TEJ"
                 elif inv.get("is_loyer"):

@@ -908,6 +908,128 @@ def test_backfill_old_confirmed_tej_deposits():
         assert rd_sal is not None and rd_sal.ref_tej is None
 
 
+def test_load_avoirs_for_tej_and_apply_partial_and_total():
+    """Vérifie la détection des avoirs fournisseurs et leur déduction sur factures TEJ
+    (avoir partiel, avoir total avant/après dépôt TEJ, et protection anti-double-déduction)."""
+    from datetime import datetime
+    from typing import Any
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+
+    from export_tej import TejXmlExporter
+    from models import Base, DeclarationMensuelle, FactureAchat, Societe, Tiers, TypeTiers
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+
+    class _FakeDB:
+        def get_session(self):
+            return Session()
+
+    db = _FakeDB()
+    with db.get_session() as s:
+        soc = Societe(raison_sociale="STE AVOIR", identifiant_fiscal="1234567A", activite="Services")
+        s.add(soc)
+        s.flush()
+        frn = Tiers(
+            societe_id=soc.id,
+            nom="FOURNISSEUR AVOIR",
+            type_tiers=TypeTiers.FOURNISSEUR,
+            identifiant_fiscal="7654321B",
+            rs_applicable=True,
+            rs_defaut_taux=1.5,
+        )
+        s.add(frn)
+        s.flush()
+        decl: Any = DeclarationMensuelle(societe_id=soc.id, mois=11, annee=2026)
+        s.add(decl)
+        s.flush()
+        fa = FactureAchat(
+            declaration_id=decl.id,
+            societe_id=soc.id,
+            fournisseur_tiers_id=frn.id,
+            fournisseur=frn.nom,
+            facture_numero="FA-100",
+            date_facture=datetime(2026, 11, 5),
+            type_facture="Normal",
+            base_19=1000.0,
+            tva_19=190.0,
+            total_ht=1000.0,
+            total_tva=190.0,
+            timbre=1.0,
+            total_ttc=1191.0,
+        )
+        av_partiel = FactureAchat(
+            declaration_id=decl.id,
+            societe_id=soc.id,
+            fournisseur_tiers_id=frn.id,
+            fournisseur=frn.nom,
+            facture_numero="AV-01",
+            date_facture=datetime(2026, 11, 10),
+            type_facture="Avoir",
+            base_19=200.0,
+            tva_19=38.0,
+            total_ht=200.0,
+            total_tva=38.0,
+            timbre=0.0,
+            total_ttc=238.0,
+        )
+        s.add_all([fa, av_partiel])
+        s.commit()
+        decl_id = int(decl.id)
+
+    exporter = TejXmlExporter(db)
+    invs = exporter.load_invoices_for_tej(decl_id, seuil_ttc=1000.0)
+    avoirs = exporter.load_avoirs_for_tej(decl_id)
+
+    # 1. Facture normale chargée, avoir exclu de load_invoices_for_tej mais détecté par load_avoirs_for_tej
+    assert len(invs) == 1
+    assert invs[0]["facture_numero"] == "FA-100"
+    assert len(avoirs) == 1
+    assert avoirs[0]["avoir_numero"] == "AV-01"
+    assert avoirs[0]["total_ttc"] == 238.0
+
+    # 2. Déduction partielle avant dépôt TEJ
+    inv = dict(invs[0])
+    ok, _msg = TejXmlExporter.apply_avoir_to_invoice(inv, avoirs[0])
+    assert ok is True
+    assert inv["total_ht"] == 800.0
+    assert inv["total_tva"] == 152.0
+    assert inv["total_ttc"] == 953.0
+    assert inv["base_rs"] == 952.0
+    assert inv["montant_rs"] == round(952.0 * 0.015, 3)
+    assert inv["selected"] is True
+
+    # 3. Anti-double-déduction
+    ok2, _msg2 = TejXmlExporter.apply_avoir_to_invoice(inv, avoirs[0])
+    assert ok2 is False
+
+    # 4. Annulation totale avant dépôt TEJ -> facture décochée
+    inv_total = dict(invs[0])
+    av_total = dict(avoirs[0], avoir_id=999, total_ht=1000.0, total_tva=190.0, timbre=1.0, total_ttc=1191.0)
+    ok3, _ = TejXmlExporter.apply_avoir_to_invoice(inv_total, av_total)
+    assert ok3 is True
+    assert inv_total["base_rs"] == 0.0
+    assert inv_total["montant_rs"] == 0.0
+    assert inv_total["selected"] is False
+
+    # 5. Annulation totale APRÈS dépôt TEJ -> action rectificative Supprimer
+    inv_decl_tot = dict(invs[0], already_declared_tej=True)
+    ok4, _ = TejXmlExporter.apply_avoir_to_invoice(inv_decl_tot, av_total)
+    assert ok4 is True
+    assert inv_decl_tot["rectif_action"] == "Supprimer"
+    assert inv_decl_tot["selected"] is True
+
+    # 6. Réduction partielle APRÈS dépôt TEJ -> action rectificative Modifier
+    inv_decl_part = dict(invs[0], already_declared_tej=True)
+    ok5, _ = TejXmlExporter.apply_avoir_to_invoice(inv_decl_part, avoirs[0])
+    assert ok5 is True
+    assert inv_decl_part["rectif_action"] == "Modifier"
+    assert inv_decl_part["selected"] is True
+
+
+
 
 
 
