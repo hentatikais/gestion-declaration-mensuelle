@@ -2893,11 +2893,22 @@ class GrillesSalairesDialogQt(QDialog):
         if not gid:
             styled_warning(self, "Grille requise", "Veuillez d'abord créer ou sélectionner une grille.")
             return
+        conv_name = self._selected_conv_name()
+        conv_grp = self._conv_grilles(conv_name)
+        all_cache: List[Tuple[int, str, str, str, str]] = getattr(self, "_all_grilles_cache", [])
+
         dlg = QDialog(self)
-        dlg.setWindowTitle("📈 Nouvelle revalorisation datée de la grille")
-        dlg.setMinimumWidth(460)
+        dlg.setWindowTitle("📈 Nouvelle revalorisation datée")
+        dlg.setMinimumWidth(500)
         fl = QFormLayout(dlg)
         fl.setSpacing(8)
+
+        cb_scope = QComboBox()
+        if conv_name and len(conv_grp) > 1:
+            cb_scope.addItem(f"📜 Toutes les grilles de la convention « {conv_name} » ({len(conv_grp)} grilles)", "CONVENTION")
+        cb_scope.addItem(f"🗂️ Uniquement cette grille ({self._combo_grille.currentText()})", "GRILLE")
+        if len(all_cache) > 1:
+            cb_scope.addItem(f"🌐 Toutes les grilles de toutes les conventions ({len(all_cache)} grilles)", "ALL")
 
         dt_eff = QDateEdit(QDate.currentDate())
         dt_eff.setCalendarPopup(True)
@@ -2926,14 +2937,15 @@ class GrillesSalairesDialogQt(QDialog):
         cb_mode.currentIndexChanged.connect(_toggle_mode)
 
         ed_motif = QLineEdit()
-        ed_motif.setPlaceholderText("Ex: Avenant convention collective 2026, Revalorisation SMIG...")
+        ed_motif.setPlaceholderText("Ex: Avenant convention collective 2027, Augmentation légale...")
 
+        fl.addRow("Portée :", cb_scope)
         fl.addRow("Date d'effet :", dt_eff)
         fl.addRow("Méthode :", cb_mode)
         fl.addRow("Valeur :", sp_val)
         fl.addRow("Motif :", ed_motif)
         bb = QHBoxLayout()
-        btn_ok = self._btn("✅ Créer cette version datée", COLORS["success"], dlg.accept)
+        btn_ok = self._btn("✅ Créer la revalorisation datée", COLORS["success"], dlg.accept)
         btn_ko = QPushButton("Annuler")
         btn_ko.clicked.connect(dlg.reject)
         bb.addWidget(btn_ok)
@@ -2944,25 +2956,49 @@ class GrillesSalairesDialogQt(QDialog):
 
         qd = dt_eff.date()
         d_eff = date(qd.year(), qd.month(), qd.day())
+        scope = str(cb_scope.currentData() or "GRILLE")
         mode = str(cb_mode.currentData() or "POURCENTAGE")
         val = sp_val.value() if mode != "MANUEL" else 0.0
         motif = ed_motif.text().strip()
+
+        if scope == "CONVENTION" and conv_grp:
+            target_gids = [x[0] for x in conv_grp]
+        elif scope == "ALL" and all_cache:
+            target_gids = [x[0] for x in all_cache]
+        else:
+            target_gids = [int(gid)]
+
+        new_vid: Optional[int] = None
         with self._db_session() as s:
-            ver = creer_version_grille(
-                s, int(gid), d_eff, mode, valeur=val, motif=motif,
-                source_version_id=int(src_vid) if src_vid else None,
-            )
-            new_vid = int(ver.id)  # type: ignore[arg-type]
+            g_cur_obj = s.query(GrilleSalaire).filter_by(id=int(gid)).first()
+            src_mode_rem = str(getattr(g_cur_obj, "mode_remuneration", None) or "MENSUEL") if g_cur_obj is not None else "MENSUEL"
+            for t_gid in target_gids:
+                val_eff = val
+                if mode == "MONTANT_FIXE" and t_gid != int(gid):
+                    g_t = s.query(GrilleSalaire).filter_by(id=t_gid).first()
+                    if g_t is not None:
+                        dst_mode_rem = str(getattr(g_t, "mode_remuneration", None) or "MENSUEL")
+                        dst_reg = str(getattr(g_t, "regime_horaire", None) or "48h")
+                        val_eff = convertir_salaire_grille_pour_salarie(val, src_mode_rem, dst_mode_rem, dst_reg)
+                ver = creer_version_grille(
+                    s, t_gid, d_eff, mode, valeur=val_eff, motif=motif,
+                    source_version_id=(int(src_vid) if (t_gid == int(gid) and src_vid) else None),
+                )
+                if t_gid == int(gid):
+                    new_vid = int(ver.id)  # type: ignore[arg-type]
         self._on_grille_selected(select_ver_id=new_vid)
+        nb_g = len(target_gids)
         if mode == "MANUEL":
             styled_info(
                 self, "Version manuelle créée ✅",
-                f"Version du {d_eff.strftime('%d/%m/%Y')} créée. Vous pouvez maintenant ressaisir directement les salaires de base dans le tableau.",
+                f"Version du {d_eff.strftime('%d/%m/%Y')} créée sur {nb_g} grille(s). "
+                "Vous pouvez maintenant ressaisir directement les salaires de base dans le tableau.",
             )
         else:
             styled_info(
                 self, "Revalorisation enregistrée ✅",
-                f"Nouvelle grille datée du {d_eff.strftime('%d/%m/%Y')} enregistrée (les anciennes versions restent conservées).",
+                f"Nouvelle revalorisation datée du {d_eff.strftime('%d/%m/%Y')} enregistrée sur {nb_g} grille(s) "
+                "(les anciennes versions restent conservées).",
             )
 
     @Slot()
