@@ -1016,12 +1016,88 @@ def update_document(doc_id: int, compte_id: Optional[int], tiers_id: Optional[in
             d.lignes_json = json.dumps(lignes, ensure_ascii=False) if lignes else None
 
 
-def delete_document(doc_id: int) -> None:
-    from models import CpDocument
+def delete_document(doc_id: int, annuler_reglement_factures: bool = True) -> int:
+    """Supprime un document de l'historique et, par défaut, annule le règlement
+    correspondant sur les factures d'achat associées.
+
+    Retourne le nombre de factures/avoirs remis en non réglé (ou diminués).
+    """
+    from models import CpDocument, FactureAchat
+    nb_reverted = 0
     with _session_scope() as s:
         d = s.query(CpDocument).filter_by(id=doc_id).first()
-        if d:
-            s.delete(d)
+        if not d:
+            return 0
+
+        if annuler_reglement_factures:
+            allocs: list[tuple[int, float]] = []
+            try:
+                donnees = json.loads(d.donnees_json or "{}")
+                if isinstance(donnees, dict) and isinstance(donnees.get("_allocations"), list):
+                    for item in donnees["_allocations"]:
+                        if isinstance(item, (list, tuple)) and len(item) >= 2:
+                            allocs.append((int(item[0]), float(item[1])))
+            except (ValueError, TypeError):
+                allocs = []
+
+            if allocs:
+                for fid, amt in allocs:
+                    fa = s.query(FactureAchat).filter_by(id=fid).first()
+                    if fa is None:
+                        continue
+                    old_mp = round(abs(float(getattr(fa, "montant_paye", 0.0) or 0.0)), 3)
+                    new_mp = round(max(0.0, old_mp - abs(amt)), 3)
+                    fa.montant_paye = new_mp
+                    if new_mp <= 0.0005:
+                        fa.montant_paye = 0.0
+                        fa.mode_paiement = None
+                        fa.date_paiement = None
+                        if hasattr(fa, "reference_paiement"):
+                            fa.reference_paiement = None
+                    nb_reverted += 1
+            else:
+                # Fallback pour les anciens documents sans _allocations :
+                # retrouver les factures payées avec même dossier, tiers, mode, date et référence/montant
+                mode_map = {"cheque": "Chèque", "traite": "Traite", "virement": "Virement", "especes": "Espèces"}
+                mode_lbl = mode_map.get((d.type or "").strip().lower())
+                qf = s.query(FactureAchat).filter(FactureAchat.montant_paye > 0.0005)
+                if d.societe_id is not None:
+                    qf = qf.filter(FactureAchat.societe_id == d.societe_id)
+                if d.tiers_id is not None:
+                    qf = qf.filter(FactureAchat.fournisseur_tiers_id == d.tiers_id)
+                if mode_lbl:
+                    qf = qf.filter(FactureAchat.mode_paiement.ilike(mode_lbl))
+                cands = qf.all()
+                d_dt = str(d.date_emission or "")[:10]
+                d_ref = (d.numero or "").strip().upper()
+                matched: list[Any] = []
+                for fa in cands:
+                    fa_dt_raw = getattr(fa, "date_paiement", None)
+                    fa_dt = fa_dt_raw.strftime("%Y-%m-%d") if hasattr(fa_dt_raw, "strftime") else str(fa_dt_raw or "")[:10]
+                    if d_dt and fa_dt and fa_dt != d_dt:
+                        continue
+                    fa_ref = (getattr(fa, "reference_paiement", None) or "").strip().upper()
+                    if d_ref and fa_ref and d_ref not in fa_ref:
+                        continue
+                    matched.append(fa)
+                if matched:
+                    tot_matched = round(sum(
+                        (-1.0 if (getattr(fa, "type_facture", "Normal") or "").strip().lower().startswith("avoir") else 1.0)
+                        * abs(float(getattr(fa, "montant_paye", 0.0) or 0.0))
+                        for fa in matched
+                    ), 3)
+                    doc_mnt = round(float(d.montant or 0.0), 3)
+                    if abs(tot_matched - doc_mnt) <= 0.05 or (len(matched) == 1 and abs(abs(float(matched[0].montant_paye or 0.0)) - doc_mnt) <= 0.05):
+                        for fa in matched:
+                            fa.montant_paye = 0.0
+                            fa.mode_paiement = None
+                            fa.date_paiement = None
+                            if hasattr(fa, "reference_paiement"):
+                                fa.reference_paiement = None
+                            nb_reverted += 1
+
+        s.delete(d)
+    return nb_reverted
 
 
 def marquer_imprime(doc_id: Optional[int]) -> None:

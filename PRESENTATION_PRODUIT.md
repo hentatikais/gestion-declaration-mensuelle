@@ -1,7 +1,7 @@
 # 📋 GestionDéclarations — Fiche de Présentation Produit
 
 > **La solution desktop tout-en-un pour la gestion fiscale, sociale, TEJ et de trésorerie des entreprises et cabinets comptables en Tunisie.**  
-> **Version actuelle :** `v1.0.0-beta.5` (Windows · Français / العربية RTL / English)
+> **Version actuelle :** `v1.0.0-beta.6` (Windows · Français / العربية RTL / English)
 
 ---
 

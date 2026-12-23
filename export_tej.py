@@ -1223,6 +1223,7 @@ class TejXmlExporter:
         custom_items: Optional[List[Dict[str, Any]]] = None,
         rectif_action: str = "Ajouter",
         force_retenues: bool = False,
+        only_confirmed_tej: bool = False,
     ) -> Tuple[str, List[str]]:
         """Génère le document XML conforme au cahier des charges TEJ pour une déclaration.
         
@@ -1600,12 +1601,23 @@ class TejXmlExporter:
                         if getattr(det, 'statut_tej', 'Actif') != 'Annulé':
                             all_details.append(det)
 
+                if only_confirmed_tej:
+                    confirmed_only = [
+                        d for d in all_details
+                        if (getattr(d, "ref_tej", None) or "").strip()
+                    ]
+                    if confirmed_only:
+                        all_details = confirmed_only
+
                 if not all_details:
                     warnings.append("Aucune ligne de retenue ou facture éligible trouvée pour cette déclaration.")
 
                 grouped_certs: Dict[str, List[RetenueDetail]] = {}
                 for d in all_details:
-                    key = f"{d.tiers_id}_{d.nom_beneficiaire}" if d.tiers_id else f"name_{d.nom_beneficiaire}"
+                    if only_confirmed_tej and (getattr(d, "num_cert", None) or "").strip():
+                        key = f"cert_{str(d.num_cert).strip().upper()}_{d.id}"
+                    else:
+                        key = f"{d.tiers_id}_{d.nom_beneficiaire}" if d.tiers_id else f"name_{d.nom_beneficiaire}"
                     grouped_certs.setdefault(key, []).append(d)
 
                 cert_idx = 1
@@ -2132,8 +2144,10 @@ def marquer_retenues_deposees_tej(
                     rd.ref_tej = conf
                 updated += 1
 
-    # Repli : si aucun XML archivé ou aucune correspondance par référence, marquer toutes les lignes actives
-    if updated == 0:
+    # Repli : uniquement si aucun XML archivé ET qu'aucune ligne de la déclaration ne possède déjà
+    # un ref_tej (sinon on risquerait de marquer à tort des retenues non déposées comme les loyers).
+    already_has_confirmed_refs = any((getattr(rd, "ref_tej", None) or "").strip() for rd in rds)
+    if updated == 0 and not has_xml_refs and not already_has_confirmed_refs:
         for rd in rds:
             if (getattr(rd, "statut_tej", "Actif") or "Actif") == "Annulé":
                 continue
@@ -2194,27 +2208,83 @@ def _apply_saved_invoice_overrides(items: List[Dict[str, Any]], saved_invs: Dict
             inv["rectif_action"] = str(st["rectif_action"])
 
 
+def _load_tej_draft_state_from_db(db_manager, declaration_id: int) -> Optional[dict]:
+    """Lit le brouillon TEJ stocké en base (`DeclarationMensuelle.tej_draft_state_json`)."""
+    import json as _json
+    if db_manager is None or not declaration_id:
+        return None
+    session = db_manager.get_session()
+    if session is None:
+        return None
+    try:
+        from models import DeclarationMensuelle
+        decl = session.query(DeclarationMensuelle).filter_by(id=declaration_id).first()
+        raw_txt = getattr(decl, "tej_draft_state_json", None) if decl is not None else None
+        if raw_txt and str(raw_txt).strip():
+            parsed = _json.loads(str(raw_txt))
+            if isinstance(parsed, dict):
+                return parsed
+    except Exception as e:
+        logger.debug(f"_load_tej_draft_state_from_db({declaration_id}): {e}")
+    finally:
+        session.close()
+    return None
+
+
+def _save_tej_draft_state_to_db(db_manager, declaration_id: int, state_dict: Optional[dict]) -> bool:
+    """Enregistre (ou efface si None) le brouillon TEJ en base (`DeclarationMensuelle.tej_draft_state_json`)."""
+    import json as _json
+    if db_manager is None or not declaration_id:
+        return False
+    session = db_manager.get_session()
+    if session is None:
+        return False
+    try:
+        from models import DeclarationMensuelle
+        decl = session.query(DeclarationMensuelle).filter_by(id=declaration_id).first()
+        if decl is None:
+            return False
+        decl.tej_draft_state_json = (
+            _json.dumps(state_dict, ensure_ascii=False)
+            if state_dict is not None
+            else None
+        )
+        session.commit()
+        return True
+    except Exception as e:
+        try:
+            session.rollback()
+        except Exception:
+            pass
+        logger.debug(f"_save_tej_draft_state_to_db({declaration_id}): {e}")
+        return False
+    finally:
+        session.close()
+
+
 def reconstruct_xml_from_saved_state(
     db_manager,
     declaration_id: int,
     acte_depot: int = 0,
 ) -> Optional[str]:
-    """Reconstruit le XML TEJ en mémoire à partir de l'état enregistré (`tej_export_state.json`) d'une déclaration."""
+    """Reconstruit le XML TEJ en mémoire à partir du brouillon enregistré en base (ou ancien JSON) d'une déclaration."""
     import json as _json
 
-    fp = TejExportDialog._state_file_path()
-    if not fp.exists():
-        return None
-    try:
-        raw = _json.loads(fp.read_text(encoding="utf-8"))
-    except Exception as e:
-        logger.debug(f"reconstruct_xml_from_saved_state read: {e}")
-        return None
-    if not isinstance(raw, dict):
-        return None
-    st = raw.get(str(declaration_id))
+    st = _load_tej_draft_state_from_db(db_manager, declaration_id)
     if not isinstance(st, dict):
-        return None
+        fp = TejExportDialog._state_file_path()
+        if not fp.exists():
+            return None
+        try:
+            raw = _json.loads(fp.read_text(encoding="utf-8"))
+        except Exception as e:
+            logger.debug(f"reconstruct_xml_from_saved_state read: {e}")
+            return None
+        if not isinstance(raw, dict):
+            return None
+        st = raw.get(str(declaration_id))
+        if not isinstance(st, dict):
+            return None
     if st.get("source_mode") == "retenues":
         return None
 
@@ -2778,6 +2848,11 @@ class TejExportDialog(QDialog):
 
     def _load_saved_state(self) -> dict:
         import json as _json
+        # 1. Source principale : base de données (partagée entre tous les postes réseau)
+        db_state = _load_tej_draft_state_from_db(self.db_manager, self.declaration_id)
+        if isinstance(db_state, dict):
+            return db_state
+        # 2. Repli unique de migration : ancien fichier JSON local s'il existe
         fp = self._state_file_path()
         try:
             if fp.exists():
@@ -2854,6 +2929,7 @@ class TejExportDialog(QDialog):
         ):
             return
 
+        _save_tej_draft_state_to_db(self.db_manager, self.declaration_id, None)
         import json as _json
         fp = self._state_file_path()
         try:
@@ -2982,16 +3058,9 @@ class TejExportDialog(QDialog):
             styled_critical(self, "Erreur", f"Impossible d'ouvrir la fiche fournisseur :\n{e}")
 
     def _save_dialog_state(self) -> None:
-        import json as _json
         self._sync_table_edits_to_invoices()
-        fp = self._state_file_path()
         try:
-            all_data: dict = {}
-            if fp.exists():
-                raw = _json.loads(fp.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    all_data = raw
-            prev_decl_state = all_data.get(str(self.declaration_id))
+            prev_decl_state = _load_tej_draft_state_from_db(self.db_manager, self.declaration_id)
             inv_map: dict = {}
             if isinstance(prev_decl_state, dict) and isinstance(prev_decl_state.get("invoices"), dict):
                 # Conserver les entrées précédemment sélectionnées qui ne seraient pas chargées dans la vue courante
@@ -3022,7 +3091,7 @@ class TejExportDialog(QDialog):
                     inv_entry["montant_rs"] = inv.get("montant_rs")
                     inv_entry["bases_tva"] = inv.get("bases_tva")
                 inv_map[str(fid)] = inv_entry
-            all_data[str(self.declaration_id)] = {
+            state_payload = {
                 "source_mode": "retenues" if self._rb_src_retenues.isChecked() else "factures",
                 "group_supplier": self._chk_group_supplier.isChecked(),
                 "seuil_ttc": float(self._spin_seuil.value()),
@@ -3033,8 +3102,7 @@ class TejExportDialog(QDialog):
                 "applied_avoir_ids": sorted(int(x) for x in getattr(self, "_applied_avoir_ids", set())),
                 "invoices": inv_map,
             }
-            fp.parent.mkdir(parents=True, exist_ok=True)
-            fp.write_text(_json.dumps(all_data, indent=2, ensure_ascii=False), encoding="utf-8")
+            _save_tej_draft_state_to_db(self.db_manager, self.declaration_id, state_payload)
         except Exception as e:
             logger.debug(f"TejExportDialog._save_dialog_state: {e}")
 
@@ -5276,6 +5344,25 @@ class TejDashboardDialog(QDialog):
         xml_path = str(xml_fp).strip() if xml_fp else None
         xml_content_db, xml_db_name = self._load_log_xml_content(log_id)
         display_name = xml_db_name or (os.path.basename(xml_path) if xml_path else "Dépôt TEJ")
+
+        # Si le dépôt a été importé directement depuis la plateforme TEJ (sans xml_content ni fichier disque),
+        # reconstruire le XML des certificats effectivement déclarés depuis RetenueDetail afin d'afficher
+        # le contenu déclaré exact (et non les factures non déclarées du mois / mois suivant).
+        if not xml_content_db and not (xml_path and os.path.exists(xml_path)) and statut in ("Déposé sur TEJ", "Confirmé"):
+            try:
+                xml_rebuilt, _w = TejXmlExporter(self.db_manager).generate_xml(
+                    int(decl_id),
+                    acte_depot=int(acte_raw) if acte_raw is not None else 0,
+                    force_retenues=True,
+                    only_confirmed_tej=True,
+                )
+                if xml_rebuilt and xml_rebuilt.strip():
+                    xml_content_db = xml_rebuilt
+                    it_per = self._table.item(row, self.COL_PERIODE)
+                    per_lbl = it_per.text().strip() if it_per else f"Décl #{decl_id}"
+                    display_name = f"Dépôt TEJ confirmé — {per_lbl}"
+            except Exception as _re_e:
+                logger.debug(f"_on_row_double_clicked rebuild xml from retenues: {_re_e}")
 
         # Si le dépôt est déjà déposé/confirmé sur TEJ, passer en 1 - Rectificatif (un Initial confirmé ne peut plus être redéposé en Initial)
         if statut in ("Déposé sur TEJ", "Confirmé"):

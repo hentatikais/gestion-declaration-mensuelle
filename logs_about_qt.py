@@ -285,7 +285,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-beta.5"
+            APP_VERSION = "1.0.0-beta.6"
         try:
             import PySide6
             qt_ver = PySide6.__version__
@@ -360,7 +360,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-beta.5"
+            APP_VERSION = "1.0.0-beta.6"
 
         vl = QVBoxLayout(self)
         vl.setSpacing(12)
@@ -462,19 +462,19 @@ class AboutDialog(QDialog):
         pl.addWidget(pres_view)
         tabs.addTab(tab_pres, tr("📌 Présentation"))
 
-        # Onglet 2 : Nouveautés v1.0.0-beta.5
+        # Onglet 2 : Nouveautés v1.0.0-beta.6
         tab_news = QWidget()
         nl = QVBoxLayout(tab_news)
         nl.setContentsMargins(12, 12, 12, 12)
         news_view = QTextBrowser()
         news_view.setStyleSheet(pres_view.styleSheet())
         news_view.setHtml(
-            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-beta.5 :')}</b></p>"
+            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-beta.6 :')}</b></p>"
             "<ul>"
-            f"<li><b>{tr('Avoirs fournisseurs dans Export TEJ & Règlement groupé')}</b> — {tr('Détection et déduction persistante des avoirs dans Export TEJ (avec bascule Rectificative auto Modifier/Supprimer/Mixte et restitution fidèle depuis XML) + affichage et déduction des avoirs dans le Règlement groupé (net à régler, RS nette et impression Chèque/Virement/Traite).')}</li>"
-            f"<li><b>{tr('RS manuelle < 1 000 DT & Historique complet des règlements')}</b> — {tr('Saisie manuelle directe de la RS sur factures < 1 000 DT en règlement groupé, affichage dans l’Historique de tous les règlements (Espèces, Virement, Chèque, Traite) et édition/suppression par double-clic depuis le Relevé Débit/Crédit.')}</li>"
-            f"<li><b>{tr('Statut XML TEJ & Réseau Tailscale IPv6')}</b> — {tr('Distinction claire entre brouillon XML non déposé et dépôt TEJ confirmé, et prise en charge native de la plage Tailscale IPv6 (fd7a:115c:a1e0::/48) dans pg_hba.conf.')}</li>"
-            f"<li><b>{tr('Fiabilisation Import Excel & Audit global')}</b> — {tr('Correction des champs ORM TFP/FOPROLOS dans import_excel.py et suite de tests automatisés 100 % verte.')}</li>"
+            f"<li><b>{tr('Moyens de paiement unifiés (menu déroulant + Espèces)')}</b> — {tr('Sélecteur déroulant Chèque / Espèces / Traite / Virement dans un onglet unique, prise en charge des avoirs dans Factures ouvertes, et annulation automatique du règlement sur les factures lors de la suppression dans Historique.')}</li>"
+            f"<li><b>{tr('Brouillon Export TEJ stocké en base de données')}</b> — {tr('Le brouillon TEJ (sélections, taux, dates, avoirs déduits) est désormais persisté dans declarations_mensuelles.tej_draft_state_json et partagé entre tous les postes réseau / Tailscale.')}</li>"
+            f"<li><b>{tr('Règlement groupé multi-mois')}</b> — {tr('Option « Inclure factures impayées des mois précédents » pour régler ensemble un avoir du mois courant et des factures antérieures.')}</li>"
+            f"<li><b>{tr('Fiabilisation dépôts TEJ importés')}</b> — {tr('Reconstitution fidèle des certificats confirmés au double-clic dans le Tableau de bord TEJ et protection stricte des loyers non déposés contre le backfill.')}</li>"
             "</ul>"
         )
         nl.addWidget(news_view)

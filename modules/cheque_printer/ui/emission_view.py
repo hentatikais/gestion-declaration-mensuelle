@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
     QMessageBox, QDialog, QFileDialog
 )
 from PySide6.QtCore import Qt, QDate
+from PySide6.QtGui import QColor
 
 from modules.cheque_printer import database as db
 from modules.cheque_printer import societe_context
@@ -52,11 +53,13 @@ class EmissionView(QWidget):
     def _build_ui(self):
         layout = QHBoxLayout(self)
 
-        form_box = QGroupBox(f"Émission - {self.type_doc.capitalize()}")
+        est_virement = self.type_doc == "virement"
+        est_especes = self.type_doc == "especes"
+        box_title = "Règlement - Espèces" if est_especes else f"Émission - {self.type_doc.capitalize()}"
+        form_box = QGroupBox(box_title)
         form = QFormLayout(form_box)
         form.setVerticalSpacing(5)
         form.setContentsMargins(8, 6, 8, 6)
-        est_virement = self.type_doc == "virement"
 
         self.combo_compte = QComboBox()
         self.combo_compte.setMinimumWidth(340)
@@ -105,8 +108,9 @@ class EmissionView(QWidget):
         self.label_lettres.setMinimumHeight(34)
         self.label_lettres.setStyleSheet("color:#1a4d8f; font-style: italic;")
 
-        form.addRow("Compte à débiter:", self.combo_compte)
-        form.addRow("Modèle d'impression:", self.combo_modele)
+        if not est_especes:
+            form.addRow("Compte à débiter:", self.combo_compte)
+            form.addRow("Modèle d'impression:", self.combo_modele)
         if est_virement and self.lignes_widget is not None:
             form.addRow(QLabel("Bénéficiaires du virement :"))
             form.addRow(self.lignes_widget)
@@ -114,13 +118,15 @@ class EmissionView(QWidget):
             form.addRow("Fournisseur / Bénéficiaire:", self.combo_tiers)
         if self.type_doc in ("traite", "virement"):
             form.addRow("Agence émettrice:", self.edit_agence)
-        form.addRow("N° du document:", self.edit_numero)
+        if est_especes:
+            self.edit_numero.setPlaceholderText("Ex : RECU-2026-01 (optionnel)")
+        form.addRow("Réf. / N° reçu :" if est_especes else "N° du document:", self.edit_numero)
         if not est_virement:
             form.addRow("Montant:", self.spin_montant)
         form.addRow("Montant total en lettres:" if est_virement else "Montant en lettres:",
                     self.label_lettres)
         form.addRow("Localité:" if est_virement else "Lieu:", self.edit_lieu)
-        form.addRow("Date d'émission:", self.date_emission)
+        form.addRow("Date de règlement:" if est_especes else "Date d'émission:", self.date_emission)
         if self.type_doc == "traite":
             form.addRow("Date d'échéance:", self.date_echeance)
             form.addRow("Adresse du tiers:", self.edit_adresse_tiers)
@@ -134,34 +140,44 @@ class EmissionView(QWidget):
             self.lignes_widget.modifie.connect(self._update_preview_lettres)
             self.lignes_widget.modifie.connect(self._on_virement_lignes_changed)
 
-        btn_scan = QPushButton("🖨 Scanner le document / ajuster le positionnement")
-        btn_scan.setToolTip(
-            "Scanner ou importer une image du document vierge (chèque/traite/virement) "
-            "pour ajuster précisément la position des champs sur le modèle sélectionné, "
-            "avant impression."
-        )
-        btn_scan.clicked.connect(self.scanner_et_ajuster)
-        form.addRow(btn_scan)
+        if est_especes:
+            btn_save_esp = QPushButton("💾 Enregistrer le règlement en espèces")
+            btn_save_esp.setStyleSheet(
+                "QPushButton { background-color: #059669; color: #FFFFFF; font-weight: 700; "
+                "padding: 8px 16px; border-radius: 6px; border: none; }"
+                "QPushButton:hover { background-color: #047857; }"
+            )
+            btn_save_esp.clicked.connect(self.enregistrer_especes)
+            form.addRow(btn_save_esp)
+        else:
+            btn_scan = QPushButton("🖨 Scanner le document / ajuster le positionnement")
+            btn_scan.setToolTip(
+                "Scanner ou importer une image du document vierge (chèque/traite/virement) "
+                "pour ajuster précisément la position des champs sur le modèle sélectionné, "
+                "avant impression."
+            )
+            btn_scan.clicked.connect(self.scanner_et_ajuster)
+            form.addRow(btn_scan)
 
-        btn_row = QHBoxLayout()
-        btn_preview = QPushButton("Aperçu avant impression")
-        btn_preview.clicked.connect(self.previsualiser)
-        btn_print = QPushButton("Imprimer et enregistrer")
-        btn_print.clicked.connect(self.imprimer)
-        # Export PDF : acte d'archivage, PAS une émission. Voir exporter_pdf()
-        # pour la validation allégée (pas de contrôle plafond/péremption).
-        btn_pdf = QPushButton("Exporter en PDF…")
-        btn_pdf.setToolTip(
-            "Exporter ce document au format PDF, sans l'imprimer ni l'enregistrer "
-            "dans l'historique (utile pour archiver ou envoyer par mail).\n\n"
-            "L'export PDF n'applique PAS le contrôle de plafond/péremption du "
-            "chéquier : c'est un acte d'archivage, pas une émission."
-        )
-        btn_pdf.clicked.connect(self.exporter_pdf)
-        btn_row.addWidget(btn_preview)
-        btn_row.addWidget(btn_print)
-        btn_row.addWidget(btn_pdf)
-        form.addRow(btn_row)
+            btn_row = QHBoxLayout()
+            btn_preview = QPushButton("Aperçu avant impression")
+            btn_preview.clicked.connect(self.previsualiser)
+            btn_print = QPushButton("Imprimer et enregistrer")
+            btn_print.clicked.connect(self.imprimer)
+            # Export PDF : acte d'archivage, PAS une émission. Voir exporter_pdf()
+            # pour la validation allégée (pas de contrôle plafond/péremption).
+            btn_pdf = QPushButton("Exporter en PDF…")
+            btn_pdf.setToolTip(
+                "Exporter ce document au format PDF, sans l'imprimer ni l'enregistrer "
+                "dans l'historique (utile pour archiver ou envoyer par mail).\n\n"
+                "L'export PDF n'applique PAS le contrôle de plafond/péremption du "
+                "chéquier : c'est un acte d'archivage, pas une émission."
+            )
+            btn_pdf.clicked.connect(self.exporter_pdf)
+            btn_row.addWidget(btn_preview)
+            btn_row.addWidget(btn_print)
+            btn_row.addWidget(btn_pdf)
+            form.addRow(btn_row)
 
         layout.addWidget(form_box, stretch=5)
 
@@ -364,7 +380,7 @@ class EmissionView(QWidget):
                     q = q.filter(FactureAchat.fournisseur_tiers_id == tiers_id)
                 fids = [fid for (fid,) in q.all()]
                 rows = calculer_reste_a_payer_factures(s, "achat", fids) if fids else []
-                self._open_factures = [r for r in rows if float(r.get("reste", 0.0) or 0.0) > 0.0005]
+                self._open_factures = [r for r in rows if abs(float(r.get("reste", 0.0) or 0.0)) > 0.0005]
         except Exception as e:
             self._open_factures = []
             if self.lbl_affect_info is not None:
@@ -395,6 +411,7 @@ class EmissionView(QWidget):
             C = Qt.AlignmentFlag.AlignCenter
             L = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
             for idx, f in enumerate(self._open_factures):
+                is_av = bool(f.get("is_avoir"))
                 d_f = f.get("date")
                 d_str = d_f.strftime("%d/%m/%Y") if hasattr(d_f, "strftime") else str(d_f or "-")
                 vals = [
@@ -407,6 +424,8 @@ class EmissionView(QWidget):
                 for col_i, (txt, align, editable) in enumerate(vals):
                     it = QTableWidgetItem(txt)
                     it.setTextAlignment(align)
+                    if is_av and col_i in (0, 2, 3):
+                        it.setForeground(QColor("#B91C1C"))
                     if not editable:
                         it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
                     t.setItem(idx, col_i, it)
@@ -463,7 +482,7 @@ class EmissionView(QWidget):
                         fids = [fid for (fid,) in q.all()]
                         rows = calculer_reste_a_payer_factures(s, "achat", fids) if fids else []
                         for f in rows:
-                            if float(f.get("reste", 0.0) or 0.0) > 0.0005:
+                            if abs(float(f.get("reste", 0.0) or 0.0)) > 0.0005:
                                 f_copy = dict(f)
                                 f_copy["_line_row"] = row_idx
                                 f_copy["_line_num"] = row_idx + 1
@@ -503,6 +522,7 @@ class EmissionView(QWidget):
             C = Qt.AlignmentFlag.AlignCenter
             L = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
             for idx, f in enumerate(self._open_factures):
+                is_av = bool(f.get("is_avoir"))
                 d_f = f.get("date")
                 d_str = d_f.strftime("%d/%m/%Y") if hasattr(d_f, "strftime") else str(d_f or "-")
                 line_lbl = f"#{f['_line_num']} · {f['_tiers_nom']}"
@@ -517,6 +537,8 @@ class EmissionView(QWidget):
                 for col_i, (txt, align, editable) in enumerate(vals):
                     it = QTableWidgetItem(txt)
                     it.setTextAlignment(align)
+                    if is_av and col_i in (1, 3, 4):
+                        it.setForeground(QColor("#B91C1C"))
                     if not editable:
                         it.setFlags(it.flags() & ~Qt.ItemFlag.ItemIsEditable)
                     t.setItem(idx, col_i, it)
@@ -563,15 +585,21 @@ class EmissionView(QWidget):
                 for idx, f in by_line[line_r]:
                     fid = int(f["id"])
                     rem = remaining_by_fid.get(fid, 0.0)
-                    if rem > 0.0005:
-                        sub_rows.append({"id": fid, "reste": rem, "date": f.get("date")})
+                    if abs(rem) > 0.0005:
+                        sub_rows.append({
+                            "id": fid,
+                            "reste": rem,
+                            "date": f.get("date"),
+                            "is_avoir": bool(f.get("is_avoir")),
+                        })
                         idx_by_fid[fid] = idx
                 alloc = repartir_montant_fifo(sub_rows, mt_line)
                 for fid, part in alloc.items():
                     part_f = round(float(part or 0.0), 3)
-                    if part_f > 0.0005 and fid in idx_by_fid:
+                    if abs(part_f) > 0.0005 and fid in idx_by_fid:
                         alloc_by_row[idx_by_fid[fid]] = part_f
-                        remaining_by_fid[fid] = max(0.0, round(remaining_by_fid[fid] - part_f, 3))
+                        rem_next = round(remaining_by_fid[fid] - part_f, 3)
+                        remaining_by_fid[fid] = min(0.0, rem_next) if remaining_by_fid[fid] < 0 else max(0.0, rem_next)
 
             self._updating_affect = True
             try:
@@ -635,13 +663,18 @@ class EmissionView(QWidget):
             return
         raw = item.text().replace(" ", "").replace(",", ".")
         try:
-            val = max(0.0, float(raw))
+            val = float(raw)
         except ValueError:
             val = 0.0
         r = item.row()
         if 0 <= r < len(self._open_factures):
             max_du = float(self._open_factures[r].get("reste", 0.0) or 0.0)
-            val = min(val, max_du)
+            if self._open_factures[r].get("is_avoir") or max_du < 0.0:
+                val = max(max_du, min(0.0, val))
+            else:
+                val = min(max(0.0, val), max_du)
+        else:
+            val = max(0.0, val)
         self._updating_affect = True
         try:
             item.setText(f"{val:.3f}")
@@ -662,15 +695,19 @@ class EmissionView(QWidget):
                 v = float(it.text().replace(" ", "").replace(",", "."))
             except ValueError:
                 v = 0.0
-            if v > 0.0005:
+            if abs(v) > 0.0005:
                 fid = int(f["id"])
                 max_by_fid[fid] = float(f.get("reste", 0.0) or 0.0)
                 by_fid[fid] = round(by_fid.get(fid, 0.0) + v, 3)
-        return [
-            (fid, round(min(amt, max_by_fid.get(fid, amt)), 3))
-            for fid, amt in by_fid.items()
-            if amt > 0.0005
-        ]
+        out: list[tuple[int, float]] = []
+        for fid, amt in by_fid.items():
+            if abs(amt) <= 0.0005:
+                continue
+            lim = max_by_fid.get(fid, amt)
+            clamped = round(max(lim, min(0.0, amt)), 3) if lim < 0.0 else round(min(max(0.0, amt), lim), 3)
+            if abs(clamped) > 0.0005:
+                out.append((fid, clamped))
+        return out
 
     def _update_affect_summary(self):
         if self.lbl_affect_summary is None:
@@ -1031,6 +1068,14 @@ class EmissionView(QWidget):
         d_em = self._date_emission()
         d_ech = self._date_echeance()
         d_em_str = d_em.toString("yyyy-MM-dd") if d_em is not None else ""
+        allocs_to_save = (
+            self._get_allocations()
+            if (self.chk_affecter_reglement is not None and self.chk_affecter_reglement.isChecked())
+            else []
+        )
+        valeurs_store = dict(valeurs)
+        if allocs_to_save:
+            valeurs_store["_allocations"] = [[fid, amt] for fid, amt in allocs_to_save]
         db.add_document(
             type_=self.type_doc,
             modele_id=modele["id"],
@@ -1043,42 +1088,102 @@ class EmissionView(QWidget):
             date_echeance=d_ech.toString("yyyy-MM-dd") if (self.type_doc == "traite" and d_ech is not None) else None,
             lieu=self.edit_lieu.text(),
             motif=self.edit_motif.text(),
-            donnees_extra=valeurs,
+            donnees_extra=valeurs_store,
             lignes=lignes,
             societe_id=societe_context.courante_id(),
         )
 
         # Appliquer le règlement sur les factures d'achat ouvertes affectées (par dossier)
         aff_msg = ""
-        if (
-            self.chk_affecter_reglement is not None
-            and self.chk_affecter_reglement.isChecked()
-        ):
-            allocs = self._get_allocations()
-            if allocs:
-                try:
-                    from datetime import date as _date
-                    from reglement_groupe_dialog_qt import appliquer_reglement_groupe
-                    mode_map = {"cheque": "Chèque", "traite": "Traite", "virement": "Virement"}
-                    d_pay = _date(d_em.year(), d_em.month(), d_em.day()) if d_em and d_em.isValid() else _date.today()
-                    with db._session_scope() as s:
-                        nb_maj, tot_reg = appliquer_reglement_groupe(
-                            s,
-                            sens="achat",
-                            allocations=allocs,
-                            mode_paiement=mode_map.get(self.type_doc, "Chèque"),
-                            date_paiement=d_pay,
-                            reference_paiement=self.edit_numero.text().strip(),
-                        )
-                    aff_msg = f"\n✅ Règlement affecté sur {nb_maj} facture(s) ouverte(s) ({tot_reg:,.3f} DT)."
-                except Exception as e:
-                    aff_msg = f"\n⚠️ Document enregistré, mais échec affectation factures : {e}"
+        if allocs_to_save:
+            try:
+                from datetime import date as _date
+                from reglement_groupe_dialog_qt import appliquer_reglement_groupe
+                mode_map = {"cheque": "Chèque", "traite": "Traite", "virement": "Virement"}
+                d_pay = _date(d_em.year(), d_em.month(), d_em.day()) if d_em and d_em.isValid() else _date.today()
+                with db._session_scope() as s:
+                    nb_maj, tot_reg = appliquer_reglement_groupe(
+                        s,
+                        sens="achat",
+                        allocations=allocs_to_save,
+                        mode_paiement=mode_map.get(self.type_doc, "Chèque"),
+                        date_paiement=d_pay,
+                        reference_paiement=self.edit_numero.text().strip(),
+                    )
+                aff_msg = f"\n✅ Règlement affecté sur {nb_maj} facture(s) ouverte(s) ({tot_reg:,.3f} DT)."
+            except Exception as e:
+                aff_msg = f"\n⚠️ Document enregistré, mais échec affectation factures : {e}"
 
         QMessageBox.information(
             self, "Succès",
             f"Document imprimé et enregistré dans l'historique.{aff_msg}"
         )
         # Formulaire vidé pour le document suivant ; compte et modèle conservés.
+        self.reinitialiser_formulaire(garder_compte=True)
+
+    def enregistrer_especes(self):
+        """Enregistre un règlement en espèces dans l'historique et l'affecte aux factures ouvertes."""
+        tiers_id = self.combo_tiers.currentData() if self.combo_tiers is not None else None
+        if tiers_id is None:
+            QMessageBox.warning(self, "Champ requis", "Veuillez sélectionner un fournisseur / bénéficiaire.")
+            return
+        mt = round(float(self.spin_montant.value() or 0.0), 3)
+        if mt <= 0.0005:
+            QMessageBox.warning(self, "Champ requis", "Veuillez saisir un montant supérieur à 0.")
+            return
+
+        d_em = self._date_emission()
+        from datetime import date as _date
+        d_pay = _date(d_em.year(), d_em.month(), d_em.day()) if (d_em and d_em.isValid()) else _date.today()
+        d_em_str = d_pay.strftime("%Y-%m-%d")
+        ref_txt = self.edit_numero.text().strip()
+        allocs_to_save = (
+            self._get_allocations()
+            if (self.chk_affecter_reglement is not None and self.chk_affecter_reglement.isChecked())
+            else []
+        )
+        valeurs_store: dict = {}
+        if allocs_to_save:
+            valeurs_store["_allocations"] = [[fid, amt] for fid, amt in allocs_to_save]
+
+        db.add_document(
+            type_="especes",
+            modele_id=None,
+            compte_id=None,
+            tiers_id=tiers_id,
+            numero=ref_txt or "ESPÈCES",
+            montant=mt,
+            montant_lettres=montant_en_lettres(mt),
+            date_emission=d_em_str,
+            date_echeance=None,
+            lieu=self.edit_lieu.text().strip(),
+            motif=self.edit_motif.text().strip() or "Règlement en espèces",
+            donnees_extra=valeurs_store,
+            statut="enregistre",
+            societe_id=societe_context.courante_id(),
+        )
+
+        aff_msg = ""
+        if allocs_to_save:
+            try:
+                from reglement_groupe_dialog_qt import appliquer_reglement_groupe
+                with db._session_scope() as s:
+                    nb_maj, tot_reg = appliquer_reglement_groupe(
+                        s,
+                        sens="achat",
+                        allocations=allocs_to_save,
+                        mode_paiement="Espèces",
+                        date_paiement=d_pay,
+                        reference_paiement=ref_txt,
+                    )
+                aff_msg = f"\n✅ Règlement affecté sur {nb_maj} facture(s) ouverte(s) ({tot_reg:,.3f} DT)."
+            except Exception as e:
+                aff_msg = f"\n⚠️ Règlement enregistré, mais échec affectation factures : {e}"
+
+        QMessageBox.information(
+            self, "Succès",
+            f"Règlement en espèces ({mt:,.3f} DT) enregistré dans l'historique.{aff_msg}",
+        )
         self.reinitialiser_formulaire(garder_compte=True)
 
     def exporter_pdf(self):

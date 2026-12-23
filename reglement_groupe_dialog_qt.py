@@ -771,6 +771,15 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         self._btn_solder.clicked.connect(self._on_tout_solder)
         row2.addWidget(self._btn_solder)
 
+        self._chk_include_prev = QCheckBox("⏮️ Inclure factures impayées des mois précédents")
+        self._chk_include_prev.setStyleSheet("font-weight: 600; color: #0284C7;")
+        self._chk_include_prev.setToolTip(
+            "Charge aussi les factures et avoirs encore ouverts des mois précédents pour ce tiers "
+            "(non cochés par défaut : cochez ceux à inclure dans ce règlement)."
+        )
+        self._chk_include_prev.toggled.connect(self._populate_rows_for_current_tiers)
+        row2.addWidget(self._chk_include_prev)
+
         row2.addStretch()
         form.addRow("Montant global (D) :", row2)
 
@@ -920,12 +929,67 @@ class ReglementGroupeDialogQt(BaseDialogQt):
     def _on_tiers_filter_changed(self) -> None:
         self._populate_rows_for_current_tiers()
 
+    def _load_prev_months_open_rows(self, base_rows: list[dict]) -> list[dict]:
+        """Charge les factures/avoirs encore impayés des autres mois pour le même dossier et le même tiers."""
+        if not base_rows:
+            return []
+        from models import FactureAchat, FactureVente
+        soc_id = base_rows[0].get("societe_id")
+        tiers_key = str(base_rows[0].get("tiers_key") or "")
+        tiers_nom = str(base_rows[0].get("tiers") or "").strip()
+        existing_ids = {int(r["id"]) for r in base_rows}
+
+        model = FactureAchat if self._is_achat else FactureVente
+        tid_col = FactureAchat.fournisseur_tiers_id if self._is_achat else FactureVente.client_tiers_id
+        nom_col = FactureAchat.fournisseur if self._is_achat else FactureVente.client
+
+        tiers_id: Optional[int] = None
+        if tiers_key.startswith("id:"):
+            try:
+                tiers_id = int(tiers_key[3:])
+            except ValueError:
+                tiers_id = None
+
+        try:
+            with self._get_session() as session:
+                q = session.query(model.id)
+                if soc_id is not None:
+                    q = q.filter(model.societe_id == soc_id)
+                if tiers_id is not None and tiers_nom:
+                    q = q.filter((tid_col == tiers_id) | nom_col.ilike(tiers_nom))
+                elif tiers_id is not None:
+                    q = q.filter(tid_col == tiers_id)
+                elif tiers_nom:
+                    q = q.filter(nom_col.ilike(tiers_nom))
+                else:
+                    return []
+                cand_ids = [int(fid) for (fid,) in q.all() if int(fid) not in existing_ids]
+                if not cand_ids:
+                    return []
+                extra_rows = calculer_reste_a_payer_factures(session, self._sens, cand_ids)
+                out = []
+                for r in extra_rows:
+                    if abs(float(r.get("reste", 0.0) or 0.0)) > 0.005:
+                        r_copy = dict(r)
+                        r_copy["from_prev_months"] = True
+                        out.append(r_copy)
+                return out
+        except Exception as e:
+            logger.debug(f"_load_prev_months_open_rows: {e}")
+            return []
+
     def _populate_rows_for_current_tiers(self) -> None:
         sel_key = self._tiers_combo.currentData()
         if sel_key:
-            self._rows = [r for r in self._all_rows if r["tiers_key"] == sel_key]
+            base_rows = [dict(r) for r in self._all_rows if r["tiers_key"] == sel_key]
         else:
-            self._rows = list(self._all_rows)
+            base_rows = [dict(r) for r in self._all_rows]
+
+        if hasattr(self, "_chk_include_prev") and self._chk_include_prev.isChecked():
+            prev_rows = self._load_prev_months_open_rows(base_rows)
+            self._rows = base_rows + prev_rows
+        else:
+            self._rows = base_rows
 
         self._table.setRowCount(0)
         self._row_checks.clear()
@@ -951,7 +1015,9 @@ class ReglementGroupeDialogQt(BaseDialogQt):
                 chk_l.setContentsMargins(0, 0, 0, 0)
                 chk_l.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 chk = QCheckBox()
-                chk.setChecked(abs(r["reste"]) > 0.005)
+                is_prev_row = bool(r.get("from_prev_months", False))
+                init_checked = (not is_prev_row) and (abs(r["reste"]) > 0.005)
+                chk.setChecked(init_checked)
                 chk.toggled.connect(lambda checked, i=idx: self._on_row_toggled(i, checked))
                 chk_l.addWidget(chk)
                 self._table.setCellWidget(idx, 0, chk_w)
@@ -1031,10 +1097,10 @@ class ReglementGroupeDialogQt(BaseDialogQt):
                 spin.setDecimals(3)
                 if is_av:
                     spin.setRange(-max(999_999_999.0, abs(r["ttc"])), 0.0)
-                    spin.setValue(r["reste"] if r["reste"] < -0.005 else 0.0)
+                    spin.setValue(r["reste"] if init_checked else 0.0)
                 else:
                     spin.setRange(0.0, max(999_999_999.0, r["ttc"]))
-                    spin.setValue(r["reste"] if r["reste"] > 0.005 else 0.0)
+                    spin.setValue(r["reste"] if init_checked else 0.0)
                 spin.setAlignment(Qt.AlignmentFlag.AlignRight)
                 spin.setMinimumWidth(120)
                 spin.setStyleSheet("QDoubleSpinBox { padding: 2px 6px; min-height: 24px; }")

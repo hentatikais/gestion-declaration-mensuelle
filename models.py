@@ -340,6 +340,9 @@ class DeclarationMensuelle(Base):
 
     # Notes libres (Sprint 1 — #11)
     notes = Column(Text, nullable=True)
+
+    # État brouillon de l'écran Export TEJ (partagé entre tous les postes en mode réseau)
+    tej_draft_state_json = Column(Text, nullable=True)
     
     date_creation = Column(DateTime, default=datetime.now)
     date_modification = Column(DateTime, onupdate=datetime.now)

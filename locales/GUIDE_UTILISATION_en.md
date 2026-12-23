@@ -1,4 +1,4 @@
-# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-beta.5 (Qt Edition)
+# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-beta.6 (Qt Edition)
 
 > **Target Audience:** Accountants, financial managers, accounting firms, and business owners in Tunisia.  
 > **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Multi-role Third-Party Directory, Payroll (CNSS · IRPP · CSS), IRPP / Corporate Tax & Provisional Installments, Annual Dashboard, and Accounting Exports.
@@ -26,7 +26,7 @@
 17. [What's New in Version 0.9.6](#17-whats-new-in-version-096)
 18. [What's New in Version 1.0.0-beta.1](#18-whats-new-in-version-100-beta1)
 19. [What's New in Version 1.0.0-beta.2](#19-whats-new-in-version-100-beta2)
-20. [What's New in Version 1.0.0-beta.5](#20-whats-new-in-version-100-beta5)
+20. [What's New in Version 1.0.0-beta.6](#20-whats-new-in-version-100-beta6)
 
 ---
 
@@ -547,7 +547,17 @@ Accessible from the **Declaration** menu:
 
 ---
 
-## 20. What's New in Version 1.0.0-beta.5
+## 20. What's New in Version 1.0.0-beta.6
+
+### 20.1 Unified Payment Methods, DB-Backed TEJ Drafts & Multi-Month Grouped Payments
+* **Unified Payment Methods (Dropdown + Cash)**: single dropdown selector for **Cheque**, **Cash**, **Bill of Exchange**, and **Wire Transfer**, credit notes displayed and deducted in *Open Invoices*, and automatic invoice payment reversal when deleting a payment from History.
+* **DB-Backed TEJ Draft State**: TEJ export drafts are now stored in `declarations_mensuelles.tej_draft_state_json` and shared across all networked / Tailscale workstations.
+* **Multi-Month Grouped Payments**: new *Include unpaid invoices from previous months* toggle to settle older invoices together with current-month credit notes.
+* **Imported TEJ Deposits**: accurate reconstruction of confirmed certificates on double-click in TEJ Dashboard and strict protection of non-deposited rent WHT lines from backfill.
+
+---
+
+### 20.2 Previous — Version 1.0.0-beta.5
 
 ### 20.1 Credit Notes, Grouped Payments, Payment History & Tailscale IPv6
 * **Credit Notes in TEJ Export**: automatic detection of supplier credit notes with persistent deduction dialog (session state + XML restore), automatic Rectificative switching (`Modifier` / `Supprimer` / `Mixte`), and clear draft vs. confirmed TEJ XML status labels.

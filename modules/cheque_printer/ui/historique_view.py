@@ -269,6 +269,17 @@ class HistoriqueView(QWidget):
                 "Modifiez ou annulez le règlement directement depuis les factures concernées.",
             )
             return
-        if QMessageBox.question(self, "Confirmer", "Supprimer cet enregistrement de l'historique ?") == QMessageBox.StandardButton.Yes:
-            db.delete_document(row["id"])
+        if QMessageBox.question(
+            self,
+            "Confirmer",
+            "Supprimer cet enregistrement de l'historique ?\n\n"
+            "Les factures associées à ce paiement seront également remises en impayées.",
+        ) == QMessageBox.StandardButton.Yes:
+            nb_rev = db.delete_document(row["id"], annuler_reglement_factures=True)
             self.refresh()
+            if nb_rev > 0:
+                QMessageBox.information(
+                    self,
+                    "Règlement annulé",
+                    f"Document supprimé et règlement annulé sur {nb_rev} facture(s).",
+                )

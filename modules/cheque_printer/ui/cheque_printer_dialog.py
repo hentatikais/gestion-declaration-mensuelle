@@ -13,11 +13,13 @@ from typing import Any, Optional
 
 from PySide6.QtCore import QDate
 from PySide6.QtWidgets import (
+    QComboBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QStackedWidget,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -77,7 +79,7 @@ class ChequePrinterDialog(QDialog):
         self.societe = societe
         self.read_only = read_only
         self.payment_type_filter = (
-            payment_type_filter if payment_type_filter in ("cheque", "traite", "virement") else None
+            payment_type_filter if payment_type_filter in ("cheque", "especes", "traite", "virement") else None
         )
 
         db.set_db_manager(db_manager)
@@ -159,6 +161,9 @@ class ChequePrinterDialog(QDialog):
 
         self._tabs = QTabWidget()
         self._tab_map: dict[str, QWidget] = {}
+        self._emission_views: dict[str, EmissionView] = {}
+        self.combo_moyen: Optional[QComboBox] = None
+        self._emission_stack: Optional[QStackedWidget] = None
 
         if self.read_only:
             self.historique_view = HistoriqueView()
@@ -166,37 +171,93 @@ class ChequePrinterDialog(QDialog):
             self._tab_map["historique"] = self.historique_view
         else:
             self.emission_cheque = EmissionView("cheque")
+            self.emission_especes = EmissionView("especes")
             self.emission_traite = EmissionView("traite")
             self.emission_virement = EmissionView("virement")
             self.echelonnement_view = EchelonnementView()
             self.modeles_view = ModelesView()
             self.historique_view = HistoriqueView()
 
-            items = [
-                ("cheque",        self.emission_cheque,    "💳 Émission Chèque"),
-                ("traite",        self.emission_traite,    "📄 Émission Traite"),
-                ("virement",      self.emission_virement,  "🏦 Ordre de Virement"),
+            # Onglet unique d'émission / règlement avec sélecteur déroulant du moyen de paiement
+            emission_tab = QWidget()
+            em_vl = QVBoxLayout(emission_tab)
+            em_vl.setContentsMargins(6, 6, 6, 6)
+            em_vl.setSpacing(6)
+
+            bar_moyen = QHBoxLayout()
+            bar_moyen.setSpacing(10)
+            lbl_m = QLabel("<b>Moyen de paiement :</b>")
+            lbl_m.setStyleSheet("font-size: 10pt; color: #1E293B;")
+            bar_moyen.addWidget(lbl_m)
+
+            self.combo_moyen = QComboBox()
+            self.combo_moyen.setMinimumWidth(220)
+            self.combo_moyen.setStyleSheet(
+                "QComboBox { padding: 5px 10px; font-size: 10pt; font-weight: 600; "
+                "border: 1.5px solid #2563EB; border-radius: 6px; background: #FFFFFF; color: #0F172A; }"
+            )
+            self._emission_stack = QStackedWidget()
+
+            moyens = [
+                ("cheque",   "💳 Chèque",   self.emission_cheque),
+                ("especes",  "💵 Espèces",  self.emission_especes),
+                ("traite",   "📄 Traite",   self.emission_traite),
+                ("virement", "🏦 Virement", self.emission_virement),
+            ]
+            for key, lbl_opt, view_w in moyens:
+                if self.payment_type_filter and key != self.payment_type_filter:
+                    continue
+                self.combo_moyen.addItem(lbl_opt, key)
+                self._emission_stack.addWidget(view_w)
+                self._emission_views[key] = view_w
+                self._tab_map[key] = view_w
+
+            self.combo_moyen.currentIndexChanged.connect(self._on_moyen_changed)
+            bar_moyen.addWidget(self.combo_moyen)
+            bar_moyen.addStretch()
+            em_vl.addLayout(bar_moyen)
+            em_vl.addWidget(self._emission_stack, stretch=1)
+
+            self._tabs.addTab(emission_tab, "💳 Émission / Règlement")
+            self._tab_map["emission"] = emission_tab
+
+            for key, widget, label in (
                 ("echelonnement", self.echelonnement_view, "📅 Paiement échelonné"),
                 ("modeles",       self.modeles_view,       "📐 Modèles d'impression"),
                 ("historique",    self.historique_view,    "📜 Historique"),
-            ]
-            for key, widget, label in items:
-                if self.payment_type_filter and key in ("cheque", "traite", "virement") and key != self.payment_type_filter:
-                    continue
+            ):
                 self._tabs.addTab(widget, label)
                 self._tab_map[key] = widget
 
         self._tabs.currentChanged.connect(self._on_tab_changed)
         root.addWidget(self._tabs, stretch=1)
 
+    def _on_moyen_changed(self, index: int) -> None:
+        if self._emission_stack is None or self.combo_moyen is None or index < 0:
+            return
+        self._emission_stack.setCurrentIndex(index)
+        w = self._emission_stack.currentWidget()
+        if isinstance(w, EmissionView):
+            w.refresh_lists()
+
     def _select_tab_by_key(self, key: str) -> None:
+        if key in self._emission_views and self.combo_moyen is not None and "emission" in self._tab_map:
+            self._tabs.setCurrentWidget(self._tab_map["emission"])
+            idx = self.combo_moyen.findData(key)
+            if idx >= 0:
+                self.combo_moyen.setCurrentIndex(idx)
+            return
         w = self._tab_map.get(key)
         if w is not None:
             self._tabs.setCurrentWidget(w)
 
     def _on_tab_changed(self, index: int) -> None:
         w = self._tabs.widget(index)
-        if isinstance(w, EmissionView):
+        if w is self._tab_map.get("emission") and self._emission_stack is not None:
+            cur_em = self._emission_stack.currentWidget()
+            if isinstance(cur_em, EmissionView):
+                cur_em.refresh_lists()
+        elif isinstance(w, EmissionView):
             w.refresh_lists()
         elif hasattr(w, "refresh"):
             w.refresh()  # type: ignore[attr-defined]
@@ -204,12 +265,14 @@ class ChequePrinterDialog(QDialog):
             w.refresh_lists()  # type: ignore[attr-defined]
 
     def apply_prefill(self, prefill: dict[str, Any]) -> None:
-        """Pré-remplit l'onglet d'émission (chèque/traite/virement) depuis une facture ou un règlement."""
+        """Pré-remplit le moyen de paiement (chèque/espèces/traite/virement) depuis une facture ou un règlement."""
         raw_type = str(prefill.get("type") or "cheque").strip().lower()
         if "virement" in raw_type:
             tab_key = "virement"
         elif "traite" in raw_type or "effet" in raw_type:
             tab_key = "traite"
+        elif "esp" in raw_type:
+            tab_key = "especes"
         else:
             tab_key = "cheque"
 

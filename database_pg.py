@@ -1263,6 +1263,7 @@ class DatabaseManager:  # noqa: SIM115
             ("factures_vente", "pourcentage_n1",             "FLOAT DEFAULT 100"),
             # Sprint 1 : Notes libres sur déclaration
             ("declarations_mensuelles", "notes",             "TEXT"),
+            ("declarations_mensuelles", "tej_draft_state_json", "TEXT"),
             # Sprint 2 : Suivi des règlements factures achat & vente
             ("factures_achat", "date_echeance",              "DATE"),
             ("factures_achat", "montant_paye",               "FLOAT DEFAULT 0"),
@@ -1513,14 +1514,74 @@ class DatabaseManager:  # noqa: SIM115
                 conf = (getattr(lg, "confirmation_num", None) or "").strip()
                 if not conf:
                     continue
+                notes_lg = (getattr(lg, "notes", None) or "").strip()
+                xml_lg = (getattr(lg, "xml_content", None) or "").strip()
+                fp_lg = (getattr(lg, "filepath", None) or "").strip()
+                # Ne jamais backfiller aveuglément un import direct plateforme TEJ (chaque certificat
+                # importé possède déjà son propre ref_tej ; les autres lignes comme les loyers n'ont pas été déposées)
+                if notes_lg == "Importé directement depuis la plateforme TEJ" and not xml_lg and not fp_lg:
+                    continue
                 n_upd = marquer_retenues_deposees_tej(
                     session,
                     lg.declaration_id,
                     conf,
-                    xml_content=getattr(lg, "xml_content", None) or "",
-                    filepath=getattr(lg, "filepath", None) or "",
+                    xml_content=xml_lg,
+                    filepath=fp_lg,
                 )
                 total_updated += n_upd
+
+            # Auto-nettoyage des lignes (ex. loyers) marquées à tort par l'ancien backfill aveugle
+            # sur un dépôt "Importé directement depuis la plateforme TEJ" (où chaque cert importé a un UUID unique)
+            for lg in confirmed_logs:
+                notes_lg = (getattr(lg, "notes", None) or "").strip()
+                conf = (getattr(lg, "confirmation_num", None) or "").strip()
+                if notes_lg != "Importé directement depuis la plateforme TEJ" or not conf or lg.declaration_id is None:
+                    continue
+                same_conf_rds = (
+                    session.query(RetenueDetail)
+                    .filter(
+                        RetenueDetail.declaration_id == lg.declaration_id,
+                        RetenueDetail.ref_tej == conf,
+                    )
+                    .order_by(RetenueDetail.id.asc())
+                    .all()
+                )
+                if len(same_conf_rds) > 1:
+                    # 1 seul certificat importé (non loyer) peut légitimement porter first_ref == conf ;
+                    # nettoyer les loyers et les autres lignes ajoutées en trop.
+                    kept_owner = False
+                    for rd_sc in same_conf_rds:
+                        num_u = (getattr(rd_sc, "num_cert", None) or "").strip().upper()
+                        is_loyer_rd = (getattr(rd_sc, "code_retenue", None) in (4, 5, 11)) or num_u.startswith("LOYER")
+                        if is_loyer_rd:
+                            rd_sc.ref_tej = None
+                            total_updated += 1
+                        elif not kept_owner:
+                            kept_owner = True
+                        else:
+                            rd_sc.ref_tej = None
+                            total_updated += 1
+                elif len(same_conf_rds) == 0 and lg.nb_certificats and lg.total_rs:
+                    # Si le 1er certificat (propriétaire légitime de conf) avait été nettoyé par erreur,
+                    # le restaurer uniquement par correspondance exacte du montant RS manquant.
+                    all_decl_rds = [
+                        r for r in session.query(RetenueDetail).filter_by(declaration_id=lg.declaration_id).all()
+                        if (getattr(r, "statut_tej", "Actif") or "Actif") != "Annulé"
+                        and getattr(r, "code_retenue", None) not in RS_CODES_SALAIRES_HORS_TEJ
+                    ]
+                    with_ref = [r for r in all_decl_rds if (getattr(r, "ref_tej", None) or "").strip()]
+                    without_ref = [
+                        r for r in all_decl_rds
+                        if not (getattr(r, "ref_tej", None) or "").strip()
+                        and not (getattr(r, "code_retenue", None) in (4, 5, 11))
+                        and not (getattr(r, "num_cert", None) or "").strip().upper().startswith("LOYER")
+                    ]
+                    if len(with_ref) == int(lg.nb_certificats) - 1:
+                        diff_rs = round(float(lg.total_rs) - sum(float(r.montant_retenue or 0.0) for r in with_ref), 3)
+                        matches = [r for r in without_ref if abs(float(r.montant_retenue or 0.0) - diff_rs) <= 0.02]
+                        if len(matches) == 1:
+                            matches[0].ref_tej = conf
+                            total_updated += 1
 
             # Sécurité : s'assurer qu'aucune RS sur salaires (codes 1, 2, 3) ne porte un ref_tej de dépôt TEJ
             conf_nums = {

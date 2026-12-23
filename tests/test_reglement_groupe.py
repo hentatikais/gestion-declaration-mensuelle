@@ -305,3 +305,180 @@ def test_historique_paiements_affiche_reglement_groupe_especes_existant():
     assert docs_vir[0]["numero"] == "VIR-02"
     assert "SF-2" in docs_vir[0]["motif"]
 
+
+def test_delete_document_annule_reglement_factures():
+    """Supprimer un document dans l'historique des paiements doit remettre la facture en impayée
+    (via _allocations et via fallback pour les anciens documents)."""
+    from modules.cheque_printer import database as cp_db
+    from modules.cheque_printer import societe_context
+
+    db = _setup_db()
+    with db.get_session() as s:
+        soc: Any = Societe(raison_sociale="STE DEL", identifiant_fiscal="1234567A", activite="Commerce")
+        s.add(soc)
+        s.flush()
+        frn: Any = Tiers(
+            societe_id=soc.id,
+            nom="FRN DEL",
+            type_tiers=TypeTiers.FOURNISSEUR,
+            identifiant_fiscal="1111111A",
+        )
+        s.add(frn)
+        s.flush()
+        decl: Any = DeclarationMensuelle(societe_id=soc.id, mois=12, annee=2026)
+        s.add(decl)
+        s.flush()
+        fa1: Any = FactureAchat(
+            declaration_id=decl.id,
+            societe_id=soc.id,
+            fournisseur_tiers_id=frn.id,
+            fournisseur=frn.nom,
+            facture_numero="FA-DEL-1",
+            date_facture=datetime(2026, 12, 1),
+            type_facture="Normal",
+            total_ttc=43428.406,
+            montant_paye=43428.406,
+            mode_paiement="Virement",
+            date_paiement=date(2026, 12, 22),
+            reference_paiement="VIR-100",
+        )
+        fa2: Any = FactureAchat(
+            declaration_id=decl.id,
+            societe_id=soc.id,
+            fournisseur_tiers_id=frn.id,
+            fournisseur=frn.nom,
+            facture_numero="FA-DEL-2",
+            date_facture=datetime(2026, 12, 2),
+            type_facture="Normal",
+            total_ttc=1500.0,
+            montant_paye=1500.0,
+            mode_paiement="Chèque",
+            date_paiement=date(2026, 12, 22),
+            reference_paiement="CHQ-200",
+        )
+        s.add_all([fa1, fa2])
+        s.commit()
+        soc_id = int(soc.id)
+        frn_id = int(frn.id)
+        fa1_id = int(fa1.id)
+        fa2_id = int(fa2.id)
+
+    cp_db.set_db_manager(db)
+    societe_context.definir(soc_id, "STE DEL")
+
+    # Cas 1 : document récent avec _allocations explicites
+    doc1_id = cp_db.add_document(
+        type_="virement",
+        modele_id=None,
+        compte_id=None,
+        tiers_id=frn_id,
+        numero="VIR-100",
+        montant=43428.406,
+        montant_lettres="",
+        date_emission="2026-12-22",
+        date_echeance=None,
+        lieu="",
+        motif="Règlement FA-DEL-1",
+        donnees_extra={"_allocations": [[fa1_id, 43428.406]]},
+        societe_id=soc_id,
+    )
+    nb1 = cp_db.delete_document(doc1_id, annuler_reglement_factures=True)
+    assert nb1 == 1
+
+    # Cas 2 : ancien document sans _allocations (fallback par dossier/tiers/mode/date/montant)
+    doc2_id = cp_db.add_document(
+        type_="cheque",
+        modele_id=None,
+        compte_id=None,
+        tiers_id=frn_id,
+        numero="CHQ-200",
+        montant=1500.0,
+        montant_lettres="",
+        date_emission="2026-12-22",
+        date_echeance=None,
+        lieu="",
+        motif="Règlement FA-DEL-2",
+        donnees_extra={},
+        societe_id=soc_id,
+    )
+    nb2 = cp_db.delete_document(doc2_id, annuler_reglement_factures=True)
+    assert nb2 == 1
+
+    with db.get_session() as s:
+        f1_after: Any = s.query(FactureAchat).filter_by(id=fa1_id).first()
+        f2_after: Any = s.query(FactureAchat).filter_by(id=fa2_id).first()
+        assert f1_after.montant_paye == 0.0
+        assert f1_after.mode_paiement is None
+        assert f1_after.date_paiement is None
+        assert f2_after.montant_paye == 0.0
+        assert f2_after.mode_paiement is None
+        assert f2_after.date_paiement is None
+
+
+def test_reglement_groupe_inclure_factures_mois_precedents():
+    """Cocher 'Inclure factures impayées des mois précédents' charge les factures ouvertes
+    antérieures du même fournisseur sans les cocher automatiquement."""
+    import os
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    from PySide6.QtWidgets import QApplication
+    _app = QApplication.instance() or QApplication([])
+
+    db = _setup_db()
+    with db.get_session() as s:
+        soc: Any = Societe(raison_sociale="STE PREV", identifiant_fiscal="1234567A", activite="Commerce")
+        s.add(soc)
+        s.flush()
+        frn: Any = Tiers(
+            societe_id=soc.id,
+            nom="LAMASSET CONCEPT",
+            type_tiers=TypeTiers.FOURNISSEUR,
+            identifiant_fiscal="1637409R",
+            rs_applicable=True,
+            rs_defaut_taux=1.0,
+        )
+        s.add(frn)
+        s.flush()
+        d_nov: Any = DeclarationMensuelle(societe_id=soc.id, mois=11, annee=2026)
+        d_dec: Any = DeclarationMensuelle(societe_id=soc.id, mois=12, annee=2026)
+        s.add_all([d_nov, d_dec])
+        s.flush()
+        fa_nov: Any = FactureAchat(
+            declaration_id=d_nov.id,
+            societe_id=soc.id,
+            fournisseur_tiers_id=frn.id,
+            fournisseur=frn.nom,
+            facture_numero="SF-NOV",
+            date_facture=datetime(2026, 11, 15),
+            type_facture="Normal",
+            total_ttc=5000.0,
+            timbre=1.0,
+        )
+        av_dec: Any = FactureAchat(
+            declaration_id=d_dec.id,
+            societe_id=soc.id,
+            fournisseur_tiers_id=frn.id,
+            fournisseur=frn.nom,
+            facture_numero="SF-9",
+            date_facture=datetime(2026, 12, 14),
+            type_facture="Avoir",
+            total_ttc=600.0,
+            timbre=0.0,
+        )
+        s.add_all([fa_nov, av_dec])
+        s.commit()
+        av_dec_id = int(av_dec.id)
+
+    dlg = ReglementGroupeDialogQt(None, db, sens="Achat", facture_ids=[av_dec_id])
+    assert len(dlg._rows) == 1
+    assert dlg._rows[0]["is_avoir"] is True
+
+    # Cocher "Inclure factures impayées des mois précédents" -> SF-NOV apparaît (non cochée par défaut)
+    dlg._chk_include_prev.setChecked(True)
+    assert len(dlg._rows) == 2
+    assert dlg._rows[1]["numero"] == "SF-NOV"
+    assert dlg._rows[1].get("from_prev_months") is True
+    assert dlg._row_checks[1].isChecked() is False
+    assert dlg._row_spins[1].value() == 0.0
+
+
+
