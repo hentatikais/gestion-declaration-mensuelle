@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-beta.6 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-beta.7 (Édition Qt)
 
 > **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
 > **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
@@ -26,7 +26,7 @@
 17. [Nouveautés de la Version 0.9.6](#17-nouveautés-de-la-version-096)
 18. [Nouveautés de la Version 1.0.0-beta.1](#18-nouveautés-de-la-version-100-beta1)
 19. [Nouveautés de la Version 1.0.0-beta.2](#19-nouveautés-de-la-version-100-beta2)
-20. [Nouveautés de la Version 1.0.0-beta.6](#20-nouveautés-de-la-version-100-beta6)
+20. [Nouveautés de la Version 1.0.0-beta.7](#20-nouveautés-de-la-version-100-beta7)
 
 ---
 
@@ -591,7 +591,17 @@ Accessibles depuis le menu **Déclaration** :
 
 ---
 
-## 20. Nouveautés de la Version 1.0.0-beta.6
+## 20. Nouveautés de la Version 1.0.0-beta.7
+
+### 20.1 Paie Horaire & Journalière, Conventions Collectives (1 à 3 Grilles) & Primes sur Fiche Salarié
+* **Paie Horaire (`DT/h`) et Journalière (`DT/j`) aux heures/jours réels** : prise en charge complète des 3 modes de rémunération (*Mensuel*, *Journalier*, *Horaire*) dans la fiche salarié, le journal de paie (base **8 h/jour réel** : 192 h à 216 h selon le calendrier du mois, avec saisie manuelle des heures travaillées) et le bulletin de paie PDF.
+* **Conventions Collectives à 1, 2 ou 3 grilles + Primes intégrées** : gestion centralisée dans *Conventions Collectives, Grilles & Augmentations* regroupant jusqu'à 3 grilles (*Mensuelle*, *Journalière*, *Horaire*) et le barème daté des primes & indemnités partagé au sein de chaque convention, avec routage automatique par mode de paie et conversion d'unité en repli.
+* **Lien Société → Convention Collective** : sélection directe de la convention collective dans la fiche société (avec aperçu des unités configurées).
+* **Primes & Indemnités individuelles sur la Fiche Salarié** : bouton dédié `🎁 Primes & Indemnités…` dans l'onglet *Paie & IRPP* de chaque salarié (synchronisation bidirectionnelle avec les 5 rubriques et `primes_salarie`), tandis que *Paramètres → Paie & CNSS* conserve uniquement le *Catalogue Primes & Indemnités* global.
+
+---
+
+### 20.2 Rappel — Version 1.0.0-beta.6
 
 ### 20.1 Moyens de Paiement Unifiés, Brouillon TEJ en Base & Règlement Multi-Mois
 * **Moyens de paiement (menu déroulant + Espèces)** : sélection du moyen (**Chèque**, **Espèces**, **Traite**, **Virement**) via un menu déroulant unique, affichage et imputation des avoirs dans *Factures ouvertes*, et annulation automatique du règlement sur les factures lorsqu'un paiement est supprimé de l'Historique.

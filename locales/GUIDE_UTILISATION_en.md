@@ -1,4 +1,4 @@
-# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-beta.6 (Qt Edition)
+# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-beta.7 (Qt Edition)
 
 > **Target Audience:** Accountants, financial managers, accounting firms, and business owners in Tunisia.  
 > **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Multi-role Third-Party Directory, Payroll (CNSS · IRPP · CSS), IRPP / Corporate Tax & Provisional Installments, Annual Dashboard, and Accounting Exports.
@@ -26,7 +26,7 @@
 17. [What's New in Version 0.9.6](#17-whats-new-in-version-096)
 18. [What's New in Version 1.0.0-beta.1](#18-whats-new-in-version-100-beta1)
 19. [What's New in Version 1.0.0-beta.2](#19-whats-new-in-version-100-beta2)
-20. [What's New in Version 1.0.0-beta.6](#20-whats-new-in-version-100-beta6)
+20. [What's New in Version 1.0.0-beta.7](#20-whats-new-in-version-100-beta7)
 
 ---
 
@@ -547,7 +547,17 @@ Accessible from the **Declaration** menu:
 
 ---
 
-## 20. What's New in Version 1.0.0-beta.6
+## 20. What's New in Version 1.0.0-beta.7
+
+### 20.1 Hourly & Daily Payroll, Collective Agreements (1–3 Grids) & Per-Employee Allowances
+* **Hourly (`DT/h`) & Daily (`DT/day`) Payroll on Real Monthly Hours/Days**: full support for *Monthly*, *Daily*, and *Hourly* employees in the employee card, payroll journal (**8 h/real workday**: 192 h to 216 h depending on the month, plus manual worked-hours override), and PDF payslip.
+* **Collective Agreements with 1–3 Salary Grids & Shared Allowances**: centralized *Collective Agreements, Grids & Raises* workspace grouping up to 3 grids (*Monthly*, *Daily*, *Hourly*) and dated allowances per collective agreement, with automatic routing by pay mode and unit-conversion fallback.
+* **Company → Collective Agreement Link**: direct collective agreement selection in the company card (showing configured pay-mode grids).
+* **Per-Employee Allowances in the Employee Card**: dedicated `🎁 Primes & Indemnités…` button inside the employee's *Payroll & IRPP* tab (bi-directional sync with the 5 allowance fields and `primes_salarie`), keeping *Settings → Payroll & CNSS* focused on the global allowance catalog.
+
+---
+
+### 20.2 Previous — Version 1.0.0-beta.6
 
 ### 20.1 Unified Payment Methods, DB-Backed TEJ Drafts & Multi-Month Grouped Payments
 * **Unified Payment Methods (Dropdown + Cash)**: single dropdown selector for **Cheque**, **Cash**, **Bill of Exchange**, and **Wire Transfer**, credit notes displayed and deducted in *Open Invoices*, and automatic invoice payment reversal when deleting a payment from History.
