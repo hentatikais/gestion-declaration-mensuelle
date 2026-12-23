@@ -1941,6 +1941,30 @@ class PaieDialogQt(QDialog):
         hdr_row.addWidget(self._lbl_cloture_badge, alignment=Qt.AlignmentFlag.AlignTop)
         vl.addLayout(hdr_row)
 
+        # Bandeau d'alerte : avancements d'échelon éligibles sur le mois de paie (masqué si aucun)
+        self._echelon_eligibles_cache: list[dict[str, Any]] = []
+        self._echelon_alert_bar = QFrame()
+        self._echelon_alert_bar.setStyleSheet(
+            "QFrame{background:#ECFDF5; border:1px solid #6EE7B7; border-radius:6px;}"
+        )
+        ech_lay = QHBoxLayout(self._echelon_alert_bar)
+        ech_lay.setContentsMargins(10, 6, 10, 6)
+        ech_lay.setSpacing(8)
+        self._lbl_echelon_alert = QLabel("")
+        self._lbl_echelon_alert.setWordWrap(True)
+        self._lbl_echelon_alert.setStyleSheet("color:#065F46; font-weight:600; font-size:9pt; border:none;")
+        ech_lay.addWidget(self._lbl_echelon_alert, stretch=1)
+        btn_ech_apply = QPushButton("⚡ Appliquer les avancements…")
+        btn_ech_apply.setStyleSheet(_btn_style("#059669", "#FFFFFF"))
+        btn_ech_apply.clicked.connect(self._on_apply_echelon_avancements_from_paie)
+        ech_lay.addWidget(btn_ech_apply)
+        btn_ech_open = QPushButton("📜 Voir dans Grilles")
+        btn_ech_open.setStyleSheet(_btn_style("#0F766E", "#FFFFFF"))
+        btn_ech_open.clicked.connect(lambda: self._open_grilles_salaires_dialog(tab_index=1))
+        ech_lay.addWidget(btn_ech_open)
+        self._echelon_alert_bar.setVisible(False)
+        vl.addWidget(self._echelon_alert_bar)
+
         # Barre d'actions — ligne 1 : saisie rapide Excel & outils
         bar = QHBoxLayout()
         bar.setSpacing(6)
@@ -3285,6 +3309,7 @@ class PaieDialogQt(QDialog):
         finally:
             self._loading_grid = False
             session.close()
+        self._check_avancements_echelon_eligibles()
 
     def _load_salaries_tiers(self, silent: bool = False) -> int:
         """Charge automatiquement dans la grille tous les Tiers Salariés (PP) de la société
@@ -4012,13 +4037,154 @@ class PaieDialogQt(QDialog):
         finally:
             session.close()
 
+    def _check_avancements_echelon_eligibles(self) -> None:
+        """Détecte les salariés actifs éligibles à un avancement d'échelon à la fin du mois de paie."""
+        if not hasattr(self, "_echelon_alert_bar"):
+            return
+        self._echelon_eligibles_cache = []
+        if self._est_cloturee or not self._societe_id or not self.db_manager:
+            self._echelon_alert_bar.setVisible(False)
+            return
+        session = self.db_manager.get_session()
+        if not session:
+            self._echelon_alert_bar.setVisible(False)
+            return
+        try:
+            import calendar as _cal
+            from sqlalchemy import and_, or_
+            from models import GrilleSalaireLigne, Tiers, TypeTiers, tiers_role_filter
+            from grilles_salaires_dialog_qt import calculer_anciennete_echelon, resoudre_grille_pour_salarie
+
+            last_day = _cal.monthrange(self._annee, self._mois)[1]
+            ref_d = date(self._annee, self._mois, last_day)
+
+            sals = (
+                session.query(Tiers)
+                .filter(
+                    tiers_role_filter(TypeTiers.SALARIE),
+                    or_(Tiers.salarie_actif.is_(True), Tiers.salarie_actif.is_(None)),
+                    or_(
+                        Tiers.salarie_societe_id == self._societe_id,
+                        and_(Tiers.salarie_societe_id.is_(None), Tiers.societe_id == self._societe_id),
+                    ),
+                )
+                .order_by(Tiers.nom.asc())
+                .all()
+            )
+            lignes_by_gid: dict[int, list[Any]] = {}
+            for lg in session.query(GrilleSalaireLigne).all():
+                lignes_by_gid.setdefault(int(lg.grille_id), []).append(lg)  # type: ignore[arg-type]
+
+            elig: list[dict[str, Any]] = []
+            for sal in sals:
+                g_obj = resoudre_grille_pour_salarie(session, sal, societe_id=self._societe_id)
+                if g_obj is None:
+                    continue
+                gid = int(g_obj.id)  # type: ignore[arg-type]
+                lgs = lignes_by_gid.get(gid, [])
+                anc = calculer_anciennete_echelon(sal, g_obj, lgs, ref_date=ref_d)
+                if anc.get("est_eligible"):
+                    elig.append({
+                        "tiers_id": int(sal.id),  # type: ignore[arg-type]
+                        "nom": str(sal.nom or ""),
+                        "categorie": str(sal.categorie_salarie or ""),
+                        "ancien_echelon": str(sal.echelon_salarie or ""),
+                        "prochain_echelon": str(anc.get("prochain_echelon") or ""),
+                        "date_prochain": anc.get("date_prochain") or ref_d,
+                        "duree_requise_mois": int(anc.get("duree_requise_mois") or 24),
+                        "grille_id": gid,
+                    })
+            self._echelon_eligibles_cache = elig
+            if not elig:
+                self._echelon_alert_bar.setVisible(False)
+                return
+            preview = ", ".join(
+                f"{e['nom']} ({e['ancien_echelon']} → {e['prochain_echelon']})"
+                for e in elig[:3]
+            )
+            if len(elig) > 3:
+                preview += f" +{len(elig) - 3} autre(s)"
+            self._lbl_echelon_alert.setText(
+                f"⬆️ {len(elig)} salarié(s) éligible(s) à un avancement d'échelon ({self._mois:02d}/{self._annee}) : {preview}"
+            )
+            self._echelon_alert_bar.setVisible(True)
+        except Exception as e:
+            logger.debug(f"_check_avancements_echelon_eligibles: {e}")
+            self._echelon_alert_bar.setVisible(False)
+        finally:
+            session.close()
+
     @Slot()
-    def _open_grilles_salaires_dialog(self) -> None:
-        """Ouvre le dialogue Grilles de Salaires, Catégories, Échelons & Augmentations."""
+    def _on_apply_echelon_avancements_from_paie(self) -> None:
+        """Applique les avancements d'échelon éligibles détectés et propose de recalculer la paie."""
+        elig = list(getattr(self, "_echelon_eligibles_cache", []))
+        if not elig or not self.db_manager:
+            return
+        lines_txt = "\n".join(
+            f"• {e['nom']} ({e['categorie']}) : {e['ancien_echelon']} → {e['prochain_echelon']}"
+            for e in elig[:12]
+        )
+        if len(elig) > 12:
+            lines_txt += f"\n… et {len(elig) - 12} autre(s)."
+        if not styled_question(
+            self,
+            "Appliquer les avancements d'échelon",
+            f"Passer {len(elig)} salarié(s) éligible(s) à l'échelon supérieur et mettre à jour "
+            f"leur salaire de base depuis la grille ?\n\n{lines_txt}",
+        ):
+            return
+
+        session = self.db_manager.get_session()
+        if not session:
+            return
+        advanced = 0
+        try:
+            from models import GrilleSalaireLigne, Tiers
+            from grilles_salaires_dialog_qt import avancer_echelon_salarie
+
+            lignes_cache: dict[int, list[Any]] = {}
+            for e in elig:
+                sal = session.get(Tiers, e["tiers_id"])
+                if sal is None:
+                    continue
+                gid = int(e["grille_id"])
+                if gid not in lignes_cache:
+                    lignes_cache[gid] = session.query(GrilleSalaireLigne).filter_by(grille_id=gid).all()
+                h = avancer_echelon_salarie(
+                    session, sal, lignes_cache[gid], e["date_prochain"],
+                    motif=f"Avancement à l'ancienneté ({e['duree_requise_mois']} mois dans {e['ancien_echelon']})",
+                    societe_id=self._societe_id,
+                )
+                if h is not None:
+                    advanced += 1
+            session.commit()
+        except Exception as exc:
+            session.rollback()
+            styled_critical(self, "Erreur", str(exc))
+            return
+        finally:
+            session.close()
+
+        self._check_avancements_echelon_eligibles()
+        if advanced > 0:
+            if hasattr(self, "_recalculer_toute_paie"):
+                self._recalculer_toute_paie()
+            styled_info(
+                self,
+                "Avancements appliqués ✅",
+                f"{advanced} salarié(s) promu(s) à l'échelon supérieur et salaire(s) de base mis à jour.",
+            )
+
+    @Slot()
+    def _open_grilles_salaires_dialog(self, tab_index: int = 0) -> None:
+        """Ouvre le dialogue Conventions Collectives, Grilles & Augmentations."""
         try:
             from grilles_salaires_dialog_qt import GrillesSalairesDialogQt
             dlg = GrillesSalairesDialogQt(self, self.db_manager, societe_id=self._societe_id)
+            if tab_index and hasattr(dlg, "_tabs") and 0 <= tab_index < dlg._tabs.count():
+                dlg._tabs.setCurrentIndex(tab_index)
             dlg.exec()
+            self._check_avancements_echelon_eligibles()
         except Exception as e:
             logger.error(f"_open_grilles_salaires_dialog: {e}", exc_info=True)
             styled_critical(self, "Erreur", str(e))

@@ -400,10 +400,46 @@ def avancer_echelon_salarie(
 
     sal.echelon_salarie = next_ligne.echelon
     sal.date_dernier_echelon = date_effet
-    if float(next_ligne.salaire_base or 0.0) > 0:
+    # Résoudre le salaire depuis la version datée active à `date_effet` (évite d'appliquer une version future 2027/2028)
+    sb_grille = float(next_ligne.salaire_base or 0.0)
+    try:
+        ver_eff = (
+            session.query(GrilleSalaireVersion)
+            .filter(
+                GrilleSalaireVersion.grille_id == next_ligne.grille_id,
+                GrilleSalaireVersion.date_effet <= date_effet,
+            )
+            .order_by(GrilleSalaireVersion.date_effet.desc(), GrilleSalaireVersion.id.desc())
+            .first()
+        )
+        if ver_eff is None:
+            # Si date_effet précède la plus ancienne version enregistrée, prendre la version initiale (la plus ancienne)
+            ver_eff = (
+                session.query(GrilleSalaireVersion)
+                .filter(GrilleSalaireVersion.grille_id == next_ligne.grille_id)
+                .order_by(GrilleSalaireVersion.date_effet.asc(), GrilleSalaireVersion.id.asc())
+                .first()
+            )
+        if ver_eff is not None:
+            vals_v = json.loads(str(getattr(ver_eff, "valeurs_json", "[]") or "[]"))
+            ck_n = (next_ligne.categorie or "").strip().lower()
+            ek_n = (next_ligne.echelon or "").strip().lower()
+            for it_v in vals_v:
+                if (
+                    isinstance(it_v, dict)
+                    and str(it_v.get("categorie", "")).strip().lower() == ck_n
+                    and str(it_v.get("echelon", "")).strip().lower() == ek_n
+                ):
+                    v_sb = float(it_v.get("salaire_base", 0.0) or 0.0)
+                    if v_sb > 0.0:
+                        sb_grille = v_sb
+                    break
+    except Exception:
+        pass
+    if sb_grille > 0:
         g_obj = session.query(GrilleSalaire).filter_by(id=next_ligne.grille_id).first()
         sal.salaire_base = convertir_salaire_grille_pour_salarie(
-            float(next_ligne.salaire_base),
+            sb_grille,
             mode_grille=str(getattr(g_obj, "mode_remuneration", None) or "MENSUEL") if g_obj is not None else "MENSUEL",
             mode_salarie=str(getattr(sal, "mode_remuneration", None) or "MENSUEL"),
             regime_horaire=str(getattr(g_obj, "regime_horaire", None) or "48h") if g_obj is not None else "48h",
