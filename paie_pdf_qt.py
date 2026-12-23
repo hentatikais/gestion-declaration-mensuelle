@@ -687,19 +687,41 @@ def generer_fiches_paie_pdf(
                 if m_abs_p <= 0.0005 and j_abs_p > 0.0005 and j_eff > 0.0:
                     m_abs_p = round(s_base * (j_abs_p / j_eff), 3)
                 s_base_trav = round(max(0.0, s_base - m_cong - m_abs_p), 3)
-                _add_gain("Jours Travaillés", s_base_trav, f"{_fmt_j(j_trav)} J")
+                mode_rem_l = str(getattr(lg, "mode_remuneration", None) or "MENSUEL").strip().upper()
+                taux_u_l = float(getattr(lg, "taux_unitaire", 0.0) or 0.0)
+                h_trav_l = float(getattr(lg, "heures_travaillees", 0.0) or 0.0)
+                if mode_rem_l == "HORAIRE":
+                    q_trav = f"{h_trav_l:.1f} H × {taux_u_l:.3f}" if (h_trav_l > 0.0 and taux_u_l > 0.0) else f"{_fmt_j(j_trav)} J"
+                    lbl_trav, lbl_base = "Heures Travaillées", "Salaire de Base (Horaire)"
+                elif mode_rem_l == "JOURNALIER":
+                    q_trav = f"{_fmt_j(j_trav)} J × {taux_u_l:.3f}" if taux_u_l > 0.0 else f"{_fmt_j(j_trav)} J"
+                    lbl_trav, lbl_base = "Jours Travaillés", "Salaire de Base (Journalier)"
+                else:
+                    q_trav, lbl_trav, lbl_base = f"{_fmt_j(j_trav)} J", "Jours Travaillés", "Salaire de Base"
+                _add_gain(lbl_trav, s_base_trav, q_trav)
                 if j_fer > 0.0005:
                     bul_rows.append([Paragraph("Jours Fériés", st_c), Paragraph(f"{_fmt_j(j_fer)} J", st_cr), "", ""])
                 if j_cong > 0.0005:
                     _add_gain("Indemnité Congés Payés", m_cong, f"{_fmt_j(j_cong)} J")
                 if j_abs_p > 0.0005:
                     _add_gain("Absences Exceptionnelles Payées", m_abs_p, f"{_fmt_j(j_abs_p)} J")
-                _add_gain("Salaire de Base", s_base, "", bold=True)
+                _add_gain(lbl_base, s_base, "", bold=True)
             else:
-                _add_gain("Jours Travaillés", s_base, f"{_fmt_j(j_trav)} J")
+                mode_rem_l = str(getattr(lg, "mode_remuneration", None) or "MENSUEL").strip().upper()
+                taux_u_l = float(getattr(lg, "taux_unitaire", 0.0) or 0.0)
+                h_trav_l = float(getattr(lg, "heures_travaillees", 0.0) or 0.0)
+                if mode_rem_l == "HORAIRE":
+                    q_trav = f"{h_trav_l:.1f} H × {taux_u_l:.3f}" if (h_trav_l > 0.0 and taux_u_l > 0.0) else f"{_fmt_j(j_trav)} J"
+                    lbl_trav, lbl_base = "Heures Travaillées", "Salaire de Base (Horaire)"
+                elif mode_rem_l == "JOURNALIER":
+                    q_trav = f"{_fmt_j(j_trav)} J × {taux_u_l:.3f}" if taux_u_l > 0.0 else f"{_fmt_j(j_trav)} J"
+                    lbl_trav, lbl_base = "Jours Travaillés", "Salaire de Base (Journalier)"
+                else:
+                    q_trav, lbl_trav, lbl_base = f"{_fmt_j(j_trav)} J", "Jours Travaillés", "Salaire de Base"
+                _add_gain(lbl_trav, s_base, q_trav)
                 if j_fer > 0.0005:
                     bul_rows.append([Paragraph("Jours Fériés", st_c), Paragraph(f"{_fmt_j(j_fer)} J", st_cr), "", ""])
-                _add_gain("Salaire de Base", s_base, "", bold=True)
+                _add_gain(lbl_base, s_base, "", bold=True)
 
             # Charger les libellés personnalisés des primes attribuées au salarié (Paramétrage Paie & CNSS)
             primes_by_rub: dict[str, list[dict[str, Any]]] = {}

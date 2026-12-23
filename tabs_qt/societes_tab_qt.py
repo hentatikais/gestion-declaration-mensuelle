@@ -1131,22 +1131,53 @@ class SocieteDialog(QDialog):
         at_row.addStretch()
         fl.addRow("Taux Accident du Travail (AT) :", at_row)
 
-        # Grille de salaires par défaut du dossier (trans-dossier)
+        # Convention collective du dossier (1 à 3 grilles : Mensuel / Journalier / Horaire)
         self._combo_grille_salaire = QComboBox()
-        self._combo_grille_salaire.addItem("— Aucune grille sélectionnée —", None)
+        self._combo_grille_salaire.addItem("— Aucune convention sélectionnée —", None)
         self._combo_grille_salaire.setToolTip(
-            "Grille de salaires (convention collective) applicable par défaut à ce dossier.\n"
-            "Les grilles de salaires sont partagées entre tous les dossiers (trans-dossier)."
+            "Convention collective applicable à ce dossier (partagée entre tous les dossiers).\n"
+            "Une même convention peut contenir 1, 2 ou 3 grilles (Mensuel, Journalier, Horaire) :\n"
+            "chaque salarié est automatiquement orienté vers la grille correspondant à son mode de paie."
         )
         try:
             from models import GrilleSalaire
+            _mode_ord = {"MENSUEL": 0, "JOURNALIER": 1, "HORAIRE": 2}
+            _mode_lbl = {"MENSUEL": "Mensuel", "JOURNALIER": "Journalier", "HORAIRE": "Horaire"}
             with self._db_session() as _gs:
-                for _g in _gs.query(GrilleSalaire).order_by(GrilleSalaire.nom.asc()).all():
+                _all_g = _gs.query(GrilleSalaire).order_by(GrilleSalaire.nom.asc()).all()
+                _by_conv: dict = {}
+                _standalone = []
+                for _g in _all_g:
+                    _conv = (getattr(_g, "convention", None) or "").strip()
+                    if _conv:
+                        _by_conv.setdefault(_conv.lower(), []).append(_g)
+                    else:
+                        _standalone.append(_g)
+                for _ck in sorted(_by_conv.keys()):
+                    _grp = sorted(
+                        _by_conv[_ck],
+                        key=lambda x: _mode_ord.get(str(getattr(x, "mode_remuneration", None) or "MENSUEL").upper(), 9),
+                    )
+                    _conv_disp = (getattr(_grp[0], "convention", None) or "").strip()
+                    _modes = [
+                        _mode_lbl.get(str(getattr(x, "mode_remuneration", None) or "MENSUEL").upper(), "Mensuel")
+                        for x in _grp
+                    ]
+                    _def_gid = int(_grp[0].id)  # type: ignore[arg-type]
+                    self._combo_grille_salaire.addItem(
+                        f"📜 {_conv_disp}  ({' · '.join(_modes)})",
+                        ("CONV", _conv_disp, _def_gid),
+                    )
+                for _g in _standalone:
                     _reg = getattr(_g, "regime_horaire", None) or "48h"
-                    self._combo_grille_salaire.addItem(f"{_g.nom} ({_reg})", int(_g.id))  # type: ignore[arg-type]
+                    _m_lbl = _mode_lbl.get(str(getattr(_g, "mode_remuneration", None) or "MENSUEL").upper(), "Mensuel")
+                    self._combo_grille_salaire.addItem(
+                        f"{_g.nom} ({_reg} · {_m_lbl})",
+                        ("GID", "", int(_g.id)),  # type: ignore[arg-type]
+                    )
         except Exception:
             pass
-        fl.addRow("Grille de salaires :", self._combo_grille_salaire)
+        fl.addRow("Convention collective :", self._combo_grille_salaire)
 
         # Paramétrage Paie & CNSS propre au dossier (Régime horaire, Base jours/Calendrier, IRPP cumulatif)
         paie_row = QHBoxLayout()
@@ -1407,8 +1438,35 @@ class SocieteDialog(QDialog):
         t_at = getattr(s, 'taux_accident_travail', None)
         self._spin_taux_at.setValue(float(t_at) if t_at is not None else 0.0)
         if hasattr(self, "_combo_grille_salaire"):
+            conv_s = (getattr(s, "convention_collective", None) or "").strip()
             g_id = getattr(s, "grille_salaire_id", None)
-            idx_g = self._combo_grille_salaire.findData(g_id)
+            idx_g = -1
+            if conv_s:
+                for _i in range(self._combo_grille_salaire.count()):
+                    _d = self._combo_grille_salaire.itemData(_i)
+                    if isinstance(_d, tuple) and _d[0] == "CONV" and str(_d[1]).strip().lower() == conv_s.lower():
+                        idx_g = _i
+                        break
+            if idx_g < 0 and g_id is not None:
+                # Repli rétro-compatible : retrouver la convention contenant g_id ou la grille directe
+                _conv_of_gid = ""
+                try:
+                    from models import GrilleSalaire
+                    with self._db_session() as _gs:
+                        _g0 = _gs.query(GrilleSalaire).filter_by(id=int(g_id)).first()
+                        if _g0 is not None:
+                            _conv_of_gid = (getattr(_g0, "convention", None) or "").strip()
+                except Exception:
+                    pass
+                for _i in range(self._combo_grille_salaire.count()):
+                    _d = self._combo_grille_salaire.itemData(_i)
+                    if isinstance(_d, tuple):
+                        if _conv_of_gid and _d[0] == "CONV" and str(_d[1]).strip().lower() == _conv_of_gid.lower():
+                            idx_g = _i
+                            break
+                        if _d[2] == int(g_id):
+                            idx_g = _i
+                            break
             self._combo_grille_salaire.setCurrentIndex(idx_g if idx_g >= 0 else 0)
         if hasattr(self, "_combo_paie_regime"):
             idx_pr = self._combo_paie_regime.findData(getattr(s, "paie_regime_horaire", None))
@@ -1555,7 +1613,13 @@ class SocieteDialog(QDialog):
                 setattr(s, 'type_activite', self._type_combo.currentText() or "")
                 setattr(s, 'taux_accident_travail', round(self._spin_taux_at.value(), 2))
                 if hasattr(self, "_combo_grille_salaire"):
-                    setattr(s, 'grille_salaire_id', self._combo_grille_salaire.currentData())
+                    _sel_g = self._combo_grille_salaire.currentData()
+                    if isinstance(_sel_g, tuple):
+                        setattr(s, 'convention_collective', (_sel_g[1] or None))
+                        setattr(s, 'grille_salaire_id', _sel_g[2])
+                    else:
+                        setattr(s, 'convention_collective', None)
+                        setattr(s, 'grille_salaire_id', _sel_g)
                 if hasattr(self, "_combo_paie_regime"):
                     setattr(s, 'paie_regime_horaire', self._combo_paie_regime.currentData())
                 if hasattr(self, "_combo_paie_cal"):

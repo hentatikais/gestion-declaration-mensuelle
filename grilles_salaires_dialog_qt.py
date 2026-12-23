@@ -113,6 +113,35 @@ def _natural_sort_key(text: Any) -> Tuple[Any, ...]:
     return tuple(int(p) if p.isdigit() else p for p in parts)
 
 
+def convertir_salaire_grille_pour_salarie(
+    montant_grille: float,
+    mode_grille: str = "MENSUEL",
+    mode_salarie: str = "MENSUEL",
+    regime_horaire: str = "48h",
+) -> float:
+    """Convertit un salaire de base issu d'une grille (MENSUEL / JOURNALIER / HORAIRE)
+    vers l'unité du salarié selon le régime horaire (48h = 26j / 208h, 40h = 22j / 173,333h)."""
+    val = max(0.0, float(montant_grille or 0.0))
+    mg = (mode_grille or "MENSUEL").strip().upper()
+    ms = (mode_salarie or "MENSUEL").strip().upper()
+    if val <= 0.0 or mg == ms:
+        return round(val, 3)
+    is_40 = (regime_horaire or "48h").strip().lower() == "40h"
+    j_mois = 22.0 if is_40 else 26.0
+    h_mois = (173.0 + 1.0 / 3.0) if is_40 else 208.0
+    if mg == "JOURNALIER":
+        mensuel = val * j_mois
+    elif mg == "HORAIRE":
+        mensuel = val * h_mois
+    else:
+        mensuel = val
+    if ms == "JOURNALIER":
+        return round(mensuel / j_mois, 3)
+    if ms == "HORAIRE":
+        return round(mensuel / h_mois, 3)
+    return round(mensuel, 3)
+
+
 def calculer_nouvelle_valeur(ancien: float, mode: str, valeur: float) -> float:
     """Calcule la nouvelle valeur arrondie au millime selon le mode choisi."""
     anc = max(0.0, float(ancien or 0.0))
@@ -372,7 +401,13 @@ def avancer_echelon_salarie(
     sal.echelon_salarie = next_ligne.echelon
     sal.date_dernier_echelon = date_effet
     if float(next_ligne.salaire_base or 0.0) > 0:
-        sal.salaire_base = round(float(next_ligne.salaire_base), 3)
+        g_obj = session.query(GrilleSalaire).filter_by(id=next_ligne.grille_id).first()
+        sal.salaire_base = convertir_salaire_grille_pour_salarie(
+            float(next_ligne.salaire_base),
+            mode_grille=str(getattr(g_obj, "mode_remuneration", None) or "MENSUEL") if g_obj is not None else "MENSUEL",
+            mode_salarie=str(getattr(sal, "mode_remuneration", None) or "MENSUEL"),
+            regime_horaire=str(getattr(g_obj, "regime_horaire", None) or "48h") if g_obj is not None else "48h",
+        )
 
     new_base = round(float(sal.salaire_base or 0.0), 3)
     new_brut = sal.salaire_brut_mensuel
@@ -671,6 +706,134 @@ def calculer_bases_primes(
     }
 
 
+def get_convention_for_societe(
+    session: Any,
+    societe_id: Optional[int] = None,
+    societe_grille_id: Optional[int] = None,
+) -> Optional[str]:
+    """Retourne le nom de la convention collective associée à une société (ou via sa grille par défaut)."""
+    if session is None:
+        return None
+    conv = ""
+    gid = societe_grille_id
+    if societe_id is not None:
+        try:
+            soc = session.query(Societe).filter_by(id=societe_id).first()
+            if soc is not None:
+                conv = str(getattr(soc, "convention_collective", None) or "").strip()
+                if not gid:
+                    raw_g = getattr(soc, "grille_salaire_id", None)
+                    gid = int(raw_g) if raw_g else None
+        except Exception:
+            pass
+    if not conv and gid is not None:
+        try:
+            g0 = session.query(GrilleSalaire).filter_by(id=gid).first()
+            if g0 is not None:
+                conv = str(getattr(g0, "convention", None) or "").strip()
+        except Exception:
+            pass
+    return conv or None
+
+
+def resoudre_grille_pour_salarie(
+    session: Any,
+    tiers_obj: Any,
+    societe_id: Optional[int] = None,
+    societe_grille_id: Optional[int] = None,
+    convention_collective: Optional[str] = None,
+) -> Optional[GrilleSalaire]:
+    """Résout la `GrilleSalaire` applicable à un salarié selon la convention de la société
+    et le mode de rémunération du salarié (`MENSUEL`, `JOURNALIER`, `HORAIRE`).
+
+    Une convention collective peut contenir 1, 2 ou 3 grilles (une par mode) :
+      1. Si une convention est identifiée et possède une grille exactement dans le mode du salarié,
+         elle est sélectionnée automatiquement (ex. salarié horaire -> grille Horaire de la convention).
+      2. Sinon, repli sur la grille explicite du salarié, la grille par défaut de la société,
+         ou la grille Mensuelle / première grille de la convention (la conversion d'unité prenant le relais).
+    """
+    if session is None:
+        return None
+    sal_mode = str(getattr(tiers_obj, "mode_remuneration", None) or "MENSUEL").strip().upper()
+    if sal_mode not in ("MENSUEL", "JOURNALIER", "HORAIRE"):
+        sal_mode = "MENSUEL"
+
+    soc_id_eff = (
+        societe_id
+        or getattr(tiers_obj, "salarie_societe_id", None)
+        or getattr(tiers_obj, "societe_id", None)
+    )
+    direct_gid = getattr(tiers_obj, "grille_salaire_id", None)
+    direct_g: Optional[GrilleSalaire] = None
+    if direct_gid:
+        try:
+            direct_g = session.query(GrilleSalaire).filter_by(id=int(direct_gid)).first()
+        except Exception:
+            direct_g = None
+
+    # Déterminer la convention collective effective
+    conv_eff = (convention_collective or "").strip()
+    if not conv_eff and direct_g is not None:
+        conv_eff = str(getattr(direct_g, "convention", None) or "").strip()
+    if not conv_eff:
+        conv_eff = get_convention_for_societe(
+            session,
+            societe_id=int(soc_id_eff) if soc_id_eff is not None else None,
+            societe_grille_id=societe_grille_id,
+        ) or ""
+
+    # Si le salarié a une grille directe qui correspond déjà à son mode, la retourner directement
+    if direct_g is not None:
+        dg_mode = str(getattr(direct_g, "mode_remuneration", None) or "MENSUEL").strip().upper()
+        if dg_mode == sal_mode:
+            return direct_g
+
+    # Chercher les grilles de la convention (1 à 3 grilles : Mensuel / Journalier / Horaire)
+    if conv_eff:
+        try:
+            conv_low = conv_eff.lower()
+            conv_grilles = [
+                g for g in session.query(GrilleSalaire).all()
+                if str(getattr(g, "convention", None) or "").strip().lower() == conv_low
+            ]
+        except Exception:
+            conv_grilles = []
+        if conv_grilles:
+            for g in conv_grilles:
+                if str(getattr(g, "mode_remuneration", None) or "MENSUEL").strip().upper() == sal_mode:
+                    return g
+            # Aucune grille dédiée pour ce mode dans la convention -> repli
+            if direct_g is not None:
+                return direct_g
+            if societe_grille_id is not None:
+                for g in conv_grilles:
+                    if int(g.id) == int(societe_grille_id):  # type: ignore[arg-type]
+                        return g
+            for g in conv_grilles:
+                if str(getattr(g, "mode_remuneration", None) or "MENSUEL").strip().upper() == "MENSUEL":
+                    return g
+            return conv_grilles[0]
+
+    if direct_g is not None:
+        return direct_g
+
+    # Repli hérité : grille par défaut de la société
+    fallback_gid = societe_grille_id
+    if not fallback_gid and soc_id_eff is not None:
+        try:
+            soc_obj = session.query(Societe).filter_by(id=int(soc_id_eff)).first()
+            if soc_obj is not None:
+                fallback_gid = getattr(soc_obj, "grille_salaire_id", None)
+        except Exception:
+            fallback_gid = None
+    if fallback_gid:
+        try:
+            return session.query(GrilleSalaire).filter_by(id=int(fallback_gid)).first()
+        except Exception:
+            return None
+    return None
+
+
 def _resolve_active_bareme_primes(
     session: Any,
     societe_id: Optional[int] = None,
@@ -679,7 +842,7 @@ def _resolve_active_bareme_primes(
 ) -> Optional[BaremePrimes]:
     """Résout le barème de primes actif à `ref_date` selon la convention collective / grille :
       1. Barème rattaché directement à `grille_salaire_id` (prioritaire, trans-dossier)
-      2. Barème rattaché à la même `convention` (si la grille porte un libellé de convention)
+      2. Barème rattaché à la même `convention` (partagé entre les 1 à 3 grilles de la convention)
       3. Barème général de la société (`societe_id == soc`, sans grille)
       4. Barème général global (`societe_id IS NULL`, sans grille)
     Les revalorisations de la grille de salaires n'affectent jamais ce barème : les primes
@@ -688,23 +851,27 @@ def _resolve_active_bareme_primes(
     if session is None:
         return None
     gid = grille_salaire_id
-    if gid is None and societe_id is not None:
+    conv_norm = ""
+    if societe_id is not None:
         try:
             soc_obj = session.query(Societe).filter_by(id=societe_id).first()
             if soc_obj is not None:
-                raw_gid = getattr(soc_obj, "grille_salaire_id", None)
-                gid = int(raw_gid) if raw_gid else None
+                conv_norm = str(getattr(soc_obj, "convention_collective", None) or "").strip().lower()
+                if gid is None:
+                    raw_gid = getattr(soc_obj, "grille_salaire_id", None)
+                    gid = int(raw_gid) if raw_gid else None
         except Exception:
-            gid = None
+            pass
 
-    conv_norm = ""
     if gid is not None:
         try:
             g_obj = session.query(GrilleSalaire).filter_by(id=gid).first()
             if g_obj is not None:
-                conv_norm = str(getattr(g_obj, "convention", None) or "").strip().lower()
+                g_conv = str(getattr(g_obj, "convention", None) or "").strip().lower()
+                if g_conv:
+                    conv_norm = g_conv
         except Exception:
-            conv_norm = ""
+            pass
 
     bps = session.query(BaremePrimes).all()
     if ref_date is not None:
@@ -788,14 +955,13 @@ def resoudre_remuneration_a_date(
         or getattr(tiers_obj, "salarie_societe_id", None)
         or getattr(tiers_obj, "societe_id", None)
     )
-    gid = getattr(tiers_obj, "grille_salaire_id", None) or societe_grille_id
-    if not gid and soc_id_eff and session is not None:
-        try:
-            soc_obj = session.query(Societe).filter_by(id=int(soc_id_eff)).first()
-            if soc_obj is not None:
-                gid = getattr(soc_obj, "grille_salaire_id", None)
-        except Exception:
-            gid = None
+    g_resolved = resoudre_grille_pour_salarie(
+        session,
+        tiers_obj,
+        societe_id=int(soc_id_eff) if soc_id_eff is not None else None,
+        societe_grille_id=societe_grille_id,
+    )
+    gid = int(g_resolved.id) if g_resolved is not None else (getattr(tiers_obj, "grille_salaire_id", None) or societe_grille_id)  # type: ignore[arg-type]
 
     cat = str(getattr(tiers_obj, "categorie_salarie", "") or "").strip()
     ech = str(getattr(tiers_obj, "echelon_salarie", "") or "").strip()
@@ -814,6 +980,9 @@ def resoudre_remuneration_a_date(
                 vals = json.loads(str(getattr(ver, "valeurs_json", "[]") or "[]"))
                 if isinstance(vals, list):
                     ck, ek = cat.lower(), ech.lower()
+                    g_mode = str(getattr(g_resolved, "mode_remuneration", None) or "MENSUEL") if g_resolved is not None else "MENSUEL"
+                    g_reg = str(getattr(g_resolved, "regime_horaire", None) or "48h") if g_resolved is not None else "48h"
+                    sal_mode = str(getattr(tiers_obj, "mode_remuneration", None) or "MENSUEL")
                     for item in vals:
                         if not isinstance(item, dict):
                             continue
@@ -823,7 +992,12 @@ def resoudre_remuneration_a_date(
                         ):
                             v_sb = round(max(0.0, float(item.get("salaire_base", 0.0) or 0.0)), 3)
                             if v_sb > 0.0:
-                                sal_base = v_sb
+                                sal_base = convertir_salaire_grille_pour_salarie(
+                                    v_sb,
+                                    mode_grille=g_mode,
+                                    mode_salarie=sal_mode,
+                                    regime_horaire=g_reg,
+                                )
                                 d_e = getattr(ver, "date_effet", None)
                                 source_base = f"Grille ({d_e.strftime('%d/%m/%Y')})" if d_e else "Grille"
                             break
@@ -1147,9 +1321,10 @@ class GrillesSalairesDialogQt(QDialog):
         self.salaries_modified = False
         self._societe_nom = ""
         self._societe_grille_id: Optional[int] = None
+        self._societe_convention: Optional[str] = None
         self._updating_grille_table = False
 
-        self.setWindowTitle("📊 Grilles de Salaires, Catégories, Échelons & Augmentations")
+        self.setWindowTitle("📜 Conventions Collectives, Grilles & Augmentations")
         self.resize(1180, 740)
         self.setMinimumSize(980, 620)
 
@@ -1181,6 +1356,9 @@ class GrillesSalairesDialogQt(QDialog):
                     self._societe_nom = str(soc.raison_sociale or "")
                     gid_s = getattr(soc, "grille_salaire_id", None)
                     self._societe_grille_id = int(gid_s) if gid_s else None
+                    self._societe_convention = get_convention_for_societe(
+                        s, societe_id=self.societe_id, societe_grille_id=self._societe_grille_id
+                    )
         except Exception as e:
             logger.debug(f"_load_societe_info: {e}")
 
@@ -1202,7 +1380,7 @@ class GrillesSalairesDialogQt(QDialog):
 
         # En-tête
         hdr = QHBoxLayout()
-        title_txt = "📊 Grilles de Salaires, Catégories, Échelons & Augmentations"
+        title_txt = "📜 Conventions Collectives, Grilles & Augmentations"
         if self._societe_nom:
             title_txt += f"  —  {self._societe_nom}"
         lbl_t = QLabel(title_txt)
@@ -1212,8 +1390,7 @@ class GrillesSalairesDialogQt(QDialog):
         vl.addLayout(hdr)
 
         self._tabs = QTabWidget()
-        self._tabs.addTab(self._build_tab_grilles(), "🗂️  Grilles de Salaires (Datées)")
-        self._tabs.addTab(self._build_tab_primes(), "🎁  Barème des Primes (Daté)")
+        self._tabs.addTab(self._build_tab_conventions(), "📜  Conventions Collectives (Grilles & Primes)")
         self._tabs.addTab(self._build_tab_affectation(), "👥  Catégories & Échelons Salariés")
         self._tabs.addTab(self._build_tab_augmentations(), "📈  Augmentations Ponctuelles")
         self._tabs.addTab(self._build_tab_historique(), "📜  Historique des Augmentations")
@@ -1231,7 +1408,49 @@ class GrillesSalairesDialogQt(QDialog):
         vl.addLayout(foot)
 
     # -------------------------------------------------------------------------
-    #  ONGLET 1 : GRILLES DE SALAIRES (CATÉGORIES × ÉCHELONS)
+    #  ONGLET 1 : CONVENTIONS COLLECTIVES (GRILLES + PRIMES & INDEMNITÉS)
+    # -------------------------------------------------------------------------
+    def _build_tab_conventions(self) -> QWidget:
+        w = QWidget()
+        vl = QVBoxLayout(w)
+        vl.setContentsMargins(10, 8, 10, 8)
+        vl.setSpacing(8)
+
+        # Bandeau principal : gestion de la Convention Collective
+        conv_box = QGroupBox("📜 Convention Collective (contient 1 à 3 grilles : Mensuel / Journalier / Horaire + Primes & Indemnités)")
+        cbl = QVBoxLayout(conv_box)
+        cbl.setContentsMargins(10, 8, 10, 8)
+        cbl.setSpacing(6)
+
+        row_c = QHBoxLayout()
+        row_c.addWidget(QLabel("<b>Convention active :</b>"))
+        self._combo_conv = QComboBox()
+        self._combo_conv.setMinimumWidth(300)
+        self._combo_conv.currentIndexChanged.connect(self._on_conv_selected)
+        row_c.addWidget(self._combo_conv, stretch=1)
+
+        self._btn_new_conv = self._btn("➕ Nouvelle convention…", COLORS["primary"], self._on_new_convention)
+        self._btn_ren_conv = self._btn("✏️ Renommer", COLORS["info"], self._on_rename_convention)
+        self._btn_del_conv = self._btn("🗑 Supprimer convention", COLORS["error"], self._on_delete_convention)
+        for b in (self._btn_new_conv, self._btn_ren_conv, self._btn_del_conv):
+            b.setEnabled(not self.read_only)
+            row_c.addWidget(b)
+        cbl.addLayout(row_c)
+
+        self._lbl_conv_summary = QLabel("Sélectionnez ou créez une convention collective.")
+        self._lbl_conv_summary.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:8.8pt; font-weight:600;")
+        cbl.addWidget(self._lbl_conv_summary)
+        vl.addWidget(conv_box)
+
+        # Sous-onglets à l'intérieur de la convention active : Grilles (1-3) + Primes & Indemnités
+        self._conv_subtabs = QTabWidget()
+        self._conv_subtabs.addTab(self._build_tab_grilles(), "🗂️  Grilles de Salaires (Mensuel / Journalier / Horaire)")
+        self._conv_subtabs.addTab(self._build_tab_primes(), "🎁  Primes & Indemnités de la Convention (Datées)")
+        vl.addWidget(self._conv_subtabs, stretch=1)
+        return w
+
+    # -------------------------------------------------------------------------
+    #  SOUS-ONGLET 1A : GRILLES DE SALAIRES DE LA CONVENTION (1 À 3)
     # -------------------------------------------------------------------------
     def _build_tab_grilles(self) -> QWidget:
         w = QWidget()
@@ -1239,15 +1458,15 @@ class GrillesSalairesDialogQt(QDialog):
         vl.setContentsMargins(10, 8, 10, 8)
         vl.setSpacing(8)
 
-        # Barre sélection / gestion grille
+        # Barre sélection / gestion grille dans la convention
         top = QHBoxLayout()
-        top.addWidget(QLabel("<b>Grille active :</b>"))
+        top.addWidget(QLabel("<b>Grille de la convention :</b>"))
         self._combo_grille = QComboBox()
         self._combo_grille.setMinimumWidth(260)
         self._combo_grille.currentIndexChanged.connect(self._on_grille_selected)
         top.addWidget(self._combo_grille, stretch=1)
 
-        self._btn_new_grille = self._btn("➕ Nouvelle grille…", COLORS["primary"], self._on_new_grille)
+        self._btn_new_grille = self._btn("➕ Ajouter grille (M / J / H)…", COLORS["primary"], self._on_new_grille)
         self._btn_preset_grille = self._btn("⚡ Générer matrice (Cat. × Éch.)…", "#0F766E", self._on_generate_matrix_for_current)
         self._btn_dup_grille = self._btn("📋 Dupliquer", COLORS["info"], self._on_duplicate_grille)
         self._btn_del_grille = self._btn("🗑 Supprimer grille", COLORS["error"], self._on_delete_grille)
@@ -1332,21 +1551,19 @@ class GrillesSalairesDialogQt(QDialog):
         vl.setSpacing(8)
 
         info = QLabel(
-            "ℹ️  Les primes sont liées à la convention collective (trans-dossier) et sont communes à toutes les catégories. "
-            "Leurs augmentations sont indépendantes des grilles de salaires : par exemple, une grille peut être revalorisée "
-            "de +5 % sur 2026–2027–2028 tandis que les primes de la convention restent fixes (ou évoluent à leurs propres dates)."
+            "ℹ️  Les primes et indemnités sont définies au sein de la convention collective sélectionnée ci-dessus "
+            "(partagées entre ses grilles Mensuelle, Journalière et Horaire, et entre tous les dossiers liés à cette convention). "
+            "Leurs revalorisations sont indépendantes des augmentations de la grille des salaires."
         )
         info.setWordWrap(True)
         info.setStyleSheet(f"color:{COLORS['info']}; font-style:italic;")
         vl.addWidget(info)
 
-        # Sélecteur de la convention collective / grille
+        # Rappel de la convention collective active
         conv_bar = QHBoxLayout()
-        conv_bar.addWidget(QLabel("<b>Convention collective / Grille :</b>"))
-        self._bp_grille_combo = QComboBox()
-        self._bp_grille_combo.setMinimumWidth(340)
-        self._bp_grille_combo.currentIndexChanged.connect(self._on_bp_grille_changed)
-        conv_bar.addWidget(self._bp_grille_combo, stretch=1)
+        self._lbl_bp_conv_active = QLabel("<b>Convention active :</b> —")
+        self._lbl_bp_conv_active.setStyleSheet(f"color:{COLORS['primary']}; font-size:9.5pt;")
+        conv_bar.addWidget(self._lbl_bp_conv_active, stretch=1)
         self._lbl_bp_conv_hint = QLabel("")
         self._lbl_bp_conv_hint.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:8.8pt;")
         conv_bar.addWidget(self._lbl_bp_conv_hint)
@@ -1726,58 +1943,134 @@ class GrillesSalairesDialogQt(QDialog):
         self._load_hist_sal_combo()
         self._load_historique_table()
 
-    def _load_grilles_combo(self, select_id: Optional[int] = None) -> None:
+    def _selected_conv_name(self) -> Optional[str]:
+        if not hasattr(self, "_combo_conv"):
+            return None
+        val = self._combo_conv.currentData()
+        return str(val).strip() if val else None
+
+    def _conv_grilles(self, conv_name: Optional[str]) -> List[Tuple[int, str, str, str, str]]:
+        cache: List[Tuple[int, str, str, str, str]] = getattr(self, "_all_grilles_cache", [])
+        if not conv_name:
+            return []
+        c_low = conv_name.strip().lower()
+        return [t for t in cache if (t[3] or t[1]).strip().lower() == c_low]
+
+    def _load_grilles_combo(self, select_id: Optional[int] = None, select_conv: Optional[str] = None) -> None:
+        cur_conv = select_conv or self._selected_conv_name() or self._societe_convention
         cur_id = select_id if select_id is not None else (self._combo_grille.currentData() or self._societe_grille_id)
+        _mode_ord = {"MENSUEL": 0, "JOURNALIER": 1, "HORAIRE": 2}
+        _mode_lbl = {"MENSUEL": "Mensuel", "JOURNALIER": "Journalier", "HORAIRE": "Horaire"}
         with self._db_session() as s:
-            # Les grilles de salaires sont partagées entre tous les dossiers (trans-dossier)
             grilles = s.query(GrilleSalaire).order_by(GrilleSalaire.nom.asc()).all()
-            g_list = [
-                (int(g.id), str(g.nom or ""), str(g.regime_horaire or "48h"), str(g.convention or ""))  # type: ignore[arg-type]
+            g_list: List[Tuple[int, str, str, str, str]] = [
+                (
+                    int(g.id),  # type: ignore[arg-type]
+                    str(g.nom or ""),
+                    str(g.regime_horaire or "48h"),
+                    str(g.convention or "").strip(),
+                    str(getattr(g, "mode_remuneration", None) or "MENSUEL").upper(),
+                )
                 for g in grilles
             ]
+        g_list.sort(key=lambda t: ((t[3] or t[1]).lower(), _mode_ord.get(t[4], 9), t[1].lower()))
+        self._all_grilles_cache = g_list
 
-        self._combo_grille.blockSignals(True)
-        self._combo_grille.clear()
-        for gid, gnom, reg, _conv in g_list:
-            star = " ⭐ (Dossier)" if self._societe_grille_id and gid == self._societe_grille_id else ""
-            self._combo_grille.addItem(f"{gnom} ({reg}){star}", gid)
-        if cur_id is not None:
-            idx = self._combo_grille.findData(cur_id)
-            if idx >= 0:
-                self._combo_grille.setCurrentIndex(idx)
-        self._combo_grille.blockSignals(False)
+        # Si select_id est fourni sans select_conv, retrouver sa convention
+        if select_id is not None and not select_conv:
+            for gid, gnom, _reg, conv, _m_rem in g_list:
+                if gid == select_id:
+                    cur_conv = (conv or gnom).strip()
+                    break
 
-        if hasattr(self, "_bp_grille_combo"):
-            cur_bp_gid = self._bp_grille_combo.currentData() if self._bp_grille_combo.count() > 0 else self._societe_grille_id
-            self._bp_grille_combo.blockSignals(True)
-            self._bp_grille_combo.clear()
-            for gid, gnom, _reg, conv in g_list:
-                star = " ⭐ (Dossier)" if self._societe_grille_id and gid == self._societe_grille_id else ""
-                lbl_c = f"{conv} — {gnom}" if (conv and conv.lower() != gnom.lower()) else gnom
-                self._bp_grille_combo.addItem(f"📜 {lbl_c}{star}", gid)
-            self._bp_grille_combo.addItem("🌐 Barème général (toutes conventions / dossier)", None)
-            if cur_bp_gid is not None:
-                idx_bp = self._bp_grille_combo.findData(cur_bp_gid)
-                if idx_bp >= 0:
-                    self._bp_grille_combo.setCurrentIndex(idx_bp)
-            elif self._bp_grille_combo.count() > 0:
-                self._bp_grille_combo.setCurrentIndex(0)
-            self._bp_grille_combo.blockSignals(False)
+        # Regrouper par convention collective effective (convention ou nom de grille hérité)
+        conv_groups: Dict[str, List[Tuple[int, str, str, str, str]]] = {}
+        conv_display: Dict[str, str] = {}
+        for item in g_list:
+            eff_c = (item[3] or item[1]).strip()
+            ck = eff_c.lower()
+            conv_groups.setdefault(ck, []).append(item)
+            if ck not in conv_display:
+                conv_display[ck] = eff_c
 
+        soc_conv_low = (self._societe_convention or "").strip().lower()
+
+        if hasattr(self, "_combo_conv"):
+            self._combo_conv.blockSignals(True)
+            self._combo_conv.clear()
+            for ck in sorted(conv_groups.keys()):
+                c_disp = conv_display[ck]
+                grp = conv_groups[ck]
+                modes_s = " · ".join(_mode_lbl.get(x[4], "Mensuel") for x in grp)
+                is_soc = bool(
+                    (soc_conv_low and ck == soc_conv_low)
+                    or (self._societe_grille_id and any(x[0] == self._societe_grille_id for x in grp))
+                )
+                star = " ⭐ (Dossier)" if is_soc else ""
+                self._combo_conv.addItem(f"📜 {c_disp}  ({modes_s}){star}", c_disp)
+            if cur_conv:
+                for i in range(self._combo_conv.count()):
+                    if str(self._combo_conv.itemData(i) or "").strip().lower() == cur_conv.strip().lower():
+                        self._combo_conv.setCurrentIndex(i)
+                        break
+            self._combo_conv.blockSignals(False)
+
+        _unit_short = {"MENSUEL": "DT/mois", "JOURNALIER": "DT/j", "HORAIRE": "DT/h"}
         self._aff_grille.blockSignals(True)
         self._aff_grille.clear()
-        self._aff_grille.addItem("— Sans grille —", None)
-        for gid, gnom, _reg, _conv in g_list:
-            self._aff_grille.addItem(gnom, gid)
+        self._aff_grille.addItem("— Auto (Convention du dossier) —", None)
+        for gid, gnom, _reg, conv, m_rem in g_list:
+            u_lbl = _unit_short.get(m_rem, "DT/mois")
+            prefix = f"[{conv}] " if (conv and conv.lower() not in gnom.lower()) else ""
+            self._aff_grille.addItem(f"{prefix}{gnom} ({u_lbl})", gid)
         if self._societe_grille_id is not None:
             idx_a = self._aff_grille.findData(self._societe_grille_id)
             if idx_a >= 0:
                 self._aff_grille.setCurrentIndex(idx_a)
         self._aff_grille.blockSignals(False)
 
-        self._on_grille_selected()
+        self._on_conv_selected(select_id=cur_id)
         self._on_aff_grille_changed()
+
+    @Slot()
+    def _on_conv_selected(self, select_id: Optional[int] = None) -> None:
+        conv_name = self._selected_conv_name()
+        grp = self._conv_grilles(conv_name)
+        cur_gid = select_id if select_id is not None else self._combo_grille.currentData()
+
+        _mode_ico = {"MENSUEL": "📅 Mensuel", "JOURNALIER": "📆 Journalier", "HORAIRE": "⏱️ Horaire"}
+        _unit_short = {"MENSUEL": "DT/mois", "JOURNALIER": "DT/j", "HORAIRE": "DT/h"}
+
+        self._combo_grille.blockSignals(True)
+        self._combo_grille.clear()
+        for gid, gnom, reg, _conv, m_rem in grp:
+            m_lbl = _mode_ico.get(m_rem, "📅 Mensuel")
+            u_lbl = _unit_short.get(m_rem, "DT/mois")
+            self._combo_grille.addItem(f"{m_lbl} — {gnom} ({reg} · {u_lbl})", gid)
+        if cur_gid is not None:
+            idx = self._combo_grille.findData(cur_gid)
+            if idx >= 0:
+                self._combo_grille.setCurrentIndex(idx)
+        self._combo_grille.blockSignals(False)
+
+        # Résumé convention (nb grilles + nb versions primes)
+        if hasattr(self, "_lbl_conv_summary"):
+            if not conv_name:
+                self._lbl_conv_summary.setText("Aucune convention collective — cliquez sur « ➕ Nouvelle convention… » pour commencer.")
+            else:
+                modes_txt = "  ·  ".join(_mode_ico.get(x[4], "📅 Mensuel") for x in grp) if grp else "Aucune grille"
+                manquants = [m for m in ("MENSUEL", "JOURNALIER", "HORAIRE") if not any(x[4] == m for x in grp)]
+                hint_add = f"  (disponible à ajouter : {', '.join(manquants).lower()})" if manquants else "  (complet : 3/3 grilles)"
+                self._lbl_conv_summary.setText(f"Grilles dans « {conv_name} » : {modes_txt}{hint_add}")
+        if hasattr(self, "_lbl_bp_conv_active"):
+            if conv_name:
+                self._lbl_bp_conv_active.setText(f"<b>Convention active :</b> 📜 {conv_name}")
+            else:
+                self._lbl_bp_conv_active.setText("<b>Convention active :</b> 🌐 Barème général (hors convention)")
+
+        self._on_grille_selected()
         self._load_baremes_primes_table()
+        self._on_bp_calc_preview()
 
     @Slot()
     def _on_grille_selected(self, select_ver_id: Optional[int] = None) -> None:
@@ -1963,19 +2256,20 @@ class GrillesSalairesDialogQt(QDialog):
         return vals
 
     # -------------------------------------------------------------------------
-    #  ACTIONS ONGLET 1 : GRILLES
+    #  ACTIONS ONGLET 1 : CONVENTIONS COLLECTIVES & GRILLES
     # -------------------------------------------------------------------------
     @Slot()
-    def _on_new_grille(self) -> None:
-        """Crée une nouvelle grille de salaires avec génération automatique de la matrice (Nb Catégories × Nb Échelons)."""
+    def _on_new_convention(self) -> None:
+        """Crée une nouvelle Convention Collective avec 1, 2 ou 3 grilles (Mensuel / Journalier / Horaire)."""
         dlg = QDialog(self)
-        dlg.setWindowTitle("➕ Nouvelle grille de salaires (Création automatique de la matrice)")
-        dlg.setMinimumWidth(450)
+        dlg.setWindowTitle("📜 Nouvelle Convention Collective (1 à 3 grilles)")
+        dlg.setMinimumWidth(480)
         fl = QFormLayout(dlg)
         fl.setSpacing(8)
 
-        ed_nom = QLineEdit()
-        ed_nom.setPlaceholderText("Ex : Convention Restauration 2026, Grille Commerce...")
+        ed_conv = QLineEdit()
+        ed_conv.setPlaceholderText("Ex : Bois & Ameublement, Bâtiment, Commerce, Restauration…")
+
         dt_eff = QDateEdit(QDate.currentDate())
         dt_eff.setCalendarPopup(True)
         dt_eff.setDisplayFormat("dd/MM/yyyy")
@@ -1983,9 +2277,22 @@ class GrillesSalairesDialogQt(QDialog):
         cb_reg = QComboBox()
         cb_reg.addItems(["48h", "40h"])
 
+        # Choix des 1, 2 ou 3 grilles à créer dans cette convention
+        modes_box = QWidget()
+        m_lay = QVBoxLayout(modes_box)
+        m_lay.setContentsMargins(0, 0, 0, 0)
+        m_lay.setSpacing(4)
+        chk_m = QCheckBox("📅 Grille Mensuelle (DT / mois)")
+        chk_m.setChecked(True)
+        chk_j = QCheckBox("📆 Grille Journalière (DT / jour)")
+        chk_h = QCheckBox("⏱️ Grille Horaire (DT / heure)")
+        m_lay.addWidget(chk_m)
+        m_lay.addWidget(chk_j)
+        m_lay.addWidget(chk_h)
+
         sp_cats = QSpinBox()
         sp_cats.setRange(1, 30)
-        sp_cats.setValue(10)
+        sp_cats.setValue(8)
         sp_cats.setSuffix(" catégorie(s)")
 
         sp_echs = QSpinBox()
@@ -1999,19 +2306,262 @@ class GrillesSalairesDialogQt(QDialog):
         sp_dur.setSuffix(" mois")
 
         cb_fill = QComboBox()
+        cb_fill.addItem("✏️ Matrices vierges (0.000 DT — saisie manuelle)", "VIDE")
+        cb_fill.addItem("⚡ Pré-remplissage progressif (à partir du SMIG)", "PROGRESSIF")
+
+        chk_link_soc = QCheckBox(f"Associer cette convention au dossier actif ({self._societe_nom})")
+        chk_link_soc.setChecked(bool(self.societe_id))
+        chk_link_soc.setVisible(bool(self.societe_id))
+
+        fl.addRow("Nom de la convention :", ed_conv)
+        fl.addRow("Grilles à créer (1 à 3) :", modes_box)
+        fl.addRow("Date d'effet initiale :", dt_eff)
+        fl.addRow("Régime horaire :", cb_reg)
+        fl.addRow("Catégories (lignes) :", sp_cats)
+        fl.addRow("Échelons (colonnes) :", sp_echs)
+        fl.addRow("Ancienneté par échelon :", sp_dur)
+        fl.addRow("Initialisation des salaires :", cb_fill)
+        if self.societe_id:
+            fl.addRow("", chk_link_soc)
+
+        bb = QHBoxLayout()
+        btn_ok = self._btn("✅ Créer la convention & ses grilles", COLORS["success"], dlg.accept)
+        btn_ko = QPushButton("Annuler")
+        btn_ko.clicked.connect(dlg.reject)
+        bb.addWidget(btn_ok)
+        bb.addWidget(btn_ko)
+        fl.addRow(bb)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        conv_nom = ed_conv.text().strip()
+        if not conv_nom:
+            styled_warning(self, "Nom requis", "Veuillez saisir le nom de la convention collective.")
+            return
+        modes_chosen: List[Tuple[str, str]] = []
+        if chk_m.isChecked():
+            modes_chosen.append(("MENSUEL", "Mensuel"))
+        if chk_j.isChecked():
+            modes_chosen.append(("JOURNALIER", "Journalier"))
+        if chk_h.isChecked():
+            modes_chosen.append(("HORAIRE", "Horaire"))
+        if not modes_chosen:
+            styled_warning(self, "Grille requise", "Veuillez cocher au moins une grille (Mensuelle, Journalière ou Horaire).")
+            return
+
+        qd = dt_eff.date()
+        d_eff = date(qd.year(), qd.month(), qd.day())
+        nb_c, nb_e, dur_def = sp_cats.value(), sp_echs.value(), sp_dur.value()
+        reg_g = cb_reg.currentText()
+        fill_mode = str(cb_fill.currentData() or "VIDE")
+
+        first_gid: Optional[int] = None
+        with self._db_session() as s:
+            exists = any(
+                (str(g0.convention or g0.nom or "").strip().lower() == conv_nom.lower())
+                for g0 in s.query(GrilleSalaire).all()
+            )
+            if exists:
+                styled_warning(
+                    self, "Convention déjà existante",
+                    f"La convention « {conv_nom} » existe déjà.\nSélectionnez-la dans la liste pour y ajouter des grilles ou des primes.",
+                )
+                return
+            for m_code, m_lbl in modes_chosen:
+                g_nom = f"{conv_nom} — {m_lbl}" if len(modes_chosen) > 1 else conv_nom
+                g = GrilleSalaire(
+                    societe_id=None,
+                    nom=g_nom,
+                    convention=conv_nom,
+                    regime_horaire=reg_g,
+                    mode_remuneration=m_code,
+                    duree_avancement_mois=dur_def,
+                    date_effet=d_eff,
+                )
+                s.add(g)
+                s.flush()
+                gid = int(g.id)  # type: ignore[arg-type]
+                if first_gid is None:
+                    first_gid = gid
+                for c_idx in range(1, nb_c + 1):
+                    base_cat = 530.0 + (c_idx - 1) * 110.0
+                    for e_idx in range(1, nb_e + 1):
+                        sal_m = round(base_cat + (e_idx - 1) * (20.0 + c_idx * 4.0), 3) if fill_mode == "PROGRESSIF" else 0.0
+                        sal_b = convertir_salaire_grille_pour_salarie(sal_m, "MENSUEL", m_code, reg_g) if sal_m > 0.0 else 0.0
+                        s.add(GrilleSalaireLigne(
+                            grille_id=gid,
+                            categorie=f"Cat. {c_idx}",
+                            echelon=f"Éch. {e_idx}",
+                            salaire_base=sal_b,
+                        ))
+                s.flush()
+                ensure_initial_grille_version(s, gid)
+            if self.societe_id and chk_link_soc.isChecked() and first_gid is not None:
+                soc = s.query(Societe).filter_by(id=self.societe_id).first()
+                if soc is not None:
+                    setattr(soc, "convention_collective", conv_nom)
+                    setattr(soc, "grille_salaire_id", first_gid)
+                    self._societe_convention = conv_nom
+                    self._societe_grille_id = first_gid
+
+        self._load_grilles_combo(select_id=first_gid, select_conv=conv_nom)
+        styled_info(
+            self, "Convention collective créée ✅",
+            f"Convention « {conv_nom} » créée avec {len(modes_chosen)} grille(s) "
+            f"({', '.join(lbl for _, lbl in modes_chosen)}).\n\n"
+            "Vous pouvez maintenant compléter les salaires dans l'onglet Grilles et les primes/indemnités dans l'onglet Primes & Indemnités.",
+        )
+
+    @Slot()
+    def _on_rename_convention(self) -> None:
+        old_conv = self._selected_conv_name()
+        if not old_conv:
+            return
+        new_conv, ok = QInputDialog.getText(
+            self, "Renommer la convention collective",
+            "Nouveau nom de la convention collective :", text=old_conv,
+        )
+        if not ok or not new_conv.strip() or new_conv.strip() == old_conv:
+            return
+        new_conv = new_conv.strip()
+        old_low = old_conv.lower()
+        with self._db_session() as s:
+            for g in s.query(GrilleSalaire).all():
+                if (str(g.convention or g.nom or "").strip().lower()) == old_low:
+                    g.convention = new_conv
+                    if (g.nom or "").strip().lower() == old_low:
+                        g.nom = new_conv
+            for bp in s.query(BaremePrimes).all():
+                if str(bp.convention or "").strip().lower() == old_low:
+                    bp.convention = new_conv
+            for soc in s.query(Societe).all():
+                if str(getattr(soc, "convention_collective", None) or "").strip().lower() == old_low:
+                    setattr(soc, "convention_collective", new_conv)
+        if self._societe_convention and self._societe_convention.lower() == old_low:
+            self._societe_convention = new_conv
+        self._load_grilles_combo(select_conv=new_conv)
+
+    @Slot()
+    def _on_delete_convention(self) -> None:
+        conv_name = self._selected_conv_name()
+        if not conv_name:
+            return
+        grp = self._conv_grilles(conv_name)
+        gids = [x[0] for x in grp]
+        if QMessageBox.question(
+            self, "Supprimer la convention collective",
+            f"Supprimer définitivement la convention « {conv_name} »,\n"
+            f"ses {len(gids)} grille(s) de salaires et ses barèmes de primes associés ?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        ) != QMessageBox.StandardButton.Yes:
+            return
+        c_low = conv_name.lower()
+        with self._db_session() as s:
+            if gids:
+                s.query(Tiers).filter(Tiers.grille_salaire_id.in_(gids)).update({Tiers.grille_salaire_id: None}, synchronize_session=False)
+                for bp in s.query(BaremePrimes).all():
+                    if (bp.grille_salaire_id in gids) or (str(bp.convention or "").strip().lower() == c_low):
+                        s.delete(bp)
+                for g in s.query(GrilleSalaire).filter(GrilleSalaire.id.in_(gids)).all():
+                    s.delete(g)
+            for soc in s.query(Societe).all():
+                if str(getattr(soc, "convention_collective", None) or "").strip().lower() == c_low:
+                    setattr(soc, "convention_collective", None)
+                if getattr(soc, "grille_salaire_id", None) in gids:
+                    setattr(soc, "grille_salaire_id", None)
+        if self._societe_convention and self._societe_convention.lower() == c_low:
+            self._societe_convention = None
+            self._societe_grille_id = None
+        self._load_grilles_combo()
+        self._load_affectation_table()
+
+    @Slot()
+    def _on_new_grille(self) -> None:
+        """Ajoute une grille (Mensuelle, Journalière ou Horaire) dans la convention collective active."""
+        conv_active = self._selected_conv_name()
+        if not conv_active:
+            self._on_new_convention()
+            return
+        grp = self._conv_grilles(conv_active)
+        existing_modes = {x[4] for x in grp}
+        available_modes = [
+            (m_code, m_lbl)
+            for m_code, m_lbl in (
+                ("MENSUEL", "📅 Mensuel (DT / mois)"),
+                ("JOURNALIER", "📆 Journalier (DT / jour)"),
+                ("HORAIRE", "⏱️ Horaire (DT / heure)"),
+            )
+            if m_code not in existing_modes
+        ]
+        if not available_modes:
+            styled_info(
+                self, "Convention complète (3/3 grilles)",
+                f"La convention « {conv_active} » dispose déjà des 3 grilles possibles "
+                "(Mensuelle, Journalière et Horaire).\n\n"
+                "Pour créer une autre convention, cliquez sur « ➕ Nouvelle convention… ».",
+            )
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"➕ Ajouter une grille à « {conv_active} »")
+        dlg.setMinimumWidth(450)
+        fl = QFormLayout(dlg)
+        fl.setSpacing(8)
+
+        lbl_conv = QLabel(f"<b>📜 {conv_active}</b>")
+        lbl_conv.setStyleSheet(f"color:{COLORS['primary']};")
+
+        cb_mode_g = QComboBox()
+        for m_code, m_lbl in available_modes:
+            cb_mode_g.addItem(m_lbl, m_code)
+
+        _short_m = {"MENSUEL": "Mensuel", "JOURNALIER": "Journalier", "HORAIRE": "Horaire"}
+        ed_nom = QLineEdit(f"{conv_active} — {_short_m.get(available_modes[0][0], 'Grille')}")
+        cb_mode_g.currentIndexChanged.connect(
+            lambda _i: ed_nom.setText(f"{conv_active} — {_short_m.get(str(cb_mode_g.currentData() or 'MENSUEL'), 'Grille')}")
+        )
+
+        dt_eff = QDateEdit(QDate.currentDate())
+        dt_eff.setCalendarPopup(True)
+        dt_eff.setDisplayFormat("dd/MM/yyyy")
+
+        cb_reg = QComboBox()
+        cb_reg.addItems(["48h", "40h"])
+        if grp and grp[0][2] in ("48h", "40h"):
+            cb_reg.setCurrentText(grp[0][2])
+
+        sp_cats = QSpinBox()
+        sp_cats.setRange(1, 30)
+        sp_cats.setValue(max(1, self._tbl_grille.rowCount() - 1) if self._tbl_grille.rowCount() > 1 else 8)
+        sp_cats.setSuffix(" catégorie(s)")
+
+        sp_echs = QSpinBox()
+        sp_echs.setRange(1, 20)
+        sp_echs.setValue(len(self._matrix_echelons) if self._matrix_echelons else 10)
+        sp_echs.setSuffix(" échelon(s)")
+
+        sp_dur = QSpinBox()
+        sp_dur.setRange(1, 120)
+        sp_dur.setValue(24)
+        sp_dur.setSuffix(" mois")
+
+        cb_fill = QComboBox()
         cb_fill.addItem("✏️ Matrice vierge (0.000 DT — saisie manuelle)", "VIDE")
         cb_fill.addItem("⚡ Pré-remplissage progressif (à partir du SMIG)", "PROGRESSIF")
 
+        fl.addRow("Convention collective :", lbl_conv)
+        fl.addRow("Type / Unité de la grille :", cb_mode_g)
         fl.addRow("Nom de la grille :", ed_nom)
         fl.addRow("Date d'effet initiale :", dt_eff)
         fl.addRow("Régime horaire :", cb_reg)
-        fl.addRow("Nombre de catégories (lignes) :", sp_cats)
-        fl.addRow("Nombre d'échelons (colonnes) :", sp_echs)
-        fl.addRow("Ancienneté par échelon (défaut) :", sp_dur)
+        fl.addRow("Catégories (lignes) :", sp_cats)
+        fl.addRow("Échelons (colonnes) :", sp_echs)
+        fl.addRow("Ancienneté par échelon :", sp_dur)
         fl.addRow("Initialisation des salaires :", cb_fill)
 
         bb = QHBoxLayout()
-        btn_ok = self._btn("✅ Créer la grille & la matrice", COLORS["success"], dlg.accept)
+        btn_ok = self._btn("✅ Ajouter cette grille", COLORS["success"], dlg.accept)
         btn_ko = QPushButton("Annuler")
         btn_ko.clicked.connect(dlg.reject)
         bb.addWidget(btn_ok)
@@ -2027,17 +2577,22 @@ class GrillesSalairesDialogQt(QDialog):
 
         qd = dt_eff.date()
         d_eff = date(qd.year(), qd.month(), qd.day())
-        nb_c = sp_cats.value()
-        nb_e = sp_echs.value()
-        dur_def = sp_dur.value()
+        nb_c, nb_e, dur_def = sp_cats.value(), sp_echs.value(), sp_dur.value()
         fill_mode = str(cb_fill.currentData() or "VIDE")
+        mode_g = str(cb_mode_g.currentData() or "MENSUEL")
+        reg_g = cb_reg.currentText()
 
         with self._db_session() as s:
-            # Grille partagée trans-dossier (societe_id=None)
+            # S'assurer que les grilles existantes de cette convention portent bien le champ `convention`
+            for g0 in s.query(GrilleSalaire).all():
+                if not (g0.convention or "").strip() and (g0.nom or "").strip().lower() == conv_active.lower():
+                    g0.convention = conv_active
             g = GrilleSalaire(
                 societe_id=None,
                 nom=nom,
-                regime_horaire=cb_reg.currentText(),
+                convention=conv_active,
+                regime_horaire=reg_g,
+                mode_remuneration=mode_g,
                 duree_avancement_mois=dur_def,
                 date_effet=d_eff,
             )
@@ -2047,7 +2602,8 @@ class GrillesSalairesDialogQt(QDialog):
             for c_idx in range(1, nb_c + 1):
                 base_cat = 530.0 + (c_idx - 1) * 110.0
                 for e_idx in range(1, nb_e + 1):
-                    sal_b = round(base_cat + (e_idx - 1) * (20.0 + c_idx * 4.0), 3) if fill_mode == "PROGRESSIF" else 0.0
+                    sal_m = round(base_cat + (e_idx - 1) * (20.0 + c_idx * 4.0), 3) if fill_mode == "PROGRESSIF" else 0.0
+                    sal_b = convertir_salaire_grille_pour_salarie(sal_m, "MENSUEL", mode_g, reg_g) if sal_m > 0.0 else 0.0
                     s.add(GrilleSalaireLigne(
                         grille_id=gid,
                         categorie=f"Cat. {c_idx}",
@@ -2056,10 +2612,10 @@ class GrillesSalairesDialogQt(QDialog):
                     ))
             s.flush()
             ensure_initial_grille_version(s, gid)
-        self._load_grilles_combo(select_id=gid)
+        self._load_grilles_combo(select_id=gid, select_conv=conv_active)
         styled_info(
-            self, "Matrice créée ✅",
-            f"Grille « {nom} » créée avec une matrice de {nb_c} catégorie(s) × {nb_e} échelon(s) ({nb_c * nb_e} cases).",
+            self, "Grille ajoutée ✅",
+            f"Grille « {nom} » ajoutée à la convention « {conv_active} » ({nb_c} catégorie(s) × {nb_e} échelon(s)).",
         )
 
     @Slot()
@@ -2139,7 +2695,11 @@ class GrillesSalairesDialogQt(QDialog):
         gid = self._combo_grille.currentData()
         if not gid:
             return
-        nom, ok = QInputDialog.getText(self, "Dupliquer la grille", "Nom de la copie :", text=f"{self._combo_grille.currentText()} — Copie")
+        nom, ok = QInputDialog.getText(
+            self, "Dupliquer en nouvelle convention",
+            "Nom de la nouvelle convention / grille copiée :",
+            text=f"{self._selected_conv_name() or 'Grille'} — Copie",
+        )
         if not ok or not nom.strip():
             return
         with self._db_session() as s:
@@ -2149,8 +2709,9 @@ class GrillesSalairesDialogQt(QDialog):
             dst = GrilleSalaire(
                 societe_id=None,
                 nom=nom.strip(),
-                convention=src.convention,
+                convention=nom.strip(),
                 regime_horaire=src.regime_horaire,
+                mode_remuneration=getattr(src, "mode_remuneration", None) or "MENSUEL",
                 duree_avancement_mois=getattr(src, "duree_avancement_mois", 24) or 24,
                 date_effet=date.today(),
             )
@@ -2423,11 +2984,18 @@ class GrillesSalairesDialogQt(QDialog):
                 for x in vals if isinstance(x, dict)
             }
             d_eff = ver.date_effet or date.today()
-            sals = [
-                x for x in self._query_salaries(s, include_anciens=False)
-                if (x.grille_salaire_id == gid)
-                or (x.grille_salaire_id is None and self._societe_grille_id == gid)
-            ]
+            sals = []
+            for x in self._query_salaries(s, include_anciens=False):
+                g_res = resoudre_grille_pour_salarie(
+                    s, x, societe_id=self.societe_id,
+                    societe_grille_id=self._societe_grille_id,
+                    convention_collective=self._societe_convention,
+                )
+                if g_res is not None and int(g_res.id) == int(gid):  # type: ignore[arg-type]
+                    sals.append(x)
+            g_ver = s.query(GrilleSalaire).filter_by(id=gid).first()
+            g_ver_mode = str(getattr(g_ver, "mode_remuneration", None) or "MENSUEL") if g_ver is not None else "MENSUEL"
+            g_ver_reg = str(getattr(g_ver, "regime_horaire", None) or "48h") if g_ver is not None else "48h"
             updated = 0
             for sal in sals:
                 key = ((sal.categorie_salarie or "").strip().lower(), (sal.echelon_salarie or "").strip().lower())
@@ -2435,7 +3003,12 @@ class GrillesSalairesDialogQt(QDialog):
                     continue
                 anc_base = round(float(sal.salaire_base or 0.0), 3)
                 anc_brut = sal.salaire_brut_mensuel
-                sal.salaire_base = round(by_key[key], 3)
+                sal.salaire_base = convertir_salaire_grille_pour_salarie(
+                    by_key[key],
+                    mode_grille=g_ver_mode,
+                    mode_salarie=str(getattr(sal, "mode_remuneration", None) or "MENSUEL"),
+                    regime_horaire=g_ver_reg,
+                )
                 new_brut = sal.salaire_brut_mensuel
                 if abs(new_brut - anc_brut) >= 0.001:
                     ec = round(new_brut - anc_brut, 3)
@@ -2484,15 +3057,11 @@ class GrillesSalairesDialogQt(QDialog):
             self._on_bp_calc_preview()
 
     def _selected_bp_grille_id(self) -> Optional[int]:
-        if not hasattr(self, "_bp_grille_combo"):
-            return None
-        val = self._bp_grille_combo.currentData()
+        grp = self._conv_grilles(self._selected_conv_name())
+        if grp:
+            return grp[0][0]
+        val = self._combo_grille.currentData() if hasattr(self, "_combo_grille") else None
         return int(val) if val is not None else None
-
-    @Slot()
-    def _on_bp_grille_changed(self) -> None:
-        self._load_baremes_primes_table()
-        self._on_bp_calc_preview()
 
     @Slot()
     def _on_bp_calc_preview(self) -> None:
@@ -2500,24 +3069,27 @@ class GrillesSalairesDialogQt(QDialog):
         if m == "MANUEL":
             return
         val = float(self._bp_val.value())
-        gid = self._selected_bp_grille_id()
+        conv_name = self._selected_conv_name()
+        grp_ids = {x[0] for x in self._conv_grilles(conv_name)}
         with self._db_session() as s:
-            if gid is not None:
-                prev = (
-                    s.query(BaremePrimes)
-                    .filter(BaremePrimes.grille_salaire_id == gid)
-                    .order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc())
-                    .first()
+            all_bps = s.query(BaremePrimes).order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc()).all()
+            if conv_name:
+                c_low = conv_name.lower()
+                prev = next(
+                    (
+                        b for b in all_bps
+                        if (str(b.convention or "").strip().lower() == c_low)
+                        or (b.grille_salaire_id in grp_ids)
+                    ),
+                    None,
                 )
             else:
-                prev = (
-                    s.query(BaremePrimes)
-                    .filter(
-                        BaremePrimes.grille_salaire_id.is_(None),
-                        (BaremePrimes.societe_id == self.societe_id) | (BaremePrimes.societe_id.is_(None)),
-                    )
-                    .order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc())
-                    .first()
+                prev = next(
+                    (
+                        b for b in all_bps
+                        if b.grille_salaire_id is None and (b.societe_id in (self.societe_id, None))
+                    ),
+                    None,
                 )
             if not prev:
                 return
@@ -2550,29 +3122,26 @@ class GrillesSalairesDialogQt(QDialog):
     def _load_baremes_primes_table(self) -> None:
         if not hasattr(self, "_tbl_bp"):
             return
-        gid = self._selected_bp_grille_id()
+        conv_name = self._selected_conv_name()
+        grp_ids = {x[0] for x in self._conv_grilles(conv_name)}
         with self._db_session() as s:
             g_names = {
                 int(g.id): str(g.convention or g.nom or "")  # type: ignore[arg-type]
                 for g in s.query(GrilleSalaire).all()
             }
-            if gid is not None:
-                bps = (
-                    s.query(BaremePrimes)
-                    .filter(BaremePrimes.grille_salaire_id == gid)
-                    .order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc())
-                    .all()
-                )
+            all_bps = s.query(BaremePrimes).order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc()).all()
+            if conv_name:
+                c_low = conv_name.lower()
+                bps = [
+                    b for b in all_bps
+                    if (str(b.convention or "").strip().lower() == c_low)
+                    or (b.grille_salaire_id in grp_ids)
+                ]
             else:
-                bps = (
-                    s.query(BaremePrimes)
-                    .filter(
-                        BaremePrimes.grille_salaire_id.is_(None),
-                        (BaremePrimes.societe_id == self.societe_id) | (BaremePrimes.societe_id.is_(None)),
-                    )
-                    .order_by(BaremePrimes.date_effet.desc(), BaremePrimes.id.desc())
-                    .all()
-                )
+                bps = [
+                    b for b in all_bps
+                    if b.grille_salaire_id is None and (b.societe_id in (self.societe_id, None))
+                ]
             rows_data = []
             for bp in bps:
                 reg = get_regimes_primes(bp)
@@ -2597,8 +3166,8 @@ class GrillesSalairesDialogQt(QDialog):
                 ))
 
         if hasattr(self, "_lbl_bp_conv_hint"):
-            if gid is not None:
-                self._lbl_bp_conv_hint.setText(f"{len(rows_data)} version(s) datée(s) · partagée entre tous les dossiers")
+            if conv_name:
+                self._lbl_bp_conv_hint.setText(f"{len(rows_data)} version(s) datée(s) · partagée entre les grilles de « {conv_name} »")
             else:
                 self._lbl_bp_conv_hint.setText(f"{len(rows_data)} version(s) générale(s)")
 
@@ -2696,15 +3265,16 @@ class GrillesSalairesDialogQt(QDialog):
         reg_json = json.dumps(self._collect_bp_regimes(), ensure_ascii=False)
         motif = self._bp_motif.text().strip()
         gid = self._selected_bp_grille_id()
+        conv_active = self._selected_conv_name()
         with self._db_session() as s:
-            conv_lbl = None
-            if gid is not None:
+            conv_lbl = conv_active
+            if not conv_lbl and gid is not None:
                 g_obj = s.query(GrilleSalaire).filter_by(id=gid).first()
                 if g_obj is not None:
                     conv_lbl = str(getattr(g_obj, "convention", None) or getattr(g_obj, "nom", None) or "").strip() or None
             # Toujours utiliser les valeurs affichées (l'utilisateur a pu les ajuster manuellement)
             bp = BaremePrimes(
-                societe_id=None if gid is not None else self.societe_id,
+                societe_id=None if (gid is not None or conv_lbl) else self.societe_id,
                 grille_salaire_id=gid,
                 convention=conv_lbl,
                 date_effet=d_eff,
@@ -2785,12 +3355,21 @@ class GrillesSalairesDialogQt(QDialog):
                 return
             sals = self._query_salaries(s, include_anciens=False)
             bp_gid = getattr(bp, "grille_salaire_id", None)
-            if bp_gid is not None:
-                sals = [
-                    x for x in sals
-                    if (x.grille_salaire_id == bp_gid)
-                    or (x.grille_salaire_id is None and self._societe_grille_id == bp_gid)
-                ]
+            bp_conv = str(getattr(bp, "convention", None) or "").strip().lower()
+            if bp_gid is not None or bp_conv:
+                _sals_f = []
+                for x in sals:
+                    g_res = resoudre_grille_pour_salarie(
+                        s, x, societe_id=self.societe_id,
+                        societe_grille_id=self._societe_grille_id,
+                        convention_collective=self._societe_convention,
+                    )
+                    if g_res is None:
+                        continue
+                    g_conv = str(getattr(g_res, "convention", None) or "").strip().lower()
+                    if (bp_conv and g_conv == bp_conv) or (bp_gid is not None and int(g_res.id) == int(bp_gid)):  # type: ignore[arg-type]
+                        _sals_f.append(x)
+                sals = _sals_f
             n = appliquer_bareme_primes_salaries(s, bp, sals, societe_id=self.societe_id)
         self.salaries_modified = True
         self._load_affectation_table()
@@ -2846,13 +3425,17 @@ class GrillesSalairesDialogQt(QDialog):
             sals = self._query_salaries(s, include_anciens=inc_old)
             rows_data = []
             for sal in sals:
-                gid = getattr(sal, "grille_salaire_id", None)
-                g_obj = grilles_by_id.get(int(gid)) if gid else None
+                g_obj = resoudre_grille_pour_salarie(
+                    s, sal, societe_id=self.societe_id,
+                    societe_grille_id=self._societe_grille_id,
+                    convention_collective=self._societe_convention,
+                )
+                gid = int(g_obj.id) if g_obj is not None else None  # type: ignore[arg-type]
                 g_nom = str(getattr(g_obj, "nom", "") or "—") if g_obj else "—"
                 hay = f"{sal.nom or ''} {sal.poste_salarie or ''} {sal.categorie_salarie or ''} {sal.echelon_salarie or ''} {g_nom}".lower()
                 if q_txt and q_txt not in hay:
                     continue
-                anc_info = calculer_anciennete_echelon(sal, g_obj, lignes_by_gid.get(int(gid), []) if gid else [])
+                anc_info = calculer_anciennete_echelon(sal, g_obj, lignes_by_gid.get(gid, []) if gid else [])
                 d_deb = anc_info["date_debut_echelon"]
                 d_deb_s = d_deb.strftime("%d/%m/%Y") if d_deb else "—"
                 anc_s = f"{anc_info['anciennete_mois']} / {anc_info['duree_requise_mois']} mois" if d_deb else "—"
@@ -2921,23 +3504,37 @@ class GrillesSalairesDialogQt(QDialog):
         apply_sal = self._aff_apply_sal.isChecked()
 
         with self._db_session() as s:
-            lg = (
-                s.query(GrilleSalaireLigne).filter_by(grille_id=gid, categorie=cat, echelon=ech).first()
-                if (gid and cat and ech) else None
-            )
+            g_sel = s.query(GrilleSalaire).filter_by(id=gid).first() if gid else None
+            conv_sel = str(getattr(g_sel, "convention", None) or "").strip() if g_sel is not None else (self._societe_convention or "")
             sals = s.query(Tiers).filter(Tiers.id.in_(tids)).all()
             for sal in sals:
                 anc_cat, anc_ech = sal.categorie_salarie, sal.echelon_salarie
                 anc_base, anc_brut = round(float(sal.salaire_base or 0.0), 3), sal.salaire_brut_mensuel
-                sal.grille_salaire_id = gid
+                # Résoudre la grille adaptée au mode du salarié dans la convention (Mensuel / Journalier / Horaire)
+                g_eff = resoudre_grille_pour_salarie(
+                    s, sal, societe_id=self.societe_id,
+                    societe_grille_id=gid or self._societe_grille_id,
+                    convention_collective=conv_sel or None,
+                )
+                gid_eff = int(g_eff.id) if g_eff is not None else gid  # type: ignore[arg-type]
+                sal.grille_salaire_id = gid_eff
                 sal.categorie_salarie = cat or None
                 sal.echelon_salarie = ech or None
                 if hasattr(self, "_aff_date_ech"):
                     qd_e = self._aff_date_ech.date()
                     sal.date_dernier_echelon = date(qd_e.year(), qd_e.month(), qd_e.day())
+                lg = (
+                    s.query(GrilleSalaireLigne).filter_by(grille_id=gid_eff, categorie=cat, echelon=ech).first()
+                    if (gid_eff and cat and ech) else None
+                )
                 if apply_sal and lg is not None:
                     if float(getattr(lg, "salaire_base", 0.0) or 0.0) > 0:
-                        sal.salaire_base = round(float(getattr(lg, "salaire_base", 0.0) or 0.0), 3)
+                        sal.salaire_base = convertir_salaire_grille_pour_salarie(
+                            float(getattr(lg, "salaire_base", 0.0) or 0.0),
+                            mode_grille=str(getattr(g_eff, "mode_remuneration", None) or "MENSUEL") if g_eff is not None else "MENSUEL",
+                            mode_salarie=str(getattr(sal, "mode_remuneration", None) or "MENSUEL"),
+                            regime_horaire=str(getattr(g_eff, "regime_horaire", None) or "48h") if g_eff is not None else "48h",
+                        )
                     new_brut = sal.salaire_brut_mensuel
                     if abs(new_brut - anc_brut) >= 0.001 or anc_cat != sal.categorie_salarie or anc_ech != sal.echelon_salarie:
                         ec = round(new_brut - anc_brut, 3)
@@ -2978,10 +3575,14 @@ class GrillesSalairesDialogQt(QDialog):
             sals = s.query(Tiers).filter(Tiers.id.in_(tids)).all()
             lignes_cache: Dict[int, List[Any]] = {}
             for sal in sals:
-                gid = getattr(sal, "grille_salaire_id", None)
-                if not gid:
+                g_res = resoudre_grille_pour_salarie(
+                    s, sal, societe_id=self.societe_id,
+                    societe_grille_id=self._societe_grille_id,
+                    convention_collective=self._societe_convention,
+                )
+                if g_res is None:
                     continue
-                gid_i = int(gid)
+                gid_i = int(g_res.id)  # type: ignore[arg-type]
                 if gid_i not in lignes_cache:
                     lignes_cache[gid_i] = s.query(GrilleSalaireLigne).filter_by(grille_id=gid_i).all()
                 h = avancer_echelon_salarie(
@@ -3013,11 +3614,15 @@ class GrillesSalairesDialogQt(QDialog):
                 lignes_by_gid.setdefault(int(lg.grille_id), []).append(lg)  # type: ignore[arg-type]
             sals = self._query_salaries(s, include_anciens=False)
             for sal in sals:
-                gid = getattr(sal, "grille_salaire_id", None)
-                if not gid:
+                g_obj = resoudre_grille_pour_salarie(
+                    s, sal, societe_id=self.societe_id,
+                    societe_grille_id=self._societe_grille_id,
+                    convention_collective=self._societe_convention,
+                )
+                if g_obj is None:
                     continue
-                g_obj = grilles_by_id.get(int(gid))
-                lgs = lignes_by_gid.get(int(gid), [])
+                gid_e = int(g_obj.id)  # type: ignore[arg-type]
+                lgs = lignes_by_gid.get(gid_e, [])
                 anc = calculer_anciennete_echelon(sal, g_obj, lgs)
                 if anc["est_eligible"]:
                     d_eff = anc["date_prochain"] or date.today()

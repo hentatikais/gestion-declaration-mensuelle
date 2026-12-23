@@ -273,7 +273,8 @@ class Societe(Base):
     taux_accident_travail = Column(Float, default=0.0, nullable=True)   # Taux AT secteur (s'ajoute au 16.57%)
     bareme_irpp_json      = Column(Text, nullable=True)   # JSON des tranches IRPP du dossier (None = barème légal LF 2025/2026)
     tcl_repartition_defaut = Column(Text, nullable=True)  # Modèle de défalcation TCL par municipalité (JSON)
-    grille_salaire_id      = Column(Integer, nullable=True)  # Grille de salaires par défaut du dossier (trans-dossier)
+    convention_collective  = Column(String(150), nullable=True)  # Convention collective du dossier (1 à 3 grilles : Mensuel / Journalier / Horaire)
+    grille_salaire_id      = Column(Integer, nullable=True)  # Grille de salaires par défaut du dossier (trans-dossier, rétro-compatibilité)
     paie_regime_horaire    = Column(String(10), nullable=True)   # '48h' | '40h' | None (défaut global)
     paie_mode_calendrier   = Column(String(20), nullable=True)   # 'ouvrables' | 'ouvres' | 'forfait_26' | 'forfait_22' | 'calendaire' | None
     paie_irpp_cumulatif    = Column(Boolean, nullable=True)      # True | False | None (défaut global)
@@ -1422,6 +1423,7 @@ class Tiers(Base):
     date_entree            = Column(Date, nullable=True)
     salarie_actif          = Column(Boolean, default=True, nullable=True)
     date_sortie            = Column(Date, nullable=True)
+    mode_remuneration      = Column(String(20), default="MENSUEL", nullable=True)  # 'MENSUEL' | 'JOURNALIER' | 'HORAIRE'
     salaire_base           = Column(Float, default=0.0, nullable=True)
     prime_transport        = Column(Float, default=0.0, nullable=True)
     prime_presence         = Column(Float, default=0.0, nullable=True)
@@ -1820,6 +1822,9 @@ class PaieMensuelle(Base):
     matricule_cnss = Column(String(50), nullable=True)
 
     salaire_base = Column(Float, default=0.0, nullable=True)
+    mode_remuneration = Column(String(20), default="MENSUEL", nullable=True)  # 'MENSUEL' | 'JOURNALIER' | 'HORAIRE'
+    taux_unitaire = Column(Float, default=0.0, nullable=True)        # Salaire mensuel / Taux journalier / Taux horaire de référence
+    heures_travaillees = Column(Float, default=0.0, nullable=True)   # Heures normales travaillées (mode HORAIRE)
     base_jours = Column(Float, default=26.0, nullable=True)          # Base mensuelle (26 jrs = 48h, 22 jrs = 40h)
     jours_travailles = Column(Float, default=26.0, nullable=True)    # Pointage : jours travaillés
     jours_feries = Column(Float, default=0.0, nullable=True)         # Pointage : jours fériés payés
@@ -2097,6 +2102,7 @@ class GrilleSalaire(Base):
     nom = Column(String(150), nullable=False)
     convention = Column(String(150), nullable=True)
     regime_horaire = Column(String(20), default='48h', nullable=True)  # '48h' | '40h'
+    mode_remuneration = Column(String(20), default='MENSUEL', nullable=True)  # 'MENSUEL' | 'JOURNALIER' | 'HORAIRE'
     duree_avancement_mois = Column(Integer, default=24, nullable=False)  # Ancienneté par défaut (en mois) pour passer à l'échelon suivant
     date_effet = Column(Date, nullable=True)
     actif = Column(Boolean, default=True, nullable=False)

@@ -43,38 +43,68 @@ def calculer_brut_depuis_pointage(
     jours_absences_payees: float = 0.0,
     primes_detail: Optional[list[dict[str, Any]]] = None,
     primes_rubriques: Optional[dict[str, float]] = None,
+    mode_remuneration: str = "MENSUEL",
+    heures_travaillees: Optional[float] = None,
 ) -> dict[str, Any]:
-    """Calcule le salaire brut mensuel à partir du pointage et du régime de travail (48 h ou 40 h).
-    - Proratise le salaire de base sur (Jrs Trav. + Jrs Fériés + Jrs Congés + Abs. Payées) / base_jours,
-      ventile séparément `montant_conges` et `montant_absences_payees`.
-    - Calcule les primes selon leur formule réglementaire si `primes_detail` ou `primes_rubriques` est fourni
-      (ex. Prime de Lait / Panier sur les jours travaillés seuls, hors congés et jours fériés ;
-      Transport / Présence au prorata des jours travaillés seuls ; Rendement / Ancienneté sur jours payés).
-    - Calcule les heures supplémentaires selon l'Art. 90 du Code du Travail tunisien :
-      - Régime 48 h (208 h/mois)     : +75 %
-      - Régime 40 h (173,333 h/mois) : +25 % jusqu'à 34,667 h/mois, puis +50 % au-delà."""
+    """Calcule le salaire brut mensuel à partir du pointage, du mode de rémunération
+    (MENSUEL / JOURNALIER / HORAIRE) et du régime de travail (48 h ou 40 h).
+    - MENSUEL    : proratise le salaire mensuel sur (Jrs Trav. + Fériés + Congés + Abs. Payées) / base_jours.
+    - JOURNALIER : taux journalier × (Jrs Trav. + Fériés + Congés + Abs. Payées).
+    - HORAIRE    : taux horaire × (Heures travaillées + heures fériés/congés/abs. payées).
+    - Calcule les primes selon leur formule réglementaire si `primes_detail` ou `primes_rubriques` est fourni.
+    - Calcule les heures supplémentaires selon l'Art. 90 du Code du Travail tunisien."""
     from config_manager import calculer_heures_sup, calculer_primes_selon_pointage
     b_jrs = float(base_jours or 26.0)
     if b_jrs <= 0.0:
         b_jrs = 26.0
+    mode_r = (mode_remuneration or "MENSUEL").strip().upper()
+    if mode_r not in ("MENSUEL", "JOURNALIER", "HORAIRE"):
+        mode_r = "MENSUEL"
     j_t = max(0.0, float(jours_travailles or 0.0))
     j_f = max(0.0, float(jours_feries or 0.0))
     j_c = max(0.0, float(jours_conges or 0.0))
     j_ap = max(0.0, float(jours_absences_payees or 0.0))
     total_jrs = max(0.0, j_t + j_f + j_c + j_ap)
-    ratio = total_jrs / b_jrs
     base_ref = max(0.0, float(salaire_base_ref or 0.0))
     pr_ref = max(0.0, float(primes_ref or 0.0))
-    base_prorata = round(base_ref * ratio, 3)
-    mt_conges = round(base_ref * (j_c / b_jrs), 3) if j_c > 0.0 else 0.0
-    mt_abs_p = round(base_ref * (j_ap / b_jrs), 3) if j_ap > 0.0 else 0.0
+
+    h_mois = 208.0 if (regime_horaire or "48h") != "40h" else (173.0 + 1.0 / 3.0)
+    # En Tunisie : 48h/6j = 8 h/jour et 40h/5j = 8 h/jour (si 40h sur 6j/sem., base >= 24 -> 40/6 = 6.667 h/j)
+    h_par_j = (40.0 / 6.0) if ((regime_horaire or "48h") == "40h" and b_jrs >= 24.0) else 8.0
+    h_base_mois = round(b_jrs * h_par_j, 2)
+    heures_trav_calc = round(j_t * h_par_j, 2)
+    heures_payees_calc = round(total_jrs * h_par_j, 2)
+
+    if mode_r == "JOURNALIER":
+        ratio = total_jrs / b_jrs
+        base_prorata = round(base_ref * total_jrs, 3)
+        mt_conges = round(base_ref * j_c, 3) if j_c > 0.0 else 0.0
+        mt_abs_p = round(base_ref * j_ap, 3) if j_ap > 0.0 else 0.0
+        base_hs_mensuel = round(base_ref * b_jrs, 3)
+    elif mode_r == "HORAIRE":
+        if heures_travaillees is not None and float(heures_travaillees) >= 0.0:
+            heures_trav_calc = round(float(heures_travaillees), 2)
+            heures_payees_calc = round(heures_trav_calc + (j_f + j_c + j_ap) * h_par_j, 2)
+        ratio = heures_payees_calc / h_base_mois if h_base_mois > 0.0 else 0.0
+        base_prorata = round(base_ref * heures_payees_calc, 3)
+        mt_conges = round(base_ref * round(j_c * h_par_j, 2), 3) if j_c > 0.0 else 0.0
+        mt_abs_p = round(base_ref * round(j_ap * h_par_j, 2), 3) if j_ap > 0.0 else 0.0
+        base_hs_mensuel = round(base_ref * h_mois, 3)
+    else:
+        ratio = total_jrs / b_jrs
+        base_prorata = round(base_ref * ratio, 3)
+        mt_conges = round(base_ref * (j_c / b_jrs), 3) if j_c > 0.0 else 0.0
+        mt_abs_p = round(base_ref * (j_ap / b_jrs), 3) if j_ap > 0.0 else 0.0
+        base_hs_mensuel = base_ref
+
     base_trav = round(max(0.0, base_prorata - mt_conges - mt_abs_p), 3)
     primes_ventilation: Optional[dict[str, Any]] = None
     if primes_detail or primes_rubriques:
+        j_t_primes = (heures_trav_calc / h_par_j) if (mode_r == "HORAIRE" and h_par_j > 0.0) else j_t
         primes_ventilation = calculer_primes_selon_pointage(
             primes_detail=primes_detail,
             primes_rubriques=primes_rubriques,
-            jours_travailles=j_t,
+            jours_travailles=j_t_primes,
             jours_feries=j_f,
             jours_conges=j_c,
             jours_absences_payees=j_ap,
@@ -83,10 +113,14 @@ def calculer_brut_depuis_pointage(
         primes_prorata = float(primes_ventilation["total"])
     else:
         primes_prorata = round(pr_ref * ratio, 3)
-    hs_res = calculer_heures_sup(base_ref, heures_sup, regime_horaire=regime_horaire)
+    hs_res = calculer_heures_sup(base_hs_mensuel, heures_sup, regime_horaire=regime_horaire)
     mt_hsup = hs_res["montant"]
     brut = round(base_prorata + primes_prorata + mt_hsup, 3)
     return {
+        "mode_remuneration": mode_r,
+        "taux_unitaire": base_ref,
+        "heures_travaillees": heures_trav_calc,
+        "heures_payees": heures_payees_calc,
         "ratio": round(ratio, 6),
         "salaire_base_prorata": base_prorata,
         "salaire_base_travaille": base_trav,
@@ -1015,7 +1049,18 @@ class _PaieLigneDialog(QDialog):
         btn_calc_pt.setStyleSheet(_btn_style(COLORS.get("info", "#0284C7"), "#FFFFFF"))
         btn_calc_pt.clicked.connect(self._apply_pointage_to_remun)
 
+        self._cb_ligne_mode_remun = QComboBox()
+        self._cb_ligne_mode_remun.addItem("Mensuel", "MENSUEL")
+        self._cb_ligne_mode_remun.addItem("Jour.", "JOURNALIER")
+        self._cb_ligne_mode_remun.addItem("Horaire", "HORAIRE")
+        self._cb_ligne_mode_remun.setMaximumWidth(78)
+        self._cb_ligne_mode_remun.setToolTip("Mode de rémunération : Mensuel, Journalier (DT/j) ou Horaire (DT/h)")
+        self._sp_heures_trav = _mk_pt(0.0, 310.0, 1, "Heures normales travaillées (utilisé en mode Horaire)")
+        self._sp_heures_trav.setMaximumWidth(62)
+
+        row_pt.addWidget(self._cb_ligne_mode_remun)
         row_pt.addWidget(QLabel("Trav.:")); row_pt.addWidget(self._sp_jrs_trav)
+        row_pt.addWidget(QLabel("H.Tr:")); row_pt.addWidget(self._sp_heures_trav)
         row_pt.addWidget(QLabel("Fér.:")); row_pt.addWidget(self._sp_jrs_fer)
         row_pt.addWidget(QLabel("Cong.:")); row_pt.addWidget(self._sp_jrs_cong)
         row_pt.addWidget(QLabel("Abs.P:")); row_pt.addWidget(self._sp_jrs_abs_p)
@@ -1381,6 +1426,8 @@ class _PaieLigneDialog(QDialog):
                 + self._sp_prime_anciennete.value()
                 + self._sp_autres_primes.value()
             )
+        mode_rem = str(self._cb_ligne_mode_remun.currentData() or "MENSUEL") if hasattr(self, "_cb_ligne_mode_remun") else "MENSUEL"
+        h_trav_in = self._sp_heures_trav.value() if (mode_rem == "HORAIRE" and hasattr(self, "_sp_heures_trav") and self._sp_heures_trav.value() > 0.0) else None
         pt = calculer_brut_depuis_pointage(
             salaire_base_ref=base_ref,
             primes_ref=pr_ref,
@@ -1391,7 +1438,15 @@ class _PaieLigneDialog(QDialog):
             heures_sup=self._sp_hsup.value(),
             base_jours=self._sp_base_jrs.value(),
             regime_horaire=str(self._cb_ligne_regime.currentData() or "48h"),
+            mode_remuneration=mode_rem,
+            heures_travaillees=h_trav_in,
         )
+        if mode_rem == "HORAIRE" and hasattr(self, "_sp_heures_trav"):
+            self._sp_heures_trav.setValue(float(pt.get("heures_travaillees", 0.0) or 0.0))
+            _reg_l = str(self._cb_ligne_regime.currentData() or "48h")
+            h_par_j = (40.0 / 6.0) if (_reg_l == "40h" and self._sp_base_jrs.value() >= 24.0) else 8.0
+            if h_trav_in is not None and h_par_j > 0.0:
+                self._sp_jrs_trav.setValue(round(h_trav_in / h_par_j, 2))
         ratio = pt["ratio"]
         self._syncing_brut = True
         try:
@@ -1546,6 +1601,12 @@ class _PaieLigneDialog(QDialog):
         self._sp_parents.setValue(int(getattr(l, "parents_charge", 0) or 0))
         self._sp_autres_ded_irpp.setValue(float(getattr(l, "autres_deductions_irpp", 0.0) or 0.0))
         self._sp_base_jrs.setValue(float(getattr(l, "base_jours", None) or 26.0))
+        _m_rem_l = str(getattr(l, "mode_remuneration", None) or (matched_data.get("mode_remuneration") if matched_data else None) or "MENSUEL").upper()
+        if hasattr(self, "_cb_ligne_mode_remun"):
+            idx_mr = self._cb_ligne_mode_remun.findData(_m_rem_l)
+            self._cb_ligne_mode_remun.setCurrentIndex(idx_mr if idx_mr >= 0 else 0)
+        if hasattr(self, "_sp_heures_trav"):
+            self._sp_heures_trav.setValue(float(getattr(l, "heures_travaillees", None) or 0.0))
         _j_trav_raw = getattr(l, "jours_travailles", None)
         self._sp_jrs_trav.setValue(float(_j_trav_raw) if _j_trav_raw is not None else 26.0)
         self._sp_jrs_fer.setValue(float(getattr(l, "jours_feries", None) or 0.0))
@@ -1673,12 +1734,18 @@ class _PaieLigneDialog(QDialog):
         _base_ref_c = self._ref_base if getattr(self, "_ref_base", 0.0) > 0.0 else round(self._sp_base.value(), 3)
         _mt_cong = round(_base_ref_c * (_j_c / _b_j), 3) if _j_c > 0.0 else 0.0
         _mt_absp = round(_base_ref_c * (_j_ap / _b_j), 3) if _j_ap > 0.0 else 0.0
+        _mode_rem_acc = str(self._cb_ligne_mode_remun.currentData() or "MENSUEL") if hasattr(self, "_cb_ligne_mode_remun") else "MENSUEL"
+        _h_trav_acc = round(self._sp_heures_trav.value(), 2) if hasattr(self, "_sp_heures_trav") else 0.0
+        _taux_u_acc = round(float(self._ref_base or self._sp_base.value()), 3)
         self.result_data = {
             "tiers_id": tid_val,
             "salarie_nom": nom,
             "cin": cin_raw or None,
             "date_naissance": dn_val,
             "matricule_cnss": self._ed_cnss.text().strip() or None,
+            "mode_remuneration": _mode_rem_acc,
+            "taux_unitaire": _taux_u_acc,
+            "heures_travaillees": _h_trav_acc,
             "salaire_base": round(self._sp_base.value(), 3),
             "base_jours": _b_j,
             "jours_travailles": round(self._sp_jrs_trav.value(), 2),
@@ -2244,6 +2311,7 @@ class PaieDialogQt(QDialog):
             "nb_enfants_handicapes": int(getattr(t, "nb_enfants_handicapes", 0) or 0),
             "parents_charge": int(getattr(t, "parents_charge", 0) or 0),
             "autres_deductions": float(getattr(t, "autres_deductions_irpp", 0.0) or 0.0),
+            "mode_remuneration": str(getattr(t, "mode_remuneration", None) or "MENSUEL").upper(),
             "salaire_base_ref": base_ref_val,
             "primes_ref": primes_ref,
             "primes_detail": primes_detail,
@@ -2492,6 +2560,7 @@ class PaieDialogQt(QDialog):
                         regime_horaire=self._regime_horaire,
                         primes_detail=prof.get("primes_detail"),
                         primes_rubriques=self._profile_primes_rubriques(prof),
+                        mode_remuneration=str(prof.get("mode_remuneration", "MENSUEL")),
                     )
                     _set_num(self.COL_BASE, pt["salaire_base_prorata"])
                     _set_num(self.COL_PRIMES, round(pt["primes_prorata"] + pt["montant_heures_sup"], 3))
@@ -2718,12 +2787,27 @@ class PaieDialogQt(QDialog):
                     continue
 
                 prof_r = self._row_sal_profile.get(r, {})
+                _mode_r_save = str(prof_r.get("mode_remuneration", "MENSUEL") or "MENSUEL").upper()
                 _j_abs_p = float(prof_r.get("jours_absences_payees", 0.0) or 0.0)
                 _b_ref_save = float(prof_r.get("salaire_base_ref", 0.0) or sal_base or 0.0)
                 _b_j_save = max(1.0, float(base_jrs_cur or 26.0))
+                _h_mois_s = 208.0 if self._regime_horaire != "40h" else (173.0 + 1.0 / 3.0)
+                _h_par_j_s = _h_mois_s / _b_j_save
+                payload["mode_remuneration"] = _mode_r_save
+                payload["taux_unitaire"] = round(_b_ref_save, 3)
+                payload["heures_travaillees"] = round(
+                    float(prof_r.get("heures_travaillees") or (jrs_trav * _h_par_j_s)), 2
+                ) if _mode_r_save == "HORAIRE" else 0.0
                 payload["jours_absences_payees"] = round(_j_abs_p, 2)
-                payload["montant_conges"] = round(_b_ref_save * (jrs_cong / _b_j_save), 3) if jrs_cong > 0.0 else 0.0
-                payload["montant_absences_payees"] = round(_b_ref_save * (_j_abs_p / _b_j_save), 3) if _j_abs_p > 0.0 else 0.0
+                if _mode_r_save == "JOURNALIER":
+                    payload["montant_conges"] = round(_b_ref_save * jrs_cong, 3) if jrs_cong > 0.0 else 0.0
+                    payload["montant_absences_payees"] = round(_b_ref_save * _j_abs_p, 3) if _j_abs_p > 0.0 else 0.0
+                elif _mode_r_save == "HORAIRE":
+                    payload["montant_conges"] = round(_b_ref_save * round(jrs_cong * _h_par_j_s, 2), 3) if jrs_cong > 0.0 else 0.0
+                    payload["montant_absences_payees"] = round(_b_ref_save * round(_j_abs_p * _h_par_j_s, 2), 3) if _j_abs_p > 0.0 else 0.0
+                else:
+                    payload["montant_conges"] = round(_b_ref_save * (jrs_cong / _b_j_save), 3) if jrs_cong > 0.0 else 0.0
+                    payload["montant_absences_payees"] = round(_b_ref_save * (_j_abs_p / _b_j_save), 3) if _j_abs_p > 0.0 else 0.0
                 if prof_r:
                     if prof_r.get("matricule_cnss"):
                         payload["matricule_cnss"] = prof_r["matricule_cnss"]
@@ -3137,6 +3221,7 @@ class PaieDialogQt(QDialog):
                         regime_horaire=self._regime_horaire,
                         primes_detail=pr_row.get("primes_detail"),
                         primes_rubriques=self._profile_primes_rubriques(pr_row),
+                        mode_remuneration=str(pr_row.get("mode_remuneration", "MENSUEL")),
                     )
                     sal_base_v = pt_r["salaire_base_prorata"]
                     primes_v = round(pt_r["primes_prorata"] + pt_r["montant_heures_sup"], 3)
@@ -3302,6 +3387,7 @@ class PaieDialogQt(QDialog):
                         or j_cong_def > 0.0
                         or j_abs_p_def > 0.0
                         or bool(prof.get("primes_detail"))
+                        or str(prof.get("mode_remuneration", "MENSUEL")).upper() in ("JOURNALIER", "HORAIRE")
                     ) and (base_ref > 0.0 or primes_ref > 0.0):
                         pt_ent = calculer_brut_depuis_pointage(
                             salaire_base_ref=base_ref,
@@ -3315,6 +3401,7 @@ class PaieDialogQt(QDialog):
                             regime_horaire=self._regime_horaire,
                             primes_detail=prof.get("primes_detail"),
                             primes_rubriques=self._profile_primes_rubriques(prof),
+                            mode_remuneration=str(prof.get("mode_remuneration", "MENSUEL")),
                         )
                         base_def = pt_ent["salaire_base_prorata"]
                         primes_def = round(pt_ent["primes_prorata"] + pt_ent["montant_heures_sup"], 3)
@@ -3666,6 +3753,7 @@ class PaieDialogQt(QDialog):
                         regime_horaire=self._regime_horaire,
                         primes_detail=prof.get("primes_detail"),
                         primes_rubriques=self._profile_primes_rubriques(prof),
+                        mode_remuneration=str(prof.get("mode_remuneration", "MENSUEL")),
                     )
                     brut_v = pt["salaire_brut"]
                     primes_pt = round(pt["primes_prorata"] + pt["montant_heures_sup"], 3)
@@ -3845,6 +3933,7 @@ class PaieDialogQt(QDialog):
                         regime_horaire=self._regime_horaire,
                         primes_detail=prof.get("primes_detail"),
                         primes_rubriques=self._profile_primes_rubriques(prof),
+                        mode_remuneration=str(prof.get("mode_remuneration", "MENSUEL")),
                     )
                     sal_base_v = pt["salaire_base_prorata"]
                     primes_v = round(pt["primes_prorata"] + pt["montant_heures_sup"], 3)

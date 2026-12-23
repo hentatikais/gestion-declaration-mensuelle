@@ -35,7 +35,7 @@ _LANG_BADGE_COLORS: dict[str, tuple[str, str]] = {
 _LEADING_MENU_EMOJIS = (
     "📤", "📥", "⏭️", "🏛️", "📈", "🏗️", "🧾", "💼", "📋", "📅",
     "📊", "🔍", "⚡", "⚠️", "🗄️", "🎨", "📖", "🔄", "📄", "🌐",
-    "🏠", "💿", "💡", "💳", "📑", "🏥", "✍️",
+    "🏠", "💿", "💡", "💳", "📑", "🏥", "✍️", "🌴", "📜",
     "🇫🇷", "🇹🇳", "🇬🇧",
 )
 
@@ -509,7 +509,7 @@ class MainWindowQt(QMainWindow):
         # 3. Paie & CNSS
         m_emp = add_submenu(m_decl, "💼 Paie & CNSS", "💼")
         m_emp.addAction(rw_act("💼 Saisie de la Paie (RS · TFP · FOPROLOS)…", self._open_paie_mensuelle, icon="💼"))
-        m_emp.addAction(rw_act("📊 Grilles de Salaires, Catégories & Augmentations…", self._open_grilles_salaires, icon="📊"))
+        m_emp.addAction(rw_act("📜 Conventions Collectives, Grilles & Augmentations…", self._open_grilles_salaires, icon="📜"))
         m_emp.addAction(rw_act("🌴 Congés Payés & Absences Exceptionnelles…", self._open_conges_absences, icon="🌴"))
         m_emp.addAction(act("💿 Déclaration Trimestrielle CNSS (DS — Manuel & CD)…", self._open_cnss_trimestrielle, icon="💿"))
         m_emp_docs = add_submenu(m_emp, "📑 Imprimés Salariés & CNSS", "📑")

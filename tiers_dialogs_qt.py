@@ -17,7 +17,7 @@ from typing import Optional, Any, cast, List
 
 from PySide6.QtWidgets import (
     QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout, QGridLayout, QLineEdit, QPushButton, QComboBox,
-    QTableWidget, QTableWidgetItem, QAbstractItemView, QCheckBox, QRadioButton, QGroupBox,
+    QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QCheckBox, QRadioButton, QGroupBox,
     QListWidget, QListWidgetItem, QLabel, QMessageBox, QTabWidget, QDateEdit, QButtonGroup,
     QScrollArea, QFrame, QSpinBox, QDoubleSpinBox
 )
@@ -2818,6 +2818,18 @@ class TiersCreateDialogQt(QDialog):
         g_remun.setHorizontalSpacing(6)
         g_remun.setVerticalSpacing(6)
 
+        self._cb_mode_remun = QComboBox()
+        self._cb_mode_remun.addItem("📅 Mensuel (DT / mois)", "MENSUEL")
+        self._cb_mode_remun.addItem("📆 Journalier (DT / jour)", "JOURNALIER")
+        self._cb_mode_remun.addItem("⏱️ Horaire (DT / heure)", "HORAIRE")
+        self._cb_mode_remun.setToolTip(
+            "Mode de rémunération du salarié :\n"
+            "• Mensuel : salaire de base mensuel proratisé aux jours payés\n"
+            "• Journalier : taux journalier × jours payés\n"
+            "• Horaire : taux horaire × heures travaillées"
+        )
+        self._cb_mode_remun.currentIndexChanged.connect(self._on_mode_remun_changed)
+
         self._sp_sal_base = _mk_money_spin("Salaire de base mensuel (avant primes, en Dinars).")
         self._sp_prime_transport = _mk_money_spin("Indemnité / Prime de transport mensuelle.")
         self._sp_prime_presence = _mk_money_spin("Prime de présence / assiduité mensuelle.")
@@ -2825,20 +2837,39 @@ class TiersCreateDialogQt(QDialog):
         self._sp_prime_anciennete = _mk_money_spin("Prime d'ancienneté mensuelle.")
         self._sp_autres_primes = _mk_money_spin("Autres primes imposables / cotisables mensuelles.")
 
-        g_remun.addWidget(QLabel("Base :"), 0, 0)
-        g_remun.addWidget(self._sp_sal_base, 0, 1)
-        g_remun.addWidget(QLabel("Transport :"), 0, 2)
-        g_remun.addWidget(self._sp_prime_transport, 0, 3)
+        self._sal_primes_detail: Optional[list[dict]] = None
+        btn_sal_primes = QPushButton("🎁 Primes && Indemnités…")
+        btn_sal_primes.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn_sal_primes.setStyleSheet(
+            f"QPushButton{{background:{COLORS['primary']};color:white;border:none;"
+            f"border-radius:6px;padding:5px 10px;font-weight:600;}}"
+            f"QPushButton:hover{{background:{COLORS['primary_dark']};}}"
+        )
+        btn_sal_primes.setToolTip(
+            "Ouvre le tableau des primes et indemnités du catalogue pour ce salarié "
+            "(montants individuels, formules de calcul, régimes CNSS / IRPP)."
+        )
+        btn_sal_primes.clicked.connect(self._open_sal_primes_dialog)
 
-        g_remun.addWidget(QLabel("Présence :"), 1, 0)
-        g_remun.addWidget(self._sp_prime_presence, 1, 1)
-        g_remun.addWidget(QLabel("Rendement :"), 1, 2)
-        g_remun.addWidget(self._sp_prime_rendement, 1, 3)
+        self._lbl_sal_base = QLabel("Base :")
+        g_remun.addWidget(QLabel("Mode paie :"), 0, 0)
+        g_remun.addWidget(self._cb_mode_remun, 0, 1)
+        g_remun.addWidget(btn_sal_primes, 0, 2, 1, 2)
 
-        g_remun.addWidget(QLabel("Ancienneté :"), 2, 0)
-        g_remun.addWidget(self._sp_prime_anciennete, 2, 1)
-        g_remun.addWidget(QLabel("Autres :"), 2, 2)
-        g_remun.addWidget(self._sp_autres_primes, 2, 3)
+        g_remun.addWidget(self._lbl_sal_base, 1, 0)
+        g_remun.addWidget(self._sp_sal_base, 1, 1)
+        g_remun.addWidget(QLabel("Transport :"), 1, 2)
+        g_remun.addWidget(self._sp_prime_transport, 1, 3)
+
+        g_remun.addWidget(QLabel("Présence :"), 2, 0)
+        g_remun.addWidget(self._sp_prime_presence, 2, 1)
+        g_remun.addWidget(QLabel("Rendement :"), 2, 2)
+        g_remun.addWidget(self._sp_prime_rendement, 2, 3)
+
+        g_remun.addWidget(QLabel("Ancienneté :"), 3, 0)
+        g_remun.addWidget(self._sp_prime_anciennete, 3, 1)
+        g_remun.addWidget(QLabel("Autres :"), 3, 2)
+        g_remun.addWidget(self._sp_autres_primes, 3, 3)
 
         g_remun.setColumnStretch(1, 1)
         g_remun.setColumnStretch(3, 1)
@@ -3363,10 +3394,282 @@ class TiersCreateDialogQt(QDialog):
         if getattr(self, "_lbl_date_sortie", None) is not None:
             self._lbl_date_sortie.setVisible(show_sortie)
 
+    def _on_mode_remun_changed(self):
+        mode = str(self._cb_mode_remun.currentData() or "MENSUEL") if hasattr(self, "_cb_mode_remun") else "MENSUEL"
+        if hasattr(self, "_lbl_sal_base"):
+            if mode == "JOURNALIER":
+                self._lbl_sal_base.setText("Taux/jour :")
+                self._sp_sal_base.setSuffix(" D/j")
+                self._sp_sal_base.setToolTip("Taux journalier de base (en Dinars / jour travaillé).")
+            elif mode == "HORAIRE":
+                self._lbl_sal_base.setText("Taux/heure :")
+                self._sp_sal_base.setSuffix(" D/h")
+                self._sp_sal_base.setToolTip("Taux horaire de base (en Dinars / heure travaillée).")
+            else:
+                self._lbl_sal_base.setText("Base :")
+                self._sp_sal_base.setSuffix(" D")
+                self._sp_sal_base.setToolTip("Salaire de base mensuel (avant primes, en Dinars).")
+        self._update_brut_resume()
+
+    def _open_sal_primes_dialog(self):
+        """Ouvre une fenêtre dédiée pour attribuer/ajuster les primes & indemnités du salarié."""
+        try:
+            from config_manager import (
+                RUBRIQUES_PRIMES,
+                agreger_primes_par_rubrique,
+                get_primes_catalogue,
+                get_primes_salarie,
+            )
+            cat = get_primes_catalogue()
+            rub_labels = dict(RUBRIQUES_PRIMES)
+        except Exception as e:
+            styled_critical(self, "Erreur", f"Impossible de charger le catalogue des primes :\n{e}")
+            return
+
+        dlg = QDialog(self)
+        nom_s = self._ed_nom.text().strip() if hasattr(self, "_ed_nom") else ""
+        dlg.setWindowTitle(f"🎁 Primes & Indemnités — {nom_s}" if nom_s else "🎁 Primes & Indemnités du salarié")
+        dlg.resize(780, 460)
+        vl = QVBoxLayout(dlg)
+        vl.setContentsMargins(14, 12, 14, 12)
+        vl.setSpacing(10)
+
+        lbl_h = QLabel(
+            "Cochez les primes et indemnités applicables à ce salarié et ajustez les montants (DT). "
+            "Les 5 rubriques de la fiche (Transport, Présence, Rendement, Ancienneté, Autres) "
+            "seront mises à jour automatiquement à la validation."
+        )
+        lbl_h.setWordWrap(True)
+        lbl_h.setStyleSheet("color:#475569; font-size:8.8pt;")
+        vl.addWidget(lbl_h)
+
+        tbl = QTableWidget(0, 5)
+        tbl.setHorizontalHeaderLabels([
+            "Attribuer", "Prime / Indemnité", "Rubrique · Formule", "Régime", "Montant (DT)"
+        ])
+        tbl.setAlternatingRowColors(True)
+        tbl.verticalHeader().setVisible(False)
+        hdr = tbl.horizontalHeader()
+        if hdr is not None:
+            hdr.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        tbl.setColumnWidth(0, 82)
+        tbl.setColumnWidth(2, 220)
+        tbl.setColumnWidth(3, 115)
+        tbl.setColumnWidth(4, 120)
+        vl.addWidget(tbl, stretch=1)
+
+        lbl_tot = QLabel("Total primes attribuées : 0.000 D")
+        lbl_tot.setStyleSheet(
+            "background:#EFF6FF; border:1px solid #BFDBFE; border-radius:6px; "
+            "color:#1E3A8A; font-weight:700; font-size:9pt; padding:6px 10px;"
+        )
+        vl.addWidget(lbl_tot)
+
+        # Déterminer la source initiale : sélection en cours en mémoire -> sauvegarde salarié -> spinboxes actuels
+        assigned_by_code: dict[str, dict] = {}
+        has_saved = False
+        if self._sal_primes_detail is not None:
+            has_saved = True
+            for sp in self._sal_primes_detail:
+                ck = str(sp.get("code", "")).strip()
+                if ck:
+                    assigned_by_code[ck] = sp
+        elif self.tiers_id is not None:
+            saved_list = get_primes_salarie(int(self.tiers_id))
+            if saved_list:
+                has_saved = True
+                for sp in saved_list:
+                    ck = str(sp.get("code", "")).strip()
+                    if ck:
+                        assigned_by_code[ck] = sp
+
+        rub_vals = {
+            "prime_transport": float(self._sp_prime_transport.value()),
+            "prime_presence": float(self._sp_prime_presence.value()),
+            "prime_rendement": float(self._sp_prime_rendement.value()),
+            "prime_anciennete": float(self._sp_prime_anciennete.value()),
+            "autres_primes": float(self._sp_autres_primes.value()),
+        }
+
+        state = {"updating": True}
+        used_rub_fb: set[str] = set()
+        for item in cat:
+            r = tbl.rowCount()
+            tbl.insertRow(r)
+            code = str(item.get("code", "")).strip()
+            lib = str(item.get("libelle", "")).strip()
+            rub = str(item.get("rubrique", "autres_primes")).strip()
+            def_mnt = float(item.get("montant", 0.0) or 0.0)
+
+            if has_saved:
+                if code in assigned_by_code:
+                    checked = True
+                    mnt_val = float(assigned_by_code[code].get("montant", def_mnt) or 0.0)
+                else:
+                    checked = False
+                    mnt_val = def_mnt
+            else:
+                tr_v = rub_vals.get(rub, 0.0)
+                if tr_v > 0.0 and rub not in used_rub_fb and (code == rub or bool(item.get("par_defaut", False))):
+                    checked = True
+                    mnt_val = tr_v
+                    used_rub_fb.add(rub)
+                else:
+                    checked = False
+                    mnt_val = def_mnt
+
+            it_chk = QTableWidgetItem("")
+            it_chk.setFlags(
+                Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsUserCheckable
+            )
+            it_chk.setCheckState(Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked)
+            it_chk.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            it_chk.setData(
+                Qt.ItemDataRole.UserRole,
+                {
+                    "code": code,
+                    "libelle": lib,
+                    "rubrique": rub,
+                    "mode_calcul": item.get("mode_calcul", "PRORATA_PAYE"),
+                    "soumis_cnss": bool(item.get("soumis_cnss", True)),
+                    "imposable": bool(item.get("imposable", True)),
+                },
+            )
+            tbl.setItem(r, 0, it_chk)
+
+            it_lib = QTableWidgetItem(lib)
+            it_lib.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+            tbl.setItem(r, 1, it_lib)
+
+            mode_short = {
+                "PRORATA_PAYE": "Jrs payés",
+                "JOURS_TRAVAILLES_SEULEMENT": "Jrs trav. seuls",
+                "JOURNALIER_TRAVAILLE": "DT/j × Jrs trav.",
+                "FORFAIT_FIXE": "Forfait fixe",
+            }.get(str(item.get("mode_calcul", "PRORATA_PAYE")), "Jrs payés")
+            it_rub = QTableWidgetItem(f"{rub_labels.get(rub, rub)} · {mode_short}")
+            it_rub.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+            tbl.setItem(r, 2, it_rub)
+
+            reg_txt = f"{'CNSS' if item.get('soumis_cnss', True) else 'Hors CNSS'} · {'IRPP' if item.get('imposable', True) else 'Non imp.'}"
+            it_reg = QTableWidgetItem(reg_txt)
+            it_reg.setFlags(Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsEnabled)
+            it_reg.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            tbl.setItem(r, 3, it_reg)
+
+            it_mnt = QTableWidgetItem(f"{mnt_val:.3f}")
+            it_mnt.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            tbl.setItem(r, 4, it_mnt)
+        state["updating"] = False
+
+        def _collect_tbl() -> list[dict]:
+            out: list[dict] = []
+            for r_i in range(tbl.rowCount()):
+                ic = tbl.item(r_i, 0)
+                if ic is None or ic.checkState() != Qt.CheckState.Checked:
+                    continue
+                meta = ic.data(Qt.ItemDataRole.UserRole)
+                if not isinstance(meta, dict):
+                    continue
+                im = tbl.item(r_i, 4)
+                raw = (im.text() if im else "0").replace(" ", "").replace("DT", "").replace("D", "").replace(",", ".")
+                try:
+                    mnt = round(max(0.0, float(raw or 0.0)), 3)
+                except ValueError:
+                    mnt = 0.0
+                out.append({
+                    "code": meta["code"],
+                    "libelle": meta["libelle"],
+                    "rubrique": meta["rubrique"],
+                    "mode_calcul": meta.get("mode_calcul", "PRORATA_PAYE"),
+                    "soumis_cnss": bool(meta.get("soumis_cnss", True)),
+                    "imposable": bool(meta.get("imposable", True)),
+                    "montant": mnt,
+                })
+            return out
+
+        def _refresh_tot():
+            agg = agreger_primes_par_rubrique(_collect_tbl())
+            parts = [
+                f"{lbl} : {agg[k]:,.3f} D"
+                for k, lbl in (
+                    ("prime_transport", "Transport"),
+                    ("prime_presence", "Présence"),
+                    ("prime_rendement", "Rendement"),
+                    ("prime_anciennete", "Ancienneté"),
+                    ("autres_primes", "Autres"),
+                )
+                if agg[k] > 0.0
+            ]
+            det = f"  ({' · '.join(parts)})" if parts else ""
+            lbl_tot.setText(f"Total primes attribuées : {agg['total']:,.3f} D{det}")
+
+        def _on_item_ch(it: QTableWidgetItem):
+            if state["updating"]:
+                return
+            if it.column() == 4:
+                raw = it.text().replace(" ", "").replace("DT", "").replace("D", "").replace(",", ".")
+                try:
+                    v = round(max(0.0, float(raw or 0.0)), 3)
+                except ValueError:
+                    v = 0.0
+                state["updating"] = True
+                try:
+                    it.setText(f"{v:.3f}")
+                    if v > 0.0:
+                        ic = tbl.item(it.row(), 0)
+                        if ic is not None and ic.checkState() != Qt.CheckState.Checked:
+                            ic.setCheckState(Qt.CheckState.Checked)
+                finally:
+                    state["updating"] = False
+            _refresh_tot()
+
+        tbl.itemChanged.connect(_on_item_ch)
+        _refresh_tot()
+
+        btns = QHBoxLayout()
+        btns.addStretch()
+        b_ok = QPushButton("✅ Appliquer à cette fiche")
+        b_ok.setStyleSheet(
+            f"QPushButton{{background:{COLORS['success']};color:white;border:none;"
+            f"border-radius:6px;padding:7px 16px;font-weight:600;}}"
+        )
+        def _accept_primes():
+            # Valide toute cellule encore en cours d'édition avant lecture du tableau
+            tbl.clearFocus()
+            tbl.setCurrentCell(-1, -1)
+            dlg.accept()
+
+        b_ok.clicked.connect(_accept_primes)
+        b_ko = QPushButton("Annuler")
+        b_ko.clicked.connect(dlg.reject)
+        btns.addWidget(b_ok)
+        btns.addWidget(b_ko)
+        vl.addLayout(btns)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        chosen = _collect_tbl()
+        self._sal_primes_detail = chosen
+        agg = agreger_primes_par_rubrique(chosen)
+        for sp, key in (
+            (self._sp_prime_transport, "prime_transport"),
+            (self._sp_prime_presence, "prime_presence"),
+            (self._sp_prime_rendement, "prime_rendement"),
+            (self._sp_prime_anciennete, "prime_anciennete"),
+            (self._sp_autres_primes, "autres_primes"),
+        ):
+            sp.blockSignals(True)
+            sp.setValue(float(agg[key]))
+            sp.blockSignals(False)
+        self._update_brut_resume()
+
     def _update_brut_resume(self):
         """Calcule et affiche en temps réel : Salaire de base + Primes = Salaire Brut mensuel."""
         if not hasattr(self, "_lbl_brut_resume"):
             return
+        mode = str(self._cb_mode_remun.currentData() or "MENSUEL") if hasattr(self, "_cb_mode_remun") else "MENSUEL"
         base = float(self._sp_sal_base.value())
         primes = (
             float(self._sp_prime_transport.value())
@@ -3375,10 +3678,23 @@ class TiersCreateDialogQt(QDialog):
             + float(self._sp_prime_anciennete.value())
             + float(self._sp_autres_primes.value())
         )
-        brut = round(base + primes, 3)
-        self._lbl_brut_resume.setText(
-            f"Base : {base:,.3f} D   +   Primes : {primes:,.3f} D   =   Salaire Brut : {brut:,.3f} D"
-        )
+        if mode == "JOURNALIER":
+            eq_m = round(base * 26.0, 3)
+            brut = round(eq_m + primes, 3)
+            self._lbl_brut_resume.setText(
+                f"Taux jour : {base:,.3f} D/j (≈ {eq_m:,.3f} D / 26j)  +  Primes : {primes:,.3f} D  =  Brut estimé : {brut:,.3f} D"
+            )
+        elif mode == "HORAIRE":
+            eq_m = round(base * 208.0, 3)
+            brut = round(eq_m + primes, 3)
+            self._lbl_brut_resume.setText(
+                f"Taux horaire : {base:,.3f} D/h (≈ {eq_m:,.3f} D / 208h)  +  Primes : {primes:,.3f} D  =  Brut estimé : {brut:,.3f} D"
+            )
+        else:
+            brut = round(base + primes, 3)
+            self._lbl_brut_resume.setText(
+                f"Base : {base:,.3f} D   +   Primes : {primes:,.3f} D   =   Salaire Brut : {brut:,.3f} D"
+            )
 
     def _update_irpp_ded_resume(self):
         """Met à jour le résumé des abattements annuels IRPP du salarié."""
@@ -3889,12 +4205,18 @@ class TiersCreateDialogQt(QDialog):
                             self._ed_cat_sal.setText(getattr(t, "categorie_salarie", None) or "")
                         if hasattr(self, "_ed_ech_sal"):
                             self._ed_ech_sal.setText(getattr(t, "echelon_salarie", None) or "")
+                        if hasattr(self, "_cb_mode_remun"):
+                            m_rem = str(getattr(t, "mode_remuneration", None) or "MENSUEL").upper()
+                            idx_mr = self._cb_mode_remun.findData(m_rem)
+                            self._cb_mode_remun.setCurrentIndex(idx_mr if idx_mr >= 0 else 0)
+                            self._on_mode_remun_changed()
                         self._sp_sal_base.setValue(float(getattr(t, "salaire_base", 0.0) or 0.0))
                         self._sp_prime_transport.setValue(float(getattr(t, "prime_transport", 0.0) or 0.0))
                         self._sp_prime_presence.setValue(float(getattr(t, "prime_presence", 0.0) or 0.0))
                         self._sp_prime_rendement.setValue(float(getattr(t, "prime_rendement", 0.0) or 0.0))
                         self._sp_prime_anciennete.setValue(float(getattr(t, "prime_anciennete", 0.0) or 0.0))
                         self._sp_autres_primes.setValue(float(getattr(t, "autres_primes", 0.0) or 0.0))
+                        self._sal_primes_detail = None
                         self._update_brut_resume()
 
                         def _apply_qdate(edit_w: QDateEdit, val_d) -> bool:
@@ -4484,6 +4806,8 @@ class TiersCreateDialogQt(QDialog):
                         self._sp_autres_primes,
                     ):
                         _sp_m.interpretText()
+                    if hasattr(self, "_cb_mode_remun"):
+                        t.mode_remuneration = str(self._cb_mode_remun.currentData() or "MENSUEL")
                     t.salaire_base = round(float(self._sp_sal_base.value()), 3)
                     t.prime_transport = round(float(self._sp_prime_transport.value()), 3)
                     t.prime_presence = round(float(self._sp_prime_presence.value()), 3)
@@ -4512,6 +4836,60 @@ class TiersCreateDialogQt(QDialog):
 
                 session.commit()
                 session.refresh(t)
+                if is_salarie and getattr(t, "id", None) is not None:
+                    try:
+                        from config_manager import get_primes_salarie, save_primes_salarie
+                        tid_sv = int(t.id)
+                        if self._sal_primes_detail is not None:
+                            save_primes_salarie(tid_sv, self._sal_primes_detail)
+                            self._sal_primes_detail = None
+                        else:
+                            # Si l'utilisateur a modifié directement les spinboxes de la fiche,
+                            # synchroniser le détail enregistré dans config_manager pour éviter un retour à l'ancien montant
+                            existing_pr = get_primes_salarie(tid_sv)
+                            if existing_pr:
+                                rub_targets = {
+                                    "prime_transport": round(float(t.prime_transport or 0.0), 3),
+                                    "prime_presence": round(float(t.prime_presence or 0.0), 3),
+                                    "prime_rendement": round(float(t.prime_rendement or 0.0), 3),
+                                    "prime_anciennete": round(float(t.prime_anciennete or 0.0), 3),
+                                    "autres_primes": round(float(t.autres_primes or 0.0), 3),
+                                }
+                                changed_pr = False
+                                new_pr_list: list[dict] = []
+                                by_rub: dict[str, list[dict]] = {}
+                                for item_p in existing_pr:
+                                    r_k = str(item_p.get("rubrique", "autres_primes")).strip()
+                                    by_rub.setdefault(r_k, []).append(dict(item_p))
+                                for r_k, items_r in by_rub.items():
+                                    if r_k not in rub_targets:
+                                        new_pr_list.extend(items_r)
+                                        continue
+                                    target_v = rub_targets[r_k]
+                                    cur_sum = round(sum(float(x.get("montant", 0.0) or 0.0) for x in items_r), 3)
+                                    if abs(cur_sum - target_v) >= 0.001:
+                                        changed_pr = True
+                                        if target_v <= 0.0:
+                                            continue
+                                        if len(items_r) == 1:
+                                            items_r[0]["montant"] = target_v
+                                        elif cur_sum > 0.0:
+                                            ratio_r = target_v / cur_sum
+                                            rem = target_v
+                                            for idx_r, x_r in enumerate(items_r):
+                                                if idx_r < len(items_r) - 1:
+                                                    nv = round(float(x_r.get("montant", 0.0) or 0.0) * ratio_r, 3)
+                                                    x_r["montant"] = nv
+                                                    rem = round(rem - nv, 3)
+                                                else:
+                                                    x_r["montant"] = max(0.0, rem)
+                                        else:
+                                            items_r[0]["montant"] = target_v
+                                    new_pr_list.extend(items_r)
+                                if changed_pr:
+                                    save_primes_salarie(tid_sv, new_pr_list)
+                    except Exception:
+                        pass
                 self.created_tiers = t
 
             self._snapshot = self._take_snapshot()
