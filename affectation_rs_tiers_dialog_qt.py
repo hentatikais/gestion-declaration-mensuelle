@@ -55,7 +55,14 @@ def verifier_concordance_rs_factures(
     La base retenue de chaque facture est `max(0, TTC − timbre)` (le timbre fiscal
     n'entre pas dans l'assiette RS).
     """
-    taux_dec = (rs_cert_taux / 100.0) if rs_cert_taux > 0.5 else float(rs_cert_taux or 0.0)
+    _t_raw = float(rs_cert_taux or 0.0)
+    if _t_raw >= 0.4:
+        taux_dec = _t_raw / 100.0
+    else:
+        taux_dec = _t_raw
+    if rs_cert_base > 0.0 and rs_cert_montant > 0.0 and 0.4 <= _t_raw <= 1.0:
+        if abs(rs_cert_base * _t_raw - rs_cert_montant) < abs(rs_cert_base * (_t_raw / 100.0) - rs_cert_montant):
+            taux_dec = _t_raw
     base_facs = flt(sum(float(f.get("base_rs", 0.0) or 0.0) for f in factures_selectionnees))
     ttc_facs = flt(sum(float(f.get("ttc", 0.0) or 0.0) for f in factures_selectionnees))
     rs_calc = flt(base_facs * taux_dec) if taux_dec > 0.0 else 0.0
@@ -167,7 +174,12 @@ def charger_certificats_rs_tiers(
             continue
         tej_conf = confirmed_tej.get(rd.declaration_id, "") or (getattr(rd, "ref_tej", None) or "").strip()
         taux_raw = float(getattr(rd, "taux_retenue", 0.0) or 0.0)
-        taux_dec = (taux_raw / 100.0) if taux_raw > 0.5 else taux_raw
+        taux_dec = (taux_raw / 100.0) if taux_raw >= 0.4 else taux_raw
+        _b_rd = float(getattr(rd, "base_retenue", 0.0) or 0.0)
+        _m_rd = float(getattr(rd, "montant_retenue", 0.0) or 0.0)
+        if _b_rd > 0.0 and _m_rd > 0.0 and 0.4 <= taux_raw <= 1.0:
+            if abs(_b_rd * taux_raw - _m_rd) < abs(_b_rd * (taux_raw / 100.0) - _m_rd):
+                taux_dec = taux_raw
 
         results.append({
             "id": rd.id,
@@ -628,6 +640,9 @@ class AffectationRsTiersDialogQt(BaseDialogQt):
             )
 
     def _on_save(self) -> None:
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         cert = self._current_cert()
         if cert is None:
             return

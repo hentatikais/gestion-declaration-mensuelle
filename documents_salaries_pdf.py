@@ -1988,7 +1988,9 @@ def aggreger_paie_salarie_pour_certificat(
     salarie_nom: Optional[str] = None,
 ) -> Dict[str, Any]:
     from models import PaieMensuelle
+    from utils_fiscal import active_declarations_for_year
 
+    active_ids = list(active_declarations_for_year(session, societe_id, annee, max_mois=mois_fin).keys())
     q = (
         session.query(PaieMensuelle)
         .filter(
@@ -1997,9 +1999,13 @@ def aggreger_paie_salarie_pour_certificat(
             PaieMensuelle.mois >= mois_debut,
             PaieMensuelle.mois <= mois_fin,
         )
-        .order_by(PaieMensuelle.mois.asc(), PaieMensuelle.id.asc())
     )
-    all_rows = q.all()
+    if active_ids:
+        q = q.filter(
+            (PaieMensuelle.declaration_id.is_(None))
+            | (PaieMensuelle.declaration_id.in_(active_ids))
+        )
+    all_rows = q.order_by(PaieMensuelle.mois.asc(), PaieMensuelle.id.asc()).all()
 
     cin_norm = re.sub(r"\s+", "", (cin or "").upper())
     nom_norm = re.sub(r"\s+", " ", (salarie_nom or "").strip().upper())
@@ -2067,13 +2073,23 @@ def aggreger_salaires_trimestriels_cnss(
 ) -> List[Dict[str, Any]]:
     """Agrège les salaires bruts déclarés par trimestre (T1..T4 / Année) pour le formulaire CNSS P 02."""
     from models import PaieMensuelle
+    from utils_fiscal import active_declarations_for_year
 
-    rows = (
+    rows_all = (
         session.query(PaieMensuelle)
         .filter(PaieMensuelle.societe_id == societe_id)
         .order_by(PaieMensuelle.annee.asc(), PaieMensuelle.mois.asc())
         .all()
     )
+    active_by_year: Dict[int, set[int]] = {}
+    for an_i in {int(p.annee) for p in rows_all if p.annee}:
+        active_by_year[an_i] = set(active_declarations_for_year(session, societe_id, an_i).keys())
+    rows = [
+        p for p in rows_all
+        if p.declaration_id is None
+        or not active_by_year.get(int(p.annee))
+        or int(p.declaration_id) in active_by_year[int(p.annee)]
+    ]
     cin_norm = re.sub(r"\s+", "", (cin or "").upper())
     nom_norm = re.sub(r"\s+", " ", (salarie_nom or "").strip().upper())
 
@@ -2860,6 +2876,8 @@ class DocumentsSalariesDialogQt:
                 self._p02_d1.setText(de_str)
                 if s.get("date_sortie"):
                     self._p02_d2.setText(_fmt_date(s.get("date_sortie")))
+                else:
+                    self._p02_d2.setText(date.today().strftime("%d/%m/%Y"))
                 self._load_p02_from_paie()
                 self._load_irpp_from_paie()
 
@@ -3001,7 +3019,7 @@ class DocumentsSalariesDialogQt:
                     )
                 finally:
                     session.close()
-                for tr in rows[:12]:
+                for tr in rows[-12:]:
                     r = self._p02_table.rowCount()
                     self._p02_table.insertRow(r)
                     self._p02_table.setItem(r, 0, QTableWidgetItem(tr["trimestre_label"]))
@@ -3032,6 +3050,8 @@ class DocumentsSalariesDialogQt:
                     session.close()
 
                 self._sp_irpp_brut.setValue(agg["salaire_brut"])
+                if hasattr(self, "_sp_irpp_av"):
+                    self._sp_irpp_av.setValue(0.0)
                 self._sp_irpp_cnss.setValue(agg["retenue_cnss"])
                 self._sp_irpp_imp.setValue(agg["salaire_imposable"])
                 self._sp_irpp_rs.setValue(agg["rs_irpp"])
@@ -3184,6 +3204,13 @@ class DocumentsSalariesDialogQt:
             def _save_immat_cnss_to_db(self, silent: bool = False) -> bool:
                 """Enregistre les données de la Demande d'Immatriculation CNSS (N45) sur la fiche salarié (Tiers)."""
                 import json as _json
+                from compat_bridge import get_current_user, require_write
+                from permissions_manager import can_write as _can_write_n45
+                if silent:
+                    if not _can_write_n45(get_current_user()):
+                        return False
+                elif not require_write(self):
+                    return False
                 from msgbox_qt import styled_info
                 from models import Tiers, TypeTiers
 

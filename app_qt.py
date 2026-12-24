@@ -321,15 +321,31 @@ class MainWindowQt(QMainWindow):
 
     def _require_write(self) -> bool:
         """
-        Vérifie que l'utilisateur a le droit d'écriture.
-        Affiche un avertissement et retourne False si c'est un invité.
+        Vérifie que l'utilisateur a le droit d'écriture (non invité ET permission can_write).
         """
-        if self.is_guest:
+        from permissions_manager import can_write
+        if self.is_guest or not can_write(self.current_user):
             styled_warning(
                 self, "Accès refusé — Mode lecture seule",
-                "Vous êtes connecté en mode invité.\n"
-                "Cette action nécessite un compte utilisateur.\n\n"
+                "Votre compte est en mode lecture seule.\n"
+                "Cette action nécessite des droits d'écriture.\n\n"
                 "Contactez votre administrateur."
+            )
+            return False
+        return True
+
+    def _require_unlocked_declaration(self) -> bool:
+        """Vérifie que la déclaration courante n'est pas verrouillée (VALIDEE / PAYEE / ANNULEE)."""
+        if not self.current_declaration:
+            styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+            return False
+        from models import StatutDeclaration
+        st = getattr(self.current_declaration, "statut", None)
+        if st in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
+            styled_warning(
+                self, "Déclaration verrouillée",
+                f"La déclaration est au statut « {getattr(st, 'value', st)} ».\n"
+                "Aucune modification n'est autorisée. Créez une déclaration rectificative si besoin."
             )
             return False
         return True
@@ -451,7 +467,9 @@ class MainWindowQt(QMainWindow):
             return sub
 
         # Détermination des droits une seule fois
+        from permissions_manager import can_write as _can_write
         guest    = self.is_guest
+        can_w    = (not guest) and _can_write(self.current_user)
         is_admin = (
             hasattr(self.current_user, 'is_admin') and self.current_user.is_admin
         ) if self.current_user else False
@@ -459,7 +477,7 @@ class MainWindowQt(QMainWindow):
         def rw_act(label, slot, shortcut="", icon=""):
             """Action active seulement si l'utilisateur a le droit d'écriture."""
             a = act(label, slot, shortcut, icon=icon)
-            if guest:
+            if not can_w:
                 a.setEnabled(False)
                 a.setToolTip("Non disponible en mode lecture seule")
             return a
@@ -824,8 +842,10 @@ class MainWindowQt(QMainWindow):
         logger.info("_charger_taxes_depuis_excel: ouverture dialog")
         if not self._require_write():
             return
-        if not self.current_declaration:
-            styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+        if not self._require_unlocked_declaration():
+            return
+        cur_decl = self.current_declaration
+        if cur_decl is None:
             return
         from PySide6.QtWidgets import QFileDialog
         path, _ = QFileDialog.getOpenFileName(
@@ -838,7 +858,7 @@ class MainWindowQt(QMainWindow):
             importer = ExcelImporter(self.db_manager)
             import pandas as pd
             df = pd.read_excel(path, sheet_name=0, header=None)
-            decl_id = self.current_declaration.id
+            decl_id = cur_decl.id
             importer.extract_retenues(df, decl_id)
             importer.extract_tva(df, decl_id)
             importer.extract_tfp(df, decl_id)
@@ -858,8 +878,10 @@ class MainWindowQt(QMainWindow):
         logger.info("_select_type_declaration: ouverture dialog")
         if not self._require_write():
             return
-        if not self.current_declaration:
-            styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+        if not self._require_unlocked_declaration():
+            return
+        cur_decl = self.current_declaration
+        if cur_decl is None:
             return
         from PySide6.QtWidgets import QDialog, QVBoxLayout, QRadioButton, QDialogButtonBox, QGroupBox
         dlg = QDialog(self)
@@ -883,7 +905,7 @@ class MainWindowQt(QMainWindow):
             styled_critical(self, "Erreur", "Impossible de charger les types de déclaration.")
             return
         radios = {}
-        current_type = self.current_declaration.type_declaration
+        current_type = cur_decl.type_declaration
         for typ, label in types:
             rb = QRadioButton(label)
             if current_type == typ:
@@ -905,10 +927,10 @@ class MainWindowQt(QMainWindow):
             with self._db_session() as session:
                 from models import DeclarationMensuelle
                 decl = session.query(DeclarationMensuelle).filter_by(
-                    id=self.current_declaration.id).first()
+                    id=cur_decl.id).first()
                 if decl:
                     decl.type_declaration = selected
-                    self.bridge.declaration_changed.emit(self.current_declaration.id)
+                    self.bridge.declaration_changed.emit(cur_decl.id)
                     self.show_status(f"Type mis à jour : {selected.name}", 3000)
         except Exception as e:
             styled_critical(self, "Erreur", str(e))
@@ -920,8 +942,10 @@ class MainWindowQt(QMainWindow):
         logger.info("_init_default_retenues: initialisation")
         if not self._require_write():
             return
-        if not self.current_declaration:
-            styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+        if not self._require_unlocked_declaration():
+            return
+        cur_decl = self.current_declaration
+        if cur_decl is None:
             return
         if QMessageBox.question(
             self, "Initialiser retenues",
@@ -930,20 +954,20 @@ class MainWindowQt(QMainWindow):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         ) != QMessageBox.StandardButton.Yes:
             return
-        from constants import CODES_RETENUES as _CR_all
+        from constants import CODES_RETENUES as _CR_all, TAUX_RETENUES as _TR_all
         DEFAULT_RETENUES = list(_CR_all.items())  # 49 codes officiels DGI
         try:
             from models import RetenueSource
             with self._db_session() as session:
                 existing_codes = {r.code for r in session.query(RetenueSource).filter_by(
-                    declaration_id=self.current_declaration.id).all()}
+                    declaration_id=cur_decl.id).all()}
                 added = 0
                 for code, intitule in DEFAULT_RETENUES:
                     if code not in existing_codes:
                         r = RetenueSource(
-                            declaration_id=self.current_declaration.id,
+                            declaration_id=cur_decl.id,
                             code=code, intitule=intitule,
-                            assiette=0, taux=0, montant=0)
+                            assiette=0, taux=_TR_all.get(code, 0.0), montant=0)
                         session.add(r)
                         added += 1
             self.bridge.data_refreshed.emit()
@@ -958,8 +982,10 @@ class MainWindowQt(QMainWindow):
         logger.info("_init_default_autres_taxes: initialisation")
         if not self._require_write():
             return
-        if not self.current_declaration:
-            styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+        if not self._require_unlocked_declaration():
+            return
+        cur_decl = self.current_declaration
+        if cur_decl is None:
             return
         if QMessageBox.question(
             self, "Initialiser taxes CA",
@@ -972,12 +998,12 @@ class MainWindowQt(QMainWindow):
             from models import AutresTaxesCA
             with self._db_session() as session:
                 existing_codes = {t.code for t in session.query(AutresTaxesCA).filter_by(
-                    declaration_id=self.current_declaration.id).all()}
+                    declaration_id=cur_decl.id).all()}
                 added = 0
                 for code, (intitule, taux, unite) in sorted(CODES_AUTRES_TAXES.items()):
                     if code not in existing_codes:
                         t = AutresTaxesCA(
-                            declaration_id=self.current_declaration.id,
+                            declaration_id=cur_decl.id,
                             code=code, intitule=intitule,
                             base=0, taux=taux, unite=unite, montant=0)
                         session.add(t)
@@ -994,8 +1020,10 @@ class MainWindowQt(QMainWindow):
         logger.info("_show_tax_selection_dialog: ouverture")
         if not self._require_write():
             return
-        if not self.current_declaration:
-            styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+        if not self._require_unlocked_declaration():
+            return
+        cur_decl = self.current_declaration
+        if cur_decl is None:
             return
         from PySide6.QtWidgets import (QDialog, QVBoxLayout, QDialogButtonBox,
                                         QCheckBox, QScrollArea, QWidget)
@@ -1025,7 +1053,7 @@ class MainWindowQt(QMainWindow):
         # Lire la sélection actuelle
         current = set()
         try:
-            sel = self.current_declaration.tax_selection
+            sel = cur_decl.tax_selection
             if sel:
                 current = set(sel.split(","))
         except (AttributeError, ValueError):
@@ -1056,7 +1084,7 @@ class MainWindowQt(QMainWindow):
             with self._db_session() as session:
                 from models import DeclarationMensuelle
                 decl = session.query(DeclarationMensuelle).filter_by(
-                    id=self.current_declaration.id).first()
+                    id=cur_decl.id).first()
                 if decl:
                     decl.tax_selection = ",".join(selected_keys)
                     self.show_status(f"✅ {len(selected_keys)} taxes sélectionnées", 3000)
@@ -1884,8 +1912,8 @@ class MainWindowQt(QMainWindow):
             ro = not can_write_feature(self.current_user, "paie")
             dlg = CongesAbsencesDialogQt(
                 self, self.db_manager, societe_id=soc_id,
-                annee=getattr(self, "current_annee", None),
-                mois=getattr(self, "current_mois", None),
+                annee=getattr(self.current_declaration, "annee", None),
+                mois=getattr(self.current_declaration, "mois", None),
                 read_only=ro,
             )
             dlg.exec()
@@ -1986,12 +2014,12 @@ class MainWindowQt(QMainWindow):
         set_language(lang_code, app=QApplication.instance(), persist=True)
         self._build_menu_bar()
         # Mettre à jour les libellés de la barre latérale
-        is_mini = getattr(self, "_sidebar_collapsed", False)
         for nav_id, icon, label in NAV_ITEMS:
             btn = self._nav_btns.get(nav_id)
             if btn is not None:
                 t_lbl = tr(label)
-                btn.setText(icon.strip() if is_mini else f"{icon}{t_lbl}")
+                btn._label = t_lbl
+                btn.set_full(self._sidebar_expanded)
                 btn.setProperty("full_label", f"{icon}{t_lbl}")
         styled_info(
             self,
@@ -2209,9 +2237,10 @@ class MainWindowQt(QMainWindow):
                 btn._label = lbl
                 btn.set_full(self._sidebar_expanded)
                 if nid != "societes":
+                    from permissions_manager import can_access_tab as _can_tab_lay
                     vl.insertWidget(insert_pos, btn)
                     insert_pos += 1
-                    btn.setVisible(bool(it.get("visible", True)))
+                    btn.setVisible(bool(it.get("visible", True)) and _can_tab_lay(self.current_user, nid))
 
             # 2. Ajouter les onglets personnalisés visibles
             for ct in layout_cfg.get("custom_tabs", []):
@@ -2688,10 +2717,12 @@ class MainWindowQt(QMainWindow):
             
         tax_sel_str = getattr(decl, 'tax_selection', '') or ''
         
+        from permissions_manager import can_access_tab
+        _hidden_nav = getattr(self, "_ui_hidden_nav_ids", set())
         if not tax_sel_str:
-            # Anciennes déclarations sans sélection : on affiche tout par défaut
+            # Anciennes déclarations sans sélection : respecter les droits utilisateur et le layout masqué
             for nav_id, btn in self._nav_btns.items():
-                btn.setVisible(True)
+                btn.setVisible(can_access_tab(self.current_user, nav_id) and nav_id not in _hidden_nav)
             return
 
         selected = set(tax_sel_str.split(','))
@@ -2845,14 +2876,22 @@ class MainWindowQt(QMainWindow):
             label = f"{mois:02d}/{annee}"
 
         try:
-            from models import DeclarationMensuelle
+            from models import DeclarationMensuelle, TypeDeclaration
+            from permissions_manager import can_write as _can_write_nav
             societe_id = self.current_societe.id
             tax_selection = self.current_declaration.tax_selection
             with self._db_session() as session:
-                decl = (session.query(DeclarationMensuelle)
-                        .filter_by(societe_id=societe_id, mois=mois, annee=annee)
-                        .order_by(DeclarationMensuelle.numero_rectification.desc())
-                        .first())
+                decls_m = (session.query(DeclarationMensuelle)
+                           .filter_by(societe_id=societe_id, mois=mois, annee=annee)
+                           .all())
+                decl = max(
+                    decls_m,
+                    key=lambda d: (
+                        1 if d.type_declaration == TypeDeclaration.RECTIFICATIVE else 0,
+                        int(d.numero_rectification or 0),
+                        int(d.id or 0),
+                    ),
+                ) if decls_m else None
                 decl_id = decl.id if decl else None
 
             if decl_id:
@@ -2861,7 +2900,7 @@ class MainWindowQt(QMainWindow):
                 return
 
             # Aucune déclaration pour ce mois
-            if self.is_guest:
+            if self.is_guest or not _can_write_nav(self.current_user):
                 self.show_status(f"Aucune déclaration pour {label}", 4000)
                 return
 

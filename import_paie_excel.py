@@ -417,6 +417,18 @@ def importer_journal_paie_excel(
             .all()
             if did is not None
         }
+        # Protéger aussi toute déclaration déjà VALIDEE, PAYEE ou ANNULEE
+        from models import StatutDeclaration as _SD_imp
+        for (did_lock,) in (
+            session.query(DeclarationMensuelle.id)
+            .filter(
+                DeclarationMensuelle.societe_id == societe_id,
+                DeclarationMensuelle.statut.in_([_SD_imp.VALIDEE, _SD_imp.PAYEE, _SD_imp.ANNULEE]),
+            )
+            .all()
+        ):
+            if did_lock is not None:
+                closed_decl_ids.add(int(did_lock))
 
         # Cache des salariés existants en mémoire pour éviter les requêtes répétées sur 2000 lignes
         sal_cache: dict[str, Any] = {}
@@ -512,11 +524,11 @@ def importer_journal_paie_excel(
             p_pres = round(_to_float(_cell(row, i_ppres), 0.0), 3)
             p_trans = round(_to_float(_cell(row, i_ptrans), 0.0), 3)
             m_hsup = round(_to_float(_cell(row, i_mhsup), 0.0), 3)
+            # Ne pas inclure m_hsup dans p_autres (montant_heures_sup est stocké dans sa propre colonne)
             p_autres = round(
                 _to_float(_cell(row, i_icp), 0.0)
                 + _to_float(_cell(row, i_pcais), 0.0)
                 + _to_float(_cell(row, i_pnuit), 0.0)
-                + m_hsup
                 + _to_float(_cell(row, i_ess), 0.0)
                 + _to_float(_cell(row, i_ind), 0.0)
                 + _to_float(_cell(row, i_rapp), 0.0),

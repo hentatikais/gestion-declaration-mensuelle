@@ -678,7 +678,7 @@ class VenteFactureDialogQt(BaseDialogQt):
         from decimal import Decimal
         from ui_components_qt import format_tnd, to_decimal
 
-        is_industrie = getattr(self, '_type_activite', "").strip().lower() == "industrie"
+        is_industrie = "industr" in getattr(self, '_type_activite', "").strip().lower()
         total_base = Decimal("0.000")
         total_tva  = Decimal("0.000")
         total_fodec = Decimal("0.000")
@@ -701,19 +701,19 @@ class VenteFactureDialogQt(BaseDialogQt):
 
         total_base = to_decimal(total_base)
         export_val = to_decimal(self._export_spin.value())
-        total_ht   = to_decimal(total_base + export_val)
         fodec      = to_decimal(total_fodec) if is_industrie else Decimal("0.000")
         timbre     = to_decimal(self._timbre_spin.value())
 
         # TVA vente spéciale : calculée (taux 19% par défaut) mais NON collectée
         type_v = self._type_vente_combo.currentData() if hasattr(self, '_type_vente_combo') else "normale"
         base_sp = to_decimal(self._base_vente_sp_spin.value()) if type_v != "normale" else Decimal("0.000")
+        total_ht = to_decimal(total_base + export_val + base_sp)
         tva_sp  = to_decimal(base_sp * Decimal("0.19"))  # Taux standard — ajustable
         if hasattr(self, '_tva_vente_sp_lbl_val') and type_v != "normale":
             self._tva_vente_sp_lbl_val.setText(format_tnd(tva_sp))
 
         # La TVA spéciale NE s'ajoute PAS à total_tva collectée
-        total_ttc = to_decimal(total_ht + base_sp + total_tva + fodec + timbre)
+        total_ttc = to_decimal(total_ht + total_tva + fodec + timbre)
 
         self._tot_ht_lbl.setText(format_tnd(total_ht))
         self._tot_tva_lbl.setText(format_tnd(total_tva))
@@ -1107,56 +1107,60 @@ class VenteFactureDialogQt(BaseDialogQt):
         f = self.facture
         if not f:
             return
-        self._ordre_lbl.setText(str(getattr(f, 'ordre', 1) or 1))
-        
-        loaded_tiers = False
-        client_tiers_id = getattr(f, 'client_tiers_id', None)
-        if client_tiers_id:
-            try:
-                from models import Tiers
-                with self._db_session() as session:
-                    tiers = session.query(Tiers).filter_by(id=client_tiers_id).first()
-                    if tiers:
-                        self._set_client_display(tiers)
-                        loaded_tiers = True
-            except Exception as e:
-                logger.error(f"Erreur chargement tiers facture vente: {e}")
-                
-        if not loaded_tiers:
-            raw_c = str(getattr(f, 'client', '') or "")
-            self._client_display.setText(raw_c)
-            self._client_display.setCursorPosition(0)
-            self._client_display.setToolTip(raw_c)
+        self._loading_facture = True
+        try:
+            self._ordre_lbl.setText(str(getattr(f, 'ordre', 1) or 1))
+            
+            loaded_tiers = False
+            client_tiers_id = getattr(f, 'client_tiers_id', None)
+            if client_tiers_id:
+                try:
+                    from models import Tiers
+                    with self._db_session() as session:
+                        tiers = session.query(Tiers).filter_by(id=client_tiers_id).first()
+                        if tiers:
+                            self._set_client_display(tiers)
+                            loaded_tiers = True
+                except Exception as e:
+                    logger.error(f"Erreur chargement tiers facture vente: {e}")
+                    
+            if not loaded_tiers:
+                raw_c = str(getattr(f, 'client', '') or "")
+                self._client_display.setText(raw_c)
+                self._client_display.setCursorPosition(0)
+                self._client_display.setToolTip(raw_c)
 
-        self._facture_no.setText(str(getattr(f, 'facture_numero', '') or ""))
-        df = getattr(f, 'date_facture', None)
-        if df is not None:
-            try:
-                y = int(getattr(df, 'year', 2026))
-                m = int(getattr(df, 'month', 1))
-                d = int(getattr(df, 'day', 1))
-                self._date_edit.setDate(QDate(y, m, d))
-            except Exception:
-                pass
-        # Charger type_facture
-        tf = getattr(f, 'type_facture', 'Normal') or 'Normal'
-        for i in range(self._type_facture_combo.count()):
-            if self._type_facture_combo.itemData(i) == tf:
-                self._type_facture_combo.setCurrentIndex(i)
-                break
-        # Type vente spéciale
-        tv = getattr(f, 'type_vente', 'normale') or 'normale'
-        for i in range(self._type_vente_combo.count()):
-            if self._type_vente_combo.itemData(i) == tv:
-                self._type_vente_combo.setCurrentIndex(i)
-                break
-        self._base_vente_sp_spin.setValue(float(getattr(f, 'base_vente_sp', 0) or 0))
-        self._on_type_vente_changed()
-        self._timbre_spin.setValue(float(getattr(f, 'timbre', 0) or 0))
-        self._export_spin.setValue(float(getattr(f, 'ventes_export', 0) or 0))
-        for _, base_attr, _, _ in TVA_RATES:
-            self._base_spins[base_attr].setValue(float(getattr(f, base_attr, 0) or 0))
-        self._recalc()
+            self._facture_no.setText(str(getattr(f, 'facture_numero', '') or ""))
+            df = getattr(f, 'date_facture', None)
+            if df is not None:
+                try:
+                    y = int(getattr(df, 'year', 2026))
+                    m = int(getattr(df, 'month', 1))
+                    d = int(getattr(df, 'day', 1))
+                    self._date_edit.setDate(QDate(y, m, d))
+                except Exception:
+                    pass
+            # Charger type_facture
+            tf = getattr(f, 'type_facture', 'Normal') or 'Normal'
+            for i in range(self._type_facture_combo.count()):
+                if self._type_facture_combo.itemData(i) == tf:
+                    self._type_facture_combo.setCurrentIndex(i)
+                    break
+            # Type vente spéciale
+            tv = getattr(f, 'type_vente', 'normale') or 'normale'
+            for i in range(self._type_vente_combo.count()):
+                if self._type_vente_combo.itemData(i) == tv:
+                    self._type_vente_combo.setCurrentIndex(i)
+                    break
+            self._base_vente_sp_spin.setValue(abs(float(getattr(f, 'base_vente_sp', 0) or 0)))
+            self._on_type_vente_changed()
+            self._timbre_spin.setValue(abs(float(getattr(f, 'timbre', 0) or 0)))
+            self._export_spin.setValue(abs(float(getattr(f, 'ventes_export', 0) or 0)))
+            for _, base_attr, _, _ in TVA_RATES:
+                self._base_spins[base_attr].setValue(abs(float(getattr(f, base_attr, 0) or 0)))
+            self._recalc()
+        finally:
+            self._loading_facture = False
         # Charger flag N-1 + pourcentage partiel
         if hasattr(self, '_chk_n1'):
             is_n1 = bool(getattr(f, 'is_facture_n1', False))
@@ -1310,13 +1314,13 @@ class VenteFactureDialogQt(BaseDialogQt):
             'date_paiement':  (self._date_paiement_edit.date().toPython()
                                if hasattr(self, '_chk_has_paiement') and self._chk_has_paiement.isChecked() else None),
             'type_vente':     self._type_vente_combo.currentData(),
-            'base_vente_sp':  round(self._base_vente_sp_spin.value(), 3),
+            'base_vente_sp':  round(self._base_vente_sp_spin.value(), 3) if self._type_vente_combo.currentData() != "normale" else 0.0,
             'societe_id':     self._societe_id,
         }
         qd = self._date_edit.date()
         data['date_facture'] = datetime(qd.year(), qd.month(), qd.day())
 
-        is_industrie = getattr(self, '_type_activite', "").strip().lower() == "industrie"
+        is_industrie = "industr" in getattr(self, '_type_activite', "").strip().lower()
         total_base  = 0.0
         total_tva   = 0.0
         total_fodec = 0.0
@@ -1356,7 +1360,12 @@ class VenteFactureDialogQt(BaseDialogQt):
         data = self._collect_data()
         try:
             with self.db_session() as session:
-                from models import FactureVente
+                from models import DeclarationMensuelle, FactureVente, StatutDeclaration
+                dm_chk = session.get(DeclarationMensuelle, self.declaration_id)
+                if dm_chk is not None and dm_chk.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
+                    if not silent:
+                        self.show_warning(f"Impossible d'enregistrer : la déclaration est {dm_chk.statut.value}.")
+                    return
                 fac_id = getattr(self.facture, 'id', None)
                 if fac_id:
                     f = session.query(FactureVente).filter_by(id=fac_id).first()

@@ -229,15 +229,21 @@ class EcheancesFiscalesDialogQt(QDialog):
                     else:
                         nat_badge = "🏢 PM · 🌐 Télédécl." if is_teledecl else "🏢 PM · 📄 Papier"
                     self._lbl_soc.setText(f"<b>Société :</b> {self._soc_nom}  <span style='color:#64748B;'>({nat_badge})</span>")
+                    from models import TypeDeclaration
                     decls = (
                         session.query(DeclarationMensuelle)
                         .filter_by(societe_id=self.societe_id, annee=self.annee)
                         .all()
                     )
+                    def _decl_rank(x):
+                        return (
+                            1 if x.type_declaration == TypeDeclaration.RECTIFICATIVE else 0,
+                            int(x.numero_rectification or 0),
+                            int(x.id or 0),
+                        )
                     for d in decls:
-                        # Privilégier la déclaration la plus récente / validée si plusieurs
                         prev = decls_by_month.get(d.mois)
-                        if prev is None or (d.numero_rectification or 0) >= (prev.numero_rectification or 0):
+                        if prev is None or _decl_rank(d) > _decl_rank(prev):
                             decls_by_month[d.mois] = d
             finally:
                 session.close()

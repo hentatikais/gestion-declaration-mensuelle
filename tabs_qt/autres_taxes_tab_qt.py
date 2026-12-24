@@ -205,6 +205,16 @@ class AutresTaxesTabQt(QWidget):
         self._total_lbl.setText(f"{total:.3f} D")
 
     # ── Actions ───────────────────────────────────────────────────────────────
+    def _check_unlocked(self, decl) -> bool:
+        from models import StatutDeclaration
+        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
+            styled_warning(
+                self, "Déclaration verrouillée",
+                f"Action impossible : la déclaration est {decl.statut.value}."
+            )
+            return False
+        return True
+
     @Slot()
     def _add(self):
         if not require_write(self):
@@ -212,6 +222,8 @@ class AutresTaxesTabQt(QWidget):
         decl = self.get_current_declaration()
         if not decl:
             styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+            return
+        if not self._check_unlocked(decl):
             return
         dlg = AutreTaxeDialog(self, self.db_manager, decl.id)
         if dlg.exec() == QDialog.DialogCode.Accepted:
@@ -231,6 +243,10 @@ class AutresTaxesTabQt(QWidget):
         if it0_e is not None:
             taxe_id = it0_e.data(Qt.ItemDataRole.UserRole)
         decl    = self.get_current_declaration()
+        if not decl:
+            return
+        if not self._check_unlocked(decl):
+            return
         try:
             from models import AutresTaxesCA
             with self._db_session() as session:
@@ -246,6 +262,9 @@ class AutresTaxesTabQt(QWidget):
     @Slot()
     def _delete(self):
         if not require_write(self):
+            return
+        decl = self.get_current_declaration()
+        if not decl or not self._check_unlocked(decl):
             return
         row = self._table.currentRow()
         if row < 0:
@@ -389,6 +408,9 @@ class AutreTaxeDialog(QDialog):
         self._taux_spin.setValue(float(getattr(tx, "taux", 0) or 0))
         unite = str(getattr(tx, "unite", "%") or "%")
         idx = self._unite_combo.findText(unite)
+        if idx < 0 and unite:
+            self._unite_combo.addItem(unite)
+            idx = self._unite_combo.findText(unite)
         if idx >= 0:
             self._unite_combo.setCurrentIndex(idx)
         self._chk_charge_ent.setChecked(bool(getattr(tx, "charge_entreprise", False)))
@@ -396,7 +418,7 @@ class AutreTaxeDialog(QDialog):
 
     def _save(self):
         try:
-            from models import AutresTaxesCA
+            from models import AutresTaxesCA, DeclarationMensuelle, StatutDeclaration
             code_val = self._code_spin.value()
             intitule_val = self._intitule.text().strip()
             base_val = self._base_spin.value()
@@ -405,6 +427,13 @@ class AutreTaxeDialog(QDialog):
             montant_val = round(base_val * taux_val, 3)
 
             with self._db_session() as session:
+                dm = session.get(DeclarationMensuelle, self.declaration_id)
+                if dm is not None and dm.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
+                    styled_warning(
+                        self, "Déclaration verrouillée",
+                        f"Impossible de modifier une taxe : la déclaration est {dm.statut.value}."
+                    )
+                    return
                 if self.taxe:
                     tx = session.query(AutresTaxesCA).filter_by(
                         id=self.taxe.id).first()
@@ -420,7 +449,9 @@ class AutreTaxeDialog(QDialog):
                     tx_obj.unite = unite_val
                     tx_obj.montant = montant_val
                     tx_obj.charge_entreprise = self._chk_charge_ent.isChecked()
-                    session.commit()
+                    session.flush()
+                    if dm is not None:
+                        dm.calculate_total()
             self.accept()
         except Exception as e:
             styled_critical(self, "Erreur", str(e))

@@ -53,7 +53,7 @@ def valider_matricule_fiscal(mf_str: str) -> Tuple[bool, Optional[str], str]:
     s = mf_str.strip().upper()
     # Recherche des 7 chiffres et de la lettre clé
     # Ex: '1234567/A' ou '1234567A' ou '1234567 A'
-    m = re.search(r"(\d{7})\s*[/ -]?\s*([A-Z])", s)
+    m = re.search(r"(?<!\d)(\d{7})\s*[/ -]?\s*([A-Z])", s)
     if not m:
         # Essayer avec moins de 7 chiffres
         m_short = re.search(r"(\d+)\s*[/ -]?\s*([A-Z])", s)
@@ -93,7 +93,7 @@ def parser_matricule_fiscal_complet(mf_str: str) -> dict:
 
     s = mf_str.strip().upper()
     # Format complet : 1234567[A][/|-][A][/|-][M][/|-][000]
-    m = re.search(r"(\d{7})\s*[/ -]?\s*([A-Z])(?:\s*[/ -]?\s*([A-Z]))?(?:\s*[/ -]?\s*([A-Z]))?(?:\s*[/ -]?\s*(\d{3}))?", s)
+    m = re.search(r"(?<!\d)(\d{7})\s*[/ -]?\s*([A-Z])(?:\s*[/ -]?\s*([A-Z]))?(?:\s*[/ -]?\s*([A-Z]))?(?:\s*[/ -]?\s*(\d{3}))?", s)
     if m:
         res["num"] = m.group(1) or ""
         res["cle"] = m.group(2) or ""
@@ -109,7 +109,7 @@ def parser_matricule_fiscal_complet(mf_str: str) -> dict:
         res["cle_attendue"] = cle_att or ""
     else:
         # Essayer juste 7 chiffres
-        m_num = re.search(r"(\d{7})", s)
+        m_num = re.search(r"(?<!\d)(\d{7})(?!\d)", s)
         if m_num:
             res["num"] = m_num.group(1)
             res["cle"] = calculer_cle_matricule_fiscal(res["num"]) or ""

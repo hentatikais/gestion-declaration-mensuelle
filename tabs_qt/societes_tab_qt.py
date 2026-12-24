@@ -648,7 +648,16 @@ class SocietesTabQt(QWidget):
                 dlg = SocieteDialog(self, self.db_manager, societe=s)
                 if dlg.exec() == QDialog.DialogCode.Accepted:
                     self.load_societes()
-                    self._on_soc_select(row)
+                    # Retrouver la nouvelle ligne après tri alphabétique (en cas de renommage)
+                    new_row = row
+                    for r_i in range(self._soc_table.rowCount()):
+                        it_r = self._soc_table.item(r_i, 0)
+                        if it_r and it_r.data(Qt.ItemDataRole.UserRole) == soc_id:
+                            new_row = r_i
+                            break
+                    if 0 <= new_row < self._soc_table.rowCount():
+                        self._soc_table.selectRow(new_row)
+                        self._on_soc_select(new_row)
         except Exception as e:
             styled_critical(self, "Erreur", str(e))
 
@@ -1817,12 +1826,12 @@ class NewDeclarationDialog(QDialog):
 
                 # Retenues à la source
                 if 'retenues' in selected_set:
-                    from constants import CODES_RETENUES as _CR_all
+                    from constants import CODES_RETENUES as _CR_all, TAUX_RETENUES as _TR_all
                     DEFAULT_RETENUES = list(_CR_all.items())  # 49 codes officiels DGI
                     for code, intitule in DEFAULT_RETENUES:
                         session.add(RetenueSource(
                             declaration_id=d.id, code=code,
-                            intitule=intitule, assiette=0, taux=0, montant=0))
+                            intitule=intitule, assiette=0, taux=_TR_all.get(code, 0.0), montant=0))
 
                 # TFP (Taux & Exonération liés à l'activité de la société - Point 6)
                 if 'tfp' in selected_set:

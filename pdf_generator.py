@@ -735,15 +735,20 @@ class PDFGenerator:
                 self._draw_text(c, 8, 'hotel_base_p8', self.format_number(hotel_base))
                 self._draw_text(c, 8, 'hotel_montant_p8', self.format_number(tm.hotel_montant))
 
-        # Timbre fiscal (section 3 : الوثائق الأخرى + totaux III et IV)
+        # Timbre fiscal (section 3 : الوثائق الأخرى + totaux III et IV) — aligné sur DeclarationMensuelle.calculate_total
         factures_timbre = [f for f in (declaration.factures_vente or []) if (f.timbre or 0) > 0]
-        timbre_total = sum((f.timbre or 0) for f in factures_timbre)
+        if getattr(declaration, "timbre_fiscal", None):
+            timbre_total = sum((t.taxe_due or 0.0) for t in declaration.timbre_fiscal)
+            nb_docs_timbre = sum(int(getattr(t, "nombre_pieces", 0) or 0) for t in declaration.timbre_fiscal) or len(factures_timbre) or 1
+        else:
+            timbre_total = sum((f.timbre or 0.0) for f in factures_timbre)
+            nb_docs_timbre = len(factures_timbre)
         if timbre_total > 0:
             self._draw_text(c, 8, 'timbre_code_doc', '3')
             self._draw_text(c, 8, 'timbre_type_doc', 'فاتورة')
-            self._draw_text(c, 8, 'timbre_nb_docs', str(len(factures_timbre)))
+            self._draw_text(c, 8, 'timbre_nb_docs', str(nb_docs_timbre))
             self._draw_text(c, 8, 'timbre_total', self.format_number(timbre_total))
-            self._draw_text(c, 8, 'timbre_total_nb', str(len(factures_timbre)))
+            self._draw_text(c, 8, 'timbre_total_nb', str(nb_docs_timbre))
             self._draw_text(c, 8, 'timbre_total_iii', self.format_number(timbre_total))
             self._draw_text(c, 8, 'timbre_total_iv', self.format_number(timbre_total))
         c.showPage()
@@ -784,28 +789,28 @@ class PDFGenerator:
             total_tfp = max(total_tfp, 0)
         _draw_recap_row('total_tfp', total_tfp)
 
-        total_foprolos = declaration.foprolos.contribution_due if declaration.foprolos else 0
+        total_foprolos = (declaration.foprolos.contribution_due or 0.0) if declaration.foprolos else 0.0
         _draw_recap_row('total_foprolos', total_foprolos)
 
-        total_dc = declaration.droit_consommation.dc_a_payer if declaration.droit_consommation else 0
+        total_dc = (declaration.droit_consommation.dc_a_payer or 0.0) if declaration.droit_consommation else 0.0
         _draw_recap_row('dc_a_payer_p9', total_dc)
 
-        total_tva = declaration.tva.tva_a_payer if declaration.tva else 0
+        total_tva = (declaration.tva.tva_a_payer or 0.0) if declaration.tva else 0.0
         _draw_recap_row('total_tva', total_tva)
 
-        total_autres = sum(t.montant or 0 for t in declaration.autres_taxes_ca)
+        total_autres = sum((t.montant or 0.0) for t in declaration.autres_taxes_ca)
         _draw_recap_row('total_autres_taxes', total_autres)
 
         _draw_recap_row('total_timbre', timbre_total)
 
         hotel_montant = (
-            (declaration.taxes_municipales.hotel_montant or 0)
+            (declaration.taxes_municipales.hotel_montant or 0.0)
             if (declaration.taxes_municipales and not declaration.taxes_municipales.hotel_exonere)
-            else 0
+            else 0.0
         )
         _draw_recap_row('total_taxes_hotelieres', hotel_montant)
 
-        tcl_montant = declaration.taxes_municipales.tcl_restant_du if declaration.taxes_municipales else 0
+        tcl_montant = (declaration.taxes_municipales.tcl_restant_du or 0.0) if declaration.taxes_municipales else 0.0
         _draw_recap_row('total_tcl', tcl_montant)
 
         _draw_recap_row('total_droit_licence', licence_montant)

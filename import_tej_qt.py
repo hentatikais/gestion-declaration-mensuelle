@@ -1031,7 +1031,15 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
       - RECTIFIÉ sur TEJ → l'ancienne RetenueDetail est remplacée par la nouvelle (nouvelle date création).
       - ACTIF           → création normale.
     """
-    from models import FactureAchat, RetenueSource, RetenueDetail, Tiers, TypeTiers
+    from models import DeclarationMensuelle, FactureAchat, RetenueSource, RetenueDetail, StatutDeclaration, Tiers, TypeTiers
+
+    _dm_target_chk = session.get(DeclarationMensuelle, declaration_id)
+    if _dm_target_chk is not None and _dm_target_chk.statut in (
+        StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE
+    ):
+        raise ValueError(
+            f"Import TEJ impossible : la déclaration cible est déjà {_dm_target_chk.statut.value}."
+        )
 
     if not certificates and not cancelled_certificates:
         return {'total_certs': 0, 'codes': {},
@@ -1064,6 +1072,9 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
             candidates = (session.query(RetenueDetail)
                           .join(DeclarationMensuelle, RetenueDetail.declaration_id == DeclarationMensuelle.id)
                           .filter(DeclarationMensuelle.societe_id == societe_id)
+                          .filter(DeclarationMensuelle.statut.notin_([
+                              StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE
+                          ]))
                           .filter(_or_a(*canc_conds)).all())
 
             rs_updates: Dict[int, RetenueSource] = {}
@@ -1543,6 +1554,7 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
             # Attention : sur TEJ, les certificats rectifiés CHANGENT de Référence.
             # L'ancien certificat est donc identifié par le N° chez le déclarant (num_cert / N° facture) + Bénéficiaire.
             saved_facture_id: Optional[int] = None
+            rel_facs_to_relink: List[Any] = []
             if statut_t == 'Rectifié':
                 from sqlalchemy import or_ as _or_r, and_ as _and_r, func as _func_r
                 from models import DeclarationMensuelle
@@ -1627,8 +1639,10 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
                 facture_achat_id=saved_facture_id
             )
             session.add(det)
-            if statut_t == 'Actif' and locals().get('rel_facs_to_relink'):
-                session.flush()
+            session.flush()
+            if det.id is not None:
+                created_detail_ids.add(det.id)
+            if statut_t == 'Actif' and rel_facs_to_relink:
                 for fa_r in rel_facs_to_relink:
                     fa_r.retenue_detail_id = det.id
                 rel_facs_to_relink = []
@@ -1656,6 +1670,18 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
             old_rs_obj.montant = round(sum(float(d.montant_retenue or 0.0) for d in rem_dets), 3)
     if touched_old_rs_ids:
         session.flush()
+
+    # Recalculer montant_total sur la déclaration cible (et éventuelles déclarations modifiées)
+    from models import DeclarationMensuelle as _DM_tej
+    dm_tgt = session.get(_DM_tej, declaration_id)
+    if dm_tgt is not None:
+        dm_tgt.calculate_total()
+    for old_rs_id in touched_old_rs_ids:
+        old_rs_obj2: Any = session.get(RetenueSource, old_rs_id)
+        if old_rs_obj2 is not None and old_rs_obj2.declaration_id and old_rs_obj2.declaration_id != declaration_id:
+            dm_old = session.get(_DM_tej, old_rs_obj2.declaration_id)
+            if dm_old is not None:
+                dm_old.calculate_total()
 
     # Mettre a jour le compteur apres la boucle (incremente pendant la boucle)
     summary_result['rectifies_remplaces'] = n_rectifies_remplaces

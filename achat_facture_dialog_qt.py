@@ -1197,6 +1197,9 @@ class AchatFactureDialogQt(BaseDialogQt):
                      avec quote-part proportionnelle si plusieurs factures partagent le certificat.
         Priorité 2 : estimation depuis le taux RS par défaut du fournisseur (si applicable).
         """
+        if hasattr(self, "_type_facture_combo") and self._type_facture_combo.currentData() == "Avoir":
+            return (0.0, round(ttc_val, 3), "Aucune RS (Avoir)")
+
         rs_montant = 0.0
         rs_info = "Aucune RS"
 
@@ -1215,7 +1218,7 @@ class AchatFactureDialogQt(BaseDialogQt):
                             float(rd.montant_retenue or 0.0), ttc_val, ttc_list
                         )
                         taux_raw = float(rd.taux_retenue or 0.0)
-                        taux_pct = taux_raw if taux_raw > 0.5 else taux_raw * 100.0
+                        taux_pct = taux_raw if taux_raw >= 0.4 else taux_raw * 100.0
                         if len(ttc_list) > 1:
                             rs_info = f"Certificat RS groupé ({len(ttc_list)} fact. · {taux_pct:.2f}%)"
                         else:
@@ -1238,7 +1241,7 @@ class AchatFactureDialogQt(BaseDialogQt):
                 if tiers is not None and (getattr(tiers, "rs_applicable", False) or force_under_1000):
                     taux_raw = float(getattr(tiers, "rs_defaut_taux", 0.0) or 0.0)
                     if taux_raw > 0.0:
-                        taux_dec = taux_raw / 100.0 if taux_raw > 0.5 else taux_raw
+                        taux_dec = taux_raw / 100.0 if taux_raw >= 0.4 else taux_raw
                 if taux_dec > 0.0:
                     # Seuil légal 1000 DT pour taux < 5%, sauf si forcé par l'utilisateur
                     if force_under_1000 or ttc_val >= 1000.0 or taux_dec >= 0.05:
@@ -1387,7 +1390,7 @@ class AchatFactureDialogQt(BaseDialogQt):
         tiers_id = getattr(tiers, "id", None) if tiers is not None else getattr(f_obj, "fournisseur_tiers_id", None)
 
         try:
-            from models import DeclarationMensuelle, FactureAchat, RetenueSource, RetenueDetail
+            from models import DeclarationMensuelle, FactureAchat, RetenueSource, RetenueDetail, StatutDeclaration
             from constants import CODES_RETENUES
             intitule_map = CODES_RETENUES
             decl_id = getattr(f_obj, "declaration_id", None) or getattr(self, "declaration_id", None)
@@ -1397,6 +1400,12 @@ class AchatFactureDialogQt(BaseDialogQt):
 
             with self._db_session() as session:
                 dm_obj = session.get(DeclarationMensuelle, decl_id)
+                if dm_obj is not None and dm_obj.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
+                    styled_warning(
+                        self, "Déclaration verrouillée",
+                        f"Impossible de reporter la RS : la déclaration est {dm_obj.statut.value}."
+                    )
+                    return
                 intitule_rs = intitule_map.get(code_rs, f"Retenue à la source (Code {code_rs})")
                 rs_row = session.query(RetenueSource).filter_by(declaration_id=decl_id, code=code_rs).first()
                 if rs_row is None:
@@ -1869,7 +1878,15 @@ class AchatFactureDialogQt(BaseDialogQt):
         data = self._collect_data()
         try:
             with self._db_session() as session:
-                from models import FactureAchat
+                from models import DeclarationMensuelle, FactureAchat, StatutDeclaration
+                dm_chk = session.get(DeclarationMensuelle, self.declaration_id)
+                if dm_chk is not None and dm_chk.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
+                    if not silent:
+                        styled_warning(
+                            self, "Déclaration verrouillée",
+                            f"Impossible d'enregistrer : la déclaration est {dm_chk.statut.value}."
+                        )
+                    return
                 if self.facture:
                     f = session.query(FactureAchat).filter_by(id=self.facture.id).first()
                     if not f:

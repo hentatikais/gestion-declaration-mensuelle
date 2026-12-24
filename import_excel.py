@@ -389,8 +389,10 @@ class ExcelImporter:
         code = 1
         for j in range(start_idx+1, len(df)):
             r = df.iloc[j]
-            # Si on arrive à une nouvelle section, on arrête
-            if pd.isna(r[0]) or (pd.notna(r[0]) and 'Total' in str(r[0])):
+            # Si on arrive au Total de la section, on arrête
+            if pd.notna(r[0]) and 'Total' in str(r[0]):
+                break
+            if pd.isna(r[0]):
                 continue
             # Chercher un libellé de taxe
             libelle = str(r[0]) if pd.notna(r[0]) else ''
@@ -777,11 +779,13 @@ class ExcelImporter:
             logger.info(f"Feuilles trouvées : {sheet_names}")
             
             # ── Récupérer le societe_id depuis la déclaration ────────────
-            from models import DeclarationMensuelle
+            from models import DeclarationMensuelle, StatutDeclaration
             decl = self.session.query(DeclarationMensuelle).filter_by(id=declaration_id).first()
             if not decl:
                 logger.error(f"Déclaration {declaration_id} introuvable.")
                 return {'nb_imported': 0, 'nb_errors': 1, 'error': 'Déclaration introuvable'}
+            if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
+                return {'nb_imported': 0, 'nb_errors': 1, 'error': f'Déclaration verrouillée ({decl.statut.value})'}
             societe_id = decl.societe_id
             
             # ── Stratégie 1 : Format Classeur1 avec Feuil1 (TVA) + Feuil2 (factures) ──
@@ -817,6 +821,8 @@ class ExcelImporter:
                         logger.info(f"✅ {nb} factures trouvées dans '{sn}' (ancien format)")
             
             if total_imported > 0:
+                self.session.flush()
+                decl.calculate_total()
                 self.session.commit()
                 logger.info(f"🎯 Import terminé avec succès : {total_imported} factures ajoutées.")
             else:
@@ -849,7 +855,8 @@ class ExcelImporter:
             df_tva.columns = [str(c).lower().strip() for c in df_tva.columns]
             for _, row in df_tva.iterrows():
                 numfac = str(row.get('numfac', '')).strip()
-                taux = int(row.get('tauxtva', 0) or 0)
+                _t_raw = float(row.get('tauxtva', 0) or 0)
+                taux = round(_t_raw * 100.0, 2) if (0.0 < _t_raw < 1.0) else round(_t_raw, 2)
                 assiette = float(row.get('assiette', 0) or 0)
                 montant = float(row.get('montant', 0) or 0)
                 fodec = float(row.get('mntfodec', 0) or 0)
@@ -898,26 +905,39 @@ class ExcelImporter:
                 base_7 = 0.0; tva_7_val = 0.0
                 base_13 = 0.0; tva_13_val = 0.0
                 base_19 = 0.0; tva_19_val = 0.0
+                base_7_5 = 0.0; tva_7_5_val = 0.0
+                base_15 = 0.0; tva_15_val = 0.0
+                base_22_5 = 0.0; tva_22_5_val = 0.0
                 base_fodec = 0.0
                 ventes_export = 0.0
                 ventes_suspens = 0.0
                 
                 if numfac in tva_by_fac:
                     for taux, vals in tva_by_fac[numfac].items():
-                        if taux == 7:
+                        if abs(taux - 7.0) < 0.05:
                             base_7 = sign * abs(vals['base'])
                             tva_7_val = sign * abs(vals['tva'])
-                        elif taux == 13:
+                        elif abs(taux - 13.0) < 0.05:
                             base_13 = sign * abs(vals['base'])
                             tva_13_val = sign * abs(vals['tva'])
-                        elif taux == 19:
+                        elif abs(taux - 19.0) < 0.05:
                             base_19 = sign * abs(vals['base'])
                             tva_19_val = sign * abs(vals['tva'])
+                        elif abs(taux - 7.5) < 0.05:
+                            base_7_5 = sign * abs(vals['base'])
+                            tva_7_5_val = sign * abs(vals['tva'])
+                        elif abs(taux - 15.0) < 0.05:
+                            base_15 = sign * abs(vals['base'])
+                            tva_15_val = sign * abs(vals['tva'])
+                        elif abs(taux - 22.5) < 0.05:
+                            base_22_5 = sign * abs(vals['base'])
+                            tva_22_5_val = sign * abs(vals['tva'])
                         elif taux == 0:
                             # TVA 0% = exonéré ou suspension
                             ventes_suspens = sign * abs(vals['base'])
                         
-                        base_fodec += sign * abs(vals.get('fodec', 0))
+                        if abs(vals.get('fodec', 0)) > 0:
+                            base_fodec += sign * abs(vals.get('base', 0))
                 else:
                     # Si pas de détail TVA, mettre tout en base_19 par défaut
                     if abs(total_ht) > 0:
@@ -1144,6 +1164,8 @@ class ExcelImporter:
             # Importer les factures détaillées
             self.import_factures_details(filepath, declaration.id)
 
+            self.session.flush()
+            declaration.calculate_total()
             self.session.commit()
             logger.info(f"Déclaration importée: {societe.raison_sociale} - {mois:02d}/{annee}")
             return declaration

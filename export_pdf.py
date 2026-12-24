@@ -137,15 +137,25 @@ class PDFExporter(QObject):
             story.append(Paragraph(info_text, subtitle_style))
             story.append(Spacer(1, 10*mm))
             
-            # Calculer les totaux
+            # Calculer les totaux (alignés sur DeclarationMensuelle.calculate_total)
             total_tva = (tva.tva_a_payer or 0.0) if tva else 0.0
             total_retenues = sum(r.montant or 0.0 for r in retenues)
-            total_tfp = (tfp.taxe_due or 0.0) if tfp else 0.0
+            if tfp:
+                total_tfp = (
+                    float(tfp.reste_a_payer)
+                    if getattr(tfp, "reste_a_payer", None) is not None
+                    else max(0.0, float(tfp.taxe_due or 0.0) - float(getattr(tfp, "avance_formation", 0.0) or 0.0))
+                )
+            else:
+                total_tfp = 0.0
             total_foprolos = (foprolos.contribution_due or 0.0) if foprolos else 0.0
-            total_dc = (droit_conso.total_dc or 0.0) if droit_conso else 0.0
+            total_dc = (droit_conso.dc_a_payer or 0.0) if droit_conso else 0.0
             total_mun = (taxes_mun.total_municipal or 0.0) if taxes_mun else 0.0
             total_autres = sum(t.montant or 0.0 for t in autres_taxes)
-            total_timbre = sum(f.timbre or 0.0 for f in declaration.factures_vente) if declaration.factures_vente else 0.0
+            if getattr(declaration, "timbre_fiscal", None):
+                total_timbre = sum((t.taxe_due or 0.0) for t in declaration.timbre_fiscal)
+            else:
+                total_timbre = sum(f.timbre or 0.0 for f in declaration.factures_vente) if declaration.factures_vente else 0.0
             
             if hasattr(declaration, 'calculate_total'):
                 total_general = declaration.calculate_total()

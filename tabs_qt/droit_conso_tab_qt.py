@@ -123,6 +123,7 @@ class DroitConsoTabQt(QWidget):
             lbl.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
             ag.addWidget(lbl, 0, c)
 
+        self._ach_montant_spins: dict[str, QDoubleSpinBox] = {}
         for r, (label, b_attr, m_attr) in enumerate([
             ("Achats locaux",   "achats_locaux_base",    "achats_locaux_montant"),
             ("Achats importés", "achats_importes_base",  "achats_importes_montant"),
@@ -133,9 +134,10 @@ class DroitConsoTabQt(QWidget):
             b_spin.valueChanged.connect(self._recalc_totals)
             self._prod_spins[b_attr] = b_spin
             ag.addWidget(b_spin, r, 1)
-            m_lbl = self._result_lbl()
-            self._prod_lbls[m_attr] = m_lbl
-            ag.addWidget(m_lbl, r, 2)
+            m_spin = self._spin()
+            m_spin.valueChanged.connect(self._recalc_totals)
+            self._ach_montant_spins[m_attr] = m_spin
+            ag.addWidget(m_spin, r, 2)
 
         vl.addWidget(ach_box)
 
@@ -227,8 +229,8 @@ class DroitConsoTabQt(QWidget):
             float(self._prod_lbls[m_attr].text().replace(" D", ""))
             for _, _, _, m_attr, _, _ in DC_PRODUCTS
         )
-        ta = (self._prod_spins.get("achats_locaux_base", _NullSpin()).value() +
-              self._prod_spins.get("achats_importes_base", _NullSpin()).value())
+        ta = (self._ach_montant_spins.get("achats_locaux_montant", _NullSpin()).value() +
+              self._ach_montant_spins.get("achats_importes_montant", _NullSpin()).value())
         report = self._report_spin.value()
         recup  = self._recuperes_spin.value()
         dc = round(max(0, tv - ta - report - recup), 3)
@@ -257,6 +259,33 @@ class DroitConsoTabQt(QWidget):
 
     def _populate(self, dc):
         if not dc:
+            for _, q_attr, t_attr, m_attr, _, _ in DC_PRODUCTS:
+                self._prod_spins[q_attr].blockSignals(True)
+                self._prod_spins[q_attr].setValue(0.0)
+                self._prod_spins[q_attr].blockSignals(False)
+                self._prod_taux[t_attr].blockSignals(True)
+                self._prod_taux[t_attr].setValue(0.0)
+                self._prod_taux[t_attr].blockSignals(False)
+                self._prod_lbls[m_attr].setText("0.000 D")
+            for b_attr in ("achats_locaux_base", "achats_importes_base"):
+                if b_attr in self._prod_spins:
+                    self._prod_spins[b_attr].blockSignals(True)
+                    self._prod_spins[b_attr].setValue(0.0)
+                    self._prod_spins[b_attr].blockSignals(False)
+            for m_attr in ("achats_locaux_montant", "achats_importes_montant"):
+                if m_attr in self._ach_montant_spins:
+                    self._ach_montant_spins[m_attr].blockSignals(True)
+                    self._ach_montant_spins[m_attr].setValue(0.0)
+                    self._ach_montant_spins[m_attr].blockSignals(False)
+            self._report_spin.blockSignals(True)
+            self._report_spin.setValue(0.0)
+            self._report_spin.blockSignals(False)
+            self._recuperes_spin.blockSignals(True)
+            self._recuperes_spin.setValue(0.0)
+            self._recuperes_spin.blockSignals(False)
+            self._total_ventes_lbl.setText("0.000 D")
+            self._total_achats_lbl.setText("0.000 D")
+            self._dc_a_payer_lbl.setText("0.000 D")
             return
         for _, q_attr, t_attr, m_attr, _, _ in DC_PRODUCTS:
             self._prod_spins[q_attr].blockSignals(True)
@@ -273,6 +302,11 @@ class DroitConsoTabQt(QWidget):
                 self._prod_spins[b_attr].blockSignals(True)
                 self._prod_spins[b_attr].setValue(getattr(dc, b_attr, 0) or 0)
                 self._prod_spins[b_attr].blockSignals(False)
+        for m_attr in ("achats_locaux_montant", "achats_importes_montant"):
+            if m_attr in self._ach_montant_spins:
+                self._ach_montant_spins[m_attr].blockSignals(True)
+                self._ach_montant_spins[m_attr].setValue(getattr(dc, m_attr, 0) or 0)
+                self._ach_montant_spins[m_attr].blockSignals(False)
 
         self._report_spin.blockSignals(True)
         self._report_spin.setValue(dc.report_mois_precedent or 0)
@@ -309,10 +343,10 @@ class DroitConsoTabQt(QWidget):
         if not decl:
             return False
         try:
-            from models import DroitConsommation, DeclarationMensuelle
+            from models import DroitConsommation, DeclarationMensuelle, StatutDeclaration
             with self._db_session() as session:
                 d = session.query(DeclarationMensuelle).filter_by(id=decl.id).first()
-                if not d:
+                if not d or d.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
                     return False
                 dc = d.droit_consommation
                 if dc is None:
@@ -324,10 +358,14 @@ class DroitConsoTabQt(QWidget):
                     setattr(dc, m_attr, round(self._prod_spins[q_attr].value() * self._prod_taux[t_attr].value(), 3))
                 ach_loc_val = self._prod_spins.get("achats_locaux_base", _NullSpin()).value()
                 ach_imp_val = self._prod_spins.get("achats_importes_base", _NullSpin()).value()
+                ach_loc_mt = self._ach_montant_spins.get("achats_locaux_montant", _NullSpin()).value()
+                ach_imp_mt = self._ach_montant_spins.get("achats_importes_montant", _NullSpin()).value()
                 dc.achats_locaux_base = ach_loc_val
                 dc.achats_importes_base = ach_imp_val
-                dc.achats_locaux_montant = ach_loc_val
-                dc.achats_importes_montant = ach_imp_val
+                dc.achats_locaux_montant = ach_loc_mt
+                dc.achats_importes_montant = ach_imp_mt
+                dc.total_base_achats = round(ach_loc_val + ach_imp_val, 3)
+                dc.total_montant_achats = round(ach_loc_mt + ach_imp_mt, 3)
                 dc.report_mois_precedent = self._report_spin.value()
                 dc.montants_recuperes    = self._recuperes_spin.value()
                 try:
@@ -337,7 +375,7 @@ class DroitConsoTabQt(QWidget):
                 dc.dc_a_payer = dc_val
                 dc.reste_du   = dc_val
                 dc.total_ventes_dc = sum(float(self._prod_lbls[m_attr].text().replace(" D", "")) for _, _, _, m_attr, _, _ in DC_PRODUCTS)
-                dc.total_achats_dc = round(ach_loc_val + ach_imp_val, 3)
+                dc.total_achats_dc = round(ach_loc_mt + ach_imp_mt, 3)
                 session.flush()
                 d.calculate_total()
             self.refresh_callback()
