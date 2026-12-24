@@ -1,4 +1,4 @@
-# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-beta.7 (Qt Edition)
+# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-rc.1 (Qt Edition)
 
 > **Target Audience:** Accountants, financial managers, accounting firms, and business owners in Tunisia.  
 > **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Multi-role Third-Party Directory, Payroll (CNSS · IRPP · CSS), IRPP / Corporate Tax & Provisional Installments, Annual Dashboard, and Accounting Exports.
@@ -26,7 +26,7 @@
 17. [What's New in Version 0.9.6](#17-whats-new-in-version-096)
 18. [What's New in Version 1.0.0-beta.1](#18-whats-new-in-version-100-beta1)
 19. [What's New in Version 1.0.0-beta.2](#19-whats-new-in-version-100-beta2)
-20. [What's New in Version 1.0.0-beta.7](#20-whats-new-in-version-100-beta7)
+20. [What's New in Version 1.0.0-rc.1](#20-whats-new-in-version-100-rc1)
 
 ---
 
@@ -547,7 +547,16 @@ Accessible from the **Declaration** menu:
 
 ---
 
-## 20. What's New in Version 1.0.0-beta.7
+## 20. What's New in Version 1.0.0-rc.1
+
+### 20.1 Business-Oriented Menu Bar, Simple Invoice Excel Import (FODEC & Discrepancy Control) & Payroll RC1 Hardening
+* **Reorganized 8-Menu Bar**: `File`, `Taxation`, `Payroll & HR`, `Treasury`, `Third Parties`, `Dashboard`, `Administration`, and `Help` — 1-click access to daily workflows.
+* **Simple Invoice Excel Import (Purchases & Sales) + Sample `.xlsx` Download**: complements PolySoft (`Classeur1.xlsx`) with a clean 1-row = 1-invoice format, downloadable sample workbook, full **1% FODEC** support (added to 19%/13%/7% VAT base), duplicate prevention, auto Third-Party creation, and **VAT/TTC discrepancy control** (≤ 0.010 DT rounding tolerance + option to keep Excel amounts or auto-recalculate).
+* **Payroll & Collective Agreements RC1 Hardening**: in-journal echelon advancement alert with multi-step catch-up using exact dated grid versions, multi-grid revalorisation (convention or all conventions), accurate hourly/daily `salaire_brut_mensuel`, and real 8 h/day hours persistence.
+
+---
+
+### 20.2 Previous — Version 1.0.0-beta.7
 
 ### 20.1 Hourly & Daily Payroll, Collective Agreements (1–3 Grids) & Per-Employee Allowances
 * **Hourly (`DT/h`) & Daily (`DT/day`) Payroll on Real Monthly Hours/Days**: full support for *Monthly*, *Daily*, and *Hourly* employees in the employee card, payroll journal (**8 h/real workday**: 192 h to 216 h depending on the month, plus manual worked-hours override), and PDF payslip.

@@ -362,6 +362,53 @@ def calculer_anciennete_echelon(
     }
 
 
+def _resolve_version_salaire_base(
+    session: Any,
+    grille_id: int,
+    categorie: str,
+    echelon: str,
+    ref_date: date,
+    fallback: float = 0.0,
+) -> float:
+    """Résout le salaire de base d'un couple (catégorie, échelon) depuis la version datée
+    de `GrilleSalaireVersion` active à `ref_date` (évite d'appliquer une version future 2027/2028)."""
+    sb_out = float(fallback or 0.0)
+    try:
+        ver_eff = (
+            session.query(GrilleSalaireVersion)
+            .filter(
+                GrilleSalaireVersion.grille_id == grille_id,
+                GrilleSalaireVersion.date_effet <= ref_date,
+            )
+            .order_by(GrilleSalaireVersion.date_effet.desc(), GrilleSalaireVersion.id.desc())
+            .first()
+        )
+        if ver_eff is None:
+            ver_eff = (
+                session.query(GrilleSalaireVersion)
+                .filter(GrilleSalaireVersion.grille_id == grille_id)
+                .order_by(GrilleSalaireVersion.date_effet.asc(), GrilleSalaireVersion.id.asc())
+                .first()
+            )
+        if ver_eff is not None:
+            vals_v = json.loads(str(getattr(ver_eff, "valeurs_json", "[]") or "[]"))
+            ck_n = (categorie or "").strip().lower()
+            ek_n = (echelon or "").strip().lower()
+            for it_v in vals_v:
+                if (
+                    isinstance(it_v, dict)
+                    and str(it_v.get("categorie", "")).strip().lower() == ck_n
+                    and str(it_v.get("echelon", "")).strip().lower() == ek_n
+                ):
+                    v_sb = float(it_v.get("salaire_base", 0.0) or 0.0)
+                    if v_sb > 0.0:
+                        sb_out = v_sb
+                    break
+    except Exception:
+        pass
+    return sb_out
+
+
 def avancer_echelon_salarie(
     session: Any,
     sal: Any,
@@ -400,42 +447,14 @@ def avancer_echelon_salarie(
 
     sal.echelon_salarie = next_ligne.echelon
     sal.date_dernier_echelon = date_effet
-    # Résoudre le salaire depuis la version datée active à `date_effet` (évite d'appliquer une version future 2027/2028)
-    sb_grille = float(next_ligne.salaire_base or 0.0)
-    try:
-        ver_eff = (
-            session.query(GrilleSalaireVersion)
-            .filter(
-                GrilleSalaireVersion.grille_id == next_ligne.grille_id,
-                GrilleSalaireVersion.date_effet <= date_effet,
-            )
-            .order_by(GrilleSalaireVersion.date_effet.desc(), GrilleSalaireVersion.id.desc())
-            .first()
-        )
-        if ver_eff is None:
-            # Si date_effet précède la plus ancienne version enregistrée, prendre la version initiale (la plus ancienne)
-            ver_eff = (
-                session.query(GrilleSalaireVersion)
-                .filter(GrilleSalaireVersion.grille_id == next_ligne.grille_id)
-                .order_by(GrilleSalaireVersion.date_effet.asc(), GrilleSalaireVersion.id.asc())
-                .first()
-            )
-        if ver_eff is not None:
-            vals_v = json.loads(str(getattr(ver_eff, "valeurs_json", "[]") or "[]"))
-            ck_n = (next_ligne.categorie or "").strip().lower()
-            ek_n = (next_ligne.echelon or "").strip().lower()
-            for it_v in vals_v:
-                if (
-                    isinstance(it_v, dict)
-                    and str(it_v.get("categorie", "")).strip().lower() == ck_n
-                    and str(it_v.get("echelon", "")).strip().lower() == ek_n
-                ):
-                    v_sb = float(it_v.get("salaire_base", 0.0) or 0.0)
-                    if v_sb > 0.0:
-                        sb_grille = v_sb
-                    break
-    except Exception:
-        pass
+    sb_grille = _resolve_version_salaire_base(
+        session,
+        int(next_ligne.grille_id),
+        str(next_ligne.categorie or ""),
+        str(next_ligne.echelon or ""),
+        date_effet,
+        fallback=float(next_ligne.salaire_base or 0.0),
+    )
     if sb_grille > 0:
         g_obj = session.query(GrilleSalaire).filter_by(id=next_ligne.grille_id).first()
         sal.salaire_base = convertir_salaire_grille_pour_salarie(
@@ -3523,14 +3542,17 @@ class GrillesSalairesDialogQt(QDialog):
                     sal.id, sal.nom or "", g_nom,
                     sal.categorie_salarie or "—", sal.echelon_salarie or "—",
                     d_deb_s, anc_s, elig_s, anc_info["est_eligible"],
-                    float(sal.salaire_base or 0.0), sal.total_primes, sal.salaire_brut_mensuel,
+                    float(sal.salaire_base or 0.0),
+                    str(getattr(sal, "mode_remuneration", None) or "MENSUEL").upper(),
+                    sal.total_primes, sal.salaire_brut_mensuel,
                 ))
 
         self._tbl_aff.setRowCount(0)
         R = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
         C = Qt.AlignmentFlag.AlignCenter
         L = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
-        for tid, nom, g_nom, cat, ech, d_deb_s, anc_s, elig_s, is_elig, base, prm, brut in rows_data:
+        _u_sfx = {"HORAIRE": " D/h", "JOURNALIER": " D/j", "MENSUEL": " D"}
+        for tid, nom, g_nom, cat, ech, d_deb_s, anc_s, elig_s, is_elig, base, m_rem, prm, brut in rows_data:
             r = self._tbl_aff.rowCount()
             self._tbl_aff.insertRow(r)
             it0 = QTableWidgetItem(nom)
@@ -3539,7 +3561,7 @@ class GrillesSalairesDialogQt(QDialog):
             self._tbl_aff.setItem(r, 0, it0)
             for col, (val, al) in enumerate([
                 (g_nom, L), (cat, C), (ech, C), (d_deb_s, C), (anc_s, C),
-                (elig_s, C), (_fmt_dt(base), R), (_fmt_dt(prm), R), (_fmt_dt(brut), R),
+                (elig_s, C), (_fmt_dt(base) + _u_sfx.get(m_rem, " D"), R), (_fmt_dt(prm), R), (_fmt_dt(brut), R),
             ], start=1):
                 it = QTableWidgetItem(val)
                 it.setTextAlignment(al)
@@ -3600,9 +3622,17 @@ class GrillesSalairesDialogQt(QDialog):
                     if (gid_eff and cat and ech) else None
                 )
                 if apply_sal and lg is not None:
-                    if float(getattr(lg, "salaire_base", 0.0) or 0.0) > 0:
+                    sb_aff = _resolve_version_salaire_base(
+                        s,
+                        int(gid_eff),
+                        cat,
+                        ech,
+                        date.today(),
+                        fallback=float(getattr(lg, "salaire_base", 0.0) or 0.0),
+                    ) if gid_eff else float(getattr(lg, "salaire_base", 0.0) or 0.0)
+                    if sb_aff > 0:
                         sal.salaire_base = convertir_salaire_grille_pour_salarie(
-                            float(getattr(lg, "salaire_base", 0.0) or 0.0),
+                            sb_aff,
                             mode_grille=str(getattr(g_eff, "mode_remuneration", None) or "MENSUEL") if g_eff is not None else "MENSUEL",
                             mode_salarie=str(getattr(sal, "mode_remuneration", None) or "MENSUEL"),
                             regime_horaire=str(getattr(g_eff, "regime_horaire", None) or "48h") if g_eff is not None else "48h",

@@ -348,7 +348,9 @@ def test_ui_mainwindow_navigation_antiboucle_theme_i18n(qapp_session, tmp_path, 
 
     mw = MainWindowQt(db, current_user=user)
     menu_titles = [a.text().replace("&&", "&") for a in mw.menuBar().actions()]
-    assert any("Tiers & Bénéficiaires" in t for t in menu_titles)
+    assert any("Tiers" in t for t in menu_titles)
+    assert any("Paie & RH" in t for t in menu_titles)
+    assert any("Trésorerie" in t for t in menu_titles)
     assert "Bénéficiaires" not in menu_titles
 
     soc_tab = SocietesTabQt(db, mw)

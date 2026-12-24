@@ -281,4 +281,50 @@ def test_paie_horaire_et_journaliere_jours_et_heures_reels_du_mois():
     assert res_j_27["primes_prorata"] == 100.0
 
 
+def test_tiers_salaire_brut_mensuel_par_mode():
+    s_m = Tiers(nom="M", type_tiers=TypeTiers.SALARIE, mode_remuneration="MENSUEL", salaire_base=745.627, prime_transport=106.975, prime_presence=20.106)
+    s_j = Tiers(nom="J", type_tiers=TypeTiers.SALARIE, mode_remuneration="JOURNALIER", salaire_base=40.0, prime_transport=100.0)
+    s_h = Tiers(nom="H", type_tiers=TypeTiers.SALARIE, mode_remuneration="HORAIRE", salaire_base=3.945, prime_transport=106.975, prime_presence=20.106, autres_primes=12.350)
+    assert s_m.salaire_brut_mensuel == 872.708
+    assert s_j.salaire_brut_mensuel == 1140.0
+    assert s_h.salaire_brut_mensuel == 959.991
+
+
+def test_avancement_echelon_resout_version_datee_et_non_future():
+    from datetime import date
+    from models import GrilleSalaire, GrilleSalaireLigne
+    from grilles_salaires_dialog_qt import (
+        avancer_echelon_salarie,
+        creer_version_grille,
+        ensure_initial_grille_version,
+    )
+
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    Session = sessionmaker(bind=engine)
+    with Session() as s:
+        g = GrilleSalaire(nom="Bois H", convention="Bois", regime_horaire="48h", mode_remuneration="HORAIRE", date_effet=date(2026, 1, 1))
+        s.add(g)
+        s.flush()
+        s.add_all([
+            GrilleSalaireLigne(grille_id=g.id, categorie="Cat. 1", echelon="Éch. 1", salaire_base=3.612, duree_mois_echelon=12),
+            GrilleSalaireLigne(grille_id=g.id, categorie="Cat. 1", echelon="Éch. 2", salaire_base=3.639, duree_mois_echelon=12),
+        ])
+        s.flush()
+        ensure_initial_grille_version(s, int(g.id))  # type: ignore[arg-type]
+        # Créer une version future 2028 (+10%) qui met à jour GrilleSalaireLigne
+        creer_version_grille(s, int(g.id), date(2028, 1, 1), "POURCENTAGE", valeur=10.0, motif="Future 2028")  # type: ignore[arg-type]
+
+        sal = Tiers(nom="OUVRIER", type_tiers=TypeTiers.SALARIE, mode_remuneration="HORAIRE", grille_salaire_id=g.id, categorie_salarie="Cat. 1", echelon_salarie="Éch. 1", salaire_base=3.612, date_dernier_echelon=date(2025, 1, 1))
+        s.add(sal)
+        s.flush()
+        lgs = s.query(GrilleSalaireLigne).filter_by(grille_id=g.id).all()
+        h = avancer_echelon_salarie(s, sal, lgs, date(2026, 12, 15))
+        assert h is not None
+        assert sal.echelon_salarie == "Éch. 2"
+        # Doit prendre 3.639 (version 2026) et NON 4.003 (version future 2028)
+        assert sal.salaire_base == 3.639
+
+
+
 

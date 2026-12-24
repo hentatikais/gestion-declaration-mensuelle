@@ -35,7 +35,7 @@ _LANG_BADGE_COLORS: dict[str, tuple[str, str]] = {
 _LEADING_MENU_EMOJIS = (
     "📤", "📥", "⏭️", "🏛️", "📈", "🏗️", "🧾", "💼", "📋", "📅",
     "📊", "🔍", "⚡", "⚠️", "🗄️", "🎨", "📖", "🔄", "📄", "🌐",
-    "🏠", "💿", "💡", "💳", "📑", "🏥", "✍️", "🌴", "📜",
+    "🏠", "💿", "💡", "💳", "📑", "🏥", "✍️", "🌴", "📜", "⚙️", "👤", "🛠️",
     "🇫🇷", "🇹🇳", "🇬🇧",
 )
 
@@ -450,20 +450,6 @@ class MainWindowQt(QMainWindow):
                 sub.setIcon(_menu_icon(icon))
             return sub
 
-        # ── Fichier ───────────────────────────────────────────────────────
-        m_file = mb.addMenu(tr("Fichier"))
-        m_file.addAction(act("Exporter CSV comptable", self._open_export_widget, "Ctrl+E", "📊"))
-        m_file.addAction(act("📤 Exporter TEJ XML (Retenues)", self._export_tej_xml, icon="📤"))
-        m_file.addAction(act("Rapport annuel Excel", self._open_annual_report, icon="📈"))
-        m_file.addSeparator()
-        m_file.addAction(act("Imprimer PDF (Ctrl+P)", self._menu_print_pdf, "Ctrl+P", "🖨️"))
-        m_file.addSeparator()
-        m_file.addAction(act("📥 Importer Excel (DM)", self._open_import_excel, icon="📥"))
-        m_file.addAction(act("📥 Importer Classeur1 ventes", self._open_import_excel, icon="📥"))
-        m_file.addAction(act("📥 Charger taxes depuis Excel", self._charger_taxes_depuis_excel, icon="📥"))
-        m_file.addSeparator()
-        m_file.addAction(act("Quitter", self.close, "Ctrl+Q", "🚪"))
-
         # Détermination des droits une seule fois
         guest    = self.is_guest
         is_admin = (
@@ -478,39 +464,51 @@ class MainWindowQt(QMainWindow):
                 a.setToolTip("Non disponible en mode lecture seule")
             return a
 
-        # ── Déclaration (regroupé par nature) ──────────────────────────────
-        m_decl = mb.addMenu(tr("Déclaration"))
+        # ── 1. Fichier (opérations documentaires & échanges) ──────────────
+        m_file = mb.addMenu(tr("Fichier"))
+        m_file.addAction(rw_act("Sauvegarder (Ctrl+S)", self.save_current_declaration, "Ctrl+S", "💾"))
+        m_file.addAction(act("Imprimer PDF (Ctrl+P)", self._menu_print_pdf, "Ctrl+P", "🖨️"))
+        m_file.addSeparator()
+        m_file.addAction(act("Exporter CSV comptable", self._open_export_widget, "Ctrl+E", "📊"))
+        m_file.addAction(act("Rapport annuel Excel", self._open_annual_report, icon="📈"))
+        m_file.addSeparator()
+        m_file.addAction(act("📥 Importer depuis Excel…", self._open_import_excel, icon="📥"))
+        m_file.addAction(act("📥 Charger taxes depuis Excel", self._charger_taxes_depuis_excel, icon="📥"))
+        m_file.addSeparator()
+        m_file.addAction(rw_act("Sauvegarder société", self._backup_societe, icon="💾"))
+        m_file.addAction(rw_act("Restaurer société", self._restore_societe, icon="📂"))
+        m_file.addSeparator()
+        m_file.addAction(act("Quitter", self.close, "Ctrl+Q", "🚪"))
 
-        # 1. Déclaration Mensuelle
-        m_dm = add_submenu(m_decl, "📄 Déclaration Mensuelle", "📄")
-        m_dm.addAction(rw_act("Sauvegarder (Ctrl+S)", self.save_current_declaration, "Ctrl+S", "💾"))
-        m_dm.addAction(act("Recalculer (F5)",
-                           lambda: self.bridge.data_refreshed.emit(), "F5", "🔄"))
-        m_dm.addAction(rw_act("⏭️ Préparer mois suivant…", self._prepare_next_month, icon="⏭️"))
-        m_dm.addSeparator()
-        m_dm.addAction(rw_act("Valider déclaration", self._menu_validate, icon="✅"))
-        m_dm.addAction(rw_act("Enregistrer paiement", self._menu_pay, icon="💳"))
-        m_dm.addAction(rw_act("Créer rectificative", self._menu_rectify, icon="📝"))
-        m_dm.addSeparator()
-        m_dm.addAction(rw_act("Type de déclaration…", self._select_type_declaration, icon="🏷️"))
-        m_dm.addAction(rw_act("Taxes applicables…", self._show_tax_selection_dialog, icon="⚖️"))
-        m_dm.addAction(rw_act("Init retenues par défaut", self._init_default_retenues, icon="🧰"))
-        m_dm.addAction(rw_act("Init taxes CA par défaut", self._init_default_autres_taxes, icon="🧮"))
+        # ── 2. Fiscalité (Mensuelle & Annuelle) ───────────────────────────
+        m_fisc = mb.addMenu(tr("Fiscalité"))
+        m_fisc.addAction(act("Recalculer (F5)", lambda: self.bridge.data_refreshed.emit(), "F5", "🔄"))
+        m_fisc.addAction(rw_act("⏭️ Préparer mois suivant…", self._prepare_next_month, icon="⏭️"))
+        m_fisc.addAction(act("📤 Exporter TEJ XML (Retenues)", self._export_tej_xml, icon="📤"))
+        m_fisc.addSeparator()
+        m_fisc.addAction(rw_act("Valider déclaration", self._menu_validate, icon="✅"))
+        m_fisc.addAction(rw_act("Enregistrer paiement", self._menu_pay, icon="💳"))
+        m_fisc.addAction(rw_act("Créer rectificative", self._menu_rectify, icon="📝"))
+        m_fisc.addSeparator()
+        m_dm_cfg = add_submenu(m_fisc, "⚙️ Options déclaration mensuelle", "⚙️")
+        m_dm_cfg.addAction(rw_act("Type de déclaration…", self._select_type_declaration, icon="🏷️"))
+        m_dm_cfg.addAction(rw_act("Taxes applicables…", self._show_tax_selection_dialog, icon="⚖️"))
+        m_dm_cfg.addAction(rw_act("Init retenues par défaut", self._init_default_retenues, icon="🧰"))
+        m_dm_cfg.addAction(rw_act("Init taxes CA par défaut", self._init_default_autres_taxes, icon="🧮"))
+        m_fisc.addSeparator()
+        m_fisc.addAction(act("🏛️ IRPP / IS & Acomptes provisionnels…", self._open_irpp_is_acomptes, icon="🏛️"))
+        m_fisc.addAction(act("📋 Déclaration Employeur (Annuelle · Template officiel & DGI)…", self._generate_dec_employeur, icon="📋"))
+        m_fisc.addSeparator()
+        m_fisc.addAction(act("📈 État de Résultat Comptable & Fiscal…", self._open_etat_resultat, icon="📈"))
+        m_fisc.addAction(rw_act("🏗️ Immobilisations & Amortissements…", self._open_immobilisations, icon="🏗️"))
+        m_fisc.addAction(rw_act("🧾 Frais Généraux & Charges Diverses…", self._open_charges_diverses, icon="🧾"))
 
-        # 2. IRPP / IS & Déclaration Employeur (Fiscalité annuelle)
-        m_irpp = add_submenu(m_decl, "🏛️ IRPP / IS & Acomptes", "🏛️")
-        m_irpp.addAction(act("🏛️ IRPP / IS & Acomptes provisionnels…", self._open_irpp_is_acomptes, icon="🏛️"))
-        m_irpp.addAction(act("📋 Déclaration Employeur (Annuelle · Template officiel & DGI)…", self._generate_dec_employeur, icon="📋"))
-        m_irpp.addSeparator()
-        m_irpp.addAction(act("📈 État de Résultat Comptable & Fiscal…", self._open_etat_resultat, icon="📈"))
-        m_irpp.addAction(rw_act("🏗️ Immobilisations & Amortissements…", self._open_immobilisations, icon="🏗️"))
-        m_irpp.addAction(rw_act("🧾 Frais Généraux & Charges Diverses…", self._open_charges_diverses, icon="🧾"))
-
-        # 3. Paie & CNSS
-        m_emp = add_submenu(m_decl, "💼 Paie & CNSS", "💼")
+        # ── 3. Paie & RH ──────────────────────────────────────────────────
+        m_emp = mb.addMenu(_escape_qt_ampersand(tr("Paie & RH")))
         m_emp.addAction(rw_act("💼 Saisie de la Paie (RS · TFP · FOPROLOS)…", self._open_paie_mensuelle, icon="💼"))
         m_emp.addAction(rw_act("📜 Conventions Collectives, Grilles & Augmentations…", self._open_grilles_salaires, icon="📜"))
         m_emp.addAction(rw_act("🌴 Congés Payés & Absences Exceptionnelles…", self._open_conges_absences, icon="🌴"))
+        m_emp.addSeparator()
         m_emp.addAction(act("💿 Déclaration Trimestrielle CNSS (DS — Manuel & CD)…", self._open_cnss_trimestrielle, icon="💿"))
         m_emp_docs = add_submenu(m_emp, "📑 Imprimés Salariés & CNSS", "📑")
         m_emp_docs.addAction(act("📄 Certificat de Retenue IRPP Salarié (Annuel)…", lambda: self._open_documents_salaries(0), icon="📄"))
@@ -519,23 +517,15 @@ class MainWindowQt(QMainWindow):
         m_emp_docs.addAction(act("🧾 Attestation des Salaires Déclarés (CNSS P 02)…", lambda: self._open_documents_salaries(3), icon="🧾"))
         m_emp_docs.addAction(act("✍️ Attestation de Travail (FR / شهادة عمل)…", lambda: self._open_documents_salaries(4), icon="✍️"))
 
-        # 3b. Contrats de Location & Loyers (Charges & Produits)
-        m_loyers = add_submenu(m_decl, "🏠 Contrats de Location & Loyers", "🏠")
-        m_loyers.addAction(rw_act("🏠 Contrats de Location (Charges & Produits)…", self._open_contrats_location, icon="🏠"))
-        m_loyers.addAction(act("📅 Échéancier & Règlements des Loyers…", self._open_echeancier_loyers, icon="📅"))
+        # ── 4. Trésorerie (Moyens de paiement & Loyers) ───────────────────
+        m_treso = mb.addMenu(tr("Trésorerie"))
+        m_treso.addAction(act("Moyens de paiement (Chèques · Espèces · Traites · Virements)…", self._open_cheque_printer, icon="💳"))
+        m_treso.addSeparator()
+        m_treso.addAction(rw_act("🏠 Contrats de Location (Charges & Produits)…", self._open_contrats_location, icon="🏠"))
+        m_treso.addAction(act("📅 Échéancier & Règlements des Loyers…", self._open_echeancier_loyers, icon="📅"))
 
-        m_decl.addSeparator()
-
-        # 4. Pilotage & Suivi
-        m_pil = add_submenu(m_decl, "📊 Pilotage & Suivi", "📊")
-        m_pil.addAction(act("📅 Calendrier des échéances fiscales…", self._open_echeances_fiscales, icon="📅"))
-        m_pil.addAction(act("📊 Tableau de bord annuel…", self._open_dashboard_annuel, icon="📊"))
-        m_pil.addAction(act("🔍 Recherche globale factures (Ctrl+F)", self._open_global_search, "Ctrl+F", "🔍"))
-        m_decl.addSeparator()
-        m_decl.addAction(act("Impression Chèques · Traites · Virements…", self._open_cheque_printer, icon="💳"))
-
-        # ── Fichier Tiers & Bénéficiaires (unifié) ─────────────────────────
-        m_tiers = mb.addMenu(_escape_qt_ampersand(tr("Tiers & Bénéficiaires")))
+        # ── 5. Tiers (Fichier Tiers & États Retenues) ─────────────────────
+        m_tiers = mb.addMenu(tr("Tiers"))
         m_tiers.addAction(act("Tous les tiers (Ctrl+T)", self._open_tiers_file, "Ctrl+T", "👥"))
         m_tiers.addAction(act("Fournisseurs", lambda: self._open_tiers_file("fournisseur"), icon="🏭"))
         m_tiers.addAction(act("Clients", lambda: self._open_tiers_file("client"), icon="🤝"))
@@ -550,18 +540,24 @@ class MainWindowQt(QMainWindow):
         m_tiers.addAction(rw_act("⚡ Fusionner doublons auto", self._merge_all_tiers_duplicates, icon="⚡"))
         m_tiers.addAction(act("⚠️ Factures sans tiers...", self._open_factures_sans_tiers, icon="⚠️"))
 
-        # ── Paramètres ─────────────────────────────────────────────────────
-        m_set = mb.addMenu(tr("Paramètres"))
-        m_set.addAction(rw_act("Paramétrage fiscal", self._open_settings_fiscal, icon="⚖️"))
-        m_set.addAction(rw_act("Paie & CNSS", self._open_settings_paie, icon="💼"))
+        # ── 6. Pilotage ───────────────────────────────────────────────────
+        m_pil = mb.addMenu(tr("Pilotage"))
+        m_pil.addAction(act("📊 Tableau de bord annuel…", self._open_dashboard_annuel, icon="📊"))
+        m_pil.addAction(act("📅 Calendrier des échéances fiscales…", self._open_echeances_fiscales, icon="📅"))
+        m_pil.addAction(act("🔍 Recherche globale factures (Ctrl+F)", self._open_global_search, "Ctrl+F", "🔍"))
+
+        # ── 7. Administration (Paramètres, Utilisateurs & Outils) ─────────
+        m_admin = mb.addMenu(tr("Administration"))
+        m_admin.addAction(rw_act("Paramétrage fiscal", self._open_settings_fiscal, icon="⚖️"))
+        m_admin.addAction(rw_act("Paie & CNSS", self._open_settings_paie, icon="💼"))
         act_db_conn = act("🗄️ Connexion base de données & Service PG…", self._open_db_connection, icon="🗄️")
         if not is_admin or guest:
             act_db_conn.setEnabled(False)
             act_db_conn.setToolTip("Réservé aux administrateurs")
-        m_set.addAction(act_db_conn)
+        m_admin.addAction(act_db_conn)
 
         # Sous-menu Langue (FR / AR / EN)
-        m_lang = add_submenu(m_set, "🌐 Langue / اللغة / Language", "🌐")
+        m_lang = add_submenu(m_admin, "🌐 Langue / اللغة / Language", "🌐")
         cur_lang = get_language()
         for code, lbl in SUPPORTED_LANGUAGES:
             clean_lbl = _clean_menu_text(lbl)
@@ -573,12 +569,8 @@ class MainWindowQt(QMainWindow):
             a_lang.triggered.connect(lambda checked=False, c=code: self._change_language(c))
             m_lang.addAction(a_lang)
 
-        m_set.addSeparator()
-        m_set.addAction(rw_act("Sauvegarder société", self._backup_societe, icon="💾"))
-        m_set.addAction(rw_act("Restaurer société", self._restore_societe, icon="📂"))
-
-        # ── Utilisateurs ───────────────────────────────────────────────────
-        m_users = mb.addMenu(tr("Utilisateurs"))
+        m_admin.addSeparator()
+        m_users = add_submenu(m_admin, "👤 Utilisateurs & Sécurité", "👤")
         act_users = act("Gérer les utilisateurs", self._open_users_management, icon="👤")
         if not is_admin or guest:
             act_users.setEnabled(False)
@@ -600,20 +592,19 @@ class MainWindowQt(QMainWindow):
             act_pwd.setToolTip("Non disponible en mode invité")
         m_users.addAction(act_pwd)
 
-        # ── Outils ────────────────────────────────────────────────────────
-        m_tools = mb.addMenu(tr("Outils"))
-        m_tools.addAction(act("Voir les erreurs", lambda: self._open_logs("errors"), icon="🚨"))
-        m_tools.addAction(act("Logs récents", lambda: self._open_logs("recent"), icon="📜"))
-        m_tools.addAction(act("Ouvrir dossier logs", lambda: self._open_logs("folder"), icon="📂"))
-        m_tools.addSeparator()
-        m_studio = add_submenu(m_tools, "🎨 Studio Interface", "🎨")
+        m_studio = add_submenu(m_admin, "🎨 Studio Interface", "🎨")
         m_studio.addAction(act("Coordonnées PDF", lambda: self._open_coords_editor(0), icon="🎯"))
         m_studio.addAction(act("Barre latérale", lambda: self._open_coords_editor(1), icon="📑"))
         m_studio.addAction(act("Éditeur Visuel Onglets", lambda: self._open_coords_editor(2), icon="✨"))
         m_studio.addAction(act("Éditeur Visuel Fenêtres", lambda: self._open_coords_editor(3), icon="🪟"))
         m_studio.addAction(act("Profils & Thème", lambda: self._open_coords_editor(4), icon="🎨"))
 
-        # ── Aide ──────────────────────────────────────────────────────────
+        m_logs = add_submenu(m_admin, "🛠️ Diagnostic & Logs", "🛠️")
+        m_logs.addAction(act("Voir les erreurs", lambda: self._open_logs("errors"), icon="🚨"))
+        m_logs.addAction(act("Logs récents", lambda: self._open_logs("recent"), icon="📜"))
+        m_logs.addAction(act("Ouvrir dossier logs", lambda: self._open_logs("folder"), icon="📂"))
+
+        # ── 8. Aide ───────────────────────────────────────────────────────
         m_help = mb.addMenu(tr("Aide"))
         m_help.addAction(act("📖  Guide d'utilisation", self._show_help, "F1", "📖"))
         m_help.addAction(act("💡  Envoyer une remarque / proposition…", self._open_feedback, icon="💡"))
@@ -738,6 +729,14 @@ class MainWindowQt(QMainWindow):
         if not self._require_write(): return
         if not self.current_declaration:
             return
+        if not getattr(self.current_declaration, "peut_etre_payee", False):
+            st_lbl = getattr(getattr(self.current_declaration, "statut", None), "value", "inconnu")
+            styled_warning(
+                self, "Paiement impossible",
+                f"L'enregistrement du paiement n'est possible que lorsque la déclaration est validée "
+                f"(statut actuel : {st_lbl}).",
+            )
+            return
         try:
             from workflow_dialogs_qt import PaiementDialog
             dlg = PaiementDialog(self, self.db_manager, self.current_declaration, current_user=self.current_user)
@@ -750,9 +749,17 @@ class MainWindowQt(QMainWindow):
         if not self._require_write(): return
         if not self.current_declaration:
             return
+        if not getattr(self.current_declaration, "peut_etre_rectifiee", False):
+            st_lbl = getattr(getattr(self.current_declaration, "statut", None), "value", "inconnu")
+            styled_warning(
+                self, "Rectificative impossible",
+                f"La création d'une déclaration rectificative n'est possible que lorsque la déclaration "
+                f"est validée et payée (statut actuel : {st_lbl}).",
+            )
+            return
         try:
             from workflow_dialogs_qt import RectificativeDialog
-            dlg = RectificativeDialog(self, self.db_manager, self.current_declaration)  # ✅ Espaces supprimés
+            dlg = RectificativeDialog(self, self.db_manager, self.current_declaration, current_user=self.current_user)
             if dlg.exec() and dlg.created_id:
                 self.bridge.declaration_changed.emit(dlg.created_id)
         except Exception as e:
@@ -1896,11 +1903,11 @@ class MainWindowQt(QMainWindow):
             styled_warning(self, "Attention", "Veuillez sélectionner un dossier société avant d'ouvrir la déclaration CNSS.")
             return
         try:
-            from cnss_trimestrielle_dialog_qt import CnssTrimestrielleDialogQt
+            from cnss_trimestrielle_dialog_qt import CnssAssistantGenerationDialogQt
             annee_cur = getattr(self.current_declaration, "annee", None) if self.current_declaration else None
             mois_cur = getattr(self.current_declaration, "mois", None) if self.current_declaration else None
             trim_cur = ((mois_cur - 1) // 3 + 1) if mois_cur else None
-            dlg = CnssTrimestrielleDialogQt(
+            dlg = CnssAssistantGenerationDialogQt(
                 self,
                 self.db_manager,
                 societe_id=soc_id,

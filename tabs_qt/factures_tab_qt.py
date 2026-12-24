@@ -2144,6 +2144,7 @@ class FacturesTabQt(QWidget):
         # Désactivés par défaut — activés quand une ligne est sélectionnée
         self._btn_edit_achat.setEnabled(False)
         self._btn_del_achat.setEnabled(False)
+        self._btn_import_achat  = self._btn("📥 Importer",      "warning",   self._open_import_achat)
         self._btn_sage100_achat = self._btn("💾 Sage 100",      "secondary", self._export_sage100_achat)
         self._btn_rapproche_tej = self._btn("🔍 Rapprochement TEJ", "info",  self._rapprochement_tej)
         self._btn_exp_achat     = self._btn("📊 Excel",         "warning",   self._export_achat)
@@ -2151,7 +2152,7 @@ class FacturesTabQt(QWidget):
         self._btn_print_achat   = self._btn("🖨 Aperçu (Vue)",   "info",      self._print_table_achat)
         self._btn_sans_tiers_achat = self._btn("⚠️ Tiers manquants", "warning", self._open_factures_sans_tiers)
         for b in [self._btn_add_achat, self._btn_edit_achat, self._btn_del_achat,
-                  self._btn_regl_achat, self._btn_sage100_achat, self._btn_rapproche_tej, self._btn_exp_achat,
+                  self._btn_regl_achat, self._btn_import_achat, self._btn_sage100_achat, self._btn_rapproche_tej, self._btn_exp_achat,
                   self._btn_pdf_achat, self._btn_print_achat, self._btn_sans_tiers_achat]:
             bar.addWidget(b)
         bar.addStretch()
@@ -2311,7 +2312,7 @@ class FacturesTabQt(QWidget):
         self._btn_edit_vente.setEnabled(False)
         self._btn_del_vente.setEnabled(False)
         self._btn_detail_vente  = self._btn("🔍 Détails",       "info",      self._view_vente_details)
-        self._btn_import_vente  = self._btn("📥 Importer",      "warning",   self._import_classeur1)
+        self._btn_import_vente  = self._btn("📥 Importer",      "warning",   self._open_import_vente)
         self._btn_sage100_vente = self._btn("💾 Sage 100",      "secondary", self._export_sage100_vente)
         self._btn_exp_vente     = self._btn("📊 Excel",         "warning",   self._export_vente)
         self._btn_pdf_vente     = self._btn("📄 PDF",           "danger",    self._export_vente_pdf)
@@ -2569,7 +2570,7 @@ class FacturesTabQt(QWidget):
         # Propagation aux boutons
         btns = [
             self._btn_add_achat, self._btn_edit_achat, self._btn_del_achat,
-            self._btn_exp_achat, self._btn_pdf_achat, self._btn_print_achat,
+            self._btn_import_achat, self._btn_exp_achat, self._btn_pdf_achat, self._btn_print_achat,
             self._btn_add_vente, self._btn_edit_vente, self._btn_del_vente,
             self._btn_detail_vente, self._btn_import_vente, self._btn_sage100_vente,
             self._btn_exp_vente, self._btn_pdf_vente, self._btn_print_vente
@@ -5509,7 +5510,54 @@ class FacturesTabQt(QWidget):
         except Exception as e:
             styled_critical(self, "Erreur", str(e))
 
-    # ── Import Excel ───────────────────────────────────────────────────────────
+    # ── Import Excel (Modèle Simple + PolySoft) ───────────────────────────────
+    @Slot()
+    def _open_import_achat(self):
+        """Ouvre le dialogue d'import Excel simple des factures d'achat (avec téléchargement exemple)."""
+        if not require_write(self):
+            return
+        decl = self.get_current_declaration()
+        if not decl:
+            styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+            return
+        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+            styled_warning(self, "Déclaration verrouillée",
+                           "Impossible d'importer des factures : la déclaration est validée ou payée.")
+            return
+        from import_factures_simple_qt import ImportFacturesDialogQt
+        dlg = ImportFacturesDialogQt(
+            self, self.db_manager, declaration_id=int(decl.id), societe_id=int(decl.societe_id), mode="achat"
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.imported_count > 0:
+            self.load_data()
+            self._trigger_refresh()
+
+    @Slot()
+    def _open_import_vente(self):
+        """Ouvre le dialogue d'import Excel des factures de vente (Modèle Simple + Modèle PolySoft)."""
+        if not require_write(self):
+            return
+        decl = self.get_current_declaration()
+        if not decl:
+            styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+            return
+        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+            styled_warning(self, "Déclaration verrouillée",
+                           "Impossible d'importer des factures : la déclaration est validée ou payée.")
+            return
+        from import_factures_simple_qt import ImportFacturesDialogQt
+        dlg = ImportFacturesDialogQt(
+            self,
+            self.db_manager,
+            declaration_id=int(decl.id),
+            societe_id=int(decl.societe_id),
+            mode="vente",
+            polysoft_callback=self._import_classeur1,
+        )
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.imported_count > 0:
+            self.load_data()
+            self._trigger_refresh()
+
     @Slot()
     def _import_classeur1(self):
         """Importer factures de vente depuis Classeur1.xlsx."""

@@ -415,7 +415,11 @@ class RectificativeDialog(QDialog):
                 if not decl:
                     raise ValueError("Déclaration originale introuvable.")
                 if not decl.peut_etre_rectifiee:
-                    styled_warning(self, "Attention", "Cette déclaration ne peut pas être rectifiée dans son état actuel.")
+                    styled_warning(
+                        self, "Rectificative impossible",
+                        "La création d'une déclaration rectificative n'est possible que lorsque "
+                        "la déclaration est validée et payée.",
+                    )
                     return
                 # Charger toutes les relations
                 for rel in [decl.rectificatives, decl.retenue_source,

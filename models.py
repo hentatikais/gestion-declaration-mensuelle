@@ -1459,8 +1459,16 @@ class Tiers(Base):
 
     @property
     def salaire_brut_mensuel(self) -> float:
-        """Salaire brut mensuel de référence = salaire de base + total des primes."""
-        return round(float(getattr(self, "salaire_base", 0.0) or 0.0) + self.total_primes, 3)
+        """Salaire brut mensuel de référence = équivalent mensuel du salaire de base + total des primes."""
+        base = float(getattr(self, "salaire_base", 0.0) or 0.0)
+        mode = str(getattr(self, "mode_remuneration", None) or "MENSUEL").strip().upper()
+        if mode == "HORAIRE":
+            base_m = round(base * 208.0, 3)
+        elif mode == "JOURNALIER":
+            base_m = round(base * 26.0, 3)
+        else:
+            base_m = base
+        return round(base_m + self.total_primes, 3)
     
     details_retenues = relationship("RetenueDetail", back_populates="tiers")
     factures_achat = relationship(

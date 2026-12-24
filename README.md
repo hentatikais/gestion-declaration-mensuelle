@@ -1,4 +1,4 @@
-# 📋 GestionDéclarations v1.0.0-beta.7 (Édition Qt)
+# 📋 GestionDéclarations v1.0.0-rc.1 (Édition Qt)
 
 > **Solution complète de gestion des déclarations fiscales mensuelles, facturation, paie, TEJ et impression des moyens de paiement pour les entreprises et cabinets comptables en Tunisie.**
 
@@ -71,8 +71,8 @@ python build_all_versions.py --full-only
 ### Publication automatique sur GitHub Actions
 Pousser un tag SemVer `vX.Y.Z` déclenche automatiquement le workflow [release-velopack.yml](.github/workflows/release-velopack.yml) :
 ```powershell
-git tag -a v1.0.0-beta.7 -m "GestionDeclarations v1.0.0-beta.7"
-git push origin main v1.0.0-beta.7
+git tag -a v1.0.0-rc.1 -m "GestionDeclarations v1.0.0-rc.1"
+git push origin main v1.0.0-rc.1
 ```
 
 ---

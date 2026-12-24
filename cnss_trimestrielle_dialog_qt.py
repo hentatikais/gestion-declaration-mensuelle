@@ -38,13 +38,14 @@ import math
 import os
 import re
 import unicodedata
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QUrl, Slot
 from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QDoubleSpinBox,
@@ -1900,3 +1901,433 @@ class CnssTrimestrielleDialogQt(QDialog):
         except Exception as e:
             logger.error(f"_export_excel CNSS: {e}", exc_info=True)
             styled_critical(self, "Erreur Excel", str(e))
+
+
+def charger_lignes_cnss_depuis_paie(
+    session: Any,
+    societe_id: int,
+    annee: int,
+    trimestre: int,
+) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]]]:
+    """Agrège les 3 mois de `PaieMensuelle` du trimestre pour la déclaration CNSS.
+    Retourne `(rows, mois_stats)` où `mois_stats[m] = {'nb': int, 'brut': float}`."""
+    from models import PaieMensuelle, Tiers
+    from utils_fiscal import active_declarations_for_year
+
+    m1_i, m2_i, m3_i = TRIMESTRES_META[trimestre][1]
+    mois_list = [m1_i, m2_i, m3_i]
+    mois_stats: dict[int, dict[str, Any]] = {m: {"nb": 0, "brut": 0.0} for m in mois_list}
+
+    active_decl_ids = list(active_declarations_for_year(session, societe_id, annee).keys())
+    q_paie = session.query(PaieMensuelle).filter(
+        PaieMensuelle.societe_id == societe_id,
+        PaieMensuelle.annee == annee,
+        PaieMensuelle.mois.in_(mois_list),
+    )
+    if active_decl_ids:
+        q_paie = q_paie.filter(
+            (PaieMensuelle.declaration_id.is_(None))
+            | (PaieMensuelle.declaration_id.in_(active_decl_ids))
+        )
+    lignes = q_paie.order_by(PaieMensuelle.salarie_nom.asc(), PaieMensuelle.mois.asc()).all()
+
+    tiers_map: dict[int, Any] = {}
+    t_ids = {l.tiers_id for l in lignes if l.tiers_id}
+    if t_ids:
+        for t in session.query(Tiers).filter(Tiers.id.in_(t_ids)).all():
+            tiers_map[t.id] = t
+
+    grouped: dict[str, dict[str, Any]] = {}
+    for l in lignes:
+        t_obj = tiers_map.get(l.tiers_id) if l.tiers_id else None
+        mat_raw = (l.matricule_cnss or (getattr(t_obj, "matricule_cnss", "") if t_obj else "") or "").strip()
+        cin_raw = (l.cin or (getattr(t_obj, "cin", "") if t_obj else "") or "").strip()
+        nom = (l.salarie_nom or (getattr(t_obj, "nom", "") if t_obj else "") or "").strip()
+
+        mat_digits = re.sub(r"\D", "", mat_raw)
+        cin_digits = re.sub(r"\D", "", cin_raw)
+        if l.tiers_id:
+            gkey = f"T:{l.tiers_id}"
+        elif mat_digits:
+            gkey = f"M:{mat_digits}"
+        elif cin_digits:
+            gkey = f"C:{cin_digits}"
+        else:
+            gkey = f"N:{nom.upper()}"
+
+        if gkey not in grouped:
+            a8, ac2 = parse_cnss_affiliation(mat_raw)
+            grouped[gkey] = {
+                "num_assure": a8 if a8 != "00000000" else "",
+                "cle_assure": ac2 if a8 != "00000000" else "",
+                "nom": nom,
+                "cin": normalize_digits(cin_raw, 8) if cin_digits else "",
+                "m1": 0.0,
+                "m2": 0.0,
+                "m3": 0.0,
+            }
+        rec = grouped[gkey]
+        brut_raw = round(float(l.salaire_brut or 0.0), 3)
+        p_non_cnss = float(getattr(l, "primes_non_cnss", 0.0) or 0.0)
+        if p_non_cnss > 0.0:
+            brut = round(max(0.0, brut_raw - p_non_cnss), 3)
+        else:
+            ret_cnss = float(getattr(l, "retenue_cnss", 0.0) or 0.0)
+            t_cnss = float(getattr(l, "taux_cnss_salarie", 0.0) or 0.0)
+            if ret_cnss > 0.0 and t_cnss > 0.0 and abs(brut_raw * (t_cnss / 100.0) - ret_cnss) > 0.05:
+                brut = min(brut_raw, round(ret_cnss / (t_cnss / 100.0), 3))
+            else:
+                brut = brut_raw
+        if l.mois in mois_stats:
+            mois_stats[l.mois]["nb"] += 1
+            mois_stats[l.mois]["brut"] = round(mois_stats[l.mois]["brut"] + brut, 3)
+        if l.mois == m1_i:
+            rec["m1"] = round(rec["m1"] + brut, 3)
+        elif l.mois == m2_i:
+            rec["m2"] = round(rec["m2"] + brut, 3)
+        elif l.mois == m3_i:
+            rec["m3"] = round(rec["m3"] + brut, 3)
+
+    rows = sorted(grouped.values(), key=lambda x: (x["nom"].upper(), x["num_assure"]))
+    for idx_r, r_item in enumerate(rows):
+        r_item["page"] = (idx_r // DS_LINES_PER_PAGE) + 1
+        r_item["ligne"] = (idx_r % DS_LINES_PER_PAGE) + 1
+        r_item["total"] = round(r_item["m1"] + r_item["m2"] + r_item["m3"], 3)
+    return rows, mois_stats
+
+
+class CnssAssistantGenerationDialogQt(QDialog):
+    """Fenêtre rapide de génération de la Déclaration Trimestrielle CNSS directement depuis la Paie mensuelle :
+    choix du trimestre, synthèse des 3 mois pointés, et sélection des fichiers à générer."""
+
+    def __init__(
+        self,
+        parent: Optional[QWidget],
+        db_manager: Any,
+        societe_id: int,
+        annee: Optional[int] = None,
+        trimestre: Optional[int] = None,
+    ):
+        super().__init__(parent)
+        self.db_manager = db_manager
+        self.societe_id = societe_id
+        today = date.today()
+        self._annee = annee or today.year
+        self._trimestre = trimestre or ((today.month - 1) // 3 + 1)
+        self._societe_info: dict[str, Any] = {}
+        self._rows: list[dict[str, Any]] = []
+        self._taux_sal = 9.68
+        self._taux_pat = 17.07
+        self._taux_at = 0.0
+        self._affil_raw = ""
+        self._code_exp = "0000"
+
+        self.setWindowTitle("💿 Déclaration Trimestrielle CNSS — Génération des fichiers")
+        self.setMinimumWidth(640)
+        self._load_societe_params()
+        self._build_ui()
+        self._refresh_trimestre_preview()
+
+    def _load_societe_params(self) -> None:
+        from config_manager import get_paie_config
+        pcfg = get_paie_config()
+        self._taux_sal = float(pcfg.get("taux_cnss_salarie", 9.68))
+        self._taux_pat = float(pcfg.get("taux_cnss_patronale", 17.07))
+        session = self.db_manager.get_session() if self.db_manager else None
+        if not session:
+            return
+        try:
+            from models import Societe
+            soc = session.get(Societe, self.societe_id)
+            if soc is not None:
+                self._societe_info = {
+                    "raison_sociale": soc.raison_sociale or "",
+                    "adresse": soc.adresse or "",
+                    "ville": soc.ville or "",
+                    "code_postal": soc.code_postal or "",
+                    "identifiant_fiscal": soc.identifiant_fiscal or "",
+                    "activite": soc.activite or "",
+                }
+                self._affil_raw = str(getattr(soc, "affiliation_cnss", "") or "").strip()
+                self._taux_at = float(getattr(soc, "taux_accident_travail", 0.0) or 0.0)
+        finally:
+            session.close()
+
+    def _build_ui(self) -> None:
+        vl = QVBoxLayout(self)
+        vl.setContentsMargins(16, 14, 16, 14)
+        vl.setSpacing(12)
+
+        soc_nom = self._societe_info.get("raison_sociale", "")
+        lbl_t = QLabel(f"💿 Déclaration Trimestrielle CNSS (DS) — {soc_nom}" if soc_nom else "💿 Déclaration Trimestrielle CNSS (DS)")
+        lbl_t.setStyleSheet(f"font-size:12pt; font-weight:700; color:{COLORS['primary']};")
+        vl.addWidget(lbl_t)
+
+        # 1. Choix du trimestre & année
+        grp_per = QGroupBox("1. Période de déclaration (données issues de la paie mensuelle)")
+        gp = QVBoxLayout(grp_per)
+        gp.setSpacing(8)
+
+        row_p = QHBoxLayout()
+        row_p.addWidget(QLabel("<b>Année :</b>"))
+        self._sp_annee = QSpinBox()
+        self._sp_annee.setRange(2020, 2035)
+        self._sp_annee.setValue(self._annee)
+        self._sp_annee.valueChanged.connect(self._on_period_changed)
+        row_p.addWidget(self._sp_annee)
+
+        row_p.addSpacing(14)
+        row_p.addWidget(QLabel("<b>Trimestre :</b>"))
+        self._cb_trim = QComboBox()
+        for t_idx in (1, 2, 3, 4):
+            m_a, m_b, m_c = TRIMESTRES_META[t_idx][1]
+            self._cb_trim.addItem(f"T{t_idx} — {MOIS_NOMS[m_a]} · {MOIS_NOMS[m_b]} · {MOIS_NOMS[m_c]}", t_idx)
+        self._cb_trim.setCurrentIndex(max(0, self._trimestre - 1))
+        self._cb_trim.currentIndexChanged.connect(self._on_period_changed)
+        row_p.addWidget(self._cb_trim, stretch=1)
+        gp.addLayout(row_p)
+
+        self._lbl_mois_summary = QLabel("")
+        self._lbl_mois_summary.setWordWrap(True)
+        self._lbl_mois_summary.setStyleSheet(
+            "background:#F8FAFC; border:1px solid #CBD5E1; border-radius:6px; "
+            "color:#1E293B; font-size:9pt; padding:8px 10px;"
+        )
+        gp.addWidget(self._lbl_mois_summary)
+
+        self._lbl_ctrl_status = QLabel("")
+        self._lbl_ctrl_status.setWordWrap(True)
+        self._lbl_ctrl_status.setStyleSheet("font-size:8.8pt; font-weight:600;")
+        gp.addWidget(self._lbl_ctrl_status)
+        vl.addWidget(grp_per)
+
+        # 2. Choix des fichiers à créer
+        grp_files = QGroupBox("2. Fichiers à générer")
+        gf = QVBoxLayout(grp_files)
+        gf.setSpacing(6)
+
+        self._chk_ds = QCheckBox("💿 Fichier magnétique DS (CD / e-CNSS — format officiel 122 car.)")
+        self._chk_ds.setChecked(True)
+        self._chk_pdf_cd = QCheckBox("📄 Bordereau de dépôt CD + État nominatif I16 (PDF)")
+        self._chk_pdf_cd.setChecked(True)
+        self._chk_pdf_man = QCheckBox("🖨️ Déclaration Manuelle CNSS (I16 + Bordereau PDF)")
+        self._chk_pdf_man.setChecked(False)
+        self._chk_recap_txt = QCheckBox("📝 Fiche de contrôle texte (RECAP_CD_*.txt)")
+        self._chk_recap_txt.setChecked(True)
+        self._chk_excel = QCheckBox("📊 Tableau de contrôle Excel (.xlsx)")
+        self._chk_excel.setChecked(True)
+
+        for chk in (self._chk_ds, self._chk_pdf_cd, self._chk_pdf_man, self._chk_recap_txt, self._chk_excel):
+            gf.addWidget(chk)
+        vl.addWidget(grp_files)
+
+        # 3. Pied de fenêtre
+        foot = QHBoxLayout()
+        btn_detail = QPushButton("✏️ Ouvrir le tableau détaillé (édition)…")
+        btn_detail.setStyleSheet(_btn_style(COLORS["info"]))
+        btn_detail.clicked.connect(self._open_detailed_editor)
+        foot.addWidget(btn_detail)
+
+        foot.addStretch()
+        self._btn_generate = QPushButton("🚀 Générer les fichiers sélectionnés…")
+        self._btn_generate.setStyleSheet(_btn_style(COLORS["success"]))
+        self._btn_generate.clicked.connect(self._on_generate_selected)
+        foot.addWidget(self._btn_generate)
+
+        btn_close = QPushButton("Fermer")
+        btn_close.setStyleSheet(_btn_style("#64748B"))
+        btn_close.clicked.connect(self.reject)
+        foot.addWidget(btn_close)
+        vl.addLayout(foot)
+
+    @Slot()
+    def _on_period_changed(self) -> None:
+        self._annee = self._sp_annee.value()
+        self._trimestre = int(self._cb_trim.currentData() or 1)
+        self._refresh_trimestre_preview()
+
+    def _refresh_trimestre_preview(self) -> None:
+        session = self.db_manager.get_session() if self.db_manager else None
+        if not session:
+            return
+        try:
+            self._rows, m_stats = charger_lignes_cnss_depuis_paie(
+                session, self.societe_id, self._annee, self._trimestre
+            )
+        finally:
+            session.close()
+
+        m1, m2, m3 = TRIMESTRES_META[self._trimestre][1]
+        lines_html = []
+        for m in (m1, m2, m3):
+            st = m_stats[m]
+            if st["nb"] > 0:
+                lines_html.append(f"✅ <b>{MOIS_NOMS[m]} {self._annee}</b> : {st['nb']} salarié(s) · {_fmt_dt(st['brut'])} D")
+            else:
+                lines_html.append(f"⚠️ <b>{MOIS_NOMS[m]} {self._annee}</b> : aucune paie mensuelle saisie")
+
+        tot_ass = round(sum(r["total"] for r in self._rows), 3)
+        t_tot = self._taux_sal + self._taux_pat + self._taux_at
+        cot_tot = round(tot_ass * (t_tot / 100.0), 3)
+        lines_html.append(
+            f"<br><b>Total T{self._trimestre}/{self._annee} :</b> {len(self._rows)} salarié(s)  |  "
+            f"Assiette CNSS : <b>{_fmt_dt(tot_ass)} D</b>  |  "
+            f"Cotisations ({t_tot:.2f} %) : <b>{_fmt_dt(cot_tot)} D</b>"
+        )
+        self._lbl_mois_summary.setText("<br>".join(lines_html))
+
+        emp8, cle2 = parse_cnss_affiliation(self._affil_raw)
+        errs, warns = validate_cnss_rows(emp8, cle2, self._code_exp, self._rows)
+        if not self._rows:
+            self._lbl_ctrl_status.setText("⚠️ Aucune ligne de paie sur ce trimestre — saisissez d'abord la paie mensuelle ou utilisez « Édition détaillée ».")
+            self._lbl_ctrl_status.setStyleSheet("color:#B45309; font-weight:600; font-size:8.8pt;")
+        elif errs:
+            self._lbl_ctrl_status.setText(f"❌ {len(errs)} erreur(s) bloquante(s) : {errs[0]}")
+            self._lbl_ctrl_status.setStyleSheet("color:#DC2626; font-weight:600; font-size:8.8pt;")
+        elif warns:
+            self._lbl_ctrl_status.setText(f"⚠️ Prêt avec {len(warns)} avertissement(s) (ex. {warns[0]})")
+            self._lbl_ctrl_status.setStyleSheet("color:#B45309; font-weight:600; font-size:8.8pt;")
+        else:
+            self._lbl_ctrl_status.setText(f"✅ Contrôle CNSS OK — Affiliation {emp8}-{cle2} · Prêt à générer.")
+            self._lbl_ctrl_status.setStyleSheet("color:#047857; font-weight:600; font-size:8.8pt;")
+
+        self._btn_generate.setEnabled(len(self._rows) > 0)
+
+    @Slot()
+    def _open_detailed_editor(self) -> None:
+        dlg = CnssTrimestrielleDialogQt(
+            self,
+            self.db_manager,
+            societe_id=self.societe_id,
+            annee=self._annee,
+            trimestre=self._trimestre,
+        )
+        dlg.exec()
+        self._load_societe_params()
+        self._refresh_trimestre_preview()
+
+    @Slot()
+    def _on_generate_selected(self) -> None:
+        if not any((
+            self._chk_ds.isChecked(),
+            self._chk_pdf_cd.isChecked(),
+            self._chk_pdf_man.isChecked(),
+            self._chk_recap_txt.isChecked(),
+            self._chk_excel.isChecked(),
+        )):
+            styled_warning(self, "Sélection requise", "Veuillez cocher au moins un fichier à générer.")
+            return
+
+        emp8, cle2 = parse_cnss_affiliation(self._affil_raw)
+        errs, warns = validate_cnss_rows(emp8, cle2, self._code_exp, self._rows)
+        if errs:
+            styled_warning(
+                self, "Erreurs bloquantes CNSS",
+                "Corrigez ces points (via la fiche Société / Salarié ou « Édition détaillée ») :\n• " + "\n• ".join(errs),
+            )
+            return
+        if warns:
+            if not styled_question(
+                self, "Avertissements CNSS",
+                f"{len(warns)} avertissement(s) détecté(s) (ex. {warns[0]}).\n\nPoursuivre la génération des fichiers ?",
+            ):
+                return
+
+        base_dir = QFileDialog.getExistingDirectory(self, "Choisir le dossier de destination des fichiers CNSS")
+        if not base_dir:
+            return
+
+        try:
+            out_dir = Path(base_dir) / f"CNSS_T{self._trimestre}_{self._annee}_{emp8}_{cle2}"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            ds_name = format_cnss_ds_filename(emp8, cle2, self._code_exp, self._trimestre, self._annee)
+            created: list[str] = []
+
+            if self._chk_ds.isChecked():
+                ds_path = out_dir / ds_name
+                lines = build_cnss_ds_lines(emp8, cle2, self._code_exp, self._trimestre, self._annee, self._rows)
+                ds_path.write_bytes(("\r\n".join(lines) + "\r\n").encode("ascii", errors="replace"))
+                created.append(f"💿 {ds_name} ({len(lines)} lignes)")
+
+            if self._chk_pdf_cd.isChecked():
+                p_cd = out_dir / f"Bordereau_CD_CNSS_T{self._trimestre}_{self._annee}.pdf"
+                generer_cnss_trimestrielle_pdf(
+                    output_path=str(p_cd),
+                    societe_info=self._societe_info,
+                    num_emp=emp8,
+                    cle_emp=cle2,
+                    code_exp=self._code_exp,
+                    trimestre=self._trimestre,
+                    annee=self._annee,
+                    rows=self._rows,
+                    taux_sal=self._taux_sal,
+                    taux_pat=self._taux_pat,
+                    taux_at=self._taux_at,
+                    mode_cd=True,
+                    filename_ds=ds_name,
+                    include_i16_pages=True,
+                )
+                created.append(f"📄 {p_cd.name}")
+
+            if self._chk_pdf_man.isChecked():
+                p_man = out_dir / f"Declaration_Manuelle_CNSS_T{self._trimestre}_{self._annee}.pdf"
+                generer_cnss_trimestrielle_pdf(
+                    output_path=str(p_man),
+                    societe_info=self._societe_info,
+                    num_emp=emp8,
+                    cle_emp=cle2,
+                    code_exp=self._code_exp,
+                    trimestre=self._trimestre,
+                    annee=self._annee,
+                    rows=self._rows,
+                    taux_sal=self._taux_sal,
+                    taux_pat=self._taux_pat,
+                    taux_at=self._taux_at,
+                    mode_cd=False,
+                    include_i16_pages=True,
+                )
+                created.append(f"🖨️ {p_man.name}")
+
+            if self._chk_recap_txt.isChecked():
+                recap_txt = build_cnss_recap_cd_text(
+                    societe_info=self._societe_info,
+                    num_emp=emp8,
+                    cle_emp=cle2,
+                    code_exp=self._code_exp,
+                    trimestre=self._trimestre,
+                    annee=self._annee,
+                    filename_ds=ds_name,
+                    rows=self._rows,
+                    taux_sal=self._taux_sal,
+                    taux_pat=self._taux_pat,
+                    taux_at=self._taux_at,
+                )
+                p_txt = out_dir / f"RECAP_CD_T{self._trimestre}_{self._annee}.txt"
+                p_txt.write_text(recap_txt, encoding="utf-8")
+                created.append(f"📝 {p_txt.name}")
+
+            if self._chk_excel.isChecked():
+                p_xl = out_dir / f"CNSS_T{self._trimestre}_{self._annee}.xlsx"
+                exporter_cnss_trimestrielle_excel(
+                    output_path=str(p_xl),
+                    societe_info=self._societe_info,
+                    num_emp=emp8,
+                    cle_emp=cle2,
+                    code_exp=self._code_exp,
+                    trimestre=self._trimestre,
+                    annee=self._annee,
+                    rows=self._rows,
+                    taux_sal=self._taux_sal,
+                    taux_pat=self._taux_pat,
+                    taux_at=self._taux_at,
+                )
+                created.append(f"📊 {p_xl.name}")
+
+            styled_info(
+                self, "Fichiers CNSS générés ✅",
+                f"Dossier créé :\n{out_dir}\n\n" + "\n".join(created),
+            )
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(out_dir)))
+        except Exception as e:
+            logger.error(f"CnssAssistantGenerationDialogQt._on_generate_selected: {e}", exc_info=True)
+            styled_critical(self, "Erreur génération CNSS", str(e))

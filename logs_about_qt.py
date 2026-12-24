@@ -285,7 +285,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-beta.7"
+            APP_VERSION = "1.0.0-rc.1"
         try:
             import PySide6
             qt_ver = PySide6.__version__
@@ -360,7 +360,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-beta.7"
+            APP_VERSION = "1.0.0-rc.1"
 
         vl = QVBoxLayout(self)
         vl.setSpacing(12)
@@ -462,18 +462,18 @@ class AboutDialog(QDialog):
         pl.addWidget(pres_view)
         tabs.addTab(tab_pres, tr("📌 Présentation"))
 
-        # Onglet 2 : Nouveautés v1.0.0-beta.7
+        # Onglet 2 : Nouveautés v1.0.0-rc.1
         tab_news = QWidget()
         nl = QVBoxLayout(tab_news)
         nl.setContentsMargins(12, 12, 12, 12)
         news_view = QTextBrowser()
         news_view.setStyleSheet(pres_view.styleSheet())
         news_view.setHtml(
-            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-beta.7 :')}</b></p>"
+            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-rc.1 :')}</b></p>"
             "<ul>"
-            f"<li><b>{tr('Paie Horaire et Journalière (heures & jours réels)')}</b> — {tr('Prise en charge complète des salariés Mensuels, Journaliers (DT/j) et Horaires (DT/h) dans la fiche salarié, le journal de paie (8 h/jour réel : 192h à 216h selon le mois) et le bulletin de paie PDF.')}</li>"
-            f"<li><b>{tr('Conventions Collectives à 1, 2 ou 3 grilles + Primes intégrées')}</b> — {tr('Gestion centralisée par Convention Collective regroupant jusqu’à 3 grilles (Mensuelle, Journalière, Horaire) et le barème daté des primes & indemnités partagé, avec routage automatique par mode de paie et conversion d’unité en repli.')}</li>"
-            f"<li><b>{tr('Lien Société → Convention Collective')}</b> — {tr('Sélection directe de la convention collective dans la fiche société (avec aperçu des unités configurées).')}</li>"
+            f"<li><b>{tr('Nouvelle barre de menus orientée métier')}</b> — {tr('8 menus équilibrés (Fichier · Fiscalité · Paie & RH · Trésorerie · Tiers · Pilotage · Administration · Aide) pour accéder en un clic à la Paie, aux Moyens de paiement, aux Loyers et au Pilotage.')}</li>"
+            f"<li><b>{tr('Import Excel Simple des factures (Achats & Ventes) + Fichier exemple')}</b> — {tr('Nouveau modèle Excel 1 ligne = 1 facture (en complément de PolySoft), téléchargement d’un fichier exemple .xlsx prêt à remplir, gestion complète du FODEC 1 % (base TVA 19%/13%/7%) et contrôle automatique des écarts TVA/TTC Excel vs Auto.')}</li>"
+            f"<li><b>{tr('Paie Horaire/Journalière & Conventions Collectives (1–3 grilles)')}</b> — {tr('Heures réelles (8 h/jour), avancements d’échelon avec alerte dans le Journal de Paie et rattrapage multi-échelons à la version datée exacte, revalorisation multi-grilles et primes individuelles directement dans la Fiche Salarié.')}</li>"
             "</ul>"
         )
         nl.addWidget(news_view)

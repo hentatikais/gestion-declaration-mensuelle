@@ -2586,6 +2586,8 @@ class PaieDialogQt(QDialog):
                         primes_rubriques=self._profile_primes_rubriques(prof),
                         mode_remuneration=str(prof.get("mode_remuneration", "MENSUEL")),
                     )
+                    if str(prof.get("mode_remuneration", "MENSUEL")).upper() == "HORAIRE":
+                        prof["heures_travaillees"] = float(pt.get("heures_travaillees", 0.0) or 0.0)
                     _set_num(self.COL_BASE, pt["salaire_base_prorata"])
                     _set_num(self.COL_PRIMES, round(pt["primes_prorata"] + pt["montant_heures_sup"], 3))
                     _set_num(self.COL_BRUT, pt["salaire_brut"])
@@ -2815,8 +2817,7 @@ class PaieDialogQt(QDialog):
                 _j_abs_p = float(prof_r.get("jours_absences_payees", 0.0) or 0.0)
                 _b_ref_save = float(prof_r.get("salaire_base_ref", 0.0) or sal_base or 0.0)
                 _b_j_save = max(1.0, float(base_jrs_cur or 26.0))
-                _h_mois_s = 208.0 if self._regime_horaire != "40h" else (173.0 + 1.0 / 3.0)
-                _h_par_j_s = _h_mois_s / _b_j_save
+                _h_par_j_s = (40.0 / 6.0) if (self._regime_horaire == "40h" and _b_j_save >= 24.0) else 8.0
                 payload["mode_remuneration"] = _mode_r_save
                 payload["taux_unitaire"] = round(_b_ref_save, 3)
                 payload["heures_travaillees"] = round(
@@ -4139,10 +4140,14 @@ class PaieDialogQt(QDialog):
             return
         advanced = 0
         try:
-            from models import GrilleSalaireLigne, Tiers
-            from grilles_salaires_dialog_qt import avancer_echelon_salarie
+            import calendar as _cal
+            from models import GrilleSalaire, GrilleSalaireLigne, Tiers
+            from grilles_salaires_dialog_qt import avancer_echelon_salarie, calculer_anciennete_echelon
 
+            last_day = _cal.monthrange(self._annee, self._mois)[1]
+            ref_d = date(self._annee, self._mois, last_day)
             lignes_cache: dict[int, list[Any]] = {}
+            grilles_cache: dict[int, Any] = {}
             for e in elig:
                 sal = session.get(Tiers, e["tiers_id"])
                 if sal is None:
@@ -4150,12 +4155,23 @@ class PaieDialogQt(QDialog):
                 gid = int(e["grille_id"])
                 if gid not in lignes_cache:
                     lignes_cache[gid] = session.query(GrilleSalaireLigne).filter_by(grille_id=gid).all()
-                h = avancer_echelon_salarie(
-                    session, sal, lignes_cache[gid], e["date_prochain"],
-                    motif=f"Avancement à l'ancienneté ({e['duree_requise_mois']} mois dans {e['ancien_echelon']})",
-                    societe_id=self._societe_id,
-                )
-                if h is not None:
+                    grilles_cache[gid] = session.query(GrilleSalaire).filter_by(id=gid).first()
+                # Rattraper tous les échelons échus jusqu'à fin du mois de paie (max 15 paliers)
+                promu_sal = False
+                for _step in range(15):
+                    anc_s = calculer_anciennete_echelon(sal, grilles_cache[gid], lignes_cache[gid], ref_date=ref_d)
+                    if not anc_s.get("est_eligible"):
+                        break
+                    d_eff_s = anc_s.get("date_prochain") or ref_d
+                    h = avancer_echelon_salarie(
+                        session, sal, lignes_cache[gid], d_eff_s,
+                        motif=f"Avancement à l'ancienneté ({int(anc_s.get('duree_requise_mois') or 24)} mois dans {sal.echelon_salarie})",
+                        societe_id=self._societe_id,
+                    )
+                    if h is None:
+                        break
+                    promu_sal = True
+                if promu_sal:
                     advanced += 1
             session.commit()
         except Exception as exc:

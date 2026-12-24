@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-beta.7 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-rc.1 (Édition Qt)
 
 > **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
 > **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
@@ -26,7 +26,7 @@
 17. [Nouveautés de la Version 0.9.6](#17-nouveautés-de-la-version-096)
 18. [Nouveautés de la Version 1.0.0-beta.1](#18-nouveautés-de-la-version-100-beta1)
 19. [Nouveautés de la Version 1.0.0-beta.2](#19-nouveautés-de-la-version-100-beta2)
-20. [Nouveautés de la Version 1.0.0-beta.7](#20-nouveautés-de-la-version-100-beta7)
+20. [Nouveautés de la Version 1.0.0-rc.1](#20-nouveautés-de-la-version-100-rc1)
 
 ---
 
@@ -591,7 +591,16 @@ Accessibles depuis le menu **Déclaration** :
 
 ---
 
-## 20. Nouveautés de la Version 1.0.0-beta.7
+## 20. Nouveautés de la Version 1.0.0-rc.1
+
+### 20.1 Barre de Menus Métier, Import Excel Simple Factures (FODEC & Contrôle d'Écarts) & Fiabilisation Paie RC1
+* **Nouvelle barre de menus métier (8 menus)** : `Fichier`, `Fiscalité`, `Paie & RH`, `Trésorerie`, `Tiers`, `Pilotage`, `Administration` et `Aide` — accès direct en un clic aux modules quotidiens.
+* **Import Excel Simple des Factures (Achats & Ventes) + Fichier exemple `.xlsx`** : en plus du modèle PolySoft (`Classeur1.xlsx`), import 1 ligne = 1 facture avec téléchargement d'un modèle exemple, gestion complète du **FODEC 1 %** (intégré à la base TVA 19 % / 13 % / 7 %), anti-doublon, création automatique des Tiers et **colonne Contrôle des écarts TVA/TTC** (tolérance d'arrondi ≤ 0,010 D, choix de conserver Excel ou recalculer auto).
+* **Paie & Conventions Collectives finalisées (RC1)** : alerte d'avancement d'échelon dans le Journal de Paie avec rattrapage multi-échelons à la version datée exacte, revalorisation multi-grilles (convention ou toutes conventions), `Tiers.salaire_brut_mensuel` exact pour les salariés horaires/journaliers, et sauvegarde des heures réelles (8 h/jour).
+
+---
+
+### 20.2 Rappel — Version 1.0.0-beta.7
 
 ### 20.1 Paie Horaire & Journalière, Conventions Collectives (1 à 3 Grilles) & Primes sur Fiche Salarié
 * **Paie Horaire (`DT/h`) et Journalière (`DT/j`) aux heures/jours réels** : prise en charge complète des 3 modes de rémunération (*Mensuel*, *Journalier*, *Horaire*) dans la fiche salarié, le journal de paie (base **8 h/jour réel** : 192 h à 216 h selon le calendrier du mois, avec saisie manuelle des heures travaillées) et le bulletin de paie PDF.
