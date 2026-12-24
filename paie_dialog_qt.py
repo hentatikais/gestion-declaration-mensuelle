@@ -1428,6 +1428,21 @@ class _PaieLigneDialog(QDialog):
             )
         mode_rem = str(self._cb_ligne_mode_remun.currentData() or "MENSUEL") if hasattr(self, "_cb_ligne_mode_remun") else "MENSUEL"
         h_trav_in = self._sp_heures_trav.value() if (mode_rem == "HORAIRE" and hasattr(self, "_sp_heures_trav") and self._sp_heures_trav.value() > 0.0) else None
+        _pr_rub_in = {
+            "prime_transport": float(self._ref_primes.get("transport", 0.0) or 0.0),
+            "prime_presence": float(self._ref_primes.get("presence", 0.0) or 0.0),
+            "prime_rendement": float(self._ref_primes.get("rendement", 0.0) or 0.0),
+            "prime_anciennete": float(self._ref_primes.get("anciennete", 0.0) or 0.0),
+            "autres_primes": float(self._ref_primes.get("autres", 0.0) or 0.0),
+        }
+        if sum(_pr_rub_in.values()) <= 0.0:
+            _pr_rub_in = {
+                "prime_transport": self._sp_prime_transport.value(),
+                "prime_presence": self._sp_prime_presence.value(),
+                "prime_rendement": self._sp_prime_rendement.value(),
+                "prime_anciennete": self._sp_prime_anciennete.value(),
+                "autres_primes": self._sp_autres_primes.value(),
+            }
         pt = calculer_brut_depuis_pointage(
             salaire_base_ref=base_ref,
             primes_ref=pr_ref,
@@ -1438,31 +1453,31 @@ class _PaieLigneDialog(QDialog):
             heures_sup=self._sp_hsup.value(),
             base_jours=self._sp_base_jrs.value(),
             regime_horaire=str(self._cb_ligne_regime.currentData() or "48h"),
+            primes_rubriques=_pr_rub_in,
             mode_remuneration=mode_rem,
             heures_travaillees=h_trav_in,
         )
+        self._last_montant_hsup = round(float(pt.get("montant_heures_sup", 0.0) or 0.0), 3)
         if mode_rem == "HORAIRE" and hasattr(self, "_sp_heures_trav"):
             self._sp_heures_trav.setValue(float(pt.get("heures_travaillees", 0.0) or 0.0))
             _reg_l = str(self._cb_ligne_regime.currentData() or "48h")
             h_par_j = (40.0 / 6.0) if (_reg_l == "40h" and self._sp_base_jrs.value() >= 24.0) else 8.0
             if h_trav_in is not None and h_par_j > 0.0:
                 self._sp_jrs_trav.setValue(round(h_trav_in / h_par_j, 2))
-        ratio = pt["ratio"]
+        vent = pt.get("primes_ventilation") or {}
         self._syncing_brut = True
         try:
             self._sp_base.setValue(pt["salaire_base_prorata"])
             if sum(self._ref_primes.values()) > 0:
-                self._sp_prime_transport.setValue(round(self._ref_primes["transport"] * ratio, 3))
-                self._sp_prime_presence.setValue(round(self._ref_primes["presence"] * ratio, 3))
-                self._sp_prime_rendement.setValue(round(self._ref_primes["rendement"] * ratio, 3))
-                self._sp_prime_anciennete.setValue(round(self._ref_primes["anciennete"] * ratio, 3))
-                self._sp_autres_primes.setValue(round(self._ref_primes["autres"] * ratio + pt["montant_heures_sup"], 3))
-            elif pt["montant_heures_sup"] > 0:
-                self._sp_autres_primes.setValue(round(self._sp_autres_primes.value() + pt["montant_heures_sup"], 3))
+                self._sp_prime_transport.setValue(round(float(vent.get("prime_transport", 0.0) or 0.0), 3))
+                self._sp_prime_presence.setValue(round(float(vent.get("prime_presence", 0.0) or 0.0), 3))
+                self._sp_prime_rendement.setValue(round(float(vent.get("prime_rendement", 0.0) or 0.0), 3))
+                self._sp_prime_anciennete.setValue(round(float(vent.get("prime_anciennete", 0.0) or 0.0), 3))
+                self._sp_autres_primes.setValue(round(float(vent.get("autres_primes", 0.0) or 0.0), 3))
             primes_now = round(
                 self._sp_prime_transport.value() + self._sp_prime_presence.value()
                 + self._sp_prime_rendement.value() + self._sp_prime_anciennete.value()
-                + self._sp_autres_primes.value(), 3
+                + self._sp_autres_primes.value() + self._last_montant_hsup, 3
             )
             self._lbl_tot_primes.setText(f"Primes : {primes_now:,.3f} D")
             self._sp_brut.setValue(pt["salaire_brut"])
@@ -1732,9 +1747,18 @@ class _PaieLigneDialog(QDialog):
         _j_ap = round(self._sp_jrs_abs_p.value(), 2)
         _b_j = max(1.0, round(self._sp_base_jrs.value(), 1))
         _base_ref_c = self._ref_base if getattr(self, "_ref_base", 0.0) > 0.0 else round(self._sp_base.value(), 3)
-        _mt_cong = round(_base_ref_c * (_j_c / _b_j), 3) if _j_c > 0.0 else 0.0
-        _mt_absp = round(_base_ref_c * (_j_ap / _b_j), 3) if _j_ap > 0.0 else 0.0
-        _mode_rem_acc = str(self._cb_ligne_mode_remun.currentData() or "MENSUEL") if hasattr(self, "_cb_ligne_mode_remun") else "MENSUEL"
+        _mode_rem_acc = str(self._cb_ligne_mode_remun.currentData() or "MENSUEL").upper() if hasattr(self, "_cb_ligne_mode_remun") else "MENSUEL"
+        _reg_acc = str(self._cb_ligne_regime.currentData() or "48h") if hasattr(self, "_cb_ligne_regime") else "48h"
+        _h_par_j_acc = (40.0 / 6.0) if (_reg_acc == "40h" and _b_j >= 24.0) else 8.0
+        if _mode_rem_acc == "JOURNALIER":
+            _mt_cong = round(_base_ref_c * _j_c, 3) if _j_c > 0.0 else 0.0
+            _mt_absp = round(_base_ref_c * _j_ap, 3) if _j_ap > 0.0 else 0.0
+        elif _mode_rem_acc == "HORAIRE":
+            _mt_cong = round(_base_ref_c * round(_j_c * _h_par_j_acc, 2), 3) if _j_c > 0.0 else 0.0
+            _mt_absp = round(_base_ref_c * round(_j_ap * _h_par_j_acc, 2), 3) if _j_ap > 0.0 else 0.0
+        else:
+            _mt_cong = round(_base_ref_c * (_j_c / _b_j), 3) if _j_c > 0.0 else 0.0
+            _mt_absp = round(_base_ref_c * (_j_ap / _b_j), 3) if _j_ap > 0.0 else 0.0
         _h_trav_acc = round(self._sp_heures_trav.value(), 2) if hasattr(self, "_sp_heures_trav") else 0.0
         _taux_u_acc = round(float(self._ref_base or self._sp_base.value()), 3)
         self.result_data = {
@@ -1755,6 +1779,7 @@ class _PaieLigneDialog(QDialog):
             "montant_conges": _mt_cong,
             "montant_absences_payees": _mt_absp,
             "heures_sup": round(self._sp_hsup.value(), 2),
+            "montant_heures_sup": round(float(getattr(self, "_last_montant_hsup", 0.0) or 0.0), 3),
             "prime_transport": round(self._sp_prime_transport.value(), 3),
             "prime_presence": round(self._sp_prime_presence.value(), 3),
             "prime_rendement": round(self._sp_prime_rendement.value(), 3),
@@ -2296,6 +2321,7 @@ class PaieDialogQt(QDialog):
         p_an = float(getattr(t, "prime_anciennete", 0.0) or 0.0)
         p_au = float(getattr(t, "autres_primes", 0.0) or 0.0)
         base_ref_val = float(getattr(t, "salaire_base", 0.0) or 0.0)
+        _from_bareme_primes = False
         if session is not None and annee and mois:
             try:
                 from grilles_salaires_dialog_qt import resoudre_remuneration_a_date
@@ -2309,6 +2335,7 @@ class PaieDialogQt(QDialog):
                 p_rd = rem["prime_rendement"]
                 p_an = rem["prime_anciennete"]
                 p_au = rem["autres_primes"]
+                _from_bareme_primes = str(rem.get("source_primes") or "") not in ("", "Fiche Tiers")
             except Exception:
                 pass
         primes_sum = round(p_tr + p_pr + p_rd + p_an + p_au, 3)
@@ -2317,7 +2344,7 @@ class PaieDialogQt(QDialog):
             base_ref_val = float(getattr(t, "salaire_brut_mensuel", 0.0) or 0.0)
         primes_detail: list[dict[str, Any]] = []
         tid_ext = getattr(t, "id", None)
-        if tid_ext is not None:
+        if tid_ext is not None and not _from_bareme_primes:
             try:
                 from config_manager import get_primes_salarie
                 primes_detail = get_primes_salarie(int(tid_ext))
@@ -3066,11 +3093,19 @@ class PaieDialogQt(QDialog):
             self._cumul_prev_by_tiers = {}
             self._cumul_prev_by_nom = {}
             if decl.mois > 1:
-                prev_paies = session.query(PaieMensuelle).filter(
+                from utils_fiscal import active_declarations_for_year
+                _act_decl_ids = list(active_declarations_for_year(session, decl.societe_id, decl.annee).keys())
+                _q_prev = session.query(PaieMensuelle).filter(
                     PaieMensuelle.societe_id == decl.societe_id,
                     PaieMensuelle.annee == decl.annee,
                     PaieMensuelle.mois < decl.mois,
-                ).all()
+                )
+                if _act_decl_ids:
+                    _q_prev = _q_prev.filter(
+                        (PaieMensuelle.declaration_id.is_(None))
+                        | (PaieMensuelle.declaration_id.in_(_act_decl_ids))
+                    )
+                prev_paies = _q_prev.all()
                 _m_by_tid: dict[int, set[int]] = {}
                 _m_by_nom: dict[str, set[int]] = {}
                 _s_by_tid: dict[int, tuple[float, float, float]] = {}
@@ -3175,9 +3210,11 @@ class PaieDialogQt(QDialog):
                         prof_r["salaire_base_ref"] = float(getattr(l, "salaire_base", 0.0) or getattr(l, "salaire_brut", 0.0) or 0.0)
                     prof_r["jours_absences_payees"] = _j_ap_l
                     prof_r["jours_absences_non_payees"] = _j_anp_l
+                    prof_r["type_paie"] = getattr(l, "type_paie", None) or "MENSUEL"
                     self._row_sal_profile[r] = prof_r
                 else:
                     self._row_sal_profile[r] = {
+                        "type_paie": getattr(l, "type_paie", None) or "MENSUEL",
                         "chef_famille": bool(getattr(l, "chef_famille", False)),
                         "nb_enfants": int(getattr(l, "nb_enfants", 0) or 0),
                         "jours_absences_payees": _j_ap_l,
@@ -3661,6 +3698,9 @@ class PaieDialogQt(QDialog):
     def _copy_previous_month(self):
         if self._societe_id is None:
             return
+        if self._est_cloturee:
+            styled_warning(self, "Paie clôturée", "Impossible de reprendre le mois précédent sur une paie déjà clôturée.")
+            return
         prev_m = 12 if self._mois == 1 else self._mois - 1
         prev_y = self._annee - 1 if self._mois == 1 else self._annee
         session = self.db_manager.get_session()
@@ -3668,11 +3708,24 @@ class PaieDialogQt(QDialog):
             return
         try:
             from models import PaieMensuelle
-            prev_rows = session.query(PaieMensuelle).filter_by(
-                societe_id=self._societe_id, mois=prev_m, annee=prev_y
-            ).all()
+            from utils_fiscal import active_declarations_for_year
+            _act_prev_ids = list(active_declarations_for_year(session, self._societe_id, prev_y).keys())
+            _q_cp = session.query(PaieMensuelle).filter(
+                PaieMensuelle.societe_id == self._societe_id,
+                PaieMensuelle.mois == prev_m,
+                PaieMensuelle.annee == prev_y,
+            )
+            if _act_prev_ids:
+                _q_cp = _q_cp.filter(
+                    (PaieMensuelle.declaration_id.is_(None))
+                    | (PaieMensuelle.declaration_id.in_(_act_prev_ids))
+                )
+            prev_rows = [
+                p for p in _q_cp.all()
+                if (getattr(p, "type_paie", None) or "MENSUEL") == "MENSUEL"
+            ]
             if not prev_rows:
-                styled_info(self, "Information", f"Aucune paie enregistrée pour {prev_m:02d}/{prev_y}.")
+                styled_info(self, "Information", f"Aucune paie mensuelle enregistrée pour {prev_m:02d}/{prev_y}.")
                 return
             for p in prev_rows:
                 session.add(PaieMensuelle(
@@ -3684,6 +3737,9 @@ class PaieDialogQt(QDialog):
                     salarie_nom=p.salarie_nom,
                     cin=p.cin,
                     matricule_cnss=p.matricule_cnss,
+                    mode_remuneration=getattr(p, "mode_remuneration", "MENSUEL") or "MENSUEL",
+                    taux_unitaire=getattr(p, "taux_unitaire", 0.0),
+                    heures_travaillees=getattr(p, "heures_travaillees", 0.0),
                     salaire_base=getattr(p, "salaire_base", 0.0),
                     base_jours=getattr(p, "base_jours", 26.0),
                     jours_travailles=getattr(p, "jours_travailles", 26.0),
@@ -3699,7 +3755,7 @@ class PaieDialogQt(QDialog):
                     salaire_brut=p.salaire_brut,
                     taux_cnss=p.taux_cnss,
                     retenue_cnss=p.retenue_cnss,
-                    taux_cnss_patronale=getattr(p, "taux_cnss_patronale", 16.57),
+                    taux_cnss_patronale=getattr(p, "taux_cnss_patronale", 17.07),
                     cnss_patronale=getattr(p, "cnss_patronale", 0.0),
                     salaire_imposable=p.salaire_imposable,
                     rs_irpp=p.rs_irpp,
@@ -3709,6 +3765,10 @@ class PaieDialogQt(QDialog):
                     soumis_foprolos=p.soumis_foprolos,
                     chef_famille=p.chef_famille,
                     nb_enfants=p.nb_enfants,
+                    nb_enfants_etudiants=getattr(p, "nb_enfants_etudiants", 0),
+                    nb_enfants_handicapes=getattr(p, "nb_enfants_handicapes", 0),
+                    parents_charge=getattr(p, "parents_charge", 0),
+                    autres_deductions_irpp=getattr(p, "autres_deductions_irpp", 0.0),
                 ))
             session.commit()
             self._load_data()
@@ -3878,6 +3938,8 @@ class PaieDialogQt(QDialog):
                         )
                         _new_prof["jours_absences_payees"] = float(prof_cur.get("jours_absences_payees", 0.0) or 0.0)
                         _new_prof["jours_absences_non_payees"] = float(prof_cur.get("jours_absences_non_payees", 0.0) or 0.0)
+                        if float(prof_cur.get("heures_travaillees", 0.0) or 0.0) > 0.0:
+                            _new_prof["heures_travaillees"] = float(prof_cur["heures_travaillees"])
                         if t_match.id:
                             try:
                                 from conges_absences_dialog_qt import get_synthese_conges_mois
@@ -3892,6 +3954,7 @@ class PaieDialogQt(QDialog):
                                     _new_prof["_sync_jrs_conges"] = float(_syn_rec["jours_conges"])
                             except Exception:
                                 pass
+                        _new_prof["type_paie"] = prof_cur.get("type_paie", "MENSUEL")
                         self._row_sal_profile[r] = _new_prof
             finally:
                 session.close()
@@ -3906,6 +3969,8 @@ class PaieDialogQt(QDialog):
                     return _parse_float_cell(it_x.text()) if it_x else 0.0
 
                 prof = self._row_sal_profile.get(r, {})
+                if str(prof.get("type_paie", "MENSUEL") or "MENSUEL").upper() != "MENSUEL":
+                    continue
                 j_t_cur = _g(self.COL_JRS_TRAV)
                 j_f_cur = _g(self.COL_JRS_FER)
                 j_c_cur = _g(self.COL_JRS_CONG)
@@ -3917,6 +3982,7 @@ class PaieDialogQt(QDialog):
                     if it_c_rec is not None:
                         it_c_rec.setText(f"{j_c_cur:.1f}")
 
+                _j_t_recomputed = False
                 if prof.get("date_entree") is not None:
                     pt_cap = calculer_pointage_salarie(
                         prof,
@@ -3937,6 +4003,7 @@ class PaieDialogQt(QDialog):
                     ):
                         j_f_cur = float(pt_cap["jours_feries"])
                         j_t_cur = float(pt_cap["jours_travailles"])
+                        _j_t_recomputed = True
                         it_f_rec = self._table.item(r, self.COL_JRS_FER)
                         it_t_rec = self._table.item(r, self.COL_JRS_TRAV)
                         if it_f_rec is not None:
@@ -3947,6 +4014,12 @@ class PaieDialogQt(QDialog):
                 base_ref = float(prof.get("salaire_base_ref", 0.0) or 0.0)
                 primes_ref = float(prof.get("primes_ref", 0.0) or 0.0)
                 if base_ref > 0.0 or primes_ref > 0.0:
+                    _mode_rec = str(prof.get("mode_remuneration", "MENSUEL")).upper()
+                    _h_trav_rec = (
+                        float(prof["heures_travaillees"])
+                        if (_mode_rec == "HORAIRE" and float(prof.get("heures_travaillees", 0.0) or 0.0) > 0.0 and not _j_t_recomputed and "_sync_jrs_conges" not in prof)
+                        else None
+                    )
                     pt = calculer_brut_depuis_pointage(
                         salaire_base_ref=base_ref,
                         primes_ref=primes_ref,
@@ -3959,7 +4032,8 @@ class PaieDialogQt(QDialog):
                         regime_horaire=self._regime_horaire,
                         primes_detail=prof.get("primes_detail"),
                         primes_rubriques=self._profile_primes_rubriques(prof),
-                        mode_remuneration=str(prof.get("mode_remuneration", "MENSUEL")),
+                        mode_remuneration=_mode_rec,
+                        heures_travaillees=_h_trav_rec,
                     )
                     sal_base_v = pt["salaire_base_prorata"]
                     primes_v = round(pt["primes_prorata"] + pt["montant_heures_sup"], 3)
@@ -4418,7 +4492,9 @@ class PaieDialogQt(QDialog):
                 eligible, _, _ = verifier_eligibilite_et_prorata_entree(t, self._annee, self._mois)
                 if not eligible or getattr(t, "salarie_actif", True) is False:
                     continue
-                prof_s = self._extract_sal_profile(t)
+                prof_s = self._extract_sal_profile(
+                    t, session=session, annee=self._annee, mois=self._mois, societe_id=self._societe_id
+                )
                 base_ref = float(prof_s.get("salaire_base_ref", 0.0) or 0.0)
                 primes_ref_s = float(prof_s.get("primes_ref", 0.0) or 0.0)
                 brut_ref = round(base_ref + primes_ref_s, 3) if (base_ref + primes_ref_s) > 0.0 else float(getattr(t, "salaire_brut_mensuel", 0.0) or 0.0)

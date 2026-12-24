@@ -1329,7 +1329,7 @@ class CnssTrimestrielleDialogQt(QDialog):
             "Génère le PDF prêt à imprimer : Bordereau récapitulatif de paiement + État nominatif I16 (12 lignes/page)"
         )
         self._btn_pdf_manuel.setStyleSheet(_btn_style("#0369A1"))
-        self._btn_pdf_manuel.clicked.connect(lambda: self._export_pdf(mode_cd=False))
+        self._btn_pdf_manuel.clicked.connect(lambda: self._export_pdf(mode_cd=self._rb_cd.isChecked()))
         foot.addWidget(self._btn_pdf_manuel)
 
         self._btn_gen_ds = QPushButton("💿 Générer Fichier DS (CD / e-CNSS)")
@@ -1477,7 +1477,7 @@ class CnssTrimestrielleDialogQt(QDialog):
                     brut = round(max(0.0, brut_raw - p_non_cnss), 3)
                 else:
                     ret_cnss = float(getattr(l, "retenue_cnss", 0.0) or 0.0)
-                    t_cnss = float(getattr(l, "taux_cnss_salarie", 0.0) or 0.0)
+                    t_cnss = float(getattr(l, "taux_cnss", 0.0) or 0.0)
                     if ret_cnss > 0.0 and t_cnss > 0.0 and abs(brut_raw * (t_cnss / 100.0) - ret_cnss) > 0.05:
                         brut = min(brut_raw, round(ret_cnss / (t_cnss / 100.0), 3))
                     else:
@@ -1973,7 +1973,7 @@ def charger_lignes_cnss_depuis_paie(
             brut = round(max(0.0, brut_raw - p_non_cnss), 3)
         else:
             ret_cnss = float(getattr(l, "retenue_cnss", 0.0) or 0.0)
-            t_cnss = float(getattr(l, "taux_cnss_salarie", 0.0) or 0.0)
+            t_cnss = float(getattr(l, "taux_cnss", 0.0) or 0.0)
             if ret_cnss > 0.0 and t_cnss > 0.0 and abs(brut_raw * (t_cnss / 100.0) - ret_cnss) > 0.05:
                 brut = min(brut_raw, round(ret_cnss / (t_cnss / 100.0), 3))
             else:
@@ -1992,7 +1992,8 @@ def charger_lignes_cnss_depuis_paie(
     for idx_r, r_item in enumerate(rows):
         r_item["page"] = (idx_r // DS_LINES_PER_PAGE) + 1
         r_item["ligne"] = (idx_r % DS_LINES_PER_PAGE) + 1
-        r_item["total"] = round(r_item["m1"] + r_item["m2"] + r_item["m3"], 3)
+        r_item["total_brut"] = round(r_item["m1"] + r_item["m2"] + r_item["m3"], 3)
+        r_item["total"] = r_item["total_brut"]
     return rows, mois_stats
 
 
@@ -2049,6 +2050,17 @@ class CnssAssistantGenerationDialogQt(QDialog):
                     "activite": soc.activite or "",
                 }
                 self._affil_raw = str(getattr(soc, "affiliation_cnss", "") or "").strip()
+                def_sal = float(pcfg.get("taux_cnss_salarie", 9.68))
+                def_pat = float(pcfg.get("taux_cnss_patronale", 17.07))
+                if getattr(soc, "taux_cnss_salarie", None) is not None:
+                    self._taux_sal = float(soc.taux_cnss_salarie)
+                if getattr(soc, "taux_cnss_patronale", None) is not None:
+                    self._taux_pat = float(soc.taux_cnss_patronale)
+                # Harmonisation LF 2025/2026 si anciennes valeurs par défaut DB (9.18 / 16.57)
+                if abs(self._taux_sal - 9.18) < 1e-4 and abs(def_sal - 9.68) < 1e-4:
+                    self._taux_sal = def_sal
+                if abs(self._taux_pat - 16.57) < 1e-4 and abs(def_pat - 17.07) < 1e-4:
+                    self._taux_pat = def_pat
                 self._taux_at = float(getattr(soc, "taux_accident_travail", 0.0) or 0.0)
         finally:
             session.close()

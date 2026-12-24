@@ -99,7 +99,7 @@ def calculer_droit_conge_mensuel(
     if inclure_anciennete:
         d_ent = getattr(tiers_obj, "date_entree", None)
         if d_ent is not None and hasattr(d_ent, "year"):
-            mois_anc = _months_between(int(d_ent.year), int(d_ent.month), int(annee), int(mois))
+            mois_anc = _months_between(int(d_ent.year), int(d_ent.month), annee, mois)
             tranches_5ans = min(6, mois_anc // 60)
             if tranches_5ans > 0:
                 bonus_m = tranches_5ans / 12.0
@@ -124,9 +124,9 @@ def get_synthese_conges_mois(
     rows = (
         session.query(CongeAbsence)
         .filter(
-            CongeAbsence.tiers_id == int(tiers_id),
-            CongeAbsence.annee_paie == int(annee),
-            CongeAbsence.mois_paie == int(mois),
+            CongeAbsence.tiers_id == tiers_id,
+            CongeAbsence.annee_paie == annee,
+            CongeAbsence.mois_paie == mois,
             CongeAbsence.statut == "VALIDE",
         )
         .order_by(CongeAbsence.date_debut.asc(), CongeAbsence.id.asc())
@@ -185,7 +185,7 @@ def calculer_solde_conges_salarie(
     if d_ref is not None and hasattr(d_ref, "year"):
         start_y, start_m = int(d_ref.year), int(d_ref.month)
         # Si la date de référence est postérieure à (annee, mois), aucun acquis
-        if (start_y, start_m) > (int(annee), int(mois)):
+        if (start_y, start_m) > (annee, mois):
             return {
                 "solde_anterieur": round(solde_init, 2),
                 "acquis_mois": 0.0,
@@ -194,19 +194,32 @@ def calculer_solde_conges_salarie(
                 "absences_non_payees_mois": 0.0,
                 "solde_restant": round(solde_init, 2),
             }
+        # Si date_solde_conge_initial est renseignée et correspond exactement au mois demandé,
+        # le solde initial inclut déjà ce mois : pas de double crédit.
+        has_init_date = getattr(tiers_obj, "date_solde_conge_initial", None) is not None
+        if has_init_date and (start_y, start_m) == (annee, mois):
+            pris_ov = float(jours_conges_mois_override) if jours_conges_mois_override is not None else 0.0
+            return {
+                "solde_anterieur": round(solde_init, 2),
+                "acquis_mois": 0.0,
+                "pris_mois": round(pris_ov, 2),
+                "absences_payees_mois": 0.0,
+                "absences_non_payees_mois": 0.0,
+                "solde_restant": round(solde_init - pris_ov, 2),
+            }
         # Si date_solde_conge_initial est renseignée, les mois antérieurs commencent le mois suivant la date de solde
-        if getattr(tiers_obj, "date_solde_conge_initial", None) is not None:
-            nb_mois_avant = max(0, _months_between(start_y, start_m, int(annee), int(mois)) - 1)
+        if has_init_date:
+            nb_mois_avant = max(0, _months_between(start_y, start_m, annee, mois) - 1)
         else:
-            nb_mois_avant = _months_between(start_y, start_m, int(annee), int(mois))
+            nb_mois_avant = _months_between(start_y, start_m, annee, mois)
     else:
-        nb_mois_avant = max(0, int(mois) - 1)
+        nb_mois_avant = max(0, mois - 1)
 
     droit_m = calculer_droit_conge_mensuel(tiers_obj, annee, mois)
     # Cumuler mois par mois afin que la majoration d'ancienneté Art. 115 ne s'applique pas rétroactivement
     acquis_avant = 0.0
     if nb_mois_avant > 0:
-        cur_y, cur_m = int(annee), int(mois)
+        cur_y, cur_m = annee, mois
         for step_back in range(1, nb_mois_avant + 1):
             total_m = (cur_y * 12 + (cur_m - 1)) - step_back
             y_i, m_i = divmod(total_m, 12)
@@ -234,7 +247,7 @@ def calculer_solde_conges_salarie(
             payee = bool(getattr(r, "est_payee", True))
             deduit = bool(getattr(r, "deduit_solde_conge", True))
 
-            if (ry, rm) < (int(annee), int(mois)):
+            if (ry, rm) < (annee, mois):
                 if d_ref is not None and hasattr(d_ref, "year"):
                     # Si date_solde_conge_initial est posée, le solde initial inclut déjà les congés de ce mois
                     if getattr(tiers_obj, "date_solde_conge_initial", None) is not None:
@@ -242,10 +255,13 @@ def calculer_solde_conges_salarie(
                             continue
                     elif (ry, rm) < (int(d_ref.year), int(d_ref.month)):
                         continue
+                elif ry != annee:
+                    # Sans date d'entrée / date de solde, l'acquis ne couvre que l'année courante
+                    continue
                 if deduit:
                     pris_avant += nb
-            elif (ry, rm) == (int(annee), int(mois)):
-                if payee and deduit:
+            elif (ry, rm) == (annee, mois):
+                if deduit:
                     pris_mois += nb
                 elif payee and not deduit:
                     abs_p_mois += nb
@@ -286,8 +302,8 @@ def enregistrer_conge_absence(
         type_absence, ("Congé / Absence", 1.0, True, True)
     )
     nb_val = round(max(0.0, float(nb_jours if nb_jours is not None else j_def)), 2)
-    mp = int(mois_paie or date_debut.month)
-    ap = int(annee_paie or date_debut.year)
+    mp = mois_paie or date_debut.month
+    ap = annee_paie or date_debut.year
     soc_id = (
         societe_id
         or getattr(tiers_obj, "salarie_societe_id", None)
@@ -334,8 +350,8 @@ class CongesAbsencesDialogQt(QDialog):
         self.societe_id = societe_id
         self.read_only = read_only
         today = date.today()
-        self._annee = int(annee or today.year)
-        self._mois = int(mois or today.month)
+        self._annee = annee or today.year
+        self._mois = mois or today.month
         self._societe_nom = ""
         self._updating_soldes = False
 
@@ -588,7 +604,7 @@ class CongesAbsencesDialogQt(QDialog):
     @Slot()
     def _on_periode_changed(self) -> None:
         self._mois = int(self._cb_mois.currentData() or 1)
-        self._annee = int(self._sp_annee.value())
+        self._annee = self._sp_annee.value()
         qd = QDate(self._annee, self._mois, 1)
         self._dt_debut.blockSignals(True)
         self._dt_fin.blockSignals(True)
@@ -608,7 +624,7 @@ class CongesAbsencesDialogQt(QDialog):
         self._sp_jours.setValue(j_def)
         qd1 = self._dt_debut.date()
         d1 = date(qd1.year(), qd1.month(), qd1.day())
-        d2 = d1 + timedelta(days=max(0, int(round(j_def)) - 1))
+        d2 = d1 + timedelta(days=max(0, round(j_def) - 1))
         self._dt_fin.blockSignals(True)
         self._dt_fin.setDate(QDate(d2.year, d2.month, d2.day))
         self._dt_fin.blockSignals(False)

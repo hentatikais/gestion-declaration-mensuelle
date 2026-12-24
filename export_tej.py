@@ -217,11 +217,12 @@ def _compute_tej_operation_millimes(
     ht_val: float,
     taux_tva_val: float,
     taux_rs_val: float,
+    is_rs_tva: bool = False,
 ) -> Tuple[int, int, int, int, int, int]:
     """Calcule les montants d'une balise <Operation> en millimes entiers conformes TEJ (DGI) :
       - MontantTVA = (MontantHT * TauxTVA) // 100  (troncature exacte TEJ)
       - MontantTTC = MontantHT + MontantTVA        (égalité exacte exigée par TEJ)
-      - MontantRS  = int(MontantTTC * taux_rs)     (sans dérive flottante IEEE 754)
+      - MontantRS  = int(MontantTVA * taux_rs) si code 33 (RS sur TVA), sinon int(MontantTTC * taux_rs)
       - MontantNetServi = MontantTTC - MontantRS
     """
     ht_mm = to_millimes(ht_val)
@@ -236,7 +237,8 @@ def _compute_tej_operation_millimes(
         tva_mm = 0
     ttc_mm = ht_mm + tva_mm
     taux_rs = float(taux_rs_val or 0.0)
-    rs_mm = int(round(ttc_mm * taux_rs, 6)) if taux_rs > 0 else 0
+    base_rs_mm = tva_mm if is_rs_tva else ttc_mm
+    rs_mm = int(round(base_rs_mm * taux_rs, 6)) if taux_rs > 0 else 0
     net_mm = ttc_mm - rs_mm
     return ht_mm, taux_tva_int, tva_mm, ttc_mm, rs_mm, net_mm
 
@@ -710,6 +712,7 @@ class TejXmlExporter:
                     "fournisseur_adresse": sanitize_tej_text(adresse),
                     "fournisseur_email": email,
                     "fournisseur_tel": tel,
+                    "type_tiers": getattr(tiers, "type_personne", None) if tiers else None,
                     "tiers_id": (tiers.id if tiers else fa.fournisseur_tiers_id),
                     "is_supplier_rs": is_supplier_rs,
                     "is_assujettie_rs": is_assujettie_rs,
@@ -952,7 +955,7 @@ class TejXmlExporter:
                 t_raw = float(raw_t_val if raw_t_val is not None else 0.10)
                 taux_rs = (t_raw / 100.0) if t_raw > 0.5 else t_raw
                 code_dgi = int((getattr(rd_link, "code_retenue", None) if rd_link else c.code_retenue) or (5 if tp_raw == "PM" else 4))
-                taux_tva = 0.0 if (tp_raw == "PP" or code_dgi == 4) else (float(getattr(t_obj, "tva_defaut_taux", 0.0) or 0.0) if t_obj else 0.0)
+                taux_tva = float(getattr(c, "taux_tva", 19.0) or 19.0) if getattr(c, "soumis_tva", False) else 0.0
                 tva_val = round(loyer_ht * taux_tva / 100.0, 3)
                 ttc_val = round(loyer_ht + tva_val, 3)
                 rs_val = round(ttc_val * taux_rs, 3)
@@ -1200,7 +1203,14 @@ class TejXmlExporter:
             session.flush()
             headers = session.query(RetenueSource).filter_by(declaration_id=declaration_id).all()
             for h in headers:
-                dets = session.query(RetenueDetail).filter_by(retenue_id=h.id).all()
+                dets = (
+                    session.query(RetenueDetail)
+                    .filter(
+                        RetenueDetail.retenue_id == h.id,
+                        (RetenueDetail.statut_tej != "Annulé") | (RetenueDetail.statut_tej.is_(None)),
+                    )
+                    .all()
+                )
                 h.assiette = round(sum(float(d.base_retenue or 0.0) for d in dets), 3)
                 h.montant = round(sum(float(d.montant_retenue or 0.0) for d in dets), 3)
 
@@ -1275,9 +1285,15 @@ class TejXmlExporter:
                 )
 
             # Catégorie du contribuable : PM (Personne Morale) ou PP (Personne Physique)
-            cat_declarant = "PM"
-            if getattr(soc, 'type_activite', '') and "physique" in str(soc.type_activite).lower():
+            _nat_soc = str(getattr(soc, "nature_dossier", "") or "").strip().upper()
+            if _nat_soc == "PP":
                 cat_declarant = "PP"
+            elif _nat_soc == "PM":
+                cat_declarant = "PM"
+            elif getattr(soc, 'type_activite', '') and "physique" in str(soc.type_activite).lower():
+                cat_declarant = "PP"
+            else:
+                cat_declarant = "PM"
 
             # ── 2. Construction de l'arbre XML ───────────────────────────
             root = ET.Element("DeclarationsRS", {
@@ -1487,6 +1503,7 @@ class TejXmlExporter:
                     tot_tva_mm = 0
                     tot_rs_mm = 0
                     tot_ttc_mm = 0
+                    tot_rs_tva_mm = 0
 
                     for op in items_list:
                         taux_rs = float(op.get('taux_rs_custom', op.get('taux_rs', 0.015)))
@@ -1496,6 +1513,12 @@ class TejXmlExporter:
                             allow_loyer=bool(op.get('is_loyer')),
                         )
                         id_type_op = DGI_TO_TEJ_OPERATION.get(code_dgi, "RS7_000001")
+                        op_dt = op.get("date_facture")
+                        if hasattr(op_dt, "year"):
+                            op_annee = int(op_dt.year)
+                        else:
+                            _m_y = re.search(r"(\d{4})", str(op.get("date_facture_str") or ""))
+                            op_annee = int(_m_y.group(1)) if _m_y else annee
 
                         bases_tva = op.get('bases_tva')
                         if bases_tva:
@@ -1510,7 +1533,9 @@ class TejXmlExporter:
                                     tr_ttc_mm,
                                     tr_rs_mm,
                                     tr_net_mm,
-                                ) = _compute_tej_operation_millimes(tr_ht, tr_taux_tva, taux_rs)
+                                ) = _compute_tej_operation_millimes(
+                                    tr_ht, tr_taux_tva, taux_rs, is_rs_tva=(code_dgi == 33)
+                                )
 
                                 tot_ht_mm += tr_ht_mm
                                 tot_tva_mm += tr_tva_mm
@@ -1518,7 +1543,7 @@ class TejXmlExporter:
                                 tot_rs_mm += tr_rs_mm
 
                                 el_op = ET.SubElement(el_liste_op, "Operation", {"IdTypeOperation": id_type_op})
-                                ET.SubElement(el_op, "AnneeFacturation").text = str(annee)
+                                ET.SubElement(el_op, "AnneeFacturation").text = str(op_annee)
                                 ET.SubElement(el_op, "CNPC").text = "0"
                                 ET.SubElement(el_op, "P_Charge").text = "0"
                                 ET.SubElement(el_op, "MontantHT").text = str(tr_ht_mm)
@@ -1527,6 +1552,10 @@ class TejXmlExporter:
                                 ET.SubElement(el_op, "MontantTVA").text = str(tr_tva_mm)
                                 ET.SubElement(el_op, "MontantTTC").text = str(tr_ttc_mm)
                                 ET.SubElement(el_op, "MontantRS").text = str(tr_rs_mm)
+                                if code_dgi == 33:
+                                    tot_rs_tva_mm += tr_rs_mm
+                                    el_taxe_add = ET.SubElement(el_op, "TaxeAdditionnelle", {"Code": "RSTVA25", "Taux": "25"})
+                                    el_taxe_add.text = str(tr_rs_mm)
                                 ET.SubElement(el_op, "MontantNetServi").text = str(tr_net_mm)
                         else:
                             # Tranche unique de fallback
@@ -1545,7 +1574,9 @@ class TejXmlExporter:
                                 m_ttc_mm,
                                 m_rs_mm,
                                 net_mm,
-                            ) = _compute_tej_operation_millimes(m_ht, taux_tva, taux_rs)
+                            ) = _compute_tej_operation_millimes(
+                                m_ht, taux_tva, taux_rs, is_rs_tva=(code_dgi == 33)
+                            )
 
                             tot_ht_mm += m_ht_mm
                             tot_tva_mm += m_tva_mm
@@ -1553,7 +1584,7 @@ class TejXmlExporter:
                             tot_rs_mm += m_rs_mm
 
                             el_op = ET.SubElement(el_liste_op, "Operation", {"IdTypeOperation": id_type_op})
-                            ET.SubElement(el_op, "AnneeFacturation").text = str(annee)
+                            ET.SubElement(el_op, "AnneeFacturation").text = str(op_annee)
                             ET.SubElement(el_op, "CNPC").text = "0"
                             ET.SubElement(el_op, "P_Charge").text = "0"
                             ET.SubElement(el_op, "MontantHT").text = str(m_ht_mm)
@@ -1562,6 +1593,10 @@ class TejXmlExporter:
                             ET.SubElement(el_op, "MontantTVA").text = str(m_tva_mm)
                             ET.SubElement(el_op, "MontantTTC").text = str(m_ttc_mm)
                             ET.SubElement(el_op, "MontantRS").text = str(m_rs_mm)
+                            if code_dgi == 33:
+                                tot_rs_tva_mm += m_rs_mm
+                                el_taxe_add = ET.SubElement(el_op, "TaxeAdditionnelle", {"Code": "RSTVA25", "Taux": "25"})
+                                el_taxe_add.text = str(m_rs_mm)
                             ET.SubElement(el_op, "MontantNetServi").text = str(net_mm)
 
                     el_tot = ET.SubElement(el_cert, "TotalPayement")
@@ -1569,6 +1604,11 @@ class TejXmlExporter:
                     ET.SubElement(el_tot, "TotalMontantTVA").text = str(tot_tva_mm)
                     ET.SubElement(el_tot, "TotalMontantTTC").text = str(tot_ttc_mm)
                     ET.SubElement(el_tot, "TotalMontantRS").text = str(tot_rs_mm)
+                    if tot_rs_tva_mm > 0:
+                        el_tot_taxes = ET.SubElement(el_tot, "TotalTaxes")
+                        ET.SubElement(el_tot_taxes, "TotalTaxeAdditionnelle", {
+                            "Code": "RSTVA25",
+                        }).text = str(tot_rs_tva_mm)
                     ET.SubElement(el_tot, "TotalMontantNetServi").text = str(tot_ttc_mm - tot_rs_mm)
 
                     cert_idx += 1
@@ -1662,8 +1702,10 @@ class TejXmlExporter:
                     if m_date:
                         date_pay_str = f"{int(m_date.group(1)):02d}/{int(m_date.group(2)):02d}/{m_date.group(3)}"
 
-                    # CategorieContribuable du bénéficiaire (cas B) : basé sur type_tiers du tiers ORM
-                    _type_tiers_b = str(getattr(tiers, 'type_tiers', '') or '').lower()
+                    # CategorieContribuable du bénéficiaire (cas B) : basé sur type_personne (PP/PM) du tiers ORM
+                    _type_tiers_b = str(
+                        getattr(tiers, 'type_personne', '') or getattr(tiers, 'type_tiers', '') or ''
+                    ).strip().lower()
                     if 'physique' in _type_tiers_b or 'pp' == _type_tiers_b:
                         cat_ben = "PP"
                     elif 'morale' in _type_tiers_b or 'pm' == _type_tiers_b or 'société' in _type_tiers_b or 'societe' in _type_tiers_b:
@@ -1754,6 +1796,9 @@ class TejXmlExporter:
                         if linked_facs:
                             from reglement_groupe_dialog_qt import calculer_detail_tva_factures
                             tranches_tva = calculer_detail_tva_factures(session, [fa.id for fa in linked_facs])
+                        elif d_any.facture_achat_id:
+                            from reglement_groupe_dialog_qt import calculer_detail_tva_factures
+                            tranches_tva = calculer_detail_tva_factures(session, [int(d_any.facture_achat_id)])
                         else:
                             tranches_tva = []
 
@@ -1768,7 +1813,9 @@ class TejXmlExporter:
                                     tr_ttc_mm,
                                     tr_rs_mm,
                                     tr_net_mm,
-                                ) = _compute_tej_operation_millimes(tr_ht, tr_taux_tva, taux)
+                                ) = _compute_tej_operation_millimes(
+                                    tr_ht, tr_taux_tva, taux, is_rs_tva=(code_dgi == 33)
+                                )
 
                                 tot_ht_mm += tr_ht_mm
                                 tot_tva_mm += tr_tva_mm
@@ -1823,7 +1870,9 @@ class TejXmlExporter:
                             m_ttc_mm,
                             m_rs_mm,
                             m_net_mm,
-                        ) = _compute_tej_operation_millimes(montant_ht, taux_tva, taux)
+                        ) = _compute_tej_operation_millimes(
+                            montant_ht, taux_tva, taux, is_rs_tva=(code_dgi == 33)
+                        )
 
                         tot_ht_mm += m_ht_mm
                         tot_tva_mm += m_tva_mm
@@ -6569,7 +6618,7 @@ class TejLoyersExportDialog(QDialog):
                 t_raw = float(raw_t_val if raw_t_val is not None else 0.10)
                 taux_rs = (t_raw / 100.0) if t_raw > 0.5 else t_raw
                 code_dgi = int((getattr(rd_link, "code_retenue", None) if rd_link else c.code_retenue) or (5 if tp_raw == "PM" else 4))
-                taux_tva = 0.0 if (tp_raw == "PP" or code_dgi == 4) else (float(getattr(t_obj, "tva_defaut_taux", 0.0) or 0.0) if t_obj else 0.0)
+                taux_tva = float(getattr(c, "taux_tva", 19.0) or 19.0) if getattr(c, "soumis_tva", False) else 0.0
                 tva_val = round(loyer_ht * taux_tva / 100.0, 3)
                 ttc_val = round(loyer_ht + tva_val, 3)
                 rs_val = round(ttc_val * taux_rs, 3)

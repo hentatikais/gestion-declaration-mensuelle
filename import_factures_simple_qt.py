@@ -355,7 +355,8 @@ def parser_excel_factures_simple(
         ht_7 = round(abs(ht_7) * sign, 3)
         ht_0 = round(abs(ht_0) * sign, 3)
         fodec = round(abs(fodec) * sign, 3)
-        timbre = round(abs(timbre) * sign, 3)
+        # Le droit de timbre fiscal n'est jamais remboursé sur un avoir
+        timbre = round(abs(timbre), 3)
 
         # FODEC 1% automatique si demandé et non déjà saisi dans Excel (factures taxables uniquement)
         if auto_fodec_1pct and fodec == 0.0 and type_f not in ("Suspension", "Export", "Exonéré"):
@@ -568,6 +569,7 @@ def importer_factures_simple_en_base(
                 type_achat=r["type_achat"],
                 is_exonere=(r["type_facture"] == "Exonéré"),
                 is_suspension=(r["type_facture"] == "Suspension"),
+                is_non_assujetti=(r["type_facture"] not in ("Exonéré", "Suspension")),
                 base_19=b19_a,
                 tva_19=r["tva_19"],
                 base_13=b13_a,
@@ -612,7 +614,143 @@ def importer_factures_simple_en_base(
             session.add(fv)
         imported += 1
 
+    if imported > 0 or remplacer:
+        session.flush()
+        synchroniser_declaration_apres_import_factures(session, declaration_id, mode=mode)
+
     return {"imported": imported, "skipped_dup": skipped_dup, "created_tiers": created_tiers}
+
+
+def synchroniser_declaration_apres_import_factures(
+    session: Any,
+    declaration_id: int,
+    mode: str = "achat",
+) -> None:
+    """Recalcule TVA (collectée ou déductible), Timbre, FODEC et total de la déclaration après import."""
+    from models import AutresTaxesCA, DeclarationMensuelle, FactureAchat, FactureVente, TVA, TimbreFiscal
+
+    is_achat = (mode.strip().lower() == "achat")
+    tva_rec = session.query(TVA).filter_by(declaration_id=declaration_id).first()
+    if tva_rec is None:
+        tva_rec = TVA(declaration_id=declaration_id)
+        session.add(tva_rec)
+        session.flush()
+
+    if is_achat:
+        achats = session.query(FactureAchat).filter_by(declaration_id=declaration_id).all()
+        immo_b = immo_t = aut_b = aut_t = exo_b = susp_b = nd_b = nd_t = 0.0
+        for fa in achats:
+            b_ded = t_ded = 0.0
+            for b_val, t_val, is_nd in (
+                (float(fa.base_19 or 0.0), float(fa.tva_19 or 0.0), bool(getattr(fa, "tva_19_non_ded", False))),
+                (float(fa.base_13 or 0.0), float(fa.tva_13 or 0.0), bool(getattr(fa, "tva_13_non_ded", False))),
+                (float(fa.base_7 or 0.0), float(fa.tva_7 or 0.0), bool(getattr(fa, "tva_7_non_ded", False))),
+            ):
+                if is_nd:
+                    nd_b += b_val
+                    nd_t += t_val
+                else:
+                    b_ded += b_val
+                    t_ded += t_val
+            if (fa.type_achat or "").strip().lower().startswith("immo"):
+                immo_b += b_ded
+                immo_t += t_ded
+            else:
+                aut_b += b_ded
+                aut_t += t_ded
+            if fa.is_exonere:
+                exo_b += float(fa.base_0 or 0.0)
+            elif fa.is_suspension:
+                susp_b += float(fa.base_0 or 0.0)
+        tva_rec.achats_immobilisations_base = round(immo_b, 3)
+        tva_rec.achats_immobilisations_tva = round(immo_t, 3)
+        tva_rec.achats_autres_locaux_base = round(aut_b, 3)
+        tva_rec.achats_autres_locaux_tva = round(aut_t, 3)
+        tva_rec.achats_exoneres_base = round(exo_b, 3)
+        tva_rec.achats_suspension_base = round(susp_b, 3)
+        tva_rec.base_non_deductible_total = round(nd_b, 3)
+        tva_rec.tva_non_deductible_total = round(nd_t, 3)
+        tva_rec.total_tva_deductible = round(
+            float(tva_rec.achats_immobilisations_tva or 0.0)
+            + float(tva_rec.achats_equipements_locaux_tva or 0.0)
+            + float(tva_rec.achats_equipements_importes_tva or 0.0)
+            + float(tva_rec.achats_autres_locaux_tva or 0.0)
+            + float(tva_rec.achats_autres_importes_tva or 0.0),
+            3,
+        )
+    else:
+        ventes = session.query(FactureVente).filter_by(declaration_id=declaration_id).all()
+        b7 = t7 = b13 = t13 = b19 = t19 = exp_b = susp_b = quai_b = tot_timbre = tot_fodec = tot_base_fodec = 0.0
+        for fv in ventes:
+            b7 += float(fv.base_7 or 0.0)
+            t7 += float(fv.tva_7 or 0.0)
+            b13 += float(fv.base_13 or 0.0)
+            t13 += float(fv.tva_13 or 0.0)
+            b19 += float(fv.base_19 or 0.0)
+            t19 += float(fv.tva_19 or 0.0)
+            exp_b += float(fv.ventes_export or 0.0)
+            susp_b += float(fv.ventes_suspens or 0.0)
+            tv_sp = (getattr(fv, "type_vente", None) or "").strip().lower()
+            b_sp = float(getattr(fv, "base_vente_sp", 0.0) or 0.0)
+            if abs(b_sp) > 0.0:
+                if "export" in tv_sp:
+                    exp_b += b_sp
+                elif "quai" in tv_sp:
+                    quai_b += b_sp
+                elif "susp" in tv_sp:
+                    susp_b += b_sp
+            tot_timbre += float(fv.timbre or 0.0)
+            tot_fodec += float(fv.fodec or 0.0)
+            tot_base_fodec += float(fv.base_fodec or 0.0)
+        tva_rec.ca_taux_7_base = round(b7, 3)
+        tva_rec.ca_taux_7_tva = round(t7, 3)
+        tva_rec.ca_taux_13_base = round(b13, 3)
+        tva_rec.ca_taux_13_tva = round(t13, 3)
+        tva_rec.ca_taux_19_base = round(b19, 3)
+        tva_rec.ca_taux_19_tva = round(t19, 3)
+        tva_rec.ventes_export_base = round(exp_b, 3)
+        tva_rec.ventes_quai_base = round(quai_b, 3)
+        tva_rec.ventes_suspension_base = round(susp_b, 3)
+        tva_rec.total_tva_collectee = round(t7 + t13 + t19 + float(tva_rec.ca_taux_autre_tva or 0.0), 3)
+
+        # Synchroniser TimbreFiscal
+        timb_rec = session.query(TimbreFiscal).filter_by(declaration_id=declaration_id).first()
+        if timb_rec is None and abs(tot_timbre) > 0.0:
+            session.add(TimbreFiscal(declaration_id=declaration_id, nature_piece="Total timbres", taxe_due=round(tot_timbre, 3)))
+        elif timb_rec is not None:
+            timb_rec.taxe_due = round(tot_timbre, 3)
+
+        # Synchroniser FODEC (AutresTaxesCA code=1)
+        fod_rec = session.query(AutresTaxesCA).filter_by(declaration_id=declaration_id, code=1).first()
+        if abs(tot_fodec) > 0.0:
+            if fod_rec is None:
+                session.add(AutresTaxesCA(
+                    declaration_id=declaration_id, code=1, intitule="FODEC",
+                    base=round(tot_base_fodec, 3), taux=0.01, unite="%", montant=round(tot_fodec, 3),
+                ))
+            else:
+                fod_rec.base = round(tot_base_fodec, 3)
+                fod_rec.montant = round(tot_fodec, 3)
+        elif fod_rec is not None:
+            fod_rec.base = 0.0
+            fod_rec.montant = 0.0
+
+    # Recalculer solde TVA (à payer vs crédit reportable)
+    tot_c = float(tva_rec.total_tva_collectee or 0.0)
+    tot_d = float(tva_rec.total_tva_deductible or 0.0)
+    rep = float(tva_rec.report_mois_precedent or 0.0)
+    if tot_c > (tot_d + rep):
+        tva_rec.tva_a_payer = round(tot_c - (tot_d + rep), 3)
+        tva_rec.reste_a_payer = tva_rec.tva_a_payer
+        tva_rec.montant_restituable = 0.0
+    else:
+        tva_rec.tva_a_payer = 0.0
+        tva_rec.reste_a_payer = 0.0
+        tva_rec.montant_restituable = round((tot_d + rep) - tot_c, 3)
+
+    decl_obj = session.get(DeclarationMensuelle, declaration_id)
+    if decl_obj is not None:
+        decl_obj.calculate_total()
 
 
 class ImportFacturesDialogQt(QDialog):

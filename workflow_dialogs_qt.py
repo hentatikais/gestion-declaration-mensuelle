@@ -193,7 +193,9 @@ class PaiementDialog(QDialog):
         self._montant_spin.setMinimum(0)
         self._montant_spin.setMaximum(999_999_999)
         self._montant_spin.setDecimals(3)
-        self._montant_spin.setValue(self.declaration.montant_total or 0)
+        _reste = getattr(self.declaration, "reste_a_payer", None)
+        _val_def = float(_reste) if (_reste is not None and float(_reste) > 0.0) else float(self.declaration.montant_total or 0.0)
+        self._montant_spin.setValue(round(_val_def, 3))
         self._montant_spin.setMinimumWidth(160)
         fl.addRow("Montant payé (D) * :", self._montant_spin)
 

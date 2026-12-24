@@ -2,7 +2,7 @@
 
 ## 1. Résumé & Stack
 - **Objectif** : Application desktop Windows de gestion des déclarations fiscales mensuelles tunisiennes (DGI), retenues à la source & plateforme TEJ, TVA, TFP/FOPROLOS, TCL (350 municipalités), paie & CNSS trimestrielle, contrats de location, IRPP/IS, immobilisations, tiers et impression de moyens de paiement.
-- **Version courante** : `1.0.0-rc.1` (`APP_ID = "GestionDeclarations"`, source unique dans `constants.py`).
+- **Version courante** : `1.0.0-rc.2` (`APP_ID = "GestionDeclarations"`, source unique dans `constants.py`).
 - **Interface** : Python 3.12+ / **PySide6** (Qt 6), i18n FR/AR/EN (`i18n.py` + `locales/`), thèmes & Studio Interface (`theme_qt.py`, `ui_studio_manager.py`).
 - **Base de données & ORM** : **SQLAlchemy 2** sur **PostgreSQL embarqué (`pgserver` + `psycopg2-binary`)** en modes local / serveur / client réseau (`database_pg.py`, `pg_service_manager.py`), avec prise en charge **SQLite** en mémoire/fichier pour les tests.
 - **Documents & Exports** : `reportlab`, `pypdf`, `pymupdf` (PDF officiels & formulaires arabes), `openpyxl` / `pandas` (Excel/CSV), XML officiel TEJ (`DeclarationRS_v2.30.xsd`), fichiers CNSS DS & Déclaration Employeur (`.txt`), OD Sage 100.

@@ -1149,7 +1149,7 @@ class _RapprochementTejDialog(QDialog):
                 rs_part = round(float(best_det.montant_retenue or 0) * ratio, 3)
                 diff = round(base_part - f_ttc, 3)
 
-                is_validated_db = (mode == "db") and bool(getattr(f, "is_rapproche_tej", False))
+                is_validated_db = (mode == "db" or mode.startswith("groupe_db:")) and bool(getattr(f, "is_rapproche_tej", False))
 
                 if is_validated_db:
                     statut_key = "valide"
@@ -3145,7 +3145,7 @@ class FacturesTabQt(QWidget):
                     f"{f.base_15 or 0:.3f}",   f"{f.tva_15 or 0:.3f}",
                     f"{f.base_22_5 or 0:.3f}", f"{f.tva_22_5 or 0:.3f}",
                     f"{f.fodec or 0:.3f}",
-                    f"{(getattr(f,'ventes_export',0) or getattr(f,'ventes_suspens',0) or 0):.3f}",
+                    f"{(float(getattr(f, 'ventes_export', 0) or 0) + float(getattr(f, 'ventes_suspens', 0) or 0) + float(getattr(f, 'base_vente_sp', 0) or 0)):.3f}",
                     f"{f.total_ht or 0:.3f}",
                     f"{f.total_ttc or 0:.3f}",
                 ]
@@ -3209,7 +3209,7 @@ class FacturesTabQt(QWidget):
             t.setSortingEnabled(False)
             t.setRowCount(0)
             for f in factures_vente:
-                if (f.fodec or 0) > 0 or (f.base_fodec or 0) > 0:
+                if abs(f.fodec or 0) > 0 or abs(f.base_fodec or 0) > 0:
                     r = t.rowCount()
                     t.insertRow(r)
                     for c, (val, (_, _, align)) in enumerate(zip([
@@ -4295,12 +4295,19 @@ class FacturesTabQt(QWidget):
             return
         try:
             with self._db_session() as session:
+                from models import RetenueDetail
+                from import_factures_simple_qt import synchroniser_declaration_apres_import_factures
+                session.query(RetenueDetail).filter(
+                    RetenueDetail.facture_achat_id.in_(fids)
+                ).update({RetenueDetail.facture_achat_id: None}, synchronize_session=False)
                 for fid in fids:
                     fa = session.query(FactureAchat).filter_by(
                         id=fid, declaration_id=decl.id
                     ).first()
                     if fa:
                         session.delete(fa)
+                session.flush()
+                synchroniser_declaration_apres_import_factures(session, decl.id, mode="achat")
             logger.info(
                 f"FactureAchat supprimée — {count} facture(s) — ids={fids} — decl={decl.id}"
             )
@@ -4986,12 +4993,15 @@ class FacturesTabQt(QWidget):
             return
         try:
             with self._db_session() as session:
+                from import_factures_simple_qt import synchroniser_declaration_apres_import_factures
                 for fid in fids:
                     fv = session.query(FactureVente).filter_by(
                         id=fid, declaration_id=decl.id
                     ).first()
                     if fv:
                         session.delete(fv)
+                session.flush()
+                synchroniser_declaration_apres_import_factures(session, decl.id, mode="vente")
             logger.info(
                 f"FactureVente supprimée — {count} facture(s) — ids={fids} — decl={decl.id}"
             )
@@ -5459,6 +5469,11 @@ class FacturesTabQt(QWidget):
                     session.add(timbre)
                 else:
                     timbre.taxe_due = total
+                session.flush()
+                from models import DeclarationMensuelle
+                decl_obj = session.get(DeclarationMensuelle, decl.id)
+                if decl_obj is not None:
+                    decl_obj.calculate_total()
             self.load_data()
             self._trigger_refresh()
             styled_info(self, "Succès", f"Timbre recalculé: {total:.3f} D")
@@ -5504,6 +5519,11 @@ class FacturesTabQt(QWidget):
                 else:
                     taxe.base = total_base
                     taxe.montant = total_fodec
+                session.flush()
+                from models import DeclarationMensuelle
+                decl_obj = session.get(DeclarationMensuelle, decl.id)
+                if decl_obj is not None:
+                    decl_obj.calculate_total()
             self.load_data()
             self._trigger_refresh()
             styled_info(self, "Succès", f"FODEC recalculé: {total_fodec:.3f} D")

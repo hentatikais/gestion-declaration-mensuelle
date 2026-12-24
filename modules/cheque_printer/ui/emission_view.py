@@ -721,11 +721,19 @@ class EmissionView(QWidget):
         allocs = self._get_allocations()
         tot_aff = round(sum(v for _, v in allocs), 3)
         mt_doc = round(self._montant(), 3)
-        non_aff = round(max(0.0, mt_doc - tot_aff), 3)
-        self.lbl_affect_summary.setText(
-            f"Total dû : {tot_du:,.3f} DT  ·  Affecté : {tot_aff:,.3f} DT ({len(allocs)} fact.)  ·  "
-            f"Solde non affecté : {non_aff:,.3f} DT"
-        )
+        ecart = round(mt_doc - tot_aff, 3)
+        if ecart < -0.001:
+            self.lbl_affect_summary.setStyleSheet("color:#DC2626; font-weight:700;")
+            self.lbl_affect_summary.setText(
+                f"⚠️ Dépassement affectation : {tot_aff:,.3f} DT > Montant titre {mt_doc:,.3f} DT "
+                f"(excédent {abs(ecart):,.3f} DT)"
+            )
+        else:
+            self.lbl_affect_summary.setStyleSheet("")
+            self.lbl_affect_summary.setText(
+                f"Total dû : {tot_du:,.3f} DT  ·  Affecté : {tot_aff:,.3f} DT ({len(allocs)} fact.)  ·  "
+                f"Solde non affecté : {max(0.0, ecart):,.3f} DT"
+            )
         # Auto-remplir le motif avec les numéros de factures affectées si non personnalisé
         cur_motif = self.edit_motif.text().strip()
         if not cur_motif or cur_motif == self._last_auto_motif:
@@ -1032,6 +1040,22 @@ class EmissionView(QWidget):
         # Contrôle plafond/péremption actif (verifier_plafond=True).
         if not self._validate():
             return
+        allocs_pre = (
+            self._get_allocations()
+            if (self.chk_affecter_reglement is not None and self.chk_affecter_reglement.isChecked())
+            else []
+        )
+        if allocs_pre:
+            tot_aff_pre = round(sum(amt for _, amt in allocs_pre), 3)
+            mt_titre = round(self._montant(), 3)
+            if tot_aff_pre > mt_titre + 0.001:
+                QMessageBox.warning(
+                    self, "Affectation invalide",
+                    f"Le montant affecté aux factures ({tot_aff_pre:,.3f} DT) dépasse "
+                    f"le montant du titre ({mt_titre:,.3f} DT).\n"
+                    "Veuillez ajuster les montants affectés avant d'imprimer."
+                )
+                return
         modele = self._get_selected_modele()
         if not modele:
             return
@@ -1045,6 +1069,22 @@ class EmissionView(QWidget):
         # Contrôle plafond/péremption actif (verifier_plafond=True).
         if not self._validate():
             return
+        allocs_pre = (
+            self._get_allocations()
+            if (self.chk_affecter_reglement is not None and self.chk_affecter_reglement.isChecked())
+            else []
+        )
+        if allocs_pre:
+            tot_aff_pre = round(sum(amt for _, amt in allocs_pre), 3)
+            mt_titre = round(self._montant(), 3)
+            if tot_aff_pre > mt_titre + 0.001:
+                QMessageBox.warning(
+                    self, "Affectation invalide",
+                    f"Le montant affecté aux factures ({tot_aff_pre:,.3f} DT) dépasse "
+                    f"le montant du titre ({mt_titre:,.3f} DT).\n"
+                    "Veuillez ajuster les montants affectés avant d'imprimer."
+                )
+                return
         modele = self._get_selected_modele()
         if not modele:
             return
@@ -1142,6 +1182,15 @@ class EmissionView(QWidget):
             if (self.chk_affecter_reglement is not None and self.chk_affecter_reglement.isChecked())
             else []
         )
+        if allocs_to_save:
+            tot_aff_esp = round(sum(amt for _, amt in allocs_to_save), 3)
+            if tot_aff_esp > mt + 0.001:
+                QMessageBox.warning(
+                    self, "Affectation invalide",
+                    f"Le montant affecté aux factures ({tot_aff_esp:,.3f} DT) dépasse "
+                    f"le montant du règlement en espèces ({mt:,.3f} DT)."
+                )
+                return
         valeurs_store: dict = {}
         if allocs_to_save:
             valeurs_store["_allocations"] = [[fid, amt] for fid, amt in allocs_to_save]

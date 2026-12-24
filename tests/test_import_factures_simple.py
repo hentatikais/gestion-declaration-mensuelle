@@ -79,6 +79,17 @@ def test_import_factures_simple_en_base_antidoublon(tmp_path):
         assert s.query(FactureAchat).filter_by(declaration_id=decl.id).count() == 3
         assert s.query(FactureVente).filter_by(declaration_id=decl.id).count() == 3
 
+        # Vérifier la synchronisation automatique TVA / Timbre / FODEC
+        from models import AutresTaxesCA, TVA, TimbreFiscal
+        tva_db = s.query(TVA).filter_by(declaration_id=decl.id).first()
+        timb_db = s.query(TimbreFiscal).filter_by(declaration_id=decl.id).first()
+        fod_db = s.query(AutresTaxesCA).filter_by(declaration_id=decl.id, code=1).first()
+        assert tva_db is not None
+        assert tva_db.total_tva_deductible > 0.0
+        assert tva_db.total_tva_collectee > 0.0
+        assert timb_db is not None and timb_db.taxe_due == 2.0  # 1 + 1 + 0
+        assert fod_db is not None and fod_db.montant == 13.0   # 15 - 2 (avoir)
+
 
 def test_import_ecarts_et_fodec_auto(tmp_path):
     import openpyxl

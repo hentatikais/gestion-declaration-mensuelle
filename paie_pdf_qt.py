@@ -723,17 +723,23 @@ def generer_fiches_paie_pdf(
                     bul_rows.append([Paragraph("Jours Fériés", st_c), Paragraph(f"{_fmt_j(j_fer)} J", st_cr), "", ""])
                 _add_gain(lbl_base, s_base, "", bold=True)
 
-            # Charger les libellés personnalisés des primes attribuées au salarié (Paramétrage Paie & CNSS)
+            # Charger les libellés et formules des primes attribuées au salarié
             primes_by_rub: dict[str, list[dict[str, Any]]] = {}
             if tid_l is not None:
                 try:
-                    from config_manager import get_primes_salarie
+                    from config_manager import get_primes_salarie, infer_mode_calcul_prime
                     for _pr in get_primes_salarie(int(tid_l)):
                         _rub_k = str(_pr.get("rubrique", "autres_primes")).strip()
                         _lib_p = str(_pr.get("libelle", "")).strip()
                         _mnt_p = float(_pr.get("montant", 0.0) or 0.0)
+                        _code_p = str(_pr.get("code", "")).strip()
+                        _mode_p = infer_mode_calcul_prime(_code_p, _lib_p, str(_pr.get("mode_calcul", "") or ""))
                         if _lib_p and _mnt_p > 0.0005:
-                            primes_by_rub.setdefault(_rub_k, []).append({"libelle": _lib_p, "montant": _mnt_p})
+                            primes_by_rub.setdefault(_rub_k, []).append({
+                                "libelle": _lib_p,
+                                "montant": _mnt_p,
+                                "mode_calcul": _mode_p,
+                            })
                 except Exception:
                     primes_by_rub = {}
 
@@ -745,19 +751,34 @@ def generer_fiches_paie_pdf(
                     _add_gain(default_label, total_val, qte_txt)
                     return
                 from xml.sax.saxutils import escape as _xml_escape
-                sum_ref = sum(it["montant"] for it in items)
+                from config_manager import calculer_prime_individuelle
+                # Calculer le poids réel de chaque prime selon sa formule (mensuelle vs journalière × j_trav)
+                eff_weights = [
+                    calculer_prime_individuelle(
+                        montant_ref=it["montant"],
+                        mode_calcul=it.get("mode_calcul", "PRORATA_PAYE"),
+                        jours_travailles=j_trav,
+                        jours_feries=j_fer,
+                        jours_conges=j_cong,
+                        jours_absences_payees=j_abs_p,
+                        base_jours=base_j,
+                    )
+                    for it in items
+                ]
+                sum_ref = sum(eff_weights)
                 if sum_ref <= 0.0005:
                     _add_gain(default_label, total_val, qte_txt)
                     return
                 ratio_r = total_val / sum_ref
                 rem = round(total_val, 3)
-                for idx_p, it in enumerate(items):
+                for idx_p, (it, w_eff) in enumerate(zip(items, eff_weights)):
                     if idx_p == len(items) - 1:
                         v_p = round(max(0.0, rem), 3)
                     else:
-                        v_p = round(it["montant"] * ratio_r, 3)
+                        v_p = round(w_eff * ratio_r, 3)
                         rem = round(rem - v_p, 3)
-                    _add_gain(_xml_escape(it["libelle"]), v_p, qte_txt)
+                    q_it = f"{_fmt_j(j_trav)} J" if it.get("mode_calcul") == "JOURNALIER_TRAVAILLE" else qte_txt
+                    _add_gain(_xml_escape(it["libelle"]), v_p, q_it)
 
             _add_rubrique_primes("prime_presence", "Prime de Présence", p_pres, f"{_fmt_j(j_eff)} J" if p_pres > 0 else "")
             _add_rubrique_primes("prime_transport", "Prime de Transport", p_trans, f"{_fmt_j(j_eff)} J" if p_trans > 0 else "")

@@ -450,8 +450,10 @@ class DeclarationMensuelle(Base):
         if self.autres_taxes_ca:
             total += sum(r.montant for r in self.autres_taxes_ca if r.montant)
             
-        # 7. Timbre fiscal (Somme des timbres des factures de vente)
-        if self.factures_vente:
+        # 7. Timbre fiscal (TimbreFiscal prioritaire s'il existe, sinon somme des timbres des factures de vente)
+        if self.timbre_fiscal:
+            total += sum((t.taxe_due or 0.0) for t in self.timbre_fiscal)
+        elif self.factures_vente:
             total += sum(f.timbre for f in self.factures_vente if f.timbre)
             
         # 8. Taxes Municipales
@@ -594,9 +596,10 @@ class DeclarationMensuelle(Base):
         return bool(self.statut == StatutDeclaration.PAYEE)
     
     @property
-    def est_completement_payee(self):
+    def est_completement_payee(self) -> bool:
         """Retourne True si le montant total est soldé."""
-        return bool(self.montant_paye >= self.montant_total)
+        d: Any = self
+        return round(float(d.montant_paye or 0.0), 3) + 1e-4 >= round(float(d.montant_total or 0.0), 3)
     
     def rejeter(self, raison: str):
         """Rejette la déclaration et la repasse en état Brouillon."""
@@ -615,14 +618,14 @@ class DeclarationMensuelle(Base):
             raise ValueError("Montant invalide")
         
         d: Any = self
-        d.montant_paye = (self.montant_paye or 0) + montant
+        d.montant_paye = round(float(d.montant_paye or 0.0) + float(montant), 3)
         d.date_paiement = datetime.now()
         d.mode_paiement = mode
         d.reference_paiement = reference
         d.banque = banque
         d.payee_par = getattr(user, "id", None) if user is not None else None
         
-        if d.montant_paye >= d.montant_total:
+        if d.montant_paye + 1e-4 >= round(float(d.montant_total or 0.0), 3):
             d.statut = StatutDeclaration.PAYEE
     
     def creer_rectificative(self, session, motif: str):
@@ -664,9 +667,21 @@ class DeclarationMensuelle(Base):
         self._copier_taxes_municipales(session, rectif)
         self._copier_droit_conso(session, rectif)
         self._copier_autres_taxes(session, rectif)
+        self._copier_timbre_fiscal(session, rectif)
         self._copier_factures(session, rectif)
 
         return rectif
+
+    def _copier_timbre_fiscal(self, session, rectif) -> None:
+        """Clone les lignes de droit de timbre vers la rectificative."""
+        for tf in self.timbre_fiscal:
+            session.add(TimbreFiscal(
+                declaration_id=rectif.id,
+                numero_societe=tf.numero_societe,
+                nature_piece=tf.nature_piece,
+                nombre_pieces=tf.nombre_pieces,
+                taxe_due=tf.taxe_due,
+            ))
 
     def _copier_retenues(self, session, rectif) -> None:
         """Clone les retenues à la source et leurs bénéficiaires vers la rectificative."""
@@ -714,6 +729,11 @@ class DeclarationMensuelle(Base):
                 ca_taux_13_base=v.ca_taux_13_base, ca_taux_13_tva=v.ca_taux_13_tva,
                 ca_taux_19_base=v.ca_taux_19_base, ca_taux_19_tva=v.ca_taux_19_tva,
                 ca_taux_autre_base=v.ca_taux_autre_base, ca_taux_autre_tva=v.ca_taux_autre_tva,
+                achats_immobilisations_base=v.achats_immobilisations_base,
+                achats_equipements_locaux_base=v.achats_equipements_locaux_base,
+                achats_equipements_importes_base=v.achats_equipements_importes_base,
+                achats_autres_locaux_base=v.achats_autres_locaux_base,
+                achats_autres_importes_base=v.achats_autres_importes_base,
                 achats_immobilisations_tva=v.achats_immobilisations_tva,
                 achats_equipements_locaux_tva=v.achats_equipements_locaux_tva,
                 achats_equipements_importes_tva=v.achats_equipements_importes_tva,
@@ -724,6 +744,17 @@ class DeclarationMensuelle(Base):
                 report_mois_precedent=v.report_mois_precedent,
                 tva_a_payer=v.tva_a_payer, reste_a_payer=v.reste_a_payer,
                 montant_restituable=v.montant_restituable,
+                achats_exoneres_base=v.achats_exoneres_base,
+                achats_suspension_base=v.achats_suspension_base,
+                achats_non_assujetti_base=v.achats_non_assujetti_base,
+                base_non_deductible_total=v.base_non_deductible_total,
+                tva_non_deductible_total=v.tva_non_deductible_total,
+                ventes_export_base=v.ventes_export_base,
+                ventes_export_tva=v.ventes_export_tva,
+                ventes_quai_base=v.ventes_quai_base,
+                ventes_quai_tva=v.ventes_quai_tva,
+                ventes_suspension_base=v.ventes_suspension_base,
+                ventes_suspension_tva=v.ventes_suspension_tva,
             ))
 
     def _copier_taxes_municipales(self, session, rectif) -> None:

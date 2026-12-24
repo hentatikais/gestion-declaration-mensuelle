@@ -1,4 +1,4 @@
-# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-rc.1 (Qt Edition)
+# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-rc.2 (Qt Edition)
 
 > **Target Audience:** Accountants, financial managers, accounting firms, and business owners in Tunisia.  
 > **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Multi-role Third-Party Directory, Payroll (CNSS · IRPP · CSS), IRPP / Corporate Tax & Provisional Installments, Annual Dashboard, and Accounting Exports.
@@ -23,7 +23,7 @@
 14. [Standard Monthly Workflow (Accounting Checklist)](#14-standard-monthly-workflow-accounting-checklist)
 15. [Keyboard Shortcuts & Settings](#15-keyboard-shortcuts--settings)
 16. [FAQ & Advanced Troubleshooting](#16-faq--advanced-troubleshooting)
-17. [Release Notes (v1.0.0-rc.1 & History)](#17-release-notes-v100-rc1--history)
+17. [Release Notes (v1.0.0-rc.2 & History)](#17-release-notes-v100-rc2--history)
 
 ---
 
@@ -446,16 +446,23 @@ Accessible from the **Declaration** menu:
 
 ---
 
-## 17. Release Notes (v1.0.0-rc.1 & History)
+## 17. Release Notes (v1.0.0-rc.2 & History)
 
-### 17.1 Version 1.0.0-rc.1 (Release Candidate 1)
+### 17.1 Version 1.0.0-rc.2 (Release Candidate 2 — Logic Hardening)
+* **Quarterly CNSS (DS, PDF, TXT, Excel)**: fixed `total_brut` in the quick wizard, proper exclusion of CNSS-exempt allowances (`taux_cnss`), CD mode PDF header, and LF 2025/2026 rate harmonization (`9.68%` / `17.07%`).
+* **Automatic Tax Sync (Invoices & Simple Excel Import)**: automatic recalculation of `TVA`, `TimbreFiscal`, `AutresTaxesCA` (FODEC), and `DeclarationMensuelle.montant_total` on simple Excel import and invoice deletion; non-deductible VAT & special sales preserved; stamp duty kept positive on credit notes.
+* **TEJ Export**: exact **Code DGI 33** calculation (25% WHT on **VAT** with `<TaxeAdditionnelle Code="RSTVA25">`), `PP`/`PM` categories aligned with `Societe.nature_dossier` and `Tiers.type_personne`, rent VAT from `ContratLocation.soumis_tva`/`taux_tva`, cancelled certificates excluded, and real invoice year in `<AnneeFacturation>`.
+* **Returns, Rectificatives & Payments**: complete rectificative cloning (stamp duty + all VAT bases), partial payment pre-filling with `reste_a_payer`, and over-allocation guard on cheque/bill/wire/cash payments.
+* **Payroll, PDF Payslips, Leave, Grids & Third-Party Cards**: exact monthly/daily allowance weighting on PDF payslips, `13E_MOIS`/hourly hours preserved on recalculation, rectified-return filtering in cumulative IRPP, accurate initial leave balance, and clean state reset on Third-Party Previous/Next navigation.
+
+### 17.2 Version 1.0.0-rc.1 (Release Candidate 1)
 * **Reorganized 8-Menu Bar**: File, Taxation, Payroll & HR, Treasury, Third Parties, Dashboard, Administration, and Help — 1-click access to daily workflows.
 * **Simple Invoice Excel Import (Purchases & Sales) + Sample .xlsx**: complements PolySoft (Classeur1.xlsx) with a 1-row = 1-invoice format, downloadable sample workbook, full **1% FODEC** support (19%/13%/7% VAT base), duplicate prevention, auto Third-Party creation, and **VAT/TTC discrepancy control** (<= 0.010 DT rounding tolerance + option to keep Excel amounts or auto-recalculate).
 * **Quarterly CNSS Declaration Wizard** (*Payroll & HR → Quarterly CNSS Declaration*): select year and quarter, view real-time 3-month payroll summary, run CNSS checks, and pick which files to generate in one batch (DS magnetic file, CD Bordereau PDF, Manual I16 PDF, TXT recap, Excel) + *Open detailed table* button.
 * **Strict Rectificative Workflow**: creating a rectificative return is strictly locked until the declaration is **Validated and Paid**.
 * **Tailscale Remote Connection (IPv4 + IPv6)**: automatically appends Tailscale IPv6 (d7a:115c:a1e0::/48) to pg_hba.conf whenever 100.64.0.0/10 is enabled.
 
-### 17.2 Versions 1.0.0-beta.5 to 1.0.0-beta.7
+### 17.3 Versions 1.0.0-beta.5 to 1.0.0-beta.7
 * **Hourly (DT/h) & Daily (DT/day) Payroll on Real Hours/Days**: full support across employee cards, payroll journal (**8 h/real workday**: 192 h–216 h), and PDF payslips.
 * **Collective Agreements (1–3 Grids) & Echelon Advancements**: up to 3 grids (*Monthly*, *Daily*, *Hourly*) + shared dated allowances per agreement, multi-grid revalorisation, and in-journal echelon advancement alert with multi-step catch-up using exact dated grid versions.
 * **Per-Employee Allowances on Employee Card**: dedicated 🎁 Primes & Indemnités… button in the employee *Payroll & IRPP* tab, while *Administration → Payroll & CNSS* manages the global allowance catalog.

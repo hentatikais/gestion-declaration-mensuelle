@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-rc.1 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-rc.2 (Édition Qt)
 
 > **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
 > **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
@@ -23,7 +23,7 @@
 14. [Workflow Mensuel Type (Check-list Comptable)](#14-workflow-mensuel-type-check-list-comptable)
 15. [Raccourcis Clavier & Paramètres](#15-raccourcis-clavier--paramètres)
 16. [FAQ & Dépannage Avancé](#16-faq--dépannage-avancé)
-17. [Notes de Version (v1.0.0-rc.1 & Historique)](#17-notes-de-version-v100-rc1--historique)
+17. [Notes de Version (v1.0.0-rc.2 & Historique)](#17-notes-de-version-v100-rc2--historique)
 
 ---
 
@@ -478,16 +478,23 @@ Accessibles depuis le menu **Déclaration** :
 
 ---
 
-## 17. Notes de Version (v1.0.0-rc.1 & Historique)
+## 17. Notes de Version (v1.0.0-rc.2 & Historique)
 
-### 17.1 Version 1.0.0-rc.1 (Release Candidate 1)
+### 17.1 Version 1.0.0-rc.2 (Release Candidate 2 — Fiabilisation & Audit logique)
+* **CNSS Trimestrielle (DS, PDF, TXT, Excel)** : correction du champ `total_brut` dans l'assistant rapide (montants complets dans le fichier DS et les états PDF/Excel), exclusion effective des primes exonérées de CNSS (`taux_cnss`), mode CD sur le bouton PDF et harmonisation LF 2025/2026 (`9,68 %` / `17,07 %`).
+* **Synchronisation fiscale automatique (Factures & Import Excel Simple)** : recalcul automatique de `TVA`, `TimbreFiscal`, `AutresTaxesCA` (FODEC) et `DeclarationMensuelle.montant_total` après import Excel simple ou suppression de factures ; respect de la TVA non déductible et des ventes spéciales ; droit de timbre toujours positif sur un avoir.
+* **Export TEJ** : calcul exact du **Code DGI 33** (RS 25 % sur la **TVA** avec `<TaxeAdditionnelle Code="RSTVA25">`), catégories `PP`/`PM` alignées sur `Societe.nature_dossier` et `Tiers.type_personne`, loyers basés sur `ContratLocation.soumis_tva`/`taux_tva`, exclusion des certificats `Annulé`, ventilation multi-taux en Cas B et `<AnneeFacturation>` issu de la date réelle de facture.
+* **Déclarations, Rectificatives & Moyens de paiement** : copie complète des rectificatives (Timbre + bases TVA achats & ventes spéciales), pré-remplissage du `reste_a_payer` lors des paiements partiels avec tolérance millime, et blocage anti-dépassement si l'affectation aux factures dépasse le montant du chèque/traite/virement/espèces.
+* **Paie, Bulletins PDF, Congés, Grilles & Fiche Tiers** : pondération exacte des primes mensuelles et journalières sur les bulletins PDF, préservation du `13E_MOIS`/`14E_MOIS` et des heures saisies au recalcul, cumul IRPP filtré sur les déclarations actives, solde de congés initial exact, priorité uniforme des barèmes de primes par convention, et réinitialisation MF/TVA/RS lors de la navigation Précédent/Suivant dans la Fiche Tiers.
+
+### 17.2 Version 1.0.0-rc.1 (Release Candidate 1)
 * **Nouvelle barre de menus métier (8 menus)** : Fichier, Fiscalité, Paie & RH, Trésorerie, Tiers, Pilotage, Administration et Aide — accès direct en un clic à la Paie, aux Moyens de paiement, aux Loyers et au Pilotage.
 * **Import Excel Simple des Factures (Achats & Ventes) + Fichier exemple .xlsx** : en complément du modèle PolySoft (Classeur1.xlsx), import 1 ligne = 1 facture avec téléchargement d'un modèle exemple prêt à remplir, gestion complète du **FODEC 1 %** (intégré à la base TVA 19 % / 13 % / 7 %), anti-doublon, création automatique des Tiers et **colonne Contrôle des écarts TVA/TTC** (tolérance d'arrondi <= 0,010 D + option conserver Excel ou recalcul auto).
 * **Assistant Déclaration Trimestrielle CNSS** (*Paie & RH → Déclaration Trimestrielle CNSS*) : choix de l'année et du trimestre, synthèse en direct des 3 mois de paie mensuelle, contrôle CNSS et sélection par cases à cocher des fichiers à générer (Fichier magnétique DS, Bordereau CD PDF, Déclaration Manuelle PDF, Fiche de contrôle TXT, Excel) + bouton *Ouvrir le tableau détaillé*.
 * **Workflow Rectificative sécurisé** : la création d'une déclaration rectificative est strictement verrouillée tant que la déclaration n'est pas **Validée et Payée** (barre de workflow et menu *Fiscalité*).
 * **Connexion distante Tailscale (IPv4 + IPv6)** : ajout automatique de la plage Tailscale IPv6 (d7a:115c:a1e0::/48) dans pg_hba.conf dès que 100.64.0.0/10 est configuré.
 
-### 17.2 Versions 1.0.0-beta.5 à 1.0.0-beta.7
+### 17.3 Versions 1.0.0-beta.5 à 1.0.0-beta.7
 * **Paie Horaire (DT/h) et Journalière (DT/j) aux heures/jours réels** : prise en charge des 3 modes (*Mensuel*, *Journalier*, *Horaire*) dans la fiche salarié, le journal de paie (**8 h/jour réel** : 192 h à 216 h selon le mois, avec saisie manuelle des heures) et le bulletin de paie PDF.
 * **Conventions Collectives (1 à 3 grilles) & Avancements d'échelon** : gestion par Convention Collective regroupant jusqu'à 3 grilles (*Mensuelle*, *Journalière*, *Horaire*) + barème daté des primes partagé, routage automatique par mode de paie, revalorisation multi-grilles, et **alerte d'avancement d'échelon** dans le Journal de Paie avec rattrapage multi-échelons à la version datée exacte.
 * **Primes & Indemnités individuelles sur la Fiche Salarié** : bouton 🎁 Primes & Indemnités… dans l'onglet *Paie & IRPP* de chaque salarié (synchronisé avec les 5 rubriques), tandis que *Administration → Paie & CNSS* conserve le *Catalogue Primes & Indemnités* global.

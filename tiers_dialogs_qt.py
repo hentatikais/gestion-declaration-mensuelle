@@ -3697,15 +3697,16 @@ class TiersCreateDialogQt(QDialog):
             )
 
     def _update_irpp_ded_resume(self):
-        """Met à jour le résumé des abattements annuels IRPP du salarié."""
+        """Met à jour le résumé des abattements annuels IRPP du salarié (Art. 40 CIRPPIS)."""
         if not hasattr(self, "_lbl_irpp_ded_resume"):
             return
         ded_chef = 300.0 if self._chk_chef_famille.isChecked() else 0.0
-        nb_enf = min(self._sp_enf_charge.value(), 4)
+        nb_etud = min(4, self._sp_enf_etud.value())
+        nb_enf = min(max(0, 4 - nb_etud), self._sp_enf_charge.value())
         ded_enf = nb_enf * 100.0
-        ded_etud = self._sp_enf_etud.value() * 1000.0
+        ded_etud = nb_etud * 1000.0
         ded_hand = self._sp_enf_hand.value() * 2000.0
-        nb_par = self._sp_parents_charge.value()
+        nb_par = min(2, self._sp_parents_charge.value())
         ded_autres = float(self._sp_autres_ded_irpp.value())
         total_fixe = ded_chef + ded_enf + ded_etud + ded_hand + ded_autres
         extra_par = f" + {nb_par} parent(s) (plaf. {nb_par * 450} D/an)" if nb_par > 0 else ""
@@ -3822,6 +3823,18 @@ class TiersCreateDialogQt(QDialog):
         if getattr(self, '_updating_mf', False):
             return
         if not text.strip():
+            if hasattr(self, '_mf_num'):
+                self._updating_mf = True
+                try:
+                    self._mf_num.clear()
+                    if hasattr(self, '_mf_cle'):
+                        self._mf_cle.clear()
+                    if hasattr(self, '_mf_etab'):
+                        self._mf_etab.setText("000")
+                    if hasattr(self, '_lbl_cle_status'):
+                        self._lbl_cle_status.clear()
+                finally:
+                    self._updating_mf = False
             return
         parsed = parser_matricule_fiscal_complet(text)
         if parsed.get("num") and hasattr(self, '_mf_num'):
@@ -4121,7 +4134,7 @@ class TiersCreateDialogQt(QDialog):
                         self._chk_role_client.setChecked(bool(getattr(t, "is_client", False)) or tt_db == TypeTiers.CLIENT)
                         self._chk_role_sal.setChecked(bool(getattr(t, "is_salarie", False)) or tt_db == TypeTiers.SALARIE)
                         self._chk_role_bailleur.setChecked(
-                            bool(getattr(t, "is_bailleur", False)) or tt_db == TypeTiers.BAILLEUR or rs_c_db in (1, 4, 5, 11)
+                            bool(getattr(t, "is_bailleur", False)) or tt_db == TypeTiers.BAILLEUR or rs_c_db in (4, 5, 11)
                         )
                         for cb in role_cbs:
                             cb.blockSignals(False)
@@ -4281,12 +4294,14 @@ class TiersCreateDialogQt(QDialog):
                     self._type_achat_defaut_combo.setCurrentIndex(idx_ta if idx_ta >= 0 else 0)
 
                     taux = getattr(t, 'tva_defaut_taux', None)
+                    self._tva_taux_combo.setCurrentIndex(0)
                     if taux is not None:
                         idx = self._tva_taux_combo.findData(taux)
                         if idx >= 0:
                             self._tva_taux_combo.setCurrentIndex(idx)
                     self._on_tva_taux_changed()
                     regime = getattr(t, 'tva_defaut_regime', None)
+                    self._tva_regime_combo.setCurrentIndex(0)
                     if regime:
                         idx_r = self._tva_regime_combo.findData(regime)
                         if idx_r >= 0:
@@ -4296,6 +4311,7 @@ class TiersCreateDialogQt(QDialog):
                     self._chk_rs_applicable.setChecked(rs_app)
                     rs_taux = getattr(t, 'rs_defaut_taux', None)
                     rs_code = getattr(t, 'rs_defaut_code', None)
+                    self._rs_taux_combo.setCurrentIndex(0)
                     if rs_taux is not None:
                         rs_taux_dec = (float(rs_taux) / 100.0) if float(rs_taux) > 0.5 else float(rs_taux)
                         for i in range(self._rs_taux_combo.count()):
@@ -4307,7 +4323,9 @@ class TiersCreateDialogQt(QDialog):
                     self._on_rs_applicable_changed(rs_app)
 
                     if hasattr(self, '_chk_bailleur'):
-                        is_b = rs_code in (1, 4, 5, 11)
+                        from models import TypeTiers
+                        tt_db_b = _resolve_type_tiers(t.type_tiers)
+                        is_b = bool(getattr(t, "is_bailleur", False)) or tt_db_b == TypeTiers.BAILLEUR or rs_code in (4, 5, 11)
                         self._chk_bailleur.blockSignals(True)
                         self._chk_bailleur.setChecked(is_b)
                         self._chk_bailleur.blockSignals(False)
@@ -4886,6 +4904,27 @@ class TiersCreateDialogQt(QDialog):
                                         else:
                                             items_r[0]["montant"] = target_v
                                     new_pr_list.extend(items_r)
+                                # Ajouter les nouvelles rubriques saisies dans les spinboxes qui n'existaient pas encore dans paie_config
+                                _rub_defaults = {
+                                    "prime_transport": ("TRANSPORT", "Indemnité de Transport", "JOURS_TRAVAILLES_SEULEMENT"),
+                                    "prime_presence": ("PRESENCE", "Prime de Présence", "JOURS_TRAVAILLES_SEULEMENT"),
+                                    "prime_rendement": ("RENDEMENT", "Prime de Rendement", "PRORATA_PAYE"),
+                                    "prime_anciennete": ("ANCIENNETE", "Prime d'Ancienneté", "PRORATA_PAYE"),
+                                    "autres_primes": ("AUTRES", "Autres Primes", "PRORATA_PAYE"),
+                                }
+                                for r_k, target_v in rub_targets.items():
+                                    if r_k not in by_rub and target_v > 0.0:
+                                        c_def, l_def, m_def = _rub_defaults[r_k]
+                                        new_pr_list.append({
+                                            "code": c_def,
+                                            "libelle": l_def,
+                                            "rubrique": r_k,
+                                            "montant": target_v,
+                                            "mode_calcul": m_def,
+                                            "soumis_cnss": True,
+                                            "soumis_irpp": True,
+                                        })
+                                        changed_pr = True
                                 if changed_pr:
                                     save_primes_salarie(tid_sv, new_pr_list)
                     except Exception:

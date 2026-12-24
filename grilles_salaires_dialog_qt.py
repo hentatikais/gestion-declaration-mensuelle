@@ -938,9 +938,9 @@ def _resolve_active_bareme_primes(
         b_gid = getattr(b, "grille_salaire_id", None)
         b_conv = str(getattr(b, "convention", None) or "").strip().lower()
         b_soc = getattr(b, "societe_id", None)
-        if gid is not None and b_gid == gid:
-            return 4
-        if conv_norm and b_conv and b_conv == conv_norm:
+        # Les barèmes de primes étant partagés au niveau de la convention collective,
+        # un barème plus récent de la même convention prime sur un ancien barème d'une grille secondaire.
+        if (gid is not None and b_gid == gid) or (conv_norm and b_conv and b_conv == conv_norm):
             return 3
         if b_gid is None and societe_id is not None and b_soc == societe_id:
             return 2
@@ -3034,7 +3034,8 @@ class GrillesSalairesDialogQt(QDialog):
                     if g_t is not None:
                         dst_mode_rem = str(getattr(g_t, "mode_remuneration", None) or "MENSUEL")
                         dst_reg = str(getattr(g_t, "regime_horaire", None) or "48h")
-                        val_eff = convertir_salaire_grille_pour_salarie(val, src_mode_rem, dst_mode_rem, dst_reg)
+                        _sgn = -1.0 if val < 0 else 1.0
+                        val_eff = _sgn * convertir_salaire_grille_pour_salarie(abs(val), src_mode_rem, dst_mode_rem, dst_reg)
                 ver = creer_version_grille(
                     s, t_gid, d_eff, mode, valeur=val_eff, motif=motif,
                     source_version_id=(int(src_vid) if (t_gid == int(gid) and src_vid) else None),

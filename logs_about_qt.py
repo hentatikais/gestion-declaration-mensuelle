@@ -285,7 +285,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-rc.1"
+            APP_VERSION = "1.0.0-rc.2"
         try:
             import PySide6
             qt_ver = PySide6.__version__
@@ -360,7 +360,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-rc.1"
+            APP_VERSION = "1.0.0-rc.2"
 
         vl = QVBoxLayout(self)
         vl.setSpacing(12)
@@ -462,18 +462,18 @@ class AboutDialog(QDialog):
         pl.addWidget(pres_view)
         tabs.addTab(tab_pres, tr("📌 Présentation"))
 
-        # Onglet 2 : Nouveautés v1.0.0-rc.1
+        # Onglet 2 : Nouveautés v1.0.0-rc.2
         tab_news = QWidget()
         nl = QVBoxLayout(tab_news)
         nl.setContentsMargins(12, 12, 12, 12)
         news_view = QTextBrowser()
         news_view.setStyleSheet(pres_view.styleSheet())
         news_view.setHtml(
-            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-rc.1 :')}</b></p>"
+            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-rc.2 :')}</b></p>"
             "<ul>"
-            f"<li><b>{tr('Nouvelle barre de menus orientée métier')}</b> — {tr('8 menus équilibrés (Fichier · Fiscalité · Paie & RH · Trésorerie · Tiers · Pilotage · Administration · Aide) pour accéder en un clic à la Paie, aux Moyens de paiement, aux Loyers et au Pilotage.')}</li>"
-            f"<li><b>{tr('Import Excel Simple des factures (Achats & Ventes) + Fichier exemple')}</b> — {tr('Nouveau modèle Excel 1 ligne = 1 facture (en complément de PolySoft), téléchargement d’un fichier exemple .xlsx prêt à remplir, gestion complète du FODEC 1 % (base TVA 19%/13%/7%) et contrôle automatique des écarts TVA/TTC Excel vs Auto.')}</li>"
-            f"<li><b>{tr('Paie Horaire/Journalière & Conventions Collectives (1–3 grilles)')}</b> — {tr('Heures réelles (8 h/jour), avancements d’échelon avec alerte dans le Journal de Paie et rattrapage multi-échelons à la version datée exacte, revalorisation multi-grilles et primes individuelles directement dans la Fiche Salarié.')}</li>"
+            f"<li><b>{tr('Fiabilisation complète CNSS, TEJ & Déclarations')}</b> — {tr('Exports DS/PDF/Excel CNSS avec exclusion des primes exonérées et taux LF 2025/2026 ; TEJ Code 33 (RS 25 % sur TVA), catégories PP/PM et loyers TVA ; copie complète des rectificatives (Timbre + bases TVA) et paiements partiels sécurisés.')}</li>"
+            f"<li><b>{tr('Synchronisation fiscale automatique Factures & Règlements')}</b> — {tr('Resynchronisation TVA / Timbre / FODEC à l’import Excel simple et à la suppression de factures, contrôle anti-dépassement sur l’affectation des chèques/traites/virements/espèces.')}</li>"
+            f"<li><b>{tr('Précision Paie, Congés, Grilles & Fiche Tiers')}</b> — {tr('Ventilation exacte des primes mensuelles/journalières sur bulletins PDF, préservation du 13e mois et des heures saisies au recalcul, solde de congés initial exact et navigation Fiche Tiers sans fuite d’état.')}</li>"
             "</ul>"
         )
         nl.addWidget(news_view)

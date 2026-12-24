@@ -1301,7 +1301,7 @@ class SettingsDialog(QDialog):
                         raw_json = getattr(soc, "tcl_repartition_defaut", None)
             except Exception as e:
                 logger.warning(f"_load_tcl_repartition_config DB: {e}")
-        if not raw_json:
+        if not raw_json and self.current_societe is None:
             cfg_path = APP_DIR / "tcl_repartition_config.json"
             if os.path.exists(cfg_path):
                 try:
