@@ -144,7 +144,7 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
 
         # 1. Fiche société
         soc_data = _model_to_dict(soc, exclude_cols=("id",))
-        soc_data["_orig_societe_id"] = int(societe_id)
+        soc_data["_orig_societe_id"] = societe_id
 
         # 2. Paramètres Sage 100
         from config_manager import (

@@ -337,8 +337,8 @@ def verifier_etat_tej_mois(
     if not societe_id:
         return False, "Société introuvable", None
 
-    act_map = active_declarations_for_year(session, int(societe_id), int(annee), max_mois=int(mois))
-    act_id = next((did for did, m_v in act_map.items() if m_v == int(mois)), None)
+    act_map = active_declarations_for_year(session, societe_id, annee, max_mois=mois)
+    act_id = next((did for did, m_v in act_map.items() if m_v == mois), None)
     decl = (
         session.query(DeclarationMensuelle).filter_by(id=act_id).first()
         if act_id is not None
