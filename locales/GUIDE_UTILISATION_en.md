@@ -23,10 +23,7 @@
 14. [Standard Monthly Workflow (Accounting Checklist)](#14-standard-monthly-workflow-accounting-checklist)
 15. [Keyboard Shortcuts & Settings](#15-keyboard-shortcuts--settings)
 16. [FAQ & Advanced Troubleshooting](#16-faq--advanced-troubleshooting)
-17. [What's New in Version 0.9.6](#17-whats-new-in-version-096)
-18. [What's New in Version 1.0.0-beta.1](#18-whats-new-in-version-100-beta1)
-19. [What's New in Version 1.0.0-beta.2](#19-whats-new-in-version-100-beta2)
-20. [What's New in Version 1.0.0-rc.1](#20-whats-new-in-version-100-rc1)
+17. [Release Notes (v1.0.0-rc.1 & History)](#17-release-notes-v100-rc1--history)
 
 ---
 
@@ -449,159 +446,28 @@ Accessible from the **Declaration** menu:
 
 ---
 
-## 17. What's New in Version 0.9.6
+## 17. Release Notes (v1.0.0-rc.1 & History)
 
-### 17.1 Cheque, Promissory Note (IORT Traite) & Bank Transfer Printing
-* **Per-company integrated module**: accessible from *Tools → 💳 Print Cheques, Traites & Bank Transfers* or directly from any invoice payment (Purchase / Sales / Grouped Payment / Contact Card) with **automatic prefill** (company, bank account, beneficiary, RIB, amount, document #, purpose, dates).
-* **Banks & Accounts**: in *Companies → 🏦 Banks & Accounts*, bank accounts are isolated per company while the bank directory is shared across all companies.
-* **Automatic allocation to open invoices**: on Cheques, Traites, and Bank Transfers (line by line), the right panel lists unpaid purchase invoices, allocates amounts FIFO (editable), and records the payment on print. When printing from an already-allocated payment, the allocation panel is hidden to prevent duplicates.
-* **Official Tunisian Traite (IORT — NT 112.23)**: millimeter-calibrated template (`175 × 105 mm`) printed horizontally centered on **A4 Portrait**, with automatic 4-block splitting of the 20-digit RIB.
-* **Full legacy `cheque_printer.db` import**: imports banks, accounts (matched to companies without duplicates), templates, schedules, and full document history.
+### 17.1 Version 1.0.0-rc.1 (Release Candidate 1)
+* **Reorganized 8-Menu Bar**: File, Taxation, Payroll & HR, Treasury, Third Parties, Dashboard, Administration, and Help — 1-click access to daily workflows.
+* **Simple Invoice Excel Import (Purchases & Sales) + Sample .xlsx**: complements PolySoft (Classeur1.xlsx) with a 1-row = 1-invoice format, downloadable sample workbook, full **1% FODEC** support (19%/13%/7% VAT base), duplicate prevention, auto Third-Party creation, and **VAT/TTC discrepancy control** (<= 0.010 DT rounding tolerance + option to keep Excel amounts or auto-recalculate).
+* **Quarterly CNSS Declaration Wizard** (*Payroll & HR → Quarterly CNSS Declaration*): select year and quarter, view real-time 3-month payroll summary, run CNSS checks, and pick which files to generate in one batch (DS magnetic file, CD Bordereau PDF, Manual I16 PDF, TXT recap, Excel) + *Open detailed table* button.
+* **Strict Rectificative Workflow**: creating a rectificative return is strictly locked until the declaration is **Validated and Paid**.
+* **Tailscale Remote Connection (IPv4 + IPv6)**: automatically appends Tailscale IPv6 (d7a:115c:a1e0::/48) to pg_hba.conf whenever 100.64.0.0/10 is enabled.
 
-### 17.2 Payroll Module (Closing, Labor Code PDFs, 48h/40h Regimes, CSS & PolyPaye Import)
-* **Attendance & automatic calculation**: worked days, holidays, leave, and overtime with detailed synchronization to the monthly declaration (**WHT Code 1 IRPP** and **Code 3 CSS** per employee, TFP, FOPROLOS).
-* **Sequential closing & reopening**: closing a month locks the grid; a closed month can only be reopened if no later month is closed, and any edit cascades cumulative IRPP/CSS recalculation to subsequent open months.
-* **Tunisian Labor Code compliant PDF printouts** with **interactive print preview** (Print or Save as PDF):
-  * **Payroll Journal (Art. 144)** in A4 Landscape with *Signature* column, totals, employer charges summary, and `Page X / Y` numbering.
-  * **Payslips (Art. 143 & 145)** in **A4 Landscape — 2 copies side by side** on the same page (*Employee Copy* on the left, vertical dashed cut line in the center, *Employer Discharge Copy* on the right).
-* **48h & 40h work regimes (Art. 90)**, **13th/14th month**, **annual cumulative IRPP**, and **PolyPaye Excel import** with smart employee matching.
+### 17.2 Versions 1.0.0-beta.5 to 1.0.0-beta.7
+* **Hourly (DT/h) & Daily (DT/day) Payroll on Real Hours/Days**: full support across employee cards, payroll journal (**8 h/real workday**: 192 h–216 h), and PDF payslips.
+* **Collective Agreements (1–3 Grids) & Echelon Advancements**: up to 3 grids (*Monthly*, *Daily*, *Hourly*) + shared dated allowances per agreement, multi-grid revalorisation, and in-journal echelon advancement alert with multi-step catch-up using exact dated grid versions.
+* **Per-Employee Allowances on Employee Card**: dedicated 🎁 Primes & Indemnités… button in the employee *Payroll & IRPP* tab, while *Administration → Payroll & CNSS* manages the global allowance catalog.
+* **Unified Payment Methods & Cash** (*Treasury → Payment Methods*): single dropdown (*Cheque*, *Cash*, *Bill of Exchange*, *Wire Transfer*), credit note deduction in *Open Invoices*, unified History, and automatic invoice payment reversal on delete.
+* **TEJ & Grouped Payments**: DB-backed TEJ draft state (	ej_draft_state_json), supplier credit notes in TEJ & multi-month grouped payments, and manual WHT on invoices < 1,000 DT.
 
-### 17.3 TEJ Export (DGI Compliance, Session Persistence & Usability)
-* **Strict DGI TEJ schema compliance**: certificate reference normalized to **15 characters max** (`Ref_certif_chez_declarant`), exact integer millime arithmetic with zero floating-point drift (`MontantTVA = (MontantHT × TauxTVA) // 100`, `MontantTTC = MontantHT + MontantTVA`).
-* **Automatic payment date prefill**: if a purchase invoice (or linked withholding record) already has a recorded payment date, it is automatically prefilled in the *📅 Payment Date* column.
-* **Deposit state & cross-session persistence**: saving an XML file locally without uploading it to TEJ keeps the filing status as **`0 - Initial`**; all entered values (selections, payment dates, custom WHT rates, declarant refs, groups) are saved automatically and restored on reopen. Even when *“Extend to invoices < 1,000 DT TTC”* is unchecked, `< 1,000 DT` invoices selected in a previous session remain visible.
-* **Double-click supplier profile**: double-clicking the supplier name (or any read-only column) directly opens the supplier card (`TiersCreateDialogQt`) to update tax ID / CIN / contact details and refreshes the table immediately.
+### 17.3 Versions 1.0.0-beta.1 to 1.0.0-beta.4
+* **Full Security & Logic Audit (356 passing tests)**: fail-closed read-only permissions, strict VALIDEE/PAYEE locking, balanced SCE exports, hardened Sage 100 export, 10-table Third-Party merge, and FK-safe .gdbackup restore.
+* **TEJ Workflow & Mixed Rectificative**: automatic TEJ PDF receipt propagation (✅ Déposé sur TEJ), strict exclusion of salary WHT (Codes 1, 2, 3 → 📋 Décl. Employeur), and mixed rectificative XML (Add + Modify + Delete).
+* **Leases, Paid Leave, TCL & IRPP/IS**: Charge/Income lease contracts with payment schedule (*Treasury*), Paid Leave & Special Absences (Art. 115), 350 Tunisian municipalities for TCL + Page 11 PDF, and cross-company Third-Party deduplication.
 
-### 17.4 Margins (Payroll Deduction), Multi-Municipality TCL & Overhead Expenses
-* **Enhanced Net Margin**: in the *Summary* tab and *Margin Details* dialog, **Net Margin** (monthly & YTD) now deducts **payroll cost** (*Gross salaries + Employer CNSS*) in addition to rent and overhead (`Net Margin = Gross Margin − Rent − Overhead − Payroll`).
-* **Multi-municipality TCL split & Page 11 PDF**: default percentage split per municipality with editable breakdown and official **Page 11 (Section 2)** DGI PDF printout.
-* **Overhead expenses on purchase invoices**: default purchase type on supplier cards, deductible VAT breakdown, excluded from gross margin and included in net margin & Income Statement.
-
-### 17.5 User Feedback & Automatic Updates (Velopack)
-* **Help → 💡 Send feedback / suggestion…**: built-in dialog to submit suggestions or bug reports directly by email.
-* **Unified Inno Setup + Velopack installer**: automatic delta updates from GitHub Releases (`Help → 🔄 Check for updates…`).
-
----
-
-## 18. What's New in Version 1.0.0-beta.1
-
-### 18.1 Lease Contracts (Expenses & Income) + Payment Schedule
-* **Dual direction `EXPENSE` (613) / `INCOME` (732)** with filters, visual badges, dual KPI bar (Expenses, Income, Net Balance), and dedicated menu *Declaration → 🏠 Lease Contracts & Rents*.
-* **End date tied to Inactive status**: terminated contracts retain rent calculations up to their end-date month inclusive, then stop at `0.000 DT`.
-* **1-Click Sales Invoicing for Income Rents**: generates monthly sales invoices (Excl. VAT + VAT + 1 DT stamp) without duplicates.
-* **Payment Schedule (`EcheancierLoyersDialogQt`)**: monthly tracking (*Paid / Collected / Unpaid*), direct cheque/transfer printing via `ChequePrinterDialog`, and automatic alert banner (overdue increases, expiring contracts ≤ 30 days).
-
-### 18.2 Property & Financial Income for Corporate Tax (IS)
-* New **🏛️ Property & Financial Income (IS)** section in *Declaration → IRPP / IS & Installments*:
-  * **Property / rental income** (100% taxable under IS, 10% estimated WHT).
-  * **Financial income / interest** (100% taxable under IS, 20% estimated WHT).
-  * **Dividends from Tunisian companies** (100% tax-exempt — Art. 48-III).
-  * *"Already included in taxable profit"* checkbox (auto-checked when importing from the Income Statement to prevent double counting) and **➕ Apply estimated WHT** button.
-
-### 18.3 Quarterly CNSS Declaration (DS), UI Studio & Calculation Hardening
-* **Quarterly CNSS Declaration (DS)** (*Declaration → Payroll & Employer Declaration*): quarterly calculation and official Manual & CD file generation.
-* **UI Studio (`Ctrl+Shift+E`)**: visual layout customization, profiles, resizing, and PDF coordinate editor.
-* **Payroll & FODEC Hardening**: PolyPaye Excel import safeguard for uncached formulas and hourly workers (automatic gross reconstruction from CNSS); FODEC base (Code 1) fixed to **Excl. VAT & Excl. FODEC**.
-* **Maximized Foreground Startup**: main window automatically opens maximized and in the foreground right after login.
-
-### 18.4 Salary Grids (Matrix), Steps by Seniority & Dated Allowances Scale
-* **Matrix Salary Grids (`Categories × Steps`)** (*Declarations → 💼 Payroll & CNSS → 📊 Salary Grids…*):
-  * **Cross-company** shared grids selectable as default in each Company profile.
-  * Automatic matrix generation from any number of categories and steps.
-  * **Multiple dated revaluations** (`+ %`, `+ DT`, or full manual entry) and automatic step advancement based on **seniority in the previous step**.
-* **Common Dated Allowances Scale**:
-  * Shared across categories, indexed by effective date, with per-allowance **CNSS-subject** and **IRPP-taxable** checkboxes automatically applied in payroll calculations.
-* **Automatic Effective-Date Resolution**: payroll months automatically apply the salary grid version and allowances scale effective for that period without altering prior months.
-
-### 18.5 Paid Leave, Special Paid Absences & Per-Company Payroll Settings
-* **Leave & Paid Absences Module** (*Declarations → 💼 Payroll & CNSS → 🌴 Paid Leave & Special Absences…*):
-  * **Automatic leave balance calculation** (*Carry-over + Monthly accrual with Art. 115 seniority bonus − Taken = Remaining*).
-  * Separate entry for annual leave and **special paid absences** (*Marriage, Birth, Circumcision, Bereavement…*, paid without deducting annual leave balance) and unpaid absences.
-  * **Automatic worked-days calculation** and dedicated lines (*Paid Leave Allowance*, *Special Paid Absences*, and *Leave Balance* summary) on the PDF payslip.
-* **Per-Company Payroll & CNSS Settings** (Company dialog): configure **Work Regime (48h / 40h)**, **Base Days / Calendar**, **Cumulative Annual IRPP**, and default **Salary Grid** per company.
-
-### 18.6 350 Tunisian Municipalities (TCL), TEJ Reconciliation, Audit Log & Arabic PDF
-* **Official 350 Tunisian municipalities** grouped by 24 governorates (with municipality code & governorate), **Main / Secondary establishment** flag, and official **Page 11** TCL split (**Section 1: Area m²** & **Section 2: Local 0.2% + Export 0.1%**).
-* **Enhanced TEJ Reconciliation**: single-row validation on double-click, same-supplier & date checks, support for invoices < 1,000 DT, and WHT beneficiary detail PDF.
-* **User Transaction Audit Log** (personal transactions by default, or global view with permission), **UI Studio submenus**, and full **Arabic script support** in PDF exports.
-
----
-
-## 19. What's New in Version 1.0.0-beta.2
-
-### 19.1 Mixed Rectificative TEJ Export (`Add` + `Modify` + `Delete`)
-* **`🔀 Mixte` mode in TEJ Export** (`ActeDepot = 1`): combine `<AjouterCertificats>`, `<ModifierCertificats>`, and `<SupprimerCertificats>` in a **single rectificative XML file** in strict TEJ XSD order.
-* **Per-row `⚡ Action Rectif.` column**: automatically displayed in Mixte mode with smart defaults (`Modify` for already-declared certificates, `Add` for new ones), per-row validation warnings, state persistence, and automatic restoration when reopening multi-block XMLs.
-
-### 19.2 TEJ Integration from Saved State & XML Code Priority
-* **Integrate without XML file on disk**: from the TEJ Dashboard (*Integrate into WHT*), certificates can be reconstructed and integrated directly from the saved dialog state (`tej_export_state.json`).
-* **Dual-role Landlord / Supplier & XML priority**: purchase invoices from a supplier who is also a landlord keep their purchase WHT rate/code (e.g., `1%` Code 29) instead of switching to rent (`10%` Code 5); XML merge imports prioritize the XML code and rate.
-* **Manual TEJ portal certificates**: once imported, manually filed certificates are recognized as already declared to prevent duplicates on rectificative filings.
-
-### 19.3 Cross-Company Anti-Duplicate Third Parties
-* **Unified cross-company lookup (`find_existing_tiers`)**: during TEJ imports, third-party creation/merge, lease contracts, and payroll, existing records are matched across companies by normalized root Tax ID (including leading zeros), CIN, or normalized name, and automatically linked to the active company without creating duplicates.
-
-### 19.4 Collective-Agreement Allowances & Configurable Tunisian Formulas
-* **Allowances scales linked to collective agreements**: managed independently from annual salary grid increases.
-* **Per-allowance calculation configuration** (*Settings → Payroll & Calendar → Allowances*): configure each allowance's calculation formula (*Prorated paid days*, *Worked days only*, *Daily worked* e.g. Milk/Meal excluding leave & public holidays, or *Fixed monthly*) as well as **CNSS-subject** and **IRPP-taxable** flags.
-
----
-
-## 20. What's New in Version 1.0.0-rc.1
-
-### 20.1 Business-Oriented Menu Bar, Simple Invoice Excel Import (FODEC & Discrepancy Control) & Payroll RC1 Hardening
-* **Reorganized 8-Menu Bar**: `File`, `Taxation`, `Payroll & HR`, `Treasury`, `Third Parties`, `Dashboard`, `Administration`, and `Help` — 1-click access to daily workflows.
-* **Simple Invoice Excel Import (Purchases & Sales) + Sample `.xlsx` Download**: complements PolySoft (`Classeur1.xlsx`) with a clean 1-row = 1-invoice format, downloadable sample workbook, full **1% FODEC** support (added to 19%/13%/7% VAT base), duplicate prevention, auto Third-Party creation, and **VAT/TTC discrepancy control** (≤ 0.010 DT rounding tolerance + option to keep Excel amounts or auto-recalculate).
-* **Payroll & Collective Agreements RC1 Hardening**: in-journal echelon advancement alert with multi-step catch-up using exact dated grid versions, multi-grid revalorisation (convention or all conventions), accurate hourly/daily `salaire_brut_mensuel`, and real 8 h/day hours persistence.
-
----
-
-### 20.2 Previous — Version 1.0.0-beta.7
-
-### 20.1 Hourly & Daily Payroll, Collective Agreements (1–3 Grids) & Per-Employee Allowances
-* **Hourly (`DT/h`) & Daily (`DT/day`) Payroll on Real Monthly Hours/Days**: full support for *Monthly*, *Daily*, and *Hourly* employees in the employee card, payroll journal (**8 h/real workday**: 192 h to 216 h depending on the month, plus manual worked-hours override), and PDF payslip.
-* **Collective Agreements with 1–3 Salary Grids & Shared Allowances**: centralized *Collective Agreements, Grids & Raises* workspace grouping up to 3 grids (*Monthly*, *Daily*, *Hourly*) and dated allowances per collective agreement, with automatic routing by pay mode and unit-conversion fallback.
-* **Company → Collective Agreement Link**: direct collective agreement selection in the company card (showing configured pay-mode grids).
-* **Per-Employee Allowances in the Employee Card**: dedicated `🎁 Primes & Indemnités…` button inside the employee's *Payroll & IRPP* tab (bi-directional sync with the 5 allowance fields and `primes_salarie`), keeping *Settings → Payroll & CNSS* focused on the global allowance catalog.
-
----
-
-### 20.2 Previous — Version 1.0.0-beta.6
-
-### 20.1 Unified Payment Methods, DB-Backed TEJ Drafts & Multi-Month Grouped Payments
-* **Unified Payment Methods (Dropdown + Cash)**: single dropdown selector for **Cheque**, **Cash**, **Bill of Exchange**, and **Wire Transfer**, credit notes displayed and deducted in *Open Invoices*, and automatic invoice payment reversal when deleting a payment from History.
-* **DB-Backed TEJ Draft State**: TEJ export drafts are now stored in `declarations_mensuelles.tej_draft_state_json` and shared across all networked / Tailscale workstations.
-* **Multi-Month Grouped Payments**: new *Include unpaid invoices from previous months* toggle to settle older invoices together with current-month credit notes.
-* **Imported TEJ Deposits**: accurate reconstruction of confirmed certificates on double-click in TEJ Dashboard and strict protection of non-deposited rent WHT lines from backfill.
-
----
-
-### 20.2 Previous — Version 1.0.0-beta.5
-
-### 20.1 Credit Notes, Grouped Payments, Payment History & Tailscale IPv6
-* **Credit Notes in TEJ Export**: automatic detection of supplier credit notes with persistent deduction dialog (session state + XML restore), automatic Rectificative switching (`Modifier` / `Supprimer` / `Mixte`), and clear draft vs. confirmed TEJ XML status labels.
-* **Enhanced Grouped Payments**: full display and deduction of credit notes (net due, net WHT, Cheque/Bill/Wire printing) plus manual WHT entry on invoices `< 1,000.000 DT`.
-* **Payment History & Third-Party Statement**: all invoice-recorded payments (Cash, Wire, Cheque, Bill, Card) now appear in Payment History, and grouped/single payments can be edited or deleted by double-clicking directly in the Debit/Credit Statement.
-* **Networking & Excel Import**: added **Tailscale IPv6 (`fd7a:115c:a1e0::/48`)** to default `pg_hba.conf` CIDRs and fixed TFP/FOPROLOS ORM fields in `import_excel.py`.
-
----
-
-### 20.2 Previous — Version 1.0.0-beta.4
-
-### 20.1 Full Logic & Security Audit (Passes 2 & 3 — 337 tests passing)
-* **Security & Locking**: fail-closed read-only permissions, `require_write` enforcement on workflow actions, miscellaneous expenses, and allowance settings, strict `VALIDEE`/`PAYEE` locking across invoices, VAT, stamp duty, and FODEC, masked `reset_code` in audit logs, and automatic beta update detection in Velopack.
-* **Payments, Sage 100 & DB Integrity**: fixed Drawee/Payee block on Bills of Exchange (*Traites*), balanced Tunisian SCE accounting exports, fixed `DetachedInstanceError` in Sage 100 exports, full 10-table FK handling in Third-Party merge/reindex, and FK-safe company backup restore.
-* **WHT Beneficiaries, Payroll & PDF Reports**: fixed WHT Beneficiary search, eliminated rectificative double-counting in annual WHT PDF reports and beneficiary sheets, added Stamp Duty to summary PDF, hardened subsequent-month & 13th-month payroll recalculation, and fixed saving `0%` default VAT.
-
----
-
-### 20.2 Previous — Version 1.0.0-beta.3 (TEJ & Hardening)
-
-### 20.1 TEJ Validation Workflow & Strict Salary Exclusion (Codes 1, 2, 3)
-* **Automatic TEJ PDF Receipt Propagation**: importing a TEJ PDF Deposit Receipt (or confirming with a confirmation number) immediately marks eligible WHT lines as **`✅ Déposé sur TEJ`** (status badge + **`Statut TEJ`** column in the *Withholding Tax* tab), with **automatic startup backfill** for all previously confirmed deposits.
-* **Salary WHT strictly excluded from TEJ**: Codes **1** (IRPP), **2** (foreign salaries), and **3** (CSS) are excluded from TEJ XML exports and TEJ status marking, and display **`📋 Décl. Employeur`** (Monthly Declaration & Employer Declaration Annex 1 only).
-
-### 20.2 Full Software Logic Audit & Hardening (337 tests passing)
-* **Monthly Taxes & Workflow**: hardened manual VAT saving, declaration validation/payment (`VALIDEE`/`PAYEE`) locking, TFP training advance (`0.000` balance), export-only TCL, Excise Duty, and DGI PDF consistency (Pages 5, 8, 9).
-* **WHT, TEJ, Invoices, Leases & Third Parties**: unified decimal/% WHT rate handling, fixed TEJ Rent export codes (`RS1`), honored "Entered WHT" export source, subtracted credit notes in third-party balances, excluded cancelled certificates, and cleaned up terminated lease syncs.
-* **Payroll, CNSS DS, Leave, IRPP/IS & Employer Declaration**: eliminated rectificative double-counting across annual totals, preserved non-taxable allowances in Net pay, fixed December cumulative IRPP for mid-year hires, excluded CNSS-exempt allowances from quarterly DS base, fixed Art. 115 leave accrual, enforced combined 4-child student cap (Art. 40), fixed Accounting Profit import to IRPP/IS, and fixed Employer RECAP salary base.
+### 17.4 Version 0.9.6
+* **Cheques, Bills of Exchange (IORT — NT 112.23) & Wire Transfers** with FIFO open-invoice allocation and per-company Bank Accounts.
+* **Tunisian Labor Code Payroll (Art. 143/144/145)**: 48h/40h regimes, sequential closing, Payroll Journal & Payslip PDFs, cumulative IRPP, and PolyPaye Excel import.
+* **Velopack Automatic Updates** (*Help → Check for updates…*) and full Arabic PDF support.

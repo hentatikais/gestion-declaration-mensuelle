@@ -23,10 +23,7 @@
 14. [Workflow Mensuel Type (Check-list Comptable)](#14-workflow-mensuel-type-check-list-comptable)
 15. [Raccourcis Clavier & Paramètres](#15-raccourcis-clavier--paramètres)
 16. [FAQ & Dépannage Avancé](#16-faq--dépannage-avancé)
-17. [Nouveautés de la Version 0.9.6](#17-nouveautés-de-la-version-096)
-18. [Nouveautés de la Version 1.0.0-beta.1](#18-nouveautés-de-la-version-100-beta1)
-19. [Nouveautés de la Version 1.0.0-beta.2](#19-nouveautés-de-la-version-100-beta2)
-20. [Nouveautés de la Version 1.0.0-rc.1](#20-nouveautés-de-la-version-100-rc1)
+17. [Notes de Version (v1.0.0-rc.1 & Historique)](#17-notes-de-version-v100-rc1--historique)
 
 ---
 
@@ -468,8 +465,8 @@ Accessibles depuis le menu **Déclaration** :
 | **Un certificat TEJ n'est pas rapproché automatiquement** | Le rapprochement automatique exige désormais une correspondance entre `N° Facture` et `N° chez le déclarant (num_cert)`. Vérifiez le numéro ou utilisez **Lier manuellement**. |
 | **Le CIN d'un tiers ne s'affiche pas sur 8 chiffres** | Ouvrez la fiche du tiers : le champ CIN complète automatiquement à gauche par des `0` sur 8 chiffres (`zfill(8)`). Pour un import massif, utilisez **📥 MAJ TEJ**. |
 | **Certains champs d'une nouvelle version semblent manquer en base** | Redémarrez simplement l'application : `_migrate_new_columns()` ajoute automatiquement toutes les colonnes manquantes sur SQLite et PostgreSQL. |
-| **Comment diagnostiquer une erreur technique ?** | Menu *Outils → Voir les erreurs* ou *Ouvrir dossier logs* pour consulter la trace complète. |
-| **Comment supprimer les trous dans les IDs des tiers ?** | Dans *📁 Tiers & Bénéficiaires → Tous les tiers (`Ctrl+T`)*, cliquez sur **🔢 Renuméroter IDs** (met à jour toutes les clés étrangères de façon atomique). |
+| **Comment diagnostiquer une erreur technique ?** | Menu *Administration → Diagnostic & Logs → Voir les erreurs* ou *Ouvrir dossier logs* pour consulter la trace complète. |
+| **Comment supprimer les trous dans les IDs des tiers ?** | Dans *Tiers → Tous les tiers (`Ctrl+T`)*, cliquez sur **🔢 Renuméroter IDs** (met à jour toutes les clés étrangères de façon atomique). |
 | **Comment gérer 1 retenue à la source couvrant plusieurs factures ?** | Dans *🔍 Rapprochement TEJ*, sélectionnez les factures avec `Ctrl+Clic` + le certificat global puis cliquez **Lier manuellement**. Chaque facture calculera automatiquement sa **quote-part proportionnelle de RS** dans son onglet *💳 Règlement*. |
 | **Pourquoi mes achats d'équipements n'apparaissent pas en charge directe dans l'État de Résultat ?** | En comptabilité (SCE), une immobilisation s'amortit sur sa durée de vie. Importez-la dans *🏗️ Immobilisations & Amortissements* : seule la **dotation annuelle (681)** est imputée en charge. |
 | **Un tiers est à la fois client et fournisseur (ou salarié et client) : faut-il créer 2 fiches ?** | Non. Ouvrez sa fiche et cochez les rôles voulus dans **Rôles cumulés** (§7.2). La même fiche apparaît alors dans les Achats, les Ventes et/ou la Paie. |
@@ -481,171 +478,28 @@ Accessibles depuis le menu **Déclaration** :
 
 ---
 
-## 17. Nouveautés de la Version 0.9.6
+## 17. Notes de Version (v1.0.0-rc.1 & Historique)
 
-### 17.1 Impression Chèques, Traites (IORT) & Ordres de Virement
-* **Module intégré par dossier** : accessible depuis *Outils → 💳 Impression Chèques, Traites & Virements* ou directement depuis un règlement de facture (Achat / Vente / Règlement groupé / Fiche Tiers) avec **pré-remplissage automatique** (société, compte, bénéficiaire, RIB, montant, N° document, motif, dates).
-* **Banques & Comptes** : dans *Sociétés → 🏦 Banques & Comptes*, les comptes bancaires sont isolés par dossier en haut de l'écran et le catalogue des banques est partagé entre tous les dossiers.
-* **Affectation automatique aux factures ouvertes** :
-  * Sur **Chèque**, **Traite** et **Ordre de Virement (ligne par ligne)**, le panneau droit affiche les factures d'achat impayées du fournisseur pour le dossier courant, répartit automatiquement le montant en FIFO (modifiable manuellement) et enregistre le règlement à l'impression.
-  * Lorsque l'impression est lancée depuis un **règlement déjà affecté**, le panneau d'affectation est masqué et l'ajout de lignes de virement est verrouillé pour éviter tout doublon.
-* **Traite officielle Tunisie (IORT — NT 112.23)** : modèle intégré et calibré au millimètre (`175 × 105 mm`), imprimé en **A4 Portrait centré horizontalement**, avec découpage automatique du RIB 20 chiffres en 4 blocs (haut et bas).
-* **Ordres de virement multi-bénéficiaires** : sélection automatique d'un modèle multi-lignes (ex. *Amen Bank - 4 bénéficiaires*), possibilité d'ajouter des lignes supplémentaires dans l'éditeur de modèle (`+ Ajouter une ligne de bénéficiaire`) avec panneau latéral scrollable.
-* **Import complet de l'ancien `cheque_printer.db`** : importe désormais les banques, comptes (rattachés automatiquement au bon dossier sans doublons), modèles, échelonnements et tout l'historique des documents.
+### 17.1 Version 1.0.0-rc.1 (Release Candidate 1)
+* **Nouvelle barre de menus métier (8 menus)** : Fichier, Fiscalité, Paie & RH, Trésorerie, Tiers, Pilotage, Administration et Aide — accès direct en un clic à la Paie, aux Moyens de paiement, aux Loyers et au Pilotage.
+* **Import Excel Simple des Factures (Achats & Ventes) + Fichier exemple .xlsx** : en complément du modèle PolySoft (Classeur1.xlsx), import 1 ligne = 1 facture avec téléchargement d'un modèle exemple prêt à remplir, gestion complète du **FODEC 1 %** (intégré à la base TVA 19 % / 13 % / 7 %), anti-doublon, création automatique des Tiers et **colonne Contrôle des écarts TVA/TTC** (tolérance d'arrondi <= 0,010 D + option conserver Excel ou recalcul auto).
+* **Assistant Déclaration Trimestrielle CNSS** (*Paie & RH → Déclaration Trimestrielle CNSS*) : choix de l'année et du trimestre, synthèse en direct des 3 mois de paie mensuelle, contrôle CNSS et sélection par cases à cocher des fichiers à générer (Fichier magnétique DS, Bordereau CD PDF, Déclaration Manuelle PDF, Fiche de contrôle TXT, Excel) + bouton *Ouvrir le tableau détaillé*.
+* **Workflow Rectificative sécurisé** : la création d'une déclaration rectificative est strictement verrouillée tant que la déclaration n'est pas **Validée et Payée** (barre de workflow et menu *Fiscalité*).
+* **Connexion distante Tailscale (IPv4 + IPv6)** : ajout automatique de la plage Tailscale IPv6 (d7a:115c:a1e0::/48) dans pg_hba.conf dès que 100.64.0.0/10 est configuré.
 
-### 17.2 Module Paie (Clôture, PDF Art. 143/144/145, Régimes 48h / 40h, CSS & Import PolyPaye)
-* **Pointage & calcul automatique** : gestion des jours travaillés, jours fériés, congés et heures supplémentaires avec synchronisation détaillée sur la déclaration mensuelle (**RS Code 1 IRPP** et **Code 3 CSS** par salarié, TFP, FOPROLOS).
-* **Clôture & réouverture séquentielle** : une paie clôturée verrouille la grille ; elle ne peut être rouverte que si aucun mois postérieur n'est clôturé, et toute modification recalcule automatiquement en cascade l'IRPP/CSS cumulatif des mois ouverts suivants.
-* **Impressions PDF conformes au Code du Travail tunisien** avec **aperçu interactif** (Imprimer ou Enregistrer en PDF) :
-  * **Livre / Journal de Paie (Art. 144)** en A4 Paysage avec colonne *Émargement*, totaux, récapitulatif des charges sociales/fiscales et pagination `Page X / Y`.
-  * **Fiches de Paie (Art. 143 & 145)** en **A4 Paysage — 2 exemplaires côte à côte** sur la même page (*Exemplaire Salarié* à gauche, ligne de découpe verticale pointillée au centre, *Décharge Employeur* à droite).
-* **Régimes de travail 48h et 40h (Art. 90 Code du Travail)** : configurable par dossier dans *Paramètres → Paie & Calendrier* — régime 48h (base 208h/mois, majoration +75 %) ou régime 40h (base 173,333h/mois, +25 % jusqu'à 34,667h puis +50 % au-delà).
-* **Calendrier & jours fériés + Mois supplémentaires** : calcul automatique des jours ouvrables, prise en charge du 13ᵉ / 14ᵉ mois, taux CSS configurable et **IRPP cumulatif annuel**.
-* **Import Excel PolyPaye** : import direct des exports paie Excel multi-mois avec création automatique des salariés, correspondance intelligente des noms et synchronisation des déclarations.
+### 17.2 Versions 1.0.0-beta.5 à 1.0.0-beta.7
+* **Paie Horaire (DT/h) et Journalière (DT/j) aux heures/jours réels** : prise en charge des 3 modes (*Mensuel*, *Journalier*, *Horaire*) dans la fiche salarié, le journal de paie (**8 h/jour réel** : 192 h à 216 h selon le mois, avec saisie manuelle des heures) et le bulletin de paie PDF.
+* **Conventions Collectives (1 à 3 grilles) & Avancements d'échelon** : gestion par Convention Collective regroupant jusqu'à 3 grilles (*Mensuelle*, *Journalière*, *Horaire*) + barème daté des primes partagé, routage automatique par mode de paie, revalorisation multi-grilles, et **alerte d'avancement d'échelon** dans le Journal de Paie avec rattrapage multi-échelons à la version datée exacte.
+* **Primes & Indemnités individuelles sur la Fiche Salarié** : bouton 🎁 Primes & Indemnités… dans l'onglet *Paie & IRPP* de chaque salarié (synchronisé avec les 5 rubriques), tandis que *Administration → Paie & CNSS* conserve le *Catalogue Primes & Indemnités* global.
+* **Moyens de paiement unifiés & Espèces** (*Trésorerie → Moyens de paiement*) : sélecteur déroulant unique (*Chèque*, *Espèces*, *Traite*, *Virement*), imputation des avoirs dans *Factures ouvertes*, historique unifié et annulation automatique du règlement lors de la suppression.
+* **TEJ & Règlement groupé** : brouillon TEJ stocké en base (declarations_mensuelles.tej_draft_state_json, partagé réseau/Tailscale), gestion des avoirs fournisseurs dans TEJ et le règlement groupé multi-mois, et saisie manuelle de RS sur factures < 1 000 DT.
 
-### 17.3 Export TEJ (Conformité DGI, Persistance & Ergonomie)
-* **Conformité stricte schéma DGI TEJ** : référence certificat normalisée à **15 caractères max** (`Ref_certif_chez_declarant`), calcul exact en millimes entiers sans dérive flottante (`MontantTVA = (MontantHT × TauxTVA) // 100`, `MontantTTC = MontantHT + MontantTVA`).
-* **Pré-remplissage automatique de la date de paiement** : si la facture d'achat (ou la retenue liée) possède déjà une date de paiement enregistrée, elle est automatiquement reprise dans la colonne *📅 Date Paiement*.
-* **État de dépôt & persistance entre sessions** : l'enregistrement d'un fichier XML non encore versé sur la plateforme TEJ conserve l'acte en **`0 - Initial`** ; toutes les données saisies (sélections, dates de paiement, taux RS, N° déclarant, groupes) sont sauvegardées automatiquement et restaurées à la réouverture. Même si *« Étendre aux factures < 1 000 DT TTC »* est décoché, les factures `< 1 000 DT` sélectionnées lors d'une session précédente restent visibles.
-* **Accès rapide fiche fournisseur** : double-cliquer sur le nom du fournisseur (ou toute colonne non éditable) ouvre directement sa fiche tiers pour compléter ou corriger son MF/CIN/téléphone/email.
+### 17.3 Versions 1.0.0-beta.1 à 1.0.0-beta.4
+* **Audit complet Sécurité & Logique (356 tests verts)** : droits *fail-closed* en lecture seule, verrouillage strict VALIDEE/PAYEE, écritures SCE équilibrées, export Sage 100 fiabilisé, fusion Tiers sur les 10 tables liées et restauration .gdbackup sans conflit FK.
+* **Circuit TEJ complet** : propagation automatique des Accusés PDF TEJ (✅ Déposé sur TEJ), exclusion stricte des salaires (Codes 1, 2, 3 → 📋 Décl. Employeur), et déclarations rectificatives mixtes (Ajouter + Modifier + Supprimer).
+* **Loyers, Congés, TCL & IRPP/IS** : contrats de location *Charges / Produits* avec échéancier (*Trésorerie*), module *Congés Payés & Absences Exceptionnelles* (Art. 115), 350 municipalités TCL + Page 11 PDF, Produits Fonciers/Financiers IS et anti-doublons Tiers trans-dossier.
 
-### 17.4 Marges (Déduction de la Paie), Défalcation TCL & Frais Généraux
-* **Marge Nette enrichie** : dans l'onglet *Récapitulatif* et la fenêtre *Détail des Marges*, la **Marge Nette** (mois et cumul annuel) déduit désormais la **paie** (*Salaires bruts + CNSS patronale*) en plus des loyers et des frais généraux (`Marge Nette = Marge Brute − Loyers − Frais généraux − Paie`).
-* **Défalcation TCL multi-municipalités & Page 11 PDF** : clé de répartition par défaut (%) par municipalité configurable dans *Paramètres fiscaux → 🏛️ Défalcation TCL*, tableau éditable dans *Taxes Municipales* et impression officielle sur la **Page 11 (Section 2)** du formulaire PDF DGI.
-* **Frais Généraux sur Factures d'Achat** : type d'achat par défaut configurable sur la fiche fournisseur (*Onglet Fiscalité*), ventilation TVA déductible (*Autres locaux*), exclusion de la marge brute et intégration automatique dans la marge nette et l'*État de Résultat*.
-
-### 17.5 Retours Utilisateurs & Mises à Jour Automatiques (Velopack)
-* **Menu Aide → 💡 Envoyer une remarque / proposition…** : dialogue intégré permettant d'envoyer des suggestions ou anomalies directement par email (envoi direct via Web3Forms / Formspree ou messagerie locale `mailto:`).
-* **Installeur unifié Inno Setup + Velopack** : mises à jour différentielles automatiques depuis GitHub Releases (`Aide → 🔄 Vérifier les mises à jour…`).
-
----
-
-## 18. Nouveautés de la Version 1.0.0-beta.1
-
-### 18.1 Contrats de Location Charges & Produits + Échéancier
-* **Double sens `CHARGE` (613) / `PRODUIT` (732)** avec filtres, badges visuels, double barre KPI (Charges, Produits, Solde net) et menu dédié *Déclaration → 🏠 Contrats de Location & Loyers*.
-* **Date de fin liée au passage à l'état inactif** : un contrat résilié conserve le calcul de ses loyers jusqu'au mois de sa date de fin inclus, puis s'arrête à `0.000 DT` les mois suivants.
-* **Facturation automatique des loyers Produits** : bouton **🧾 Facturer Loyers Produits** générant en 1 clic les factures de vente mensuelles (HT + TVA locative + Timbre 1 DT) sans doublon.
-* **Échéancier & Règlements (`EcheancierLoyersDialogQt`)** : suivi mensuel *Payé / Encaissé / Impayé*, impression directe de chèque/virement via `ChequePrinterDialog`, et bannière d'alertes (augmentations échues, fins de contrat ≤ 30 jours).
-
-### 18.2 Produits Fonciers & Financiers côté IS (Personnes Morales)
-* Nouveau bloc **🏛️ Produits Fonciers & Financiers (IS)** dans *Déclaration → IRPP / IS & Acomptes* :
-  * **Produits fonciers / loyers perçus** (imposables 100 % IS, RS 10 % estimée).
-  * **Produits financiers / intérêts** (imposables 100 % IS, RS 20 % estimée).
-  * **Dividendes reçus de sociétés tunisiennes** (déductibles 100 % — Art. 48-III Code IRPP/IS).
-  * Case *« Déjà inclus dans le bénéfice fiscal »* (pré-cochée lors de l'import depuis l'État de Résultat pour éviter tout double comptage) et bouton **➕ Imputer RS estimées**.
-
-### 18.3 Déclaration Trimestrielle CNSS (DS), Studio Interface & Fiabilisation
-* **Déclaration Trimestrielle CNSS (DS)** (*Déclaration → Paie & Déclaration Employeur*) : calcul par trimestre et génération des supports officiels (Manuel & fichier CD).
-* **Studio Interface (`Ctrl+Shift+E`)** : personnalisation visuelle des onglets, profils, redimensionnement et éditeur de coordonnées PDF.
-* **Fiabilisation des calculs Paie & FODEC** :
-  * Garde-fou dans l'import Excel PolyPaye contre les formules non cachées et les salariés horaires (reconstitution automatique du brut depuis la CNSS si incohérent).
-  * Correction de la base FODEC (Code 1) en **HT hors FODEC** dans le calcul TVA et le recalcul FODEC.
-* **Ouverture plein écran au premier plan** : la fenêtre principale s'ouvre maximisée et au premier plan immédiatement après la connexion.
-
-### 18.4 Grilles de Salaires, Catégories, Échelons & Barème des Primes Daté
-* **Grilles de salaires en matrice (`Catégories × Échelons`)** (*Déclarations → 💼 Paie & CNSS → 📊 Grilles de Salaires…*) :
-  * Grilles **trans-dossier** (partagées entre tous les dossiers, sélectionnables dans la Fiche Dossier).
-  * Génération automatique de la matrice selon le nombre de catégories et d'échelons saisis.
-  * **Revalorisations datées multiples** : création de versions datées en pourcentage (`+ %`), montant fixe (`+ DT`) ou ressaisie manuelle intégrale.
-  * **Avancement d'échelon par ancienneté** : suivi de l'ancienneté dans l'échelon précédent, détection automatique des salariés éligibles et passage en 1 clic (**⚡ Avancer tous les éligibles**).
-* **Barème des primes commun & daté** :
-  * Valeurs communes à toutes les catégories, indexées à une date d'effet, modifiables en `%`, `+ DT` ou manuellement.
-  * Paramétrage individuel par prime : **Assujettie CNSS** (oui/non) et **Imposable IRPP** (oui/non), appliqué automatiquement dans le calcul de la paie (CNSS salariale/patronale, Salaire Imposable, IRPP/CSS et Net à payer).
-* **Application automatique à la date d'effet** : lors du chargement ou recalcul d'un mois de paie, la version de grille et le barème des primes actifs à cette date s'appliquent automatiquement (sans modifier les mois antérieurs).
-
-### 18.5 Congés Payés, Absences Exceptionnelles Payées & Paramétrage Paie par Dossier
-* **Module Congés & Absences** (*Déclarations → 💼 Paie & CNSS → 🌴 Congés Payés & Absences Exceptionnelles…* ou depuis la barre d'outils du Journal de Paie) :
-  * **Calcul automatique du solde de congés** par salarié : *Report initial + Acquis mensuel* (avec majoration d'ancienneté Art. 115 Code du Travail) *− Congés pris = Solde restant*.
-  * **Saisie séparée** des congés annuels (déduits du solde) et des **absences exceptionnelles payées** (*Mariage 3 j, Naissance 2 j, Circoncision 1 j, Mariage enfant 1 j, Décès proche 3 j, Décès frère/sœur 2 j, Autre absence payée*) qui maintiennent le salaire **sans** déduire le solde, ainsi que des absences sans solde.
-  * **Calcul automatique des jours travaillés** (`Base − Fériés − Congés − Abs. Payées − Abs. Non Payées`) et affichage des rubriques distinctes (*Indemnité Congés Payés*, *Absences Exceptionnelles Payées*, bandeau *Solde Congés*) sur le bulletin PDF.
-* **Paramétrage Paie & CNSS par dossier** (Fiche Société) : choix individuel du **Régime horaire (48h / 40h)**, de la **Base jours / Calendrier**, de l'**IRPP cumulatif annuel** et de la **Grille de salaires** par défaut.
-
-### 18.6 TCL (350 Municipalités), Rapprochement TEJ, Journal d'Audit & PDF Arabe
-* **350 municipalités officielles tunisiennes** classées par 24 gouvernorats (avec code commune et gouvernorat), gestion **Établissement principal / secondaire**, et défalcation TCL officielle **Page 11 — Section 1 (Superficie m²)** & **Section 2 (CA Local 0,2 % + Export 0,1 %)**.
-* **Rapprochement TEJ amélioré** : validation rapide par ligne en double-clic, contrôle strict même fournisseur et date retenue ≥ date facture, rapprochement des factures < 1 000 DT, et impression PDF du détail des bénéficiaires RS.
-* **Journal des transactions utilisateurs** : suivi complet des actions avec accès aux transactions personnelles par défaut (ou vue globale selon droit accordé).
-* **Sous-menus Studio Interface** (*Outils → Studio Interface*) et **support complet des caractères arabes** dans les exports PDF (contrats de location, retenues à la source, historiques).
-
----
-
-## 19. Nouveautés de la Version 1.0.0-beta.2
-
-### 19.1 Déclaration Rectificative Mixte TEJ (`Ajouter` + `Modifier` + `Supprimer`)
-* **Mode `🔀 Mixte` dans l'export TEJ** (*Acte `1 - Rectificatif`*) : permet de combiner dans un **seul fichier XML TEJ** des certificats à ajouter (`<AjouterCertificats>`), à modifier (`<ModifierCertificats>`) et à supprimer (`<SupprimerCertificats>`), générés dans l'ordre strict imposé par le schéma XSD officiel TEJ.
-* **Colonne `⚡ Action Rectif.`** : affichée automatiquement en mode Mixte pour choisir l'action ligne par ligne, avec pré-sélection intelligente (`Modifier` pour les certificats déjà déclarés, `Ajouter` pour les nouveaux), contrôles d'avertissement par ligne, sauvegarde dans l'état du dialogue et restauration automatique lors de la réouverture d'un XML multi-blocs.
-
-### 19.2 Intégration TEJ depuis l'État Enregistré & Fiabilisation Import TEJ
-* **Intégration sans fichier XML sur disque** : depuis le Tableau de bord TEJ (*Intégrer dans Retenues*), si le fichier XML n'est plus sur le disque, l'application peut reconstruire et intégrer automatiquement les certificats à partir de l'état enregistré (`tej_export_state.json`).
-* **Double rôle Bailleur / Fournisseur & priorité XML** : une facture d'achat chez un tiers qui est aussi bailleur conserve son code et son taux d'achat (ex. `1 %` Case 29) sans basculer en loyer (`10 %` Case 5) ; lors d'un import XML en fusion, le code et le taux du XML sont appliqués prioritairement.
-* **Prise en charge des certificats saisis manuellement sur le portail TEJ** : une fois importés (via XML/Excel TEJ), leurs références sont reconnues comme déjà déclarées pour éviter les doublons en rectificative.
-
-### 19.3 Anti-Doublons Tiers Trans-Dossier
-* **Détection unifiée avant création (`find_existing_tiers`)** : lors des imports TEJ, création/fusion de tiers, contrats de location et paie, tout tiers déjà présent sur un autre dossier est reconnu par **MF racine normalisé** (y compris zéros initiaux), **CIN** ou **nom normalisé**, puis **rattaché automatiquement** au dossier courant sans créer de doublon.
-
-### 19.4 Primes par Convention Collective & Formules Tunisiennes Configurables
-* **Barèmes de primes liés à la convention collective** : les barèmes de primes sont associés à la convention collective et restent indépendants des augmentations annuelles de la grille de salaires (ex. grille +5 %/an avec primes fixes).
-* **Configuration complète des formules de calcul des primes** (*Paramètres → Paie & Calendrier → Primes*) : pour chaque prime (*Transport, Présence, Panier, Lait, Salissure, Outillage, Fonction, Rendement, Logement…*), choisissez :
-  * le **mode de calcul** : *Prorata jours payés*, *Jours travaillés uniquement* (exclut congés et fériés), *Journalier travaillé* (montant × jours travaillés, ex. prime de lait / panier sans congés ni fériés) ou *Forfait fixe mensuel* ;
-  * le régime **Assujettie CNSS** (oui/non) et **Imposable IRPP** (oui/non).
-
----
-
-## 20. Nouveautés de la Version 1.0.0-rc.1
-
-### 20.1 Barre de Menus Métier, Import Excel Simple Factures (FODEC & Contrôle d'Écarts) & Fiabilisation Paie RC1
-* **Nouvelle barre de menus métier (8 menus)** : `Fichier`, `Fiscalité`, `Paie & RH`, `Trésorerie`, `Tiers`, `Pilotage`, `Administration` et `Aide` — accès direct en un clic aux modules quotidiens.
-* **Import Excel Simple des Factures (Achats & Ventes) + Fichier exemple `.xlsx`** : en plus du modèle PolySoft (`Classeur1.xlsx`), import 1 ligne = 1 facture avec téléchargement d'un modèle exemple, gestion complète du **FODEC 1 %** (intégré à la base TVA 19 % / 13 % / 7 %), anti-doublon, création automatique des Tiers et **colonne Contrôle des écarts TVA/TTC** (tolérance d'arrondi ≤ 0,010 D, choix de conserver Excel ou recalculer auto).
-* **Paie & Conventions Collectives finalisées (RC1)** : alerte d'avancement d'échelon dans le Journal de Paie avec rattrapage multi-échelons à la version datée exacte, revalorisation multi-grilles (convention ou toutes conventions), `Tiers.salaire_brut_mensuel` exact pour les salariés horaires/journaliers, et sauvegarde des heures réelles (8 h/jour).
-
----
-
-### 20.2 Rappel — Version 1.0.0-beta.7
-
-### 20.1 Paie Horaire & Journalière, Conventions Collectives (1 à 3 Grilles) & Primes sur Fiche Salarié
-* **Paie Horaire (`DT/h`) et Journalière (`DT/j`) aux heures/jours réels** : prise en charge complète des 3 modes de rémunération (*Mensuel*, *Journalier*, *Horaire*) dans la fiche salarié, le journal de paie (base **8 h/jour réel** : 192 h à 216 h selon le calendrier du mois, avec saisie manuelle des heures travaillées) et le bulletin de paie PDF.
-* **Conventions Collectives à 1, 2 ou 3 grilles + Primes intégrées** : gestion centralisée dans *Conventions Collectives, Grilles & Augmentations* regroupant jusqu'à 3 grilles (*Mensuelle*, *Journalière*, *Horaire*) et le barème daté des primes & indemnités partagé au sein de chaque convention, avec routage automatique par mode de paie et conversion d'unité en repli.
-* **Lien Société → Convention Collective** : sélection directe de la convention collective dans la fiche société (avec aperçu des unités configurées).
-* **Primes & Indemnités individuelles sur la Fiche Salarié** : bouton dédié `🎁 Primes & Indemnités…` dans l'onglet *Paie & IRPP* de chaque salarié (synchronisation bidirectionnelle avec les 5 rubriques et `primes_salarie`), tandis que *Paramètres → Paie & CNSS* conserve uniquement le *Catalogue Primes & Indemnités* global.
-
----
-
-### 20.2 Rappel — Version 1.0.0-beta.6
-
-### 20.1 Moyens de Paiement Unifiés, Brouillon TEJ en Base & Règlement Multi-Mois
-* **Moyens de paiement (menu déroulant + Espèces)** : sélection du moyen (**Chèque**, **Espèces**, **Traite**, **Virement**) via un menu déroulant unique, affichage et imputation des avoirs dans *Factures ouvertes*, et annulation automatique du règlement sur les factures lorsqu'un paiement est supprimé de l'Historique.
-* **Brouillon TEJ en base de données** : persistance directe dans `declarations_mensuelles.tej_draft_state_json` (partagé entre tous les postes réseau / Tailscale et sauvegardé avec la base).
-* **Règlement groupé multi-mois** : nouvelle option *« Inclure factures impayées des mois précédents »* pour imputer un avoir courant sur des factures antérieures.
-* **Dépôts TEJ importés** : reconstitution exacte des certificats confirmés au double-clic dans le Tableau de bord TEJ et protection stricte des loyers non déposés contre le backfill.
-
----
-
-### 20.2 Rappel — Version 1.0.0-beta.5
-
-### 20.1 Avoirs, Règlement Groupé, Historique Paiements & Tailscale IPv6
-* **Avoirs dans Export TEJ** : détection automatique des avoirs fournisseurs avec fenêtre dédiée de déduction persistante (état de session + restitution XML), bascule Rectificative automatique (`Modifier` / `Supprimer` / `Mixte`) et distinction claire entre brouillon XML non déposé et dépôt TEJ confirmé.
-* **Règlement groupé enrichi** : affichage et déduction complète des avoirs (net à payer, RS nette, impression Chèque/Traite/Virement), saisie manuelle de la RS sur factures `< 1 000,000 DT` (colonne éditable + bouton *Appliquer RS*).
-* **Historique & Relevé Débit/Crédit** : affichage dans l'Historique des paiements de tous les règlements enregistrés (Espèces, Virement, Chèque, Traite, Carte) et modification/suppression d'un règlement par double-clic directement depuis le Relevé Débit/Crédit d'un tiers.
-* **Réseau & Import Excel** : ajout de la plage **Tailscale IPv6 (`fd7a:115c:a1e0::/48`)** dans `pg_hba.conf` et correction des champs ORM TFP/FOPROLOS dans `import_excel.py`.
-
----
-
-### 20.2 Rappel — Version 1.0.0-beta.4
-
-### 20.1 Audit Logique & Sécurité (Passes 2 & 3 — 337 tests verts)
-* **Sécurité & Verrouillage** : contrôle d'accès *fail-closed* en lecture seule, protection `require_write` sur le workflow de validation, les charges diverses et les paramètres de primes, verrouillage strict des déclarations `VALIDEE`/`PAYEE` sur la saisie/import de factures, la TVA, le timbre et le FODEC, masquage de `reset_code` dans le journal d'audit et détection automatique des mises à jour bêta Velopack.
-* **Paiements, Sage 100 & Intégrité Base** : correction du bloc Tiré/Bénéficiaire sur Traites, écritures comptables tunisiennes SCE équilibrées (`4366619`/`4366613`/`4366607`, `665400`), export Sage 100 sans `DetachedInstanceError`, fusion/réindexation Tiers sur les 10 tables liées et restauration de sauvegarde dossier sans conflit de clés étrangères.
-* **Bénéficiaires RS, Paie & États PDF** : correction de la recherche Bénéficiaires RS, filtrage anti-double-comptage rectificatif sur `etat_annuel` et `fiche_beneficiaire`, ajout du Timbre fiscal dans le PDF récapitulatif, fiabilisation du recalcul des paies suivantes et du 13e mois, et sauvegarde correcte du taux TVA `0%`.
-
----
-
-### 20.2 Rappel — Version 1.0.0-beta.3 (TEJ & Fiabilisation)
-
-### 20.1 Circuit de Validation TEJ & Exclusion Stricte des Salaires (Codes 1, 2, 3)
-* **Propagation automatique de l'Accusé PDF TEJ** : l'import d'un Accusé de Dépôt PDF (ou la confirmation manuelle avec N° de confirmation) passe immédiatement les retenues éligibles en **`✅ Déposé sur TEJ`** (badge global + colonne **`Statut TEJ`** dans l'onglet *Retenues*), avec **rattrapage automatique au démarrage** pour tous les anciens dépôts déjà confirmés.
-* **Retenues sur salaires strictement hors TEJ** : les Codes **1** (IRPP salaires), **2** (salaires étrangers) et **3** (CSS salaires) sont exclus de l'export XML TEJ et du marquage TEJ, et s'affichent **`📋 Décl. Employeur`** (déclarés uniquement dans la Déclaration Mensuelle et l'Annexe 1 de la Déclaration Employeur).
-
-### 20.2 Audit & Fiabilisation Générale du Logiciel (337 tests 100 % verts)
-* **Fiscalité mensuelle & Workflow** : fiabilisation de la sauvegarde manuelle TVA (format décimal français), de la validation (`VALIDEE`) et du paiement (`PAYEE`), du verrouillage en lecture seule après validation, de la TFP avec avance formation (couverture à 100 %), de la TCL exportateurs totaux, du Droit de consommation et de la cohérence du PDF DGI (Pages 5, 8 et 9).
-* **RS, TEJ, Factures, Loyers & Tiers** : normalisation uniforme `%`/décimal des taux RS sur `Tiers` et `RetenueDetail`, correction de l'export TEJ Loyers (codes `RS1`), respect du mode « Retenues saisies », déduction exacte des avoirs dans le solde Tiers, exclusion des certificats annulés et nettoyage automatique des loyers résiliés.
-* **Paie, CNSS DS, Congés, IRPP/IS & Déclaration Employeur** : anti-double-comptage des rectificatives sur tous les cumuls annuels (`active_declarations_for_year`), préservation des primes non imposables dans le Net à payer, liquidation IRPP décembre pour les salariés entrés en cours d'année, assiette CNSS trimestrielle hors primes exonérées, calcul mensuel exact du solde de congés (Art. 115), plafond légal 4 enfants combiné sur les étudiants (Art. 40), import Résultat Comptable vers IRPP/IS et suppression du double comptage de la masse salariale dans le RECAP Employeur.
+### 17.4 Version 0.9.6
+* **Impression Chèques, Traites (IORT — NT 112.23) & Ordres de Virement** avec affectation FIFO aux factures ouvertes et gestion des Banques & Comptes par dossier.
+* **Module Paie conforme Code du Travail (Art. 143/144/145)** : régimes 48h / 40h, clôture séquentielle, Livre de Paie & Fiches de Paie PDF, IRPP cumulatif annuel et import Excel PolyPaye.
+* **Mises à jour automatiques Velopack** (*Aide → Vérifier les mises à jour…*) et support complet de l'arabe dans les PDF.

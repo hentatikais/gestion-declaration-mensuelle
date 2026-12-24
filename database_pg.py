@@ -443,6 +443,8 @@ def _get_allowed_pg_cidrs() -> list[str]:
                 valid.append(norm)
         except ValueError:
             logger.warning(f"pg_allowed_cidrs : plage CIDR ignorée (invalide) : {s!r}")
+    if "100.64.0.0/10" in valid and "fd7a:115c:a1e0::/48" not in valid:
+        valid.insert(valid.index("100.64.0.0/10") + 1, "fd7a:115c:a1e0::/48")
     return valid or list(DEFAULT_PG_ALLOWED_CIDRS)
 
 
