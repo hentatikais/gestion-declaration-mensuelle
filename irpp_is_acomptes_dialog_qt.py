@@ -922,21 +922,27 @@ class IrppIsAcomptesDialogQt(QDialog):
             er_row = session.query(EtatResultatAnnuel).filter_by(
                 societe_id=self.societe_id, annee=annee_imp
             ).first()
-            er_params = None
+            import inspect as _inspect
+            _valid_er_keys = set(_inspect.signature(calculer_etat_resultat_annuel).parameters.keys())
+            er_kwargs: dict = {}
             if er_row is not None:
-                er_params = {
+                er_kwargs = {
                     col.name: getattr(er_row, col.name)
                     for col in EtatResultatAnnuel.__table__.columns
-                    if col.name not in ("id", "societe_id", "annee", "updated_at")
+                    if col.name in _valid_er_keys and col.name not in ("session", "societe_id", "annee")
                 }
-            er = calculer_etat_resultat_annuel(session, self.societe_id, annee_imp, params=er_params)
+            er = calculer_etat_resultat_annuel(session, self.societe_id, annee_imp, **er_kwargs)
             res_av_imp = max(
                 0.0,
                 round(
                     float(
-                        er.get("resultat_comptable")
-                        if er.get("resultat_comptable") is not None
-                        else (er.get("resultat_avant_impot", 0.0) or 0.0)
+                        er.get("resultat_fiscal")
+                        if er.get("resultat_fiscal") is not None
+                        else (
+                            er.get("resultat_comptable")
+                            if er.get("resultat_comptable") is not None
+                            else (er.get("resultat_avant_impot", 0.0) or 0.0)
+                        )
                     ),
                     3,
                 ),
@@ -1064,9 +1070,13 @@ class IrppIsAcomptesDialogQt(QDialog):
             self._lbl_ha_pen_net.setText(f"Abatt. −{ha['abatt_pensions']:,.3f} D → Net : {ha['pensions_net']:,.3f} D")
 
             rev_act = self._sp_rev_irpp.value()
-            # Les frais pro 10% (max 2 000 D) ne s'appliquent QUE sur le revenu principal (jamais sur foncier/pensions/capitaux)
-            frais_pro_principal = self._chk_frais_pro.isChecked() and (self._sp_rev_sal.value() <= 0.0)
-            abatt_frais_pro_act = round(min(max(0.0, rev_act) * 0.10, 2_000.0), 3) if frais_pro_principal else 0.0
+            # Les frais pro 10% sont plafonnés à 2 000 D cumulés (salaires hors activité + revenu principal)
+            plafond_frais_pro_restant = max(0.0, 2_000.0 - float(ha.get("abatt_salaires", 0.0) or 0.0))
+            abatt_frais_pro_act = (
+                round(min(max(0.0, rev_act) * 0.10, plafond_frais_pro_restant), 3)
+                if self._chk_frais_pro.isChecked()
+                else 0.0
+            )
             rev_act_net = max(0.0, round(rev_act - abatt_frais_pro_act, 3))
             rev_global_brut = round(rev_act_net + ha["total_hors_activite_net"], 3)
             self._lbl_ha_total.setText(

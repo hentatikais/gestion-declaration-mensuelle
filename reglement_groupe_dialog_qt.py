@@ -231,15 +231,23 @@ def repartir_montant_fifo(
     rows: list[dict],
     montant_global: float,
 ) -> dict[int, float]:
-    """Répartit `montant_global` sur les factures dans l'ordre (FIFO), en imputant d'abord les avoirs."""
+    """Répartit `montant_global` sur les factures dans l'ordre (FIFO), en imputant d'abord les avoirs
+    sans jamais sur-imputer au-delà du total des factures positives."""
     restant = flt(max(0.0, float(montant_global or 0.0)))
     alloc: dict[int, float] = {}
-    # 1. Imputer les avoirs (montant négatif) : ils augmentent la capacité de couverture des factures
+    cap_avoirs = flt(sum(
+        max(0.0, float(r.get("reste", 0.0)))
+        for r in rows
+        if not (r.get("is_avoir") or float(r.get("reste", 0.0)) < -0.0005)
+    ))
+    # 1. Imputer les avoirs (montant négatif) plafonnés au total des factures positives
     for row in rows:
         if row.get("is_avoir") or float(row.get("reste", 0.0)) < -0.0005:
-            av_reste = flt(float(row.get("reste", 0.0)))
-            alloc[row["id"]] = av_reste
-            restant = flt(restant + abs(av_reste))
+            av_abs = flt(abs(float(row.get("reste", 0.0))))
+            imp_abs = flt(min(av_abs, cap_avoirs))
+            alloc[row["id"]] = -imp_abs if imp_abs > 0.0005 else 0.0
+            cap_avoirs = flt(max(0.0, cap_avoirs - imp_abs))
+            restant = flt(restant + imp_abs)
     # 2. Répartir sur les factures normales (positives) en FIFO
     for row in rows:
         fid = row["id"]
@@ -323,18 +331,24 @@ def verifier_etat_tej_mois(
     - `est_valable = False` si un `TejSubmissionLog` du mois est déjà en statut
       `Déposé sur TEJ` ou `Confirmé`.
     """
-    from models import DeclarationMensuelle, TejSubmissionLog
+    from models import DeclarationMensuelle, StatutDeclaration, TejSubmissionLog
+    from utils_fiscal import active_declarations_for_year
 
     if not societe_id:
         return False, "Société introuvable", None
 
+    act_map = active_declarations_for_year(session, int(societe_id), int(annee), max_mois=int(mois))
+    act_id = next((did for did, m_v in act_map.items() if m_v == int(mois)), None)
     decl = (
-        session.query(DeclarationMensuelle)
-        .filter_by(societe_id=societe_id, annee=annee, mois=mois)
-        .first()
+        session.query(DeclarationMensuelle).filter_by(id=act_id).first()
+        if act_id is not None
+        else session.query(DeclarationMensuelle).filter_by(societe_id=societe_id, annee=annee, mois=mois).first()
     )
     if decl is None:
         return True, f"Fichier TEJ {mois:02d}/{annee} valable (déclaration à créer)", None
+
+    if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+        return False, f"Déclaration {mois:02d}/{annee} déjà {decl.statut.value} (verrouillée)", decl.id
 
     logs = (
         session.query(TejSubmissionLog)
@@ -498,10 +512,11 @@ def creer_rs_globale_reglement_groupe(
         t_man = float(taux_rs_manuel)
         taux_dec = (t_man / 100.0) if t_man > 0.5 else t_man
 
-    # Inclure les avoirs sélectionnés dans le calcul net de la base TVA/TTC
+    # Inclure uniquement les avoirs non encore rattachés à une RS
     avoir_ids_sel = [
         f.id for f in facs
-        if (getattr(f, "type_facture", "Normal") or "").strip().lower().startswith("avoir")
+        if not getattr(f, "retenue_detail_id", None)
+        and (getattr(f, "type_facture", "Normal") or "").strip().lower().startswith("avoir")
     ]
     tranches = calculer_detail_tva_factures(session, [f.id for f in eligibles] + avoir_ids_sel)
     if not tranches:
@@ -516,8 +531,9 @@ def creer_rs_globale_reglement_groupe(
         if not getattr(f, "retenue_detail_id", None)
     )))
 
-    if has_manual_rs and taux_dec <= 0.0 and base_globale > 0.0:
-        taux_dec = round(float(montant_rs_manuel) / base_globale, 6)
+    if has_manual_rs and base_globale > 0.0:
+        if taux_dec <= 0.0 or abs(base_globale * taux_dec - float(montant_rs_manuel)) > 0.05:
+            taux_dec = round(float(montant_rs_manuel) / base_globale, 6)
 
     if taux_dec <= 0.0 and not has_manual_rs:
         return None

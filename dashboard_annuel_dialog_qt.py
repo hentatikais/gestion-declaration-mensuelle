@@ -280,6 +280,8 @@ def compute_annual_dashboard_data(db_manager, societe_id: Optional[int], annee: 
                 FactureVente.declaration_id.in_(decl_ids),
                 FactureVente.date_echeance.isnot(None),
             ).all():
+                if (getattr(fv, "type_facture", "Normal") or "").strip().lower().startswith("avoir"):
+                    continue
                 if fv.date_echeance < today and float(fv.montant_paye or 0.0) + 0.005 < float(fv.total_ttc or 0.0):
                     nb_retard += 1
             if nb_retard > 0:

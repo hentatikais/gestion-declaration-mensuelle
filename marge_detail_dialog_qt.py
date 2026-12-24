@@ -474,7 +474,7 @@ class DetailMargeDialogQt(BaseDialogQt):
                         session.query(RetenueSource)
                         .filter(
                             RetenueSource.declaration_id.in_(decl_ids),
-                            (RetenueSource.code.in_(["4", "5"]) | RetenueSource.intitule.ilike("%loyer%")),
+                            (RetenueSource.code.in_([4, 5]) | RetenueSource.intitule.ilike("%loyer%")),
                         )
                         .all()
                         if decl_ids else []
@@ -768,6 +768,8 @@ class DetailMargeDialogQt(BaseDialogQt):
 
         # Charger les factures de l'année N-1 pour la même société (1 déclaration active / mois)
         from utils_fiscal import active_declarations_for_year
+        from utils_math import is_achat_hors_marge_brute, ratio_exercice_n
+        max_m_comp = int(decl.mois or 12)
         decls_n1_map = active_declarations_for_year(session, int(decl.societe_id), int(annee_n1))
         n1_ids = list(decls_n1_map.keys())
 
@@ -777,15 +779,14 @@ class DetailMargeDialogQt(BaseDialogQt):
                 m = decls_n1_map.get(fv.declaration_id)
                 if m in data_n1:
                     mult = -1.0 if getattr(fv, 'type_facture', 'Normal') == 'Avoir' else 1.0
-                    data_n1[m]["ventes"] += mult * abs(float(fv.total_ht or 0.0))
-            from utils_math import is_achat_hors_marge_brute
+                    data_n1[m]["ventes"] += mult * abs(float(fv.total_ht or 0.0)) * ratio_exercice_n(fv)
             for fa in session.query(FactureAchat).filter(FactureAchat.declaration_id.in_(n1_ids)).all():
                 if is_achat_hors_marge_brute(getattr(fa, 'type_achat', None)):
                     continue
                 m = decls_n1_map.get(fa.declaration_id)
                 if m in data_n1:
                     mult = -1.0 if getattr(fa, 'type_facture', 'Normal') == 'Avoir' else 1.0
-                    data_n1[m]["achats"] += mult * abs(float(fa.total_ht or 0.0))
+                    data_n1[m]["achats"] += mult * abs(float(fa.total_ht or 0.0)) * ratio_exercice_n(fa)
 
         def _pct_evo(cur: float, prev: float) -> str:
             if abs(prev) < 0.001:
@@ -804,10 +805,12 @@ class DetailMargeDialogQt(BaseDialogQt):
             mb_n1 = ca_n1 - data_n1[m]["achats"]
             ecart_mb = mb_n - mb_n1
 
-            tot_ca_n += ca_n
-            tot_ca_n1 += ca_n1
-            tot_mb_n += mb_n
-            tot_mb_n1 += mb_n1
+            # Cumul TOTAL calculé à période comparable (Jan..decl.mois) pour éviter une chute fictive
+            if m <= max_m_comp:
+                tot_ca_n += ca_n
+                tot_ca_n1 += ca_n1
+                tot_mb_n += mb_n
+                tot_mb_n1 += mb_n1
 
             row = self._table_comp.rowCount()
             self._table_comp.insertRow(row)

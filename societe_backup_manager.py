@@ -144,6 +144,7 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
 
         # 1. Fiche société
         soc_data = _model_to_dict(soc, exclude_cols=("id",))
+        soc_data["_orig_societe_id"] = int(societe_id)
 
         # 2. Paramètres Sage 100
         from config_manager import (
@@ -167,6 +168,8 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             tier_to_bkid[t.id] = idx
             td = _model_to_dict(t, exclude_cols=("id", "societe_id", "salarie_societe_id", "grille_salaire_id"))
             td["_backup_tier_id"] = idx
+            if getattr(t, "salarie_societe_id", None) == societe_id:
+                td["_is_salarie_of_soc"] = True
             tiers_list.append(td)
 
         # 4. Déclarations mensuelles et toute leur arborescence
@@ -180,18 +183,33 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
         nb_rs_det = 0
         nb_tej_logs = 0
 
-        # Mappage local pour rapprocher factures et retenues
+        # Mappage local pour rapprocher factures, retenues et rectificatives
         fa_to_bkid: Dict[int, int] = {}
         rd_to_bkid: Dict[int, int] = {}
+        decl_to_bkid: Dict[int, int] = {d.id: idx for idx, d in enumerate(declarations, start=1)}
 
         global_fa_idx = 1
         global_rd_idx = 1
+
+        from models import PaieMensuelle
 
         for d_idx, d in enumerate(declarations, start=1):
             decl_dict = _model_to_dict(
                 d, exclude_cols=("id", "societe_id", "declaration_originale_id", "validee_par", "payee_par")
             )
             decl_dict["_backup_decl_id"] = d_idx
+            if getattr(d, "declaration_originale_id", None) in decl_to_bkid:
+                decl_dict["_backup_orig_decl_id"] = decl_to_bkid[d.declaration_originale_id]
+
+            # Paie mensuelle rattachée à cette déclaration
+            paies_d = session.query(PaieMensuelle).filter_by(declaration_id=d.id).all()
+            paies_list = []
+            for p_row in paies_d:
+                pd_d = _model_to_dict(p_row, exclude_cols=("id", "declaration_id", "societe_id", "tiers_id"))
+                if p_row.tiers_id in tier_to_bkid:
+                    pd_d["_backup_tier_id"] = tier_to_bkid[p_row.tiers_id]
+                paies_list.append(pd_d)
+            decl_dict["paies_mensuelles"] = paies_list
 
             # Sous-tables 1-to-1
             decl_dict["tva"] = _model_to_dict(d.tva, exclude_cols=("id", "declaration_id")) if d.tva else None
@@ -545,11 +563,26 @@ def restore_societe_complete(
                 set_sage100_rs_params(target_soc_id, sage_params["rs"])
 
         # ── Restauration des Tiers & Réassignation ID ────────────────────────
+        from sqlalchemy import Date as _SaDate, DateTime as _SaDateTime
+        from models import PaieMensuelle
+
+        def _coerce_dates(model_cls: Any, kw: Dict[str, Any]) -> Dict[str, Any]:
+            for col in model_cls.__table__.columns:
+                if col.name in kw and kw[col.name] is not None:
+                    if isinstance(col.type, _SaDateTime):
+                        kw[col.name] = _deserialize_datetime(kw[col.name])
+                    elif isinstance(col.type, _SaDate):
+                        kw[col.name] = _deserialize_date(kw[col.name])
+            return kw
+
+        old_soc_id_raw = soc_dict.get("_orig_societe_id")
+        old_soc_id_str = str(old_soc_id_raw) if old_soc_id_raw is not None else None
         # backup_tier_id -> new_db_tier_id
         tier_id_map: Dict[int, int] = {}
 
         for td in backup_data.get("tiers", []):
             bkid = td.get("_backup_tier_id")
+            is_sal_soc = bool(td.get("_is_salarie_of_soc", False))
             clean_mf_tier = (td.get("identifiant_fiscal") or "").strip().upper()
             clean_cin = (td.get("cin") or "").strip()
             clean_nom = (td.get("nom") or "").strip()
@@ -567,18 +600,31 @@ def restore_societe_complete(
                 # Lier le tiers existant à notre société
                 if target_soc not in existing_tier.societes_associees:
                     existing_tier.societes_associees.append(target_soc)
+                if is_sal_soc and getattr(existing_tier, "salarie_societe_id", None) is None:
+                    existing_tier.salarie_societe_id = target_soc_id
                 if bkid:
                     tier_id_map[bkid] = cast(Any, existing_tier).id
             else:
                 # Créer le tiers
                 t_kwargs = {}
                 for k, v in td.items():
-                    if hasattr(Tiers, k) and k not in ("id", "_backup_tier_id"):
-                        if k == "created_at":
-                            t_kwargs[k] = _deserialize_datetime(v) or datetime.now()
-                        else:
-                            t_kwargs[k] = v
+                    if hasattr(Tiers, k) and not k.startswith("_") and k != "id":
+                        t_kwargs[k] = v
+                _coerce_dates(Tiers, t_kwargs)
+                if t_kwargs.get("created_at") is None:
+                    t_kwargs["created_at"] = datetime.now()
+                # Remapper la clé société dans comptes_tiers_par_societe si l'ID société a changé
+                if old_soc_id_str and old_soc_id_str != str(target_soc_id) and t_kwargs.get("comptes_tiers_par_societe"):
+                    try:
+                        ct_map = json.loads(t_kwargs["comptes_tiers_par_societe"])
+                        if isinstance(ct_map, dict) and old_soc_id_str in ct_map:
+                            ct_map[str(target_soc_id)] = ct_map.pop(old_soc_id_str)
+                            t_kwargs["comptes_tiers_par_societe"] = json.dumps(ct_map, ensure_ascii=False)
+                    except Exception:
+                        pass
                 t_kwargs["societe_id"] = target_soc_id
+                if is_sal_soc:
+                    t_kwargs["salarie_societe_id"] = target_soc_id
                 new_tier = Tiers(**t_kwargs)
                 new_tier.societes_associees.append(target_soc)
                 session.add(new_tier)
@@ -587,12 +633,12 @@ def restore_societe_complete(
                     tier_id_map[bkid] = cast(Any, new_tier).id
 
         # ── Restauration des Déclarations Mensuelles ──────────────────────────
-        # backup_fa_id -> new_db_fa_id
+        decl_id_map: Dict[int, int] = {}
         fa_id_map: Dict[int, int] = {}
-        # backup_rd_id -> new_db_rd_id
         rd_id_map: Dict[int, int] = {}
-        # Liaisons croisées à faire en seconde passe (fa_id -> backup_rd_id)
         fa_to_reconcile: List[Tuple[Any, int]] = []
+        rd_to_reconcile: List[Tuple[Any, int]] = []
+        decl_orig_to_reconcile: List[Tuple[Any, int]] = []
 
         total_restored_decls = 0
         total_restored_fa = 0
@@ -603,9 +649,7 @@ def restore_societe_complete(
             d_kwargs = {}
             for k, v in dec_data.items():
                 if k in decl_cols and k not in ("id", "societe_id", "declaration_originale_id"):
-                    if k in ("date_validation", "date_paiement", "date_creation", "date_modification"):
-                        d_kwargs[k] = _deserialize_datetime(v)
-                    elif k == "statut":
+                    if k == "statut":
                         if isinstance(v, StatutDeclaration):
                             d_kwargs[k] = v
                         elif isinstance(v, str):
@@ -621,13 +665,30 @@ def restore_societe_complete(
                             d_kwargs[k] = StatutDeclaration.BROUILLON
                     else:
                         d_kwargs[k] = v
+            _coerce_dates(DeclarationMensuelle, d_kwargs)
 
             d_kwargs["societe_id"] = target_soc_id
             new_decl = DeclarationMensuelle(**d_kwargs)
             session.add(new_decl)
             session.flush()
             new_decl_id = new_decl.id
+            bkid_decl = dec_data.get("_backup_decl_id")
+            if bkid_decl:
+                decl_id_map[bkid_decl] = cast(Any, new_decl_id)
+            if dec_data.get("_backup_orig_decl_id"):
+                decl_orig_to_reconcile.append((new_decl, int(dec_data["_backup_orig_decl_id"])))
             total_restored_decls += 1
+
+            # Paies mensuelles
+            for pd_d in dec_data.get("paies_mensuelles", []):
+                p_kwargs = {k: v for k, v in pd_d.items() if hasattr(PaieMensuelle, k) and not k.startswith("_") and k != "id"}
+                _coerce_dates(PaieMensuelle, p_kwargs)
+                p_kwargs["declaration_id"] = new_decl_id
+                p_kwargs["societe_id"] = target_soc_id
+                bk_t_p = pd_d.get("_backup_tier_id")
+                if bk_t_p and bk_t_p in tier_id_map:
+                    p_kwargs["tiers_id"] = tier_id_map[bk_t_p]
+                session.add(PaieMensuelle(**p_kwargs))
 
             # Sous-tables 1-to-1
             if dec_data.get("tva"):
@@ -661,11 +722,9 @@ def restore_societe_complete(
 
                 fa_kwargs = {}
                 for k, v in fa_d.items():
-                    if hasattr(FactureAchat, k) and not k.startswith("_"):
-                        if k == "date_facture":
-                            fa_kwargs[k] = _deserialize_date(v)
-                        else:
-                            fa_kwargs[k] = v
+                    if hasattr(FactureAchat, k) and not k.startswith("_") and k != "id":
+                        fa_kwargs[k] = v
+                _coerce_dates(FactureAchat, fa_kwargs)
 
                 fa_kwargs["declaration_id"] = new_decl_id
                 fa_kwargs["societe_id"] = target_soc_id
@@ -710,6 +769,8 @@ def restore_societe_complete(
                     new_rd = RetenueDetail(**rd_kwargs)
                     session.add(new_rd)
                     session.flush()
+                    if bkid_fa and bkid_fa not in fa_id_map:
+                        rd_to_reconcile.append((new_rd, int(bkid_fa)))
                     if bkid_rd:
                         rd_id_map[bkid_rd] = cast(Any, new_rd).id
 
@@ -718,11 +779,9 @@ def restore_societe_complete(
                 bkid_tier = fv_d.get("_backup_tier_id")
                 fv_kwargs = {}
                 for k, v in fv_d.items():
-                    if hasattr(FactureVente, k) and not k.startswith("_"):
-                        if k == "date_facture":
-                            fv_kwargs[k] = _deserialize_date(v)
-                        else:
-                            fv_kwargs[k] = v
+                    if hasattr(FactureVente, k) and not k.startswith("_") and k != "id":
+                        fv_kwargs[k] = v
+                _coerce_dates(FactureVente, fv_kwargs)
                 fv_kwargs["declaration_id"] = new_decl_id
                 fv_kwargs["societe_id"] = target_soc_id
                 if bkid_tier and bkid_tier in tier_id_map:
@@ -743,10 +802,16 @@ def restore_societe_complete(
                 tl_kwargs["societe_id"] = target_soc_id
                 session.add(TejSubmissionLog(**tl_kwargs))
 
-        # Passe 2 : finaliser les rapprochements FactureAchat -> RetenueDetail
+        # Passe 2 : finaliser les rapprochements FactureAchat <-> RetenueDetail et rectificatives
         for fa_obj, bkid_rd in fa_to_reconcile:
             if bkid_rd in rd_id_map:
                 fa_obj.retenue_detail_id = rd_id_map[bkid_rd]
+        for rd_obj, bkid_fa in rd_to_reconcile:
+            if bkid_fa in fa_id_map:
+                rd_obj.facture_achat_id = fa_id_map[bkid_fa]
+        for d_obj, bkid_orig in decl_orig_to_reconcile:
+            if bkid_orig in decl_id_map:
+                d_obj.declaration_originale_id = decl_id_map[bkid_orig]
 
         session.commit()
         logger.info(

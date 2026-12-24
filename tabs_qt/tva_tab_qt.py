@@ -627,7 +627,9 @@ class TVATabQt(QWidget):
                         if prec_id is not None else None
                     )
                     if prec and prec.tva:
-                        report = prec.tva.montant_restituable or 0
+                        report = float(prec.tva.montant_restituable or 0.0)
+                    elif decl_obj.tva is not None:
+                        report = float(getattr(decl_obj.tva, "report_mois_precedent", 0.0) or 0.0)
 
                 base_ded = total_d + report
                 if total_c > base_ded:
@@ -782,7 +784,8 @@ class TVATabQt(QWidget):
 
             def _parse(lbl: QLabel) -> float:
                 try:
-                    return float(to_decimal(lbl.text()))
+                    txt = lbl.text().replace(" DT", "").replace(" D", "").strip()
+                    return float(to_decimal(txt))
                 except Exception:
                     return 0.0
 

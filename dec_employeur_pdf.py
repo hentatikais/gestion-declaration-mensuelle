@@ -739,11 +739,9 @@ class DecEmployeurPDF:
                 continue
             rows_id = pm_id["rows"]
             # Limiter au nombre de lignes disponibles sur la page de montants si présente (hors ligne Total)
-            if ann_num == 1 and pm_mt:
-                max_rows = min(len(rows_id), len(pm_mt["rows"]) - 1)
-            elif ann_num == 5:
+            if ann_num == 5:
                 max_rows = min(len(rows_id), 20)
-            elif ann_num == 2 and pm_mt:
+            elif pm_mt:
                 max_rows = min(len(rows_id), len(pm_mt["rows"]) - 1)
             else:
                 max_rows = len(rows_id)
@@ -1248,16 +1246,31 @@ def exporter_support_magnetique_dgi(data: Dict[str, Any], output_dir: str) -> Li
             # Enregistrement En-tête (E)
             f.write(f"E{ann_num}{mf_clean}{annee:04d}{(soc.raison_sociale or '')[:40].ljust(40)}\n")
             # Lignes Bénéficiaires (L)
-            for idx, b in enumerate(bens, start=1):
+            # Pour l'Annexe 1 issue de PaieMensuelle, séparer IRPP (code 01) et CSS (code 03)
+            # afin que ANXEMP_1 concorde exactement avec RECAP_DEC_EMP (R01 + R03).
+            lines_out: List[Tuple[str, str, str, float, float]] = []
+            for b in bens:
                 ident = re.sub(r"[^A-Z0-9/]+", "", str(b.get("cin") or "").upper()).ljust(15)[:15]
                 nom = str(b.get("nom") or "")[:40].ljust(40)
-                code_s = str(b.get("code_num") or 0).zfill(2)[:2]
+                if ann_num == 1 and ("irpp" in b or "css" in b):
+                    irpp_v = float(b.get("irpp") or 0.0)
+                    css_v = float(b.get("css") or 0.0)
+                    base_v = float(b.get("base") or 0.0)
+                    lines_out.append((ident, nom, "01", base_v, irpp_v))
+                    if css_v > 0.0005:
+                        lines_out.append((ident, nom, "03", base_v, css_v))
+                else:
+                    code_s = str(b.get("code_num") or 0).zfill(2)[:2]
+                    lines_out.append((ident, nom, code_s, float(b.get("base") or 0.0), float(b.get("montant") or 0.0)))
+            tot_base_f = sum(x[3] for x in lines_out)
+            tot_ret_f = sum(x[4] for x in lines_out)
+            for idx, (ident, nom, code_s, b_val, r_val) in enumerate(lines_out, start=1):
                 f.write(
                     f"L{ann_num}{idx:06d}{ident}{nom}{code_s}"
-                    f"{_millimes(b.get('base'))}{_millimes(b.get('montant'))}\n"
+                    f"{_millimes(b_val)}{_millimes(r_val)}\n"
                 )
             # Enregistrement Total (T)
-            f.write(f"T{ann_num}{len(bens):06d}{_millimes(tot_base)}{_millimes(tot_ret)}\n")
+            f.write(f"T{ann_num}{len(lines_out):06d}{_millimes(tot_base_f)}{_millimes(tot_ret_f)}\n")
         created.append(fname)
 
     # 2) Fichier Récapitulatif RECAP

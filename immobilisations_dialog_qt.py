@@ -59,6 +59,27 @@ def calculer_amortissement_exercice(immo: Any, annee: int) -> dict[str, float]:
     d_ces = _parse_iso_date(getattr(immo, "date_cession", None))
     non_ded = bool(getattr(immo, "est_voiture_sup_9cv", False))
 
+    deb_ex = date(annee, 1, 1)
+    fin_ex = date(annee, 12, 31)
+
+    # Bien non encore acquis ou déjà cédé avant le début de l'exercice -> VNC nulle sur cet exercice
+    if d_acq is not None and d_acq > fin_ex:
+        return {
+            "amort_anterieurs": 0.0,
+            "dotation_exercice": 0.0,
+            "amort_cumules": 0.0,
+            "vnc_fin_exercice": 0.0,
+            "dotation_non_deductible": 0.0,
+        }
+    if d_ces is not None and d_ces < deb_ex:
+        return {
+            "amort_anterieurs": 0.0,
+            "dotation_exercice": 0.0,
+            "amort_cumules": 0.0,
+            "vnc_fin_exercice": 0.0,
+            "dotation_non_deductible": 0.0,
+        }
+
     if vo <= 0.0 or taux <= 0.0 or d_acq is None:
         return {
             "amort_anterieurs": 0.0,
@@ -68,19 +89,7 @@ def calculer_amortissement_exercice(immo: Any, annee: int) -> dict[str, float]:
             "dotation_non_deductible": 0.0,
         }
 
-    deb_ex = date(annee, 1, 1)
-    fin_ex = date(annee, 12, 31)
     jours_an = (fin_ex - deb_ex).days + 1  # 365 ou 366
-
-    # Pas encore acquis sur cet exercice
-    if d_acq > fin_ex:
-        return {
-            "amort_anterieurs": 0.0,
-            "dotation_exercice": 0.0,
-            "amort_cumules": 0.0,
-            "vnc_fin_exercice": 0.0,
-            "dotation_non_deductible": 0.0,
-        }
 
     annuite_pleine = vo * (taux / 100.0)
 
@@ -553,20 +562,40 @@ class ImmobilisationsDialogQt(QDialog):
         if not session:
             return
         try:
-            from models import FactureAchat, Immobilisation
+            from models import DeclarationMensuelle, FactureAchat, Immobilisation
+            from utils_fiscal import active_declarations_for_year
             existing_fids = {
                 r[0] for r in session.query(Immobilisation.facture_achat_id).filter_by(
                     societe_id=self.societe_id
                 ).all() if r[0] is not None
             }
-            fas = session.query(FactureAchat).filter_by(societe_id=self.societe_id).all()
+            annees_soc = [
+                int(r[0]) for r in session.query(DeclarationMensuelle.annee).filter_by(
+                    societe_id=self.societe_id
+                ).distinct().all() if r[0] is not None
+            ]
+            active_decl_ids: set[int] = set()
+            for an_i in annees_soc:
+                active_decl_ids.update(active_declarations_for_year(session, self.societe_id, an_i).keys())
+            q_fas = session.query(FactureAchat).filter_by(societe_id=self.societe_id)
+            if active_decl_ids:
+                q_fas = q_fas.filter(FactureAchat.declaration_id.in_(list(active_decl_ids)))
+            fas = q_fas.all()
             added = 0
             for fa in fas:
+                if (getattr(fa, "type_facture", "Normal") or "").strip().lower().startswith("avoir"):
+                    continue
                 ta = (getattr(fa, "type_achat", "") or "").lower()
                 if not (("immob" in ta) or ("equip" in ta) or ("équip" in ta)):
                     continue
                 if fa.id in existing_fids or float(fa.total_ht or 0.0) <= 0:
                     continue
+                # NCT 05 : la TVA non déductible sur immobilisation s'intègre à sa valeur d'origine
+                tva_nd_im = (
+                    (float(fa.tva_19 or 0.0) if getattr(fa, "tva_19_non_ded", False) else 0.0)
+                    + (float(fa.tva_13 or 0.0) if getattr(fa, "tva_13_non_ded", False) else 0.0)
+                    + (float(fa.tva_7 or 0.0) if getattr(fa, "tva_7_non_ded", False) else 0.0)
+                )
                 dt = _parse_iso_date(str(fa.date_facture or "")) or date(self.annee, 1, 1)
                 session.add(Immobilisation(
                     societe_id=self.societe_id,
@@ -575,7 +604,7 @@ class ImmobilisationsDialogQt(QDialog):
                     categorie="Matériel & outillage",
                     compte_sce="223",
                     date_acquisition=dt.strftime("%Y-%m-%d"),
-                    valeur_origine=round(float(fa.total_ht or 0.0), 3),
+                    valeur_origine=round(float(fa.total_ht or 0.0) + tva_nd_im, 3),
                     taux_amortissement=15.0,
                 ))
                 added += 1

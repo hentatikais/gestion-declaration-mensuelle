@@ -358,16 +358,25 @@ class ExportReportsWidget(QWidget):
                 rows = []
                 for d in decls:
                     statut = getattr(d.statut, 'value', str(d.statut)) if d.statut else "—"
+                    _tfp_v = (
+                        d.tfp.reste_a_payer
+                        if (d.tfp and d.tfp.reste_a_payer is not None)
+                        else (d.tfp.taxe_due if d.tfp else 0)
+                    )
                     rows.append({
                         "Mois":          MOIS_NOMS.get(d.mois, str(d.mois)),
                         "Retenues":      round(sum(r.montant or 0 for r in d.retenue_source), 3),
-                        "TFP":           round(d.tfp.taxe_due or 0, 3) if d.tfp else 0,
+                        "TFP":           round(_tfp_v or 0, 3),
                         "FOPROLOS":      round(d.foprolos.contribution_due or 0, 3) if d.foprolos else 0,
                         "TVA à payer":   round(d.tva.tva_a_payer or 0, 3) if d.tva else 0,
                         "Total déclaré": round(d.montant_total or 0, 3),
                         "Montant payé":  round(d.montant_paye or 0, 3),
                         "Statut":        statut,
                     })
+
+            if not rows:
+                styled_warning(self, "Aucune donnée", f"Aucune déclaration enregistrée pour l'année {annee}.")
+                return
 
             df = pd.DataFrame(rows)
             with pd.ExcelWriter(path, engine="openpyxl") as writer:

@@ -312,7 +312,7 @@ def calculer_etat_resultat_annuel(
         amort_nd_auto += am["dotation_non_deductible"]
         d_ces = str(getattr(im, "date_cession", "") or "").strip()
         px_ces = float(getattr(im, "prix_cession", 0.0) or 0.0)
-        if d_ces and d_ces.startswith(f"{annee:04d}-") and px_ces > 0.0:
+        if d_ces and d_ces.startswith(f"{annee:04d}-"):
             cessions_auto += round(px_ces - float(am["vnc_fin_exercice"] or 0.0), 3)
     amort_auto = round(amort_auto, 3)
     amort_nd_auto = round(amort_nd_auto, 3)
@@ -395,9 +395,14 @@ def calculer_etat_resultat_annuel(
     deduc = round(float(deductions_fiscales or 0.0), 3)
     defic = round(float(deficits_reportables or 0.0), 3)
     ard = round(float(ard_reportables or 0.0), 3)
-    resultat_fiscal = round(resultat_comptable + reint - deduc - defic - ard, 3)
+    rf_avant_report = round(resultat_comptable + reint - deduc, 3)
+    if rf_avant_report > 0.0:
+        resultat_fiscal = round(max(0.0, rf_avant_report - defic - ard), 3)
+    else:
+        resultat_fiscal = rf_avant_report
 
     return {
+        "amort_nd_auto": amort_nd_auto,
         "ventes_ht": ventes_ht,
         "ventes_reprises_n1": ventes_reprises_n1,
         "achats_ht": achats_ht,
@@ -511,7 +516,7 @@ def calculer_deficits_reportables_anterieurs(
             ard_reportables=0.0,
         )
         rf_avant_report = float(res["resultat_fiscal"])
-        dot_amort = max(0.0, float(res["dotations_amortissements"]))
+        dot_amort = max(0.0, float(res["dotations_amortissements"]) - float(res.get("amort_nd_auto", 0.0) or 0.0))
 
         if rf_avant_report < 0.0:
             perte = abs(rf_avant_report)

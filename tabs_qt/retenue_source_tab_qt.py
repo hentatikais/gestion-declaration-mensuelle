@@ -343,9 +343,10 @@ class RetenueSourceTabQt(QWidget):
                 row = t.rowCount()
                 t.insertRow(row)
                 
-                # Somme des détails pour visualiser l'état intermédiaire de saisie
-                sum_details_base = sum(d.base_retenue or 0 for d in r.details)
-                sum_details_montant = sum(d.montant_retenue or 0 for d in r.details)
+                # Somme des détails actifs (hors certificats TEJ annulés)
+                _active_dets = [d for d in r.details if getattr(d, "statut_tej", "Actif") != "Annulé"]
+                sum_details_base = sum(d.base_retenue or 0 for d in _active_dets)
+                sum_details_montant = sum(d.montant_retenue or 0 for d in _active_dets)
                 
                 reste_base = max(0.0, (r.assiette or 0) - sum_details_base)
                 reste_montant = max(0.0, (r.montant or 0) - sum_details_montant)
@@ -920,9 +921,12 @@ class RetenueSourceTabQt(QWidget):
             date_ecriture = f"{last_day:02d}/{decl.mois:02d}/{decl.annee}"
             piece = f"RS{decl.mois:02d}{decl.annee}"
 
+            from constants import RS_CODES_SALAIRES_HORS_TEJ
             total_rs = 0.0
             count_entries = 0
             for det in details:
+                if getattr(det, "statut_tej", "Actif") == "Annulé":
+                    continue
                 mt = round(float(det.montant_retenue or 0), 3)
                 if mt <= 0:
                     continue
@@ -940,8 +944,9 @@ class RetenueSourceTabQt(QWidget):
                     if case_key else params['compte_etat_rs']
                 )
 
-                # Débit Fournisseur (avec compte auxiliaire = matricule/CIN)
-                add(date_ecriture, piece, params['compte_fournisseur'], lib, mt, 0, compte_aux=aux)
+                # Débit tiers (Personnel 425000 pour salaires, sinon Fournisseur 401100)
+                c_debit = "425000" if det.code_retenue in RS_CODES_SALAIRES_HORS_TEJ else params['compte_fournisseur']
+                add(date_ecriture, piece, c_debit, lib, mt, 0, compte_aux=aux)
                 # Crédit État Retenues à la source (compte spécifique par case)
                 add(date_ecriture, piece, compte_etat, lib, 0, mt)
                 total_rs += mt
@@ -1499,11 +1504,17 @@ class RetenueDetailDialog(QDialog):
             styled_warning(self, "Attention", "Saisissez le nom du bénéficiaire.")
             return
         try:
-            from models import RetenueDetail
+            from models import DeclarationMensuelle, RetenueDetail, RetenueSource
             with self._db_session() as session:
+                r_obj = session.query(RetenueSource).filter_by(id=self.retenue_id).first()
+                decl_obj = session.query(DeclarationMensuelle).filter_by(id=self.declaration_id).first()
                 d = RetenueDetail(
                     retenue_id=self.retenue_id,
                     declaration_id=self.declaration_id,
+                    code_retenue=(r_obj.code if r_obj else self.retenue_code) or None,
+                    intitule_retenue=(r_obj.intitule if r_obj else None),
+                    mois=(decl_obj.mois if decl_obj else None),
+                    statut_tej="Actif",
                     nom_beneficiaire=self._nom.text().strip(),
                     cin_beneficiaire=self._cin.text().strip() or None,
                     identifiant_fiscal_beneficiaire=self._if_.text().strip() or None,

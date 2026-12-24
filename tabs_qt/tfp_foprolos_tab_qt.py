@@ -414,24 +414,20 @@ class TFPFoprolosTabQt(QWidget):
 
     def _populate(self, decl):
         tfp = decl.tfp
+        soc = getattr(decl, 'societe', None)
+        auto_taux, auto_exo, auto_secteur = detect_tfp_regime(soc)
+        if hasattr(self, '_tfp_regime_info_lbl'):
+            soc_nom = getattr(soc, 'raison_sociale', '') or ''
+            self._tfp_regime_info_lbl.setText(
+                f"🏢 Régime société détecté ({soc_nom}) : <b>{auto_secteur}</b>"
+            )
         if tfp:
-            soc = getattr(decl, 'societe', None)
-            auto_taux, auto_exo, auto_secteur = detect_tfp_regime(soc)
-            if hasattr(self, '_tfp_regime_info_lbl'):
-                soc_nom = getattr(soc, 'raison_sociale', '') or ''
-                self._tfp_regime_info_lbl.setText(
-                    f"🏢 Régime société détecté ({soc_nom}) : <b>{auto_secteur}</b>"
-                )
-
-            # Auto-alignement si déclaration vierge (base=0, due=0)
-            if (tfp.base_imposition or 0) == 0 and (tfp.taxe_due or 0) == 0:
-                if auto_exo and not getattr(tfp, 'societe_exoneree', False):
-                    tfp.societe_exoneree = True
-                    tfp.taux = auto_taux
-                elif not auto_exo and abs((tfp.taux or 0.02) - auto_taux) > 0.001:
-                    tfp.taux = auto_taux
-
             is_exo = bool(getattr(tfp, 'societe_exoneree', False))
+            taux_db = tfp.taux if tfp.taux is not None else auto_taux
+            # Auto-alignement affichage uniquement (sans muter la base en lecture) si déclaration vierge
+            if (tfp.base_imposition or 0) == 0 and (tfp.taxe_due or 0) == 0:
+                is_exo = auto_exo
+                taux_db = auto_taux
             self._tfp_exonere.blockSignals(True)
             self._tfp_exonere.setChecked(is_exo)
             self._tfp_exonere.blockSignals(False)
@@ -442,7 +438,6 @@ class TFPFoprolosTabQt(QWidget):
             self._tfp_base_spin.setValue(tfp.base_imposition or 0)
             self._tfp_base_spin.blockSignals(False)
 
-            taux_db = tfp.taux if tfp.taux is not None else auto_taux
             best_idx = 0
             for i, (label, t, exo) in enumerate(TFP_SECTEURS):
                 if is_exo and exo:
@@ -479,6 +474,25 @@ class TFPFoprolosTabQt(QWidget):
             self._tfp_max_avance_lbl.setText(f"{disponible:.3f} D")
             self._tfp_avance_lbl.setText(f"{avance_eff:.3f} D")
             self._tfp_a_payer_lbl.setText(f"{reste:.3f} D")
+        else:
+            self._tfp_exonere.blockSignals(True)
+            self._tfp_exonere.setChecked(auto_exo)
+            self._tfp_exonere.blockSignals(False)
+            self._tfp_base_spin.setEnabled(not auto_exo)
+            self._tfp_avance_spin.setEnabled(not auto_exo)
+            self._tfp_base_spin.blockSignals(True)
+            self._tfp_base_spin.setValue(0.0)
+            self._tfp_base_spin.blockSignals(False)
+            self._tfp_avance_spin.blockSignals(True)
+            self._tfp_avance_spin.setValue(0.0)
+            self._tfp_avance_spin.blockSignals(False)
+            self._tfp_nb_ben.setValue(0)
+            self._tfp_taux_lbl.setText("0.00 % (Exonéré)" if auto_exo else f"{auto_taux * 100:.2f} %")
+            self._tfp_due_lbl.setText("0.000 D")
+            self._tfp_annuel_lbl.setText(f"{self._annuel_tfp_total:.3f} D")
+            self._tfp_max_avance_lbl.setText("0.000 D")
+            self._tfp_avance_lbl.setText("0.000 D")
+            self._tfp_a_payer_lbl.setText("0.000 D")
 
         fopro = decl.foprolos
         if fopro:
@@ -491,6 +505,15 @@ class TFPFoprolosTabQt(QWidget):
             due = fopro.contribution_due or 0
             self._fopro_due_lbl.setText(f"{due:.3f} D")
             self._fopro_a_payer_lbl.setText(f"{due:.3f} D")
+        else:
+            self._fopro_base_spin.blockSignals(True)
+            self._fopro_base_spin.setValue(0.0)
+            self._fopro_base_spin.blockSignals(False)
+            self._fopro_taux_spin.blockSignals(True)
+            self._fopro_taux_spin.setValue(0.01)
+            self._fopro_taux_spin.blockSignals(False)
+            self._fopro_due_lbl.setText("0.000 D")
+            self._fopro_a_payer_lbl.setText("0.000 D")
 
     def save_data(self) -> bool:
         try:
@@ -514,11 +537,13 @@ class TFPFoprolosTabQt(QWidget):
         if not decl:
             return False
         try:
-            from models import TFP, FOPROLOS, DeclarationMensuelle
+            from models import TFP, FOPROLOS, DeclarationMensuelle, StatutDeclaration
             with self._db_session() as session:
                 decl_obj = session.query(DeclarationMensuelle).filter_by(
                     id=decl.id).first()
                 if not decl_obj:
+                    return False
+                if decl_obj.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
                     return False
 
                 tfp = decl_obj.tfp

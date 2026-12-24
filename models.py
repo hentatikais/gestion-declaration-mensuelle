@@ -669,8 +669,21 @@ class DeclarationMensuelle(Base):
         self._copier_autres_taxes(session, rectif)
         self._copier_timbre_fiscal(session, rectif)
         self._copier_factures(session, rectif)
+        self._copier_paies(session, rectif)
 
         return rectif
+
+    def _copier_paies(self, session, rectif) -> None:
+        """Clone les lignes de paie mensuelle vers la rectificative pour préserver Annexe I / État de Résultat / Marge."""
+        paies = session.query(PaieMensuelle).filter_by(declaration_id=self.id).all()
+        skip_cols = {"id", "declaration_id", "est_cloturee", "date_cloture"}
+        col_names = [c.name for c in PaieMensuelle.__table__.columns if c.name not in skip_cols]
+        for p in paies:
+            kwargs = {name: getattr(p, name) for name in col_names}
+            kwargs["declaration_id"] = rectif.id
+            kwargs["est_cloturee"] = False
+            kwargs["date_cloture"] = None
+            session.add(PaieMensuelle(**kwargs))
 
     def _copier_timbre_fiscal(self, session, rectif) -> None:
         """Clone les lignes de droit de timbre vers la rectificative."""
@@ -1005,9 +1018,14 @@ class ContratLocation(Base):
         return self.get_loyer_au(date_ref)
 
     def calculer_retenue_mois(self, annee: int, mois: int) -> tuple[float, float, float]:
-        """Retourne (base_loyer, taux_retenue, montant_retenue) pour le mois/année."""
+        """Retourne (base_loyer, taux_retenue, montant_retenue) pour le mois/année (TTC si soumis à TVA)."""
         s: Any = self
-        base = self.get_loyer_mois(annee, mois)
+        loyer_ht = self.get_loyer_mois(annee, mois)
+        if getattr(s, "soumis_tva", False):
+            t_tva = float(getattr(s, "taux_tva", 19.0) or 19.0)
+            base = round(loyer_ht * (1.0 + t_tva / 100.0), 3)
+        else:
+            base = loyer_ht
         taux = float(s.taux_retenue or 0.15)
         montant = round(base * taux, 3)
         return (base, taux, montant)

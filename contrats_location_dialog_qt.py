@@ -240,13 +240,22 @@ def synchroniser_retenues_loyers(session, declaration_id: Any) -> dict:
 
     session.flush()
 
-    # Recalculer toutes les lignes RetenueSource impactées (remettre à 0 si vidée de ses contrats)
+    # Recalculer uniquement les lignes RetenueSource effectivement touchées par les contrats de location
+    for item_t in contrats_traites:
+        det_t = session.query(RetenueDetail).filter_by(
+            declaration_id=decl.id, contrat_location_id=item_t["contrat_id"]
+        ).first()
+        if det_t and det_t.retenue_id:
+            rs_ids_touched.add(int(det_t.retenue_id))
+
     for rs in session.query(RetenueSource).filter_by(declaration_id=decl.id).all():
+        if rs.id not in rs_ids_touched:
+            continue
         details_actifs = [d for d in rs.details if getattr(d, 'statut_tej', 'Actif') != 'Annulé']
         if details_actifs:
             rs.assiette = round(sum(d.base_retenue or 0 for d in details_actifs), 3)
             rs.montant = round(sum(d.montant_retenue or 0 for d in details_actifs), 3)
-        elif rs.id in rs_ids_touched or rs.code in (4, 5, 11):
+        else:
             rs.assiette = 0.0
             rs.montant = 0.0
 
@@ -395,7 +404,8 @@ def generer_factures_vente_loyers(session, declaration_id: int) -> dict[str, Any
         total_ttc += ttc
 
     if created > 0:
-        decl.calculate_total()
+        from import_factures_simple_qt import synchroniser_declaration_apres_import_factures
+        synchroniser_declaration_apres_import_factures(session, decl.id, mode="vente")
     session.commit()
     return {
         "created": created,
@@ -2381,6 +2391,9 @@ class ContratsLocationDialogQt(QDialog):
             return
 
         with self.db_session() as session:
+            session.query(RetenueDetail).filter_by(contrat_location_id=cid).update(
+                {RetenueDetail.contrat_location_id: None}, synchronize_session=False
+            )
             c = session.query(ContratLocation).filter_by(id=cid).first()
             if c:
                 session.delete(c)

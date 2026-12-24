@@ -1030,8 +1030,9 @@ class TaxesMunicipalesTabQt(QWidget):
 
             changed = False
             with self._db_session() as session:
+                from models import StatutDeclaration
                 d = session.query(DeclarationMensuelle).filter_by(id=decl.id).first()
-                if not d:
+                if not d or d.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
                     return
                 tm = d.taxes_municipales
                 if not tm:
@@ -1075,10 +1076,19 @@ class TaxesMunicipalesTabQt(QWidget):
             return
         try:
             from models import FactureVente
+            from compat_bridge import is_guest_user
+            if silent and is_guest_user():
+                return
             total_local = 0.0
             total_export = 0.0
             with self._db_session() as session:
                 ventes = session.query(FactureVente).filter_by(declaration_id=decl.id).all()
+                # En mode silent (ouverture d'une déclaration), ne jamais écraser une TCL saisie manuellement s'il n'y a aucune facture de vente
+                if silent and not ventes and (
+                    self._tcl_ca.value() > 0.0
+                    or (hasattr(self, "_tcl_ca_export") and self._tcl_ca_export.value() > 0.0)
+                ):
+                    return
                 for f in ventes:
                     sign = -1.0 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1.0
                     tv = (getattr(f, 'type_vente', 'normale') or 'normale').strip().lower()
@@ -1355,47 +1365,57 @@ class TaxesMunicipalesTabQt(QWidget):
             
             # --- Préparation des données ---
             # TCL
-            tcl_ca     = self._tcl_ca.value()
-            tcl_ca_exp = self._tcl_ca_export.value() if hasattr(self, "_tcl_ca_export") else 0.0
-            tcl_ir     = self._tcl_ir.value()
-            tcl_min_   = self._tcl_min.value()
-            tcl_due    = round(tcl_ca * 0.002 + tcl_ca_exp * 0.001, 3)
-            tcl_reste  = round(max(tcl_due, tcl_min_), 3)
+            if self._chk_tcl.isChecked():
+                tcl_ca     = self._tcl_ca.value()
+                tcl_ca_exp = self._tcl_ca_export.value() if hasattr(self, "_tcl_ca_export") else 0.0
+                tcl_ir     = self._tcl_ir.value()
+                tcl_min_   = self._tcl_min.value()
+                tcl_due    = round(tcl_ca * 0.002 + tcl_ca_exp * 0.001, 3)
+                tcl_reste  = round(max(tcl_due, tcl_min_), 3)
+            else:
+                tcl_ca = tcl_ca_exp = tcl_ir = tcl_min_ = tcl_due = tcl_reste = 0.0
 
             # Hôtel
             h_key  = self._hotel_cat.currentData()
             h_taux = HOTEL_TAUX.get(h_key, 2.0)
             if self._hotel_haute_saison.isChecked():
                 h_taux *= 1.5
-            h_nuit    = self._hotel_nuitees.value()
-            h_montant = 0 if self._hotel_exonere.isChecked() else round(h_nuit * h_taux, 3)
+            if self._chk_hotel.isChecked():
+                h_nuit    = self._hotel_nuitees.value()
+                h_montant = 0 if self._hotel_exonere.isChecked() else round(h_nuit * h_taux, 3)
+            else:
+                h_nuit = 0
+                h_montant = 0.0
 
             # Licence
             lic_total = 0.0
             lic_rows = []
-            for r in range(self._lic_table.rowCount()):
-                try:
-                    it0 = self._lic_table.item(r, 0)
-                    it1 = self._lic_table.item(r, 1)
-                    it2 = self._lic_table.item(r, 2)
-                    it3 = self._lic_table.item(r, 3)
-                    it4 = self._lic_table.item(r, 4)
-                    if it4:
-                        m = float(it4.text())
-                        lic_total += m
-                        lic_rows.append({
-                            "type":    it0.text() if it0 else "",
-                            "cat":     it1.text() if it1 else "",
-                            "nb":      it2.text() if it2 else "",
-                            "tarif":   it3.text() if it3 else "",
-                            "montant": f"{m:.3f}",
-                        })
-                except Exception: pass
+            if self._chk_licence.isChecked():
+                for r in range(self._lic_table.rowCount()):
+                    try:
+                        it0 = self._lic_table.item(r, 0)
+                        it1 = self._lic_table.item(r, 1)
+                        it2 = self._lic_table.item(r, 2)
+                        it3 = self._lic_table.item(r, 3)
+                        it4 = self._lic_table.item(r, 4)
+                        if it4:
+                            m = float(it4.text())
+                            lic_total += m
+                            lic_rows.append({
+                                "type":    it0.text() if it0 else "",
+                                "cat":     it1.text() if it1 else "",
+                                "nb":      it2.text() if it2 else "",
+                                "tarif":   it3.text() if it3 else "",
+                                "montant": f"{m:.3f}",
+                            })
+                    except Exception: pass
 
             # --- Sauvegarde ---
             with self._db_session() as session:
+                from models import StatutDeclaration
                 d = session.query(DeclarationMensuelle).filter_by(id=decl.id).first()
-                if not d: return False
+                if not d or d.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+                    return False
                 tm = d.taxes_municipales
                 if not tm:
                     tm = TaxesMunicipales(declaration_id=decl.id)
@@ -1523,14 +1543,30 @@ class TaxesMunicipalesTabQt(QWidget):
         self._tcl_rep_ratios_methode = default_methode
         tm = decl.taxes_municipales
         if not tm:
+            self._tcl_ca.blockSignals(True)
+            self._tcl_ca.setValue(0.0)
+            self._tcl_ca.blockSignals(False)
+            if hasattr(self, "_tcl_ca_export"):
+                self._tcl_ca_export.blockSignals(True)
+                self._tcl_ca_export.setValue(0.0)
+                self._tcl_ca_export.blockSignals(False)
+            self._tcl_ir.setValue(0.0)
+            self._tcl_min.setValue(0.0)
+            self._hotel_nuitees.setValue(0)
+            self._hotel_haute_saison.setChecked(False)
+            self._hotel_exonere.setChecked(False)
+            self._lic_table.setRowCount(0)
+            self._update_lic_total()
+            self._recalc_tcl(auto_save=False)
+            self._recalc_hotel()
             if default_ratios:
                 self._tcl_rep_ratios = default_ratios
                 self._tcl_rep_ratios_methode = default_methode
                 self._tcl_rep_from_default = True
                 self._apply_ratios_to_table(
                     default_ratios,
-                    round(self._tcl_ca.value(), 3),
-                    round(self._tcl_ca_export.value() if hasattr(self, "_tcl_ca_export") else 0.0, 3),
+                    0.0,
+                    0.0,
                     methode=default_methode,
                     trigger_save=False,
                 )
@@ -1599,11 +1635,11 @@ class TaxesMunicipalesTabQt(QWidget):
         self._recalc_hotel()
 
         # Licence
+        self._lic_table.setRowCount(0)
         if tm.licence_details:
             try:
                 import json
                 rows = json.loads(tm.licence_details)
-                self._lic_table.setRowCount(0)
                 for rd in rows:
                     r = self._lic_table.rowCount()
                     self._lic_table.insertRow(r)

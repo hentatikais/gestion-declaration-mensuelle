@@ -504,6 +504,7 @@ class RecapTabQt(QWidget):
                         joinedload(DeclarationMensuelle.taxes_municipales),
                         selectinload(DeclarationMensuelle.retenue_source),
                         selectinload(DeclarationMensuelle.autres_taxes_ca),
+                        selectinload(DeclarationMensuelle.timbre_fiscal),
                         selectinload(DeclarationMensuelle.factures_vente),
                         selectinload(DeclarationMensuelle.factures_achat),
                     )
@@ -864,8 +865,11 @@ class RecapTabQt(QWidget):
             }],
         }
 
-        # ── 7. Timbre fiscal ─────────────────────────────────────────────────
-        tm_m = sum(f.timbre or 0 for f in (d.factures_vente or []))
+        # ── 7. Timbre fiscal (aligné sur DeclarationMensuelle.calculate_total : TimbreFiscal prioritaire) ──
+        if d.timbre_fiscal:
+            tm_m = round(sum(float(t.taxe_due or 0.0) for t in d.timbre_fiscal), 3)
+        else:
+            tm_m = round(sum(float(f.timbre or 0.0) for f in (d.factures_vente or [])), 3)
         rows_tmb = [
             [f.facture_numero or "-", f.client or "-", f"{f.timbre:.3f}"]
             for f in (d.factures_vente or []) if (f.timbre or 0) > 0
@@ -894,13 +898,24 @@ class RecapTabQt(QWidget):
         tcl_export = (getattr(tmun, "tcl_ca_export", 0) or 0) if tmun else 0
 
         if tcl_restant == 0 and tcl_base == 0 and tcl_export == 0 and d.factures_vente:
-            ca_ventes = sum(
-                (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1) * abs(float(f.total_ttc or 0))
-                for f in d.factures_vente
-            )
-            if ca_ventes > 0:
-                tcl_base = ca_ventes
-                tcl_restant = round(ca_ventes * 0.002, 3)
+            ca_loc = 0.0
+            ca_exp = 0.0
+            for f in d.factures_vente:
+                _s = -1.0 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1.0
+                _tv = (getattr(f, 'type_vente', 'normale') or 'normale').strip().lower()
+                if _tv == 'export':
+                    _ve = float(getattr(f, 'ventes_export', 0.0) or 0.0) + float(getattr(f, 'base_vente_sp', 0.0) or 0.0)
+                    if _ve <= 0.0:
+                        _ve = float(getattr(f, 'total_ht', 0.0) or getattr(f, 'total_ttc', 0.0) or 0.0)
+                    ca_exp += _s * abs(_ve)
+                else:
+                    ca_loc += _s * abs(float(f.total_ttc or 0.0))
+            ca_loc = round(max(0.0, ca_loc), 3)
+            ca_exp = round(max(0.0, ca_exp), 3)
+            if ca_loc > 0.0 or ca_exp > 0.0:
+                tcl_base = ca_loc
+                tcl_export = ca_exp
+                tcl_restant = round(ca_loc * 0.002 + ca_exp * 0.001, 3)
 
         if tcl_restant > 0:
             tcl_base_tot = tcl_base + tcl_export
