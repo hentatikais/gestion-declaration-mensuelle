@@ -52,7 +52,7 @@ class ValidationDialog(QDialog):
         # En-tête
         header = QLabel("✅  Valider la déclaration")
         header.setStyleSheet(
-            f"color:{COLORS['primary_dark']}; font-size:14pt; font-weight:700;")
+            f"color:{COLORS['primary']}; font-size:14pt; font-weight:700;")
         vl.addWidget(header)
 
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
@@ -179,7 +179,7 @@ class PaiementDialog(QDialog):
 
         header = QLabel("💳  Enregistrement du paiement")
         header.setStyleSheet(
-            f"color:{COLORS['primary_dark']}; font-size:13pt; font-weight:700;")
+            f"color:{COLORS['primary']}; font-size:13pt; font-weight:700;")
         vl.addWidget(header)
 
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
@@ -337,7 +337,7 @@ class RectificativeDialog(QDialog):
 
         header = QLabel("📝  Déclaration rectificative (Type 2)")
         header.setStyleSheet(
-            f"color:{COLORS['primary_dark']}; font-size:13pt; font-weight:700;")
+            f"color:{COLORS['primary']}; font-size:13pt; font-weight:700;")
         vl.addWidget(header)
 
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)

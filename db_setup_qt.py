@@ -7,6 +7,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -31,28 +32,59 @@ class DatabaseSetupDialog(QDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("🛠️ Assistant d'installation - GestionDeclarations")
-        self.setMinimumSize(620, 540)
-        self.resize(650, 600)
+        self.setMinimumSize(640, 580)
+        self.resize(680, 640)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
 
         self.choice = "postgres"
         self.mode = "autonome"
+        self._option_cards: list[tuple[QRadioButton, QFrame]] = []
 
         self._build_ui()
         self._on_mode_changed()
 
     def _build_ui(self):
+        self.setStyleSheet(f"""
+            QDialog {{
+                background-color: {COLORS['bg']};
+                color: {COLORS['text_primary']};
+            }}
+            QGroupBox {{
+                background-color: {COLORS['surface']};
+                color: {COLORS['text_primary']};
+                border: 1px solid {COLORS['border']};
+                border-radius: 8px;
+                margin-top: 10px;
+                padding: 12px 14px 10px 14px;
+                font-weight: 600;
+            }}
+            QGroupBox::title {{
+                subcontrol-origin: margin;
+                left: 12px;
+                padding: 0 6px;
+                color: {COLORS['text_primary']};
+            }}
+            QCheckBox {{
+                color: {COLORS['text_primary']};
+                background: transparent;
+                spacing: 8px;
+            }}
+            QLabel {{
+                background: transparent;
+            }}
+        """)
+
         layout = QVBoxLayout(self)
-        layout.setSpacing(14)
-        layout.setContentsMargins(26, 24, 26, 22)
+        layout.setSpacing(10)
+        layout.setContentsMargins(26, 22, 26, 20)
 
         # Header
         title = QLabel("Bienvenue dans GestionDeclarations")
-        title.setStyleSheet(f"font-size: 16pt; font-weight: bold; color: {COLORS['primary_dark']};")
+        title.setStyleSheet(f"font-size: 16pt; font-weight: bold; color: {COLORS['primary_light'] if COLORS['bg'] == '#020617' else COLORS['primary_dark']};")
         layout.addWidget(title)
 
         subtitle = QLabel("Veuillez choisir le mode de stockage pour vos données :")
-        subtitle.setStyleSheet("font-size: 11pt; color: #666;")
+        subtitle.setStyleSheet(f"font-size: 10.5pt; color: {COLORS['text_secondary']}; margin-bottom: 4px;")
         layout.addWidget(subtitle)
 
         # Content
@@ -140,35 +172,83 @@ class DatabaseSetupDialog(QDialog):
         self.opt_sqlite.setChecked(True)
 
     def _create_option_card(self, title, description, db_type, db_mode, parent_layout):
+        card = QFrame()
+        card.setCursor(Qt.CursorShape.PointingHandCursor)
+        card.setObjectName("dbOptionCard")
+        card_vl = QVBoxLayout(card)
+        card_vl.setContentsMargins(14, 10, 14, 10)
+        card_vl.setSpacing(4)
+
         radio = QRadioButton(title)
         radio.setProperty("db_type", db_type)
         radio.setProperty("db_mode", db_mode)
+        radio.setCursor(Qt.CursorShape.PointingHandCursor)
         radio.setStyleSheet(f"""
             QRadioButton {{
                 font-weight: bold;
                 font-size: 10.5pt;
-                padding: 9px;
-                border: 1px solid #ddd;
-                border-radius: 8px;
-                background-color: #f9f9f9;
+                color: {COLORS['text_primary']};
+                background: transparent;
+                border: none;
+                padding: 0px;
+                spacing: 8px;
             }}
-            QRadioButton:checked {{
+            QRadioButton::indicator {{
+                width: 15px;
+                height: 15px;
+                border-radius: 8px;
+                border: 2px solid {COLORS['text_secondary']};
+                background: transparent;
+            }}
+            QRadioButton::indicator:checked {{
                 border: 2px solid {COLORS['primary']};
-                background-color: #f0f7ff;
+                background-color: {COLORS['primary']};
             }}
         """)
         radio.toggled.connect(self._on_mode_changed)
         self.group.addButton(radio)
-        parent_layout.addWidget(radio)
+        card_vl.addWidget(radio)
 
         desc_label = QLabel(description)
-        desc_label.setStyleSheet("color: #666; margin-left: 28px; margin-top: -8px; font-size: 9pt;")
+        desc_label.setStyleSheet(
+            f"color: {COLORS['text_secondary']}; margin-left: 24px; font-size: 9pt; background: transparent; border: none;"
+        )
         desc_label.setWordWrap(True)
-        parent_layout.addWidget(desc_label)
+        card_vl.addWidget(desc_label)
 
+        # Permettre de cliquer n'importe où sur la carte pour sélectionner l'option
+        def _select_card(_ev, rb=radio):
+            rb.setChecked(True)
+        card.mousePressEvent = _select_card  # type: ignore[method-assign]
+
+        self._option_cards.append((radio, card))
+        parent_layout.addWidget(card)
         return radio
 
+    def _update_card_styles(self):
+        for radio, card in self._option_cards:
+            if radio.isChecked():
+                card.setStyleSheet(f"""
+                    QFrame#dbOptionCard {{
+                        background-color: {COLORS['primary_50']};
+                        border: 2px solid {COLORS['primary']};
+                        border-radius: 8px;
+                    }}
+                """)
+            else:
+                card.setStyleSheet(f"""
+                    QFrame#dbOptionCard {{
+                        background-color: {COLORS['surface']};
+                        border: 1px solid {COLORS['border']};
+                        border-radius: 8px;
+                    }}
+                    QFrame#dbOptionCard:hover {{
+                        background-color: {COLORS['surface_hover']};
+                    }}
+                """)
+
     def _on_mode_changed(self):
+        self._update_card_styles()
         db_type, db_mode = self.get_result()
         is_client = (db_type == "postgres" and db_mode == "client")
         is_embedded_pg = (db_type == "postgres" and db_mode in ("autonome", "serveur"))

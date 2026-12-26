@@ -466,22 +466,22 @@ class IrppIsAcomptesDialogQt(QDialog):
 
         def _card(title: str, bg: str, fg: str):
             fr = QFrame()
-            fr.setStyleSheet(f"background:{bg}; border-radius:8px; border:1px solid #CBD5E1; padding:6px;")
+            fr.setStyleSheet(f"background:{bg}; border-radius:8px; border:1px solid {COLORS['border']}; padding:6px;")
             fl = QVBoxLayout(fr)
             fl.setContentsMargins(8, 5, 8, 5)
             fl.setSpacing(2)
             lt = QLabel(title)
-            lt.setStyleSheet("font-size:8.5pt; font-weight:600; color:#475569; border:none;")
+            lt.setStyleSheet(f"font-size:8.5pt; font-weight:600; color:{COLORS['text_secondary']}; border:none; background:transparent;")
             lv = QLabel("0.000 D")
-            lv.setStyleSheet(f"font-size:13pt; font-weight:bold; color:{fg}; border:none;")
+            lv.setStyleSheet(f"font-size:13pt; font-weight:bold; color:{fg}; border:none; background:transparent;")
             fl.addWidget(lt)
             fl.addWidget(lv)
             return fr, lv
 
-        c1, self._kpi_impot = _card("🏛️ Impôt total dû (+ CSS)", "#EFF6FF", "#1E40AF")
-        c2, self._kpi_acomptes = _card("💳 Acomptes payés + RS + Crédit", "#ECFDF5", "#065F46")
-        c3, self._kpi_solde = _card("🔴 Solde à payer (Régul.)", "#FEF2F2", "#991B1B")
-        c4, self._kpi_credit = _card("🟢 Crédit à reporter", "#F0FDF4", "#15803D")
+        c1, self._kpi_impot = _card("🏛️ Impôt total dû (+ CSS)", COLORS['info_light'], COLORS['info'])
+        c2, self._kpi_acomptes = _card("💳 Acomptes payés + RS + Crédit", COLORS['success_light'], COLORS['success'])
+        c3, self._kpi_solde = _card("🔴 Solde à payer (Régul.)", COLORS['error_light'], COLORS['error'])
+        c4, self._kpi_credit = _card("🟢 Crédit à reporter", COLORS['success_light'], COLORS['success'])
         for c in (c1, c2, c3, c4):
             cards.addWidget(c)
         vl.addLayout(cards)
@@ -570,8 +570,8 @@ class IrppIsAcomptesDialogQt(QDialog):
         self._lbl_is_ff_total = QLabel("Assiette IS nette : 0.000 D  |  RS subies estimées (10% / 20%) : 0.000 D")
         self._lbl_is_ff_total.setWordWrap(True)
         self._lbl_is_ff_total.setStyleSheet(
-            "color:#1E40AF; font-weight:bold; font-size:9pt; background:#EFF6FF; "
-            "border:1px solid #BFDBFE; border-radius:6px; padding:6px;"
+            f"color:{COLORS['info']}; font-weight:bold; font-size:9pt; background:{COLORS['info_light']}; "
+            f"border:1px solid {COLORS['border']}; border-radius:6px; padding:6px;"
         )
         btn_apply_rs_ff = QPushButton("➕ Imputer RS estimées")
         btn_apply_rs_ff.setStyleSheet(_btn_style("#0F766E", "#FFFFFF"))
@@ -650,8 +650,8 @@ class IrppIsAcomptesDialogQt(QDialog):
         self._lbl_tranches_detail = QLabel("")
         self._lbl_tranches_detail.setWordWrap(True)
         self._lbl_tranches_detail.setStyleSheet(
-            "color:#334155; font-size:8.5pt; background:#F8FAFC; border:1px solid #E2E8F0; "
-            "border-radius:6px; padding:6px;"
+            f"color:{COLORS['text_primary']}; font-size:8.5pt; background:{COLORS['surface_alt']}; "
+            f"border:1px solid {COLORS['border']}; border-radius:6px; padding:6px;"
         )
         g_ir.addWidget(self._lbl_tranches_detail, 7, 0, 1, 4)
         cl.addWidget(self._grp_irpp)
@@ -671,11 +671,11 @@ class IrppIsAcomptesDialogQt(QDialog):
         self._lbl_ha_pen_net = QLabel("Net : 0.000 D")
         self._lbl_ha_total = QLabel("Total hors activité net : 0.000 D  |  Revenu net global : 0.000 D")
         for lb in (self._lbl_ha_sal_net, self._lbl_ha_fon_net, self._lbl_ha_pen_net):
-            lb.setStyleSheet("color:#475569; font-size:8.5pt;")
+            lb.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:8.5pt;")
         self._lbl_ha_total.setWordWrap(True)
         self._lbl_ha_total.setStyleSheet(
-            "color:#1E40AF; font-weight:bold; font-size:9pt; background:#EFF6FF; "
-            "border:1px solid #BFDBFE; border-radius:6px; padding:6px;"
+            f"color:{COLORS['info']}; font-weight:bold; font-size:9pt; background:{COLORS['info_light']}; "
+            f"border:1px solid {COLORS['border']}; border-radius:6px; padding:6px;"
         )
 
         g_ha.addWidget(QLabel("Traitements & Salaires (abatt. 10% plaf. 2 000 D) :"), 0, 0)
@@ -727,7 +727,7 @@ class IrppIsAcomptesDialogQt(QDialog):
 
         self._lbl_ech_info = QLabel("")
         self._lbl_ech_info.setWordWrap(True)
-        self._lbl_ech_info.setStyleSheet("color:#475569; font-size:8.5pt; font-style:italic;")
+        self._lbl_ech_info.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:8.5pt; font-style:italic;")
         al.addWidget(self._lbl_ech_info)
 
         grp_ac = QGroupBox("📅 Échéancier des 3 Acomptes Provisionnels (Imputation en cascade Crédit N-1 && RS)")
@@ -744,14 +744,14 @@ class IrppIsAcomptesDialogQt(QDialog):
         self._ac_extra = []        # (lbl_ech, sp_rs, lbl_imp, lbl_net, ed_ref, lbl_statut)
         for idx, titre in enumerate(["1er Acompte", "2e Acompte", "3e Acompte"], start=1):
             lbl_ech = QLabel("—")
-            lbl_ech.setStyleSheet("font-weight:600; color:#334155;")
+            lbl_ech.setStyleSheet(f"font-weight:600; color:{COLORS['text_primary']};")
             sp_mt = self._dspin(min_w=105)
             sp_rs = self._dspin(min_w=95)
             sp_rs.setToolTip("Retenues à la source subies durant la période, imputables sur cet acompte.")
             lbl_imp = QLabel("0.000 D")
-            lbl_imp.setStyleSheet("color:#0F766E; font-weight:600;")
+            lbl_imp.setStyleSheet(f"color:{COLORS['success']}; font-weight:600;")
             lbl_net = QLabel("0.000 D")
-            lbl_net.setStyleSheet("color:#1E40AF; font-weight:bold;")
+            lbl_net.setStyleSheet(f"color:{COLORS['primary']}; font-weight:bold;")
             ed_dt = QLineEdit()
             ed_dt.setPlaceholderText("AAAA-MM-JJ")
             ed_dt.setFixedWidth(92)
@@ -779,8 +779,8 @@ class IrppIsAcomptesDialogQt(QDialog):
         self._lbl_ac_totaux = QLabel("")
         self._lbl_ac_totaux.setWordWrap(True)
         self._lbl_ac_totaux.setStyleSheet(
-            "color:#1E293B; font-size:9pt; font-weight:600; background:#F1F5F9; "
-            "border:1px solid #CBD5E1; border-radius:6px; padding:6px;"
+            f"color:{COLORS['text_primary']}; font-size:9pt; font-weight:600; background:{COLORS['surface_alt']}; "
+            f"border:1px solid {COLORS['border']}; border-radius:6px; padding:6px;"
         )
         ga.addWidget(self._lbl_ac_totaux, 4, 0, 1, 10)
         al.addWidget(grp_ac)
@@ -1006,16 +1006,16 @@ class IrppIsAcomptesDialogQt(QDialog):
                 sign = -1.0 if (getattr(fv, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
                 ratio = ratio_exercice_n(fv)
                 if (getattr(fv, "type_vente", "normale") or "").lower() == "export":
-                    ca_exp += sign * float(fv.total_ttc or 0.0) * ratio
+                    ca_exp += sign * abs(float(fv.total_ttc or 0.0)) * ratio
                 else:
-                    ca_loc += sign * float(fv.total_ttc or 0.0) * ratio
+                    ca_loc += sign * abs(float(fv.total_ttc or 0.0)) * ratio
             for fv in fvs_n1:
                 sign = -1.0 if (getattr(fv, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
                 ratio_n1 = float(getattr(fv, "pourcentage_n1", 100.0) or 100.0) / 100.0
                 if (getattr(fv, "type_vente", "normale") or "").lower() == "export":
-                    ca_exp += sign * float(fv.total_ttc or 0.0) * ratio_n1
+                    ca_exp += sign * abs(float(fv.total_ttc or 0.0)) * ratio_n1
                 else:
-                    ca_loc += sign * float(fv.total_ttc or 0.0) * ratio_n1
+                    ca_loc += sign * abs(float(fv.total_ttc or 0.0)) * ratio_n1
             self._sp_ca_loc.setValue(max(0.0, round(ca_loc, 3)))
             self._sp_ca_exp.setValue(max(0.0, round(ca_exp, 3)))
             self._recalc()
@@ -1186,6 +1186,9 @@ class IrppIsAcomptesDialogQt(QDialog):
                 if self.societe_id is None or not can_access_societe(_u, self.societe_id):
                     return
                 soc = session.get(Societe, self.societe_id)
+                soc_bar_raw = getattr(soc, "bareme_irpp_json", None) if soc is not None else None
+                if soc_bar_raw:
+                    self._bareme_irpp = parse_bareme_irpp_json(str(soc_bar_raw))
                 self._soc_nom = soc.raison_sociale if soc else f"Société #{self.societe_id}"
                 self._soc_nature = (getattr(soc, "nature_dossier", None) or "PM").strip().upper() if soc else "PM"
                 badge = "👤 PP" if self._soc_nature == "PP" else "🏢 PM"
@@ -1414,7 +1417,7 @@ class IrppIsAcomptesDialogQt(QDialog):
                 ("Société", self._soc_nom),
                 ("Exercice", an),
                 ("Régime", reg),
-                ("Base imposable / Bénéfice", self._sp_ben_is.value() if reg == "IS" else res.get("revenu_imposable", 0.0)),
+                ("Base imposable / Bénéfice", (res.get("produits_ff") or {}).get("assiette_is_nette", self._sp_ben_is.value()) if reg == "IS" else res.get("revenu_imposable", 0.0)),
             ]
             if reg == "IRPP" and isinstance(res.get("hors_activite"), dict) and res["hors_activite"]["total_hors_activite_net"] > 0:
                 ha_x = res["hors_activite"]

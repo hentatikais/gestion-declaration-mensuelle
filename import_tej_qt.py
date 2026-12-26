@@ -1592,11 +1592,17 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
                     old_det = old_q.filter(_or_r(*conds_r)).first()
 
                     # 2. Si pas trouvé (ex: certificat initial émis lors d'un mois précédent),
-                    # chercher dans les autres déclarations de la même société
+                    # chercher uniquement dans les déclarations modifiables de la même société
                     if not old_det:
+                        from models import StatutDeclaration as _SD_rect
                         old_q_other = (session.query(RetenueDetail)
                                        .join(DeclarationMensuelle, RetenueDetail.declaration_id == DeclarationMensuelle.id)
-                                       .filter(DeclarationMensuelle.societe_id == societe_id))
+                                       .filter(
+                                           DeclarationMensuelle.societe_id == societe_id,
+                                           DeclarationMensuelle.statut.notin_([
+                                               _SD_rect.VALIDEE, _SD_rect.PAYEE, _SD_rect.ANNULEE,
+                                           ]),
+                                       ))
                         if created_detail_ids:
                             old_q_other = old_q_other.filter(~RetenueDetail.id.in_(created_detail_ids))
                         old_det = old_q_other.filter(_or_r(*conds_r)).first()
@@ -1608,6 +1614,7 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
                         for fa_r in rel_facs_to_relink:
                             fa_r.retenue_detail_id = None
                         if old_det.retenue_id and old_det.retenue_id != ret_obj.id:
+                            touched_old_rs_ids.add(old_det.retenue_id)
                             old_rs = session.get(RetenueSource, old_det.retenue_id)
                             if old_rs:
                                 old_rs.assiette = round(max(0.0, (old_rs.assiette or 0.0) - (old_det.base_retenue or 0.0)), 3)
@@ -1648,8 +1655,11 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
                 rel_facs_to_relink = []
 
         session.flush()
-        # Recalculer l'assiette et le montant exacts de la RetenueSource d'après ses détails
-        all_details = session.query(RetenueDetail).filter_by(retenue_id=ret_obj.id).all()
+        # Recalculer l'assiette et le montant exacts de la RetenueSource d'après ses détails actifs
+        all_details = [
+            d for d in session.query(RetenueDetail).filter_by(retenue_id=ret_obj.id).all()
+            if (getattr(d, "statut_tej", "Actif") or "Actif") != "Annulé"
+        ]
         ret_obj.assiette = round(sum(d.base_retenue or 0.0 for d in all_details), 3)
         ret_obj.montant = round(sum(d.montant_retenue or 0.0 for d in all_details), 3)
         session.flush()
@@ -1665,7 +1675,10 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
     for old_rs_id in touched_old_rs_ids:
         old_rs_obj: Any = session.get(RetenueSource, old_rs_id)
         if old_rs_obj is not None:
-            rem_dets = session.query(RetenueDetail).filter_by(retenue_id=old_rs_id).all()
+            rem_dets = [
+                d for d in session.query(RetenueDetail).filter_by(retenue_id=old_rs_id).all()
+                if (getattr(d, "statut_tej", "Actif") or "Actif") != "Annulé"
+            ]
             old_rs_obj.assiette = round(sum(float(d.base_retenue or 0.0) for d in rem_dets), 3)
             old_rs_obj.montant = round(sum(float(d.montant_retenue or 0.0) for d in rem_dets), 3)
     if touched_old_rs_ids:

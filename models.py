@@ -662,13 +662,13 @@ class DeclarationMensuelle(Base):
         session.add(rectif)
         session.flush()
 
-        self._copier_retenues(session, rectif)
+        det_id_map = self._copier_retenues(session, rectif)
         self._copier_taxes_calc(session, rectif)
         self._copier_taxes_municipales(session, rectif)
         self._copier_droit_conso(session, rectif)
         self._copier_autres_taxes(session, rectif)
         self._copier_timbre_fiscal(session, rectif)
-        self._copier_factures(session, rectif)
+        self._copier_factures(session, rectif, det_id_map=det_id_map)
         self._copier_paies(session, rectif)
 
         return rectif
@@ -696,8 +696,11 @@ class DeclarationMensuelle(Base):
                 taxe_due=tf.taxe_due,
             ))
 
-    def _copier_retenues(self, session, rectif) -> None:
+    def _copier_retenues(self, session, rectif) -> dict[int, int]:
         """Clone les retenues à la source et leurs bénéficiaires vers la rectificative."""
+        det_skip = {"id", "retenue_id", "declaration_id", "facture_achat_id"}
+        det_cols = [c.name for c in RetenueDetail.__table__.columns if c.name not in det_skip]
+        det_id_map: dict[int, int] = {}
         for ret in self.retenue_source:
             nouvelle = RetenueSource(
                 declaration_id=rectif.id, code=ret.code, intitule=ret.intitule,
@@ -706,15 +709,15 @@ class DeclarationMensuelle(Base):
             session.add(nouvelle)
             session.flush()
             for det in ret.details:
-                session.add(RetenueDetail(
-                    retenue_id=nouvelle.id, declaration_id=rectif.id,
-                    tiers_id=det.tiers_id, nom_beneficiaire=det.nom_beneficiaire,
-                    cin_beneficiaire=det.cin_beneficiaire,
-                    identifiant_fiscal_beneficiaire=det.identifiant_fiscal_beneficiaire,
-                    code_retenue=det.code_retenue, intitule_retenue=det.intitule_retenue,
-                    mois=det.mois, base_retenue=det.base_retenue,
-                    taux_retenue=det.taux_retenue, montant_retenue=det.montant_retenue,
-                ))
+                kwargs = {name: getattr(det, name) for name in det_cols}
+                kwargs["retenue_id"] = nouvelle.id
+                kwargs["declaration_id"] = rectif.id
+                new_det: Any = RetenueDetail(**kwargs)
+                session.add(new_det)
+                session.flush()
+                if det.id is not None and new_det.id is not None:
+                    det_id_map[int(det.id)] = int(new_det.id)
+        return det_id_map
 
     def _copier_taxes_calc(self, session, rectif) -> None:
         """Clone TFP, FOPROLOS et TVA vers la rectificative."""
@@ -812,52 +815,33 @@ class DeclarationMensuelle(Base):
 
     def _copier_autres_taxes(self, session, rectif) -> None:
         """Clone les autres taxes CA vers la rectificative."""
+        skip_cols = {"id", "declaration_id"}
+        col_names = [c.name for c in AutresTaxesCA.__table__.columns if c.name not in skip_cols]
         for taxe in self.autres_taxes_ca:
-            session.add(AutresTaxesCA(
-                declaration_id=rectif.id, code=taxe.code, intitule=taxe.intitule,
-                base=taxe.base, taux=taxe.taux, unite=taxe.unite, montant=taxe.montant,
-            ))
+            kwargs = {name: getattr(taxe, name) for name in col_names}
+            kwargs["declaration_id"] = rectif.id
+            session.add(AutresTaxesCA(**kwargs))
 
-    def _copier_factures(self, session, rectif) -> None:
-        """Clone les factures achat et vente vers la rectificative."""
+    def _copier_factures(self, session, rectif, det_id_map: dict[int, int] | None = None) -> None:
+        """Clone les factures achat et vente vers la rectificative (toutes colonnes métier)."""
+        fa_skip = {"id", "declaration_id", "retenue_detail_id"}
+        fa_cols = [c.name for c in FactureAchat.__table__.columns if c.name not in fa_skip]
         for fa in self.factures_achat:
-            session.add(FactureAchat(
-                declaration_id=rectif.id, societe_id=fa.societe_id,
-                fournisseur_tiers_id=fa.fournisseur_tiers_id, ordre=fa.ordre,
-                fournisseur=fa.fournisseur, facture_numero=fa.facture_numero,
-                date_facture=fa.date_facture, type_achat=fa.type_achat,
-                type_facture=getattr(fa, 'type_facture', 'Normal'),
-                is_exonere=getattr(fa, 'is_exonere', False),
-                is_suspension=getattr(fa, 'is_suspension', False),
-                is_non_assujetti=getattr(fa, 'is_non_assujetti', True),
-                tva_7_non_ded=getattr(fa,  'tva_7_non_ded',  False),
-                tva_13_non_ded=getattr(fa, 'tva_13_non_ded', False),
-                tva_19_non_ded=getattr(fa, 'tva_19_non_ded', False),
-                timbre=fa.timbre,
-                base_0=getattr(fa, 'base_0', 0) or 0,
-                base_7=fa.base_7, tva_7=fa.tva_7, base_13=fa.base_13, tva_13=fa.tva_13,
-                base_19=fa.base_19, tva_19=fa.tva_19,
-                total_ht=fa.total_ht, total_tva=fa.total_tva, total_ttc=fa.total_ttc,
-            ))
+            kwargs = {name: getattr(fa, name) for name in fa_cols}
+            kwargs["declaration_id"] = rectif.id
+            old_rd_id = getattr(fa, "retenue_detail_id", None)
+            if det_id_map and old_rd_id is not None and int(old_rd_id) in det_id_map:
+                kwargs["retenue_detail_id"] = det_id_map[int(old_rd_id)]
+            else:
+                kwargs["retenue_detail_id"] = None
+            session.add(FactureAchat(**kwargs))
+
+        fv_skip = {"id", "declaration_id"}
+        fv_cols = [c.name for c in FactureVente.__table__.columns if c.name not in fv_skip]
         for fv in self.factures_vente:
-            session.add(FactureVente(
-                declaration_id=rectif.id, societe_id=fv.societe_id,
-                client_tiers_id=fv.client_tiers_id, ordre=fv.ordre,
-                client=fv.client, facture_numero=fv.facture_numero,
-                date_facture=fv.date_facture, timbre=fv.timbre,
-                base_7=fv.base_7, tva_7=fv.tva_7, base_13=fv.base_13, tva_13=fv.tva_13,
-                base_19=fv.base_19, tva_19=fv.tva_19,
-                base_7_5=fv.base_7_5, tva_7_5=fv.tva_7_5,
-                base_15=fv.base_15, tva_15=fv.tva_15,
-                base_22_5=fv.base_22_5, tva_22_5=fv.tva_22_5,
-                base_fodec=fv.base_fodec, fodec=fv.fodec,
-                ventes_export=fv.ventes_export, ventes_suspens=fv.ventes_suspens,
-                type_vente=getattr(fv, 'type_vente', 'normale'),
-                base_vente_sp=getattr(fv, 'base_vente_sp', 0),
-                tva_vente_sp=getattr(fv, 'tva_vente_sp', 0),
-                type_facture=getattr(fv, 'type_facture', 'Normal'),
-                total_ht=fv.total_ht, total_tva=fv.total_tva, total_ttc=fv.total_ttc,
-            ))
+            kwargs = {name: getattr(fv, name) for name in fv_cols}
+            kwargs["declaration_id"] = rectif.id
+            session.add(FactureVente(**kwargs))
 
 # ==================== MODÈLES RETENUES ====================
 
@@ -1026,7 +1010,7 @@ class ContratLocation(Base):
             base = round(loyer_ht * (1.0 + t_tva / 100.0), 3)
         else:
             base = loyer_ht
-        taux = float(s.taux_retenue or 0.15)
+        taux = 0.15 if s.taux_retenue is None else float(s.taux_retenue)
         montant = round(base * taux, 3)
         return (base, taux, montant)
 
@@ -1509,14 +1493,17 @@ class Tiers(Base):
     @property
     def salaire_brut_mensuel(self) -> float:
         """Salaire brut mensuel de référence = équivalent mensuel du salaire de base + total des primes."""
+        from utils_math import salaire_base_mensuel_equivalent
         base = float(getattr(self, "salaire_base", 0.0) or 0.0)
-        mode = str(getattr(self, "mode_remuneration", None) or "MENSUEL").strip().upper()
-        if mode == "HORAIRE":
-            base_m = round(base * 208.0, 3)
-        elif mode == "JOURNALIER":
-            base_m = round(base * 26.0, 3)
-        else:
-            base_m = base
+        mode = str(getattr(self, "mode_remuneration", None) or "MENSUEL")
+        regime = "48h"
+        try:
+            soc_rel = self.__dict__.get("societe")
+            if soc_rel is not None and getattr(soc_rel, "paie_regime_horaire", None):
+                regime = str(soc_rel.paie_regime_horaire)
+        except Exception:
+            pass
+        base_m = salaire_base_mensuel_equivalent(base, mode, regime_horaire=regime)
         return round(base_m + self.total_primes, 3)
     
     details_retenues = relationship("RetenueDetail", back_populates="tiers")

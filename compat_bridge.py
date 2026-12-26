@@ -176,6 +176,8 @@ _TAB_CLASS_HINTS: tuple[tuple[str, str], ...] = (
 
 _FEATURE_CLASS_HINTS: tuple[tuple[str, str], ...] = (
     ("reglement", "reglements"),
+    ("contratlocation", "reglements"),
+    ("echeancierloyer", "reglements"),
     ("chequeprinter", "impression_paiement"),
     ("tiers", "tiers"),
     ("beneficiaire", "tiers"),

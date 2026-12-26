@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from theme_qt import COLORS
 
 import config_manager
 from constants import (
@@ -193,7 +194,7 @@ class _FeedbackSettingsDialog(QDialog):
             "(<i>https://formspree.io/f/…</i>)."
         )
         intro.setWordWrap(True)
-        intro.setStyleSheet("color:#475569; font-size:9pt;")
+        intro.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:9pt;")
         root.addWidget(intro)
 
         form = QFormLayout()
@@ -260,7 +261,7 @@ class FeedbackDialogQt(QDialog):
 
         hdr = QLabel(
             f"<b>💡 Votre avis fait évoluer {APP_NAME} (v{APP_VERSION})</b><br>"
-            "<span style='color:#475569;font-size:9pt;'>"
+            f"<span style='color:{COLORS['text_secondary']};font-size:9pt;'>"
             "Proposez une amélioration, signalez une anomalie ou partagez une remarque : "
             "votre message est transmis directement par email à l'équipe de développement.</span>"
         )
@@ -270,7 +271,7 @@ class FeedbackDialogQt(QDialog):
         self._lbl_mode = QLabel("")
         self._lbl_mode.setWordWrap(True)
         self._lbl_mode.setStyleSheet(
-            "background:#EFF6FF; color:#1E3A8A; border:1px solid #BFDBFE; "
+            f"background:{COLORS['info_light']}; color:{COLORS['info']}; border:1px solid {COLORS['border']}; "
             "border-radius:6px; padding:6px 10px; font-size:8.5pt;"
         )
         root.addWidget(self._lbl_mode)
@@ -331,7 +332,7 @@ class FeedbackDialogQt(QDialog):
         self.btn_cfg = QPushButton("⚙️ Réception mail")
         self.btn_cfg.setToolTip("Configurer l'adresse email destinataire ou la clé Web3Forms / Formspree")
         self.btn_cfg.setStyleSheet(
-            "background:#F1F5F9;color:#1E293B;border:1px solid #CBD5E1;border-radius:6px;padding:7px 12px;font-weight:600;"
+            f"background:{COLORS['surface_alt']};color:{COLORS['text_primary']};border:1px solid {COLORS['border']};border-radius:6px;padding:7px 12px;font-weight:600;"
         )
         self.btn_cfg.clicked.connect(self._open_settings)
 

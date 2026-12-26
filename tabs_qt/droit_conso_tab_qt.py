@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtGui import QFont
 from compat_bridge import require_write
+from theme_qt import COLORS
 
 logger = logging.getLogger(__name__)
 
@@ -45,6 +46,12 @@ class DroitConsoTabQt(QWidget):
         self.get_current_declaration = current_declaration_callback
         self.refresh_callback = refresh_callback
         self._build_ui()
+
+    def refresh_theme(self) -> None:
+        from theme_qt import COLORS
+        for spin in getattr(self, "_prod_taux", {}).values():
+            if spin.isReadOnly():
+                spin.setStyleSheet(f"background:{COLORS['surface_alt']}; color:{COLORS['text_secondary']};")
 
     def _build_ui(self):
         outer = QVBoxLayout(self)
@@ -104,7 +111,7 @@ class DroitConsoTabQt(QWidget):
             self._prod_taux[t_attr] = t_spin
             if ro_taux:
                 t_spin.setReadOnly(True)
-                t_spin.setStyleSheet("background:#f8f9fa;")
+                t_spin.setStyleSheet(f"background:{COLORS['surface_alt']}; color:{COLORS['text_secondary']};")
             gl.addWidget(t_spin, r, 3)
 
             m_lbl = self._result_lbl()

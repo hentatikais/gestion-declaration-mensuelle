@@ -117,12 +117,6 @@ class TaxesMunicipalesTabQt(QWidget):
         self._chk_licence = QCheckBox("Droit de licence")
 
         for chk in [self._chk_tcl, self._chk_hotel, self._chk_licence]:
-            chk.setStyleSheet(
-                f"QCheckBox{{spacing:8px; color:{COLORS['text_primary']};}}"
-                f"QCheckBox::indicator{{width:18px;height:18px;"
-                f"border:2px solid {COLORS['border']};border-radius:4px;background:white;}}"
-                f"QCheckBox::indicator:checked{{background:{COLORS['primary']};"
-                f"border-color:{COLORS['primary']};}}")
             sl.addWidget(chk)
         sl.addStretch()
 
@@ -135,9 +129,7 @@ class TaxesMunicipalesTabQt(QWidget):
         self._empty_lbl = QLabel(
             "☝️  Cochez les taxes applicables à votre établissement ci-dessus.")
         self._empty_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self._empty_lbl.setStyleSheet(
-            f"color:{COLORS['text_secondary']}; font-size:11pt; "
-            "font-style:italic; background:transparent;")
+        self.refresh_theme()
         outer.addWidget(self._empty_lbl, stretch=1)
 
         # Notebook sous-onglets
@@ -159,6 +151,21 @@ class TaxesMunicipalesTabQt(QWidget):
         # On déclenche le premier rendu
         self._chk_tcl.setChecked(True)
         self._update_tabs()
+
+    def refresh_theme(self) -> None:
+        from theme_qt import COLORS
+        for chk in (getattr(self, "_chk_tcl", None), getattr(self, "_chk_hotel", None), getattr(self, "_chk_licence", None)):
+            if chk is not None:
+                chk.setStyleSheet(
+                    f"QCheckBox{{spacing:8px; color:{COLORS['text_primary']};}}"
+                    f"QCheckBox::indicator{{width:18px;height:18px;"
+                    f"border:2px solid {COLORS['border']};border-radius:4px;background:{COLORS['surface']};}}"
+                    f"QCheckBox::indicator:checked{{background:{COLORS['primary']};"
+                    f"border-color:{COLORS['primary']};}}")
+        if hasattr(self, "_empty_lbl"):
+            self._empty_lbl.setStyleSheet(
+                f"color:{COLORS['text_secondary']}; font-size:11pt; "
+                "font-style:italic; background:transparent;")
 
     def _update_tabs(self):
         """Affiche/masque les sous-onglets selon les cases cochées."""
@@ -1032,7 +1039,7 @@ class TaxesMunicipalesTabQt(QWidget):
             with self._db_session() as session:
                 from models import StatutDeclaration
                 d = session.query(DeclarationMensuelle).filter_by(id=decl.id).first()
-                if not d or d.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+                if not d or d.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
                     return
                 tm = d.taxes_municipales
                 if not tm:
@@ -1414,7 +1421,7 @@ class TaxesMunicipalesTabQt(QWidget):
             with self._db_session() as session:
                 from models import StatutDeclaration
                 d = session.query(DeclarationMensuelle).filter_by(id=decl.id).first()
-                if not d or d.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+                if not d or d.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
                     return False
                 tm = d.taxes_municipales
                 if not tm:
@@ -1526,7 +1533,7 @@ class TaxesMunicipalesTabQt(QWidget):
 
             # ✅ Recalculer la TCL depuis les factures de vente uniquement si la déclaration n'est pas verrouillée
             from models import StatutDeclaration
-            if getattr(declaration, "statut", None) not in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+            if getattr(declaration, "statut", None) not in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
                 self._recalc_tcl_from_ventes(silent=True)
 
         except Exception as e:

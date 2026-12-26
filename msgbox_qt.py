@@ -21,15 +21,15 @@ def _get_colors():
         return COLORS
     except ImportError:
         return {
-            "primary": "#3B82F6",
-            "primary_dark": "#1D4ED8",
-            "primary_light": "#60A5FA",
-            "surface": "#0F172A",
-            "text_primary": "#F8FAFC",
+            "primary": "#2563EB",
+            "primary_dark": "#1E40AF",
+            "primary_light": "#3B82F6",
+            "surface": "#FFFFFF",
+            "text_primary": "#0F172A",
             "text_on_primary": "#FFFFFF",
-            "error": "#EF4444",
-            "success": "#10B981",
-            "warning": "#F59E0B",
+            "error": "#DC2626",
+            "success": "#059669",
+            "warning": "#D97706",
         }
 
 

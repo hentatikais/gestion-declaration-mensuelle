@@ -213,7 +213,7 @@ class VenteFactureDialogQt(BaseDialogQt):
 
             self._nav_lbl = QLabel()
             self._nav_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self._nav_lbl.setStyleSheet("color:#495057; font-weight:bold; min-width:90px;")
+            self._nav_lbl.setStyleSheet(f"color:{COLORS['text_primary']}; font-weight:bold; min-width:90px;")
 
             self._btn_next = QPushButton("Suivant ►")
             self._btn_next.setMinimumWidth(110)
@@ -462,9 +462,9 @@ class VenteFactureDialogQt(BaseDialogQt):
             btn_calc.setFixedSize(28, 28)
             btn_calc.setToolTip("Ouvrir la calculatrice")
             btn_calc.setStyleSheet(
-                "QPushButton { border: 1px solid #ced4da; border-radius: 4px; "
+                f"QPushButton {{ border: 1px solid {COLORS['border']}; border-radius: 4px; "
                 "background: transparent; padding: 2px; }"
-                "QPushButton:hover { background: #e9ecef; border-color: #3b82f6; }"
+                f"QPushButton:hover {{ background: {COLORS['hover_bg']}; border-color: {COLORS['primary']}; }}"
             )
             btn_calc.clicked.connect(lambda checked=False, s=spin: self._open_calc(s))
             grid.addWidget(btn_calc, r, 3)
@@ -1320,35 +1320,39 @@ class VenteFactureDialogQt(BaseDialogQt):
         qd = self._date_edit.date()
         data['date_facture'] = datetime(qd.year(), qd.month(), qd.day())
 
+        from decimal import Decimal
+        from ui_components_qt import to_decimal
         is_industrie = "industr" in getattr(self, '_type_activite', "").strip().lower()
-        total_base  = 0.0
-        total_tva   = 0.0
-        total_fodec = 0.0
+        total_base_d  = Decimal("0.000")
+        total_tva_d   = Decimal("0.000")
+        total_fodec_d = Decimal("0.000")
 
         for _, base_attr, tva_attr, rate in TVA_RATES:
-            b = round(self._base_spins[base_attr].value(), 3)
-            fod_b = round(b * 0.01, 3) if is_industrie else 0.0
-            base_tva_b = round(b + fod_b, 3)
-            t = round(base_tva_b * rate, 3)
-            data[base_attr] = b
-            data[tva_attr]  = t
-            total_base  += b
-            total_tva   += t
-            total_fodec += fod_b
+            b_d = to_decimal(self._base_spins[base_attr].value())
+            fod_b_d = to_decimal(b_d * Decimal("0.01")) if is_industrie else Decimal("0.000")
+            base_tva_b_d = to_decimal(b_d + fod_b_d)
+            t_d = to_decimal(base_tva_b_d * Decimal(str(rate)))
+            data[base_attr] = float(b_d)
+            data[tva_attr]  = float(t_d)
+            total_base_d  += b_d
+            total_tva_d   += t_d
+            total_fodec_d += fod_b_d
 
-        export_val  = data['ventes_export']
-        base_sp     = data['base_vente_sp']
-        tva_sp      = round(base_sp * 0.19, 3)  # TVA calculée (non collectée)
-        data['tva_vente_sp'] = tva_sp
-        ht    = round(total_base + export_val + base_sp, 3)
-        fodec = round(total_fodec, 3) if is_industrie else 0.0
-        
+        total_base_d = to_decimal(total_base_d)
+        export_d = to_decimal(data['ventes_export'])
+        base_sp_d = to_decimal(data['base_vente_sp'])
+        tva_sp_d = to_decimal(base_sp_d * Decimal("0.19"))  # TVA calculée (non collectée)
+        data['tva_vente_sp'] = float(tva_sp_d)
+        ht_d    = to_decimal(total_base_d + export_d + base_sp_d)
+        fodec_d = to_decimal(total_fodec_d) if is_industrie else Decimal("0.000")
+        timbre_d = to_decimal(data['timbre'])
+
         data.update({
-            'base_fodec':  total_base if is_industrie else 0.0,
-            'total_ht':    ht,
-            'total_tva':   round(total_tva, 3),  # TVA collectée uniquement
-            'fodec':       fodec,
-            'total_ttc':   round(ht + total_tva + fodec + data['timbre'], 3),
+            'base_fodec':  float(total_base_d) if is_industrie else 0.0,
+            'total_ht':    float(ht_d),
+            'total_tva':   float(to_decimal(total_tva_d)),  # TVA collectée uniquement
+            'fodec':       float(fodec_d),
+            'total_ttc':   float(to_decimal(ht_d + total_tva_d + fodec_d + timbre_d)),
         })
         return data
 

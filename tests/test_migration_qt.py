@@ -1244,7 +1244,11 @@ class TestAchatsExoneres:
         assert '"Exo"' in self._fac()
 
     def test_rectificative_copies_is_exonere(self):
-        assert "is_exonere=getattr" in self._mod()
+        src = self._mod()
+        assert (
+            "is_exonere=getattr" in src
+            or "FactureAchat.__table__.columns" in src
+        )
 
 
 # =============================================================================

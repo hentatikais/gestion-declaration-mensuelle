@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 from PySide6.QtCore import Qt, Signal, Slot
 from compat_bridge import require_write
+from theme_qt import COLORS
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +35,17 @@ class TFPFoprolosTabQt(QWidget):
         self._annuel_tfp_total = 0.0
         self._annuel_avance_autres_mois = 0.0
         self._build_ui()
+
+    def refresh_theme(self) -> None:
+        from theme_qt import COLORS
+        if hasattr(self, "_avance_box"):
+            self._avance_box.setStyleSheet(
+                f"QGroupBox {{ font-weight: bold; border: 1px solid {COLORS['success']}; "
+                f"border-radius: 6px; margin-top: 10px; background-color: {COLORS['success_light']}; "
+                f"color: {COLORS['text_primary']}; }}"
+                f"QGroupBox::title {{ subcontrol-origin: margin; left: 10px; "
+                f"padding: 0 5px; color: {COLORS['success']}; }}"
+            )
 
     def _open_paie(self):
         """Ouvre le module de saisie de la paie et recharge TFP/FOPROLOS après synchro."""
@@ -138,12 +150,8 @@ class TFPFoprolosTabQt(QWidget):
 
         # Avance sur TFP
         avance_box = QGroupBox("📚 Avance sur TFP — Crédit Formation")
-        avance_box.setStyleSheet(
-            "QGroupBox { font-weight: bold; border: 1px solid #198754; "
-            "border-radius: 6px; margin-top: 10px; background-color: #f0fdf4; }"
-            "QGroupBox::title { subcontrol-origin: margin; left: 10px; "
-            "padding: 0 5px; color: #198754; }"
-        )
+        self._avance_box = avance_box
+        self.refresh_theme()
         al = QGridLayout(avance_box)
         al.setSpacing(10)
 
@@ -543,7 +551,7 @@ class TFPFoprolosTabQt(QWidget):
                     id=decl.id).first()
                 if not decl_obj:
                     return False
-                if decl_obj.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+                if decl_obj.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
                     return False
 
                 tfp = decl_obj.tfp

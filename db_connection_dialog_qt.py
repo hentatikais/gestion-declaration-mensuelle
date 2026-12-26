@@ -136,7 +136,7 @@ class DbConnectionDialogQt(QDialog):
         root.setSpacing(10)
 
         hdr = QLabel("<b>🗄️ Paramétrage de la connexion à la base de données</b>")
-        hdr.setStyleSheet(f"font-size: 13pt; color: {COLORS.get('primary_dark', '#1E3A8A')};")
+        hdr.setStyleSheet(f"font-size: 13pt; color: {COLORS.get('primary', '#2563EB')};")
         root.addWidget(hdr)
 
         sub = QLabel(
@@ -426,23 +426,21 @@ class DbConnectionDialogQt(QDialog):
         installed = st not in (pg_svc.STATUS_NOT_INSTALLED, pg_svc.STATUS_UNKNOWN)
 
         if st == pg_svc.STATUS_RUNNING:
-            bg, fg, bd = "#ECFDF5", "#047857", "#6EE7B7"
+            variant = "success"
             extra = f" (port {port})"
         elif st == pg_svc.STATUS_STOPPED:
-            bg, fg, bd = "#FFFBEB", "#B45309", "#FCD34D"
+            variant = "warning"
             extra = f" (port configuré {port})"
         elif st == pg_svc.STATUS_NOT_INSTALLED:
-            bg, fg, bd = "#F1F5F9", "#334155", "#CBD5E1"
+            variant = "neutral"
             extra = ""
         else:
-            bg, fg, bd = "#FEF2F2", "#B91C1C", "#FCA5A5"
+            variant = "danger"
             extra = ""
 
+        from theme_qt import badge_style
         self._lbl_svc_status.setText(f"Service « {pg_svc.SERVICE_NAME} » : <b>{label}</b>{extra}")
-        self._lbl_svc_status.setStyleSheet(
-            f"padding: 8px 12px; border-radius: 6px; font-weight: 600; "
-            f"background-color: {bg}; color: {fg}; border: 1px solid {bd};"
-        )
+        self._lbl_svc_status.setStyleSheet(badge_style(variant, padding="8px 12px", radius=6, bold=False))
 
         busy = self._svc_thread is not None and self._svc_thread.isRunning()
         self._btn_svc_install.setEnabled((not busy) and st == pg_svc.STATUS_NOT_INSTALLED)

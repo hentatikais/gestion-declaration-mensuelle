@@ -126,8 +126,9 @@ def test_export_and_inspect_backup(temp_db):
         assert res["stats"]["tiers"] == 2
 
         # Inspect
+        from societe_backup_manager import BACKUP_SCHEMA_VERSION
         info = inspect_societe_backup(backup_file)
-        assert info["schema_version"] == "2.0"
+        assert info["schema_version"] == BACKUP_SCHEMA_VERSION
         assert info["identifiant_fiscal"] == "1234567A"
         assert info["stats"]["declarations"] == 1
         assert info["stats"]["tiers"] == 2

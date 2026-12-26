@@ -247,6 +247,18 @@ class HistoriqueView(QWidget):
             data["date_emission_str"], data["date_echeance_str"], data["motif"],
             data["agence"], data["adresse_tiers"], lignes=lignes,
         )
+        # Préserver les métadonnées internes (ex. _allocations factures d'achat)
+        raw_prev = row.get("donnees_json")
+        if raw_prev:
+            try:
+                import json as _json_h
+                prev_d = _json_h.loads(raw_prev) if isinstance(raw_prev, str) else raw_prev
+                if isinstance(prev_d, dict):
+                    for mk, mv in prev_d.items():
+                        if str(mk).startswith("_") and mk not in valeurs:
+                            valeurs[mk] = mv
+            except Exception:
+                pass
 
         db.update_document(
             row["id"], data["compte_id"], data["tiers_id"], data["numero"], data["montant"],

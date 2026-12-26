@@ -407,7 +407,7 @@ class LoginDialog(QDialog):
 
         title = QLabel("🔑  Récupération de mot de passe")
         title.setStyleSheet(
-            f"font-size:12pt;font-weight:bold;color:{COLORS['primary_dark']};")
+            f"font-size:12pt;font-weight:bold;color:{COLORS['primary']};")
         layout.addWidget(title)
 
         info = QLabel(
@@ -480,7 +480,7 @@ class LoginDialog(QDialog):
 
         title = QLabel("🔢  Code de vérification")
         title.setStyleSheet(
-            f"font-size:12pt;font-weight:bold;color:{COLORS['primary_dark']};")
+            f"font-size:12pt;font-weight:bold;color:{COLORS['primary']};")
         layout.addWidget(title)
 
         info = QLabel(f"Un code à 6 chiffres a été envoyé à :\n{email}")

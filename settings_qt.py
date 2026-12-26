@@ -77,7 +77,7 @@ class SettingsDialog(QDialog):
         }
         header = QLabel(headers[self.mode])
         header.setStyleSheet(
-            f"color:{COLORS['primary_dark']}; font-size:13pt; font-weight:700;")
+            f"color:{COLORS['primary']}; font-size:13pt; font-weight:700;")
         vl.addWidget(header)
 
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
@@ -1487,6 +1487,9 @@ class SettingsDialog(QDialog):
                 load_fn = getattr(parent_obj, "load_societes", None)
                 if callable(load_fn):
                     load_fn()
+                soc_tab = getattr(parent_obj, "societes_tab", None)
+                if soc_tab is not None and callable(getattr(soc_tab, "load_societes", None)):
+                    soc_tab.load_societes()
         except Exception as e:
             logger.error(f"Erreur restauration société: {e}", exc_info=True)
             styled_critical(self, "Erreur", f"Échec de la restauration : {e}")

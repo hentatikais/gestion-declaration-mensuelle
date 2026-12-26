@@ -137,6 +137,7 @@ def synchroniser_retenues_loyers(session, declaration_id: Any) -> dict:
     ).all()
 
     contrats_traites = []
+    rs_ids_reassigned: set[int] = set()
     total_loyers = 0.0
     total_rs = 0.0
 
@@ -178,6 +179,8 @@ def synchroniser_retenues_loyers(session, declaration_id: Any) -> dict:
         cert_ref = f"LOYER-{annee}{mois:02d}-{contrat.id:03d}"
 
         if det:
+            if det.retenue_id and int(det.retenue_id) != int(rs_obj.id):
+                rs_ids_reassigned.add(int(det.retenue_id))
             det.retenue_id = rs_obj.id
             det.code_retenue = code_ret
             det.base_retenue = base
@@ -231,7 +234,7 @@ def synchroniser_retenues_loyers(session, declaration_id: Any) -> dict:
         )
         .all()
     )
-    rs_ids_touched: set[int] = set()
+    rs_ids_touched: set[int] = set(rs_ids_reassigned)
     for od in old_contrat_dets:
         if od.contrat_location_id not in traites_ids:
             if od.retenue_id:
@@ -251,7 +254,8 @@ def synchroniser_retenues_loyers(session, declaration_id: Any) -> dict:
     for rs in session.query(RetenueSource).filter_by(declaration_id=decl.id).all():
         if rs.id not in rs_ids_touched:
             continue
-        details_actifs = [d for d in rs.details if getattr(d, 'statut_tej', 'Actif') != 'Annulé']
+        rs_dets = session.query(RetenueDetail).filter_by(retenue_id=rs.id).all()
+        details_actifs = [d for d in rs_dets if (getattr(d, 'statut_tej', 'Actif') or 'Actif') != 'Annulé']
         if details_actifs:
             rs.assiette = round(sum(d.base_retenue or 0 for d in details_actifs), 3)
             rs.montant = round(sum(d.montant_retenue or 0 for d in details_actifs), 3)
@@ -719,12 +723,12 @@ class ContratEditDialogQt(QDialog):
         self._lbl_rs_bailleur_info = QLabel("Rubrique DGI : Code 4 (PP) — Taux légal 15.0% (Certificat TEJ RS1_000002)")
         self._lbl_rs_bailleur_info.setStyleSheet(f"""
             QLabel {{
-                background-color: {COLORS.get('surface_alt', '#f1f5f9')};
+                background-color: {COLORS['surface_alt']};
                 border: 1px solid {COLORS['border']};
                 border-radius: 5px;
                 padding: 5px 12px;
                 font-weight: 600;
-                color: #0369a1;
+                color: {COLORS['info']};
             }}
         """)
         h_rs_info.addWidget(self._lbl_rs_bailleur_info, stretch=1)
@@ -1874,7 +1878,7 @@ class HistoriqueAugmentationsDialogQt(QDialog):
         vl.setSpacing(10)
 
         self._lbl_header = QLabel("Historique des révisions du contrat")
-        self._lbl_header.setStyleSheet("font-weight:bold; font-size:11pt; color:#1e293b;")
+        self._lbl_header.setStyleSheet(f"font-weight:bold; font-size:11pt; color:{COLORS['text_primary']};")
         vl.addWidget(self._lbl_header)
 
         self._table = QTableWidget(0, 6)
@@ -2096,16 +2100,17 @@ class ContratsLocationDialogQt(QDialog):
         # ── 1. En-tête Récapitulatif ──────────────────────────────────
         header_widget = QWidget()
         header_widget.setStyleSheet(
-            "background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; padding: 6px;"
+            f"background-color: {COLORS['surface_alt']}; border: 1px solid {COLORS['border']}; "
+            "border-radius: 6px; padding: 6px;"
         )
         hl = QHBoxLayout(header_widget)
         self._lbl_soc_info = QLabel("Société...")
-        self._lbl_soc_info.setStyleSheet("font-weight: bold; font-size: 11pt; color: #1e293b;")
+        self._lbl_soc_info.setStyleSheet(f"font-weight: bold; font-size: 11pt; color: {COLORS['text_primary']}; border: none;")
         hl.addWidget(self._lbl_soc_info)
         hl.addStretch()
 
         self._lbl_kpi = QLabel("0 contrat(s) | Loyers mensuels : 0.000 DT | Retenue mensuelle : 0.000 DT")
-        self._lbl_kpi.setStyleSheet("font-weight: 600; font-size: 10pt; color: #0369a1;")
+        self._lbl_kpi.setStyleSheet(f"font-weight: 600; font-size: 10pt; color: {COLORS['info']}; border: none;")
         hl.addWidget(self._lbl_kpi)
         vl.addWidget(header_widget)
 
@@ -2113,7 +2118,8 @@ class ContratsLocationDialogQt(QDialog):
         self._lbl_alertes = QLabel("")
         self._lbl_alertes.setWordWrap(True)
         self._lbl_alertes.setStyleSheet(
-            "background-color: #FEF3C7; color: #92400E; border: 1px solid #F59E0B; "
+            f"background-color: {COLORS['warning_light']}; color: {COLORS['warning']}; "
+            f"border: 1px solid {COLORS['warning']}; "
             "border-radius: 6px; padding: 6px 10px; font-weight: 600; font-size: 9pt;"
         )
         self._lbl_alertes.setVisible(False)

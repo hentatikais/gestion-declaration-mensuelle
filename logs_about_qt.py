@@ -117,7 +117,7 @@ class LogsViewerDialog(QDialog):
 
         header = QLabel("📋  Logs de l'application")
         header.setStyleSheet(
-            f"color:{COLORS['primary_dark']}; font-size:13pt; font-weight:700;")
+            f"color:{COLORS['primary']}; font-size:13pt; font-weight:700;")
         vl.addWidget(header)
 
         sep = QFrame(); sep.setFrameShape(QFrame.Shape.HLine)
@@ -285,7 +285,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-rc.2"
+            APP_VERSION = "1.0.0-rc.3"
         try:
             import PySide6
             qt_ver = PySide6.__version__
@@ -360,7 +360,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-rc.2"
+            APP_VERSION = "1.0.0-rc.3"
 
         vl = QVBoxLayout(self)
         vl.setSpacing(12)
@@ -403,7 +403,7 @@ class AboutDialog(QDialog):
         title_col.setSpacing(4)
         lbl_title = QLabel("GestionDéclarations")
         lbl_title.setStyleSheet(
-            f"color: {COLORS.get('primary_dark', '#1E3A8A')}; font-size: 16pt; "
+            f"color: {COLORS.get('primary', '#2563EB')}; font-size: 16pt; "
             "font-weight: 700; background: transparent; border: none;"
         )
         title_col.addWidget(lbl_title)
@@ -462,18 +462,18 @@ class AboutDialog(QDialog):
         pl.addWidget(pres_view)
         tabs.addTab(tab_pres, tr("📌 Présentation"))
 
-        # Onglet 2 : Nouveautés v1.0.0-rc.2
+        # Onglet 2 : Nouveautés v1.0.0-rc.3
         tab_news = QWidget()
         nl = QVBoxLayout(tab_news)
         nl.setContentsMargins(12, 12, 12, 12)
         news_view = QTextBrowser()
         news_view.setStyleSheet(pres_view.styleSheet())
         news_view.setHtml(
-            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-rc.2 :')}</b></p>"
+            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-rc.3 :')}</b></p>"
             "<ul>"
-            f"<li><b>{tr('Fiabilisation complète CNSS, TEJ & Déclarations')}</b> — {tr('Exports DS/PDF/Excel CNSS avec exclusion des primes exonérées et taux LF 2025/2026 ; TEJ Code 33 (RS 25 % sur TVA), catégories PP/PM et loyers TVA ; copie complète des rectificatives (Timbre + bases TVA) et paiements partiels sécurisés.')}</li>"
-            f"<li><b>{tr('Synchronisation fiscale automatique Factures & Règlements')}</b> — {tr('Resynchronisation TVA / Timbre / FODEC à l’import Excel simple et à la suppression de factures, contrôle anti-dépassement sur l’affectation des chèques/traites/virements/espèces.')}</li>"
-            f"<li><b>{tr('Précision Paie, Congés, Grilles & Fiche Tiers')}</b> — {tr('Ventilation exacte des primes mensuelles/journalières sur bulletins PDF, préservation du 13e mois et des heures saisies au recalcul, solde de congés initial exact et navigation Fiche Tiers sans fuite d’état.')}</li>"
+            f"<li><b>{tr('Mode Clair par défaut & Thème unifié')}</b> — {tr('Passage en mode clair par défaut sur toute l’application, correction de tous les écrans/badges/KPI en modes clair et sombre, et helpers de thème réutilisables.')}</li>"
+            f"<li><b>{tr('Sauvegarde Société v2.1 complète & Durabilité PostgreSQL')}</b> — {tr('Sauvegarde/restauration intégrale incluant les 14 tables métier (Loyers, IRPP/IS, Résultat, Immobilisations, Charges, Grilles/Primes, Congés, Moyens de paiement) ; paramètres PostgreSQL durables (fsync/autovacuum) et sécurité renforcée.')}</li>"
+            f"<li><b>{tr('Audit logique, Prorata RS & Modularisation')}</b> — {tr('Prorata automatique de la RS sur règlements groupés partiels, propagation des modifications de chèques/traites aux factures liées, permissions granulaires par module, évaluateur AST sécurisé, extraction paie_engine / dialogues TEJ et 366 tests verts.')}</li>"
             "</ul>"
         )
         nl.addWidget(news_view)

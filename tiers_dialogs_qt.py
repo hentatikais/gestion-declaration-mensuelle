@@ -735,13 +735,21 @@ def transferer_paies_avant_fusion_tiers(session, keep_id: int, delete_id: int) -
     }
 
     # 3. Transférer / dédoublonner les fiches de paie (PaieMensuelle)
+    def _paie_merge_key(p_obj: Any) -> tuple[int, str]:
+        did = getattr(p_obj, "declaration_id", None)
+        if did is not None:
+            k_period = int(did)
+        else:
+            k_period = -(int(getattr(p_obj, "annee", 0) or 0) * 100 + int(getattr(p_obj, "mois", 0) or 0))
+        return (k_period, str(getattr(p_obj, "type_paie", None) or "MENSUEL").upper())
+
     keep_by_key: dict[tuple[int, str], Any] = {}
     for kp in keep_paies:
         if best_cin and not _clean_valid_cin(getattr(kp, "cin", None)):
             kp.cin = best_cin
         if best_cnss and not _clean_valid_cnss(getattr(kp, "matricule_cnss", None)):
             kp.matricule_cnss = best_cnss
-        key = (int(kp.declaration_id), str(getattr(kp, "type_paie", None) or "MENSUEL").upper())
+        key = _paie_merge_key(kp)
         keep_by_key[key] = kp
 
     paies_transferees = 0
@@ -749,7 +757,7 @@ def transferer_paies_avant_fusion_tiers(session, keep_id: int, delete_id: int) -
     decls_to_resync: set[int] = set()
 
     for dp in del_paies:
-        key = (int(dp.declaration_id), str(getattr(dp, "type_paie", None) or "MENSUEL").upper())
+        key = _paie_merge_key(dp)
         kp = keep_by_key.get(key)
         if kp is None:
             dp.tiers_id = keep_id
@@ -784,7 +792,7 @@ def transferer_paies_avant_fusion_tiers(session, keep_id: int, delete_id: int) -
                         setattr(kp, fld, getattr(dp, fld, None))
                 session.delete(dp)
                 paies_doublons_supprimees += 1
-                if not kp_closed:
+                if not kp_closed and dp.declaration_id is not None:
                     decls_to_resync.add(int(dp.declaration_id))
 
     # 4. Réaffecter RetenueDetail (détails nominatifs IRPP / CSS / RS)
@@ -2379,7 +2387,7 @@ class TiersCreateDialogQt(QDialog):
                 padding: 2px 8px;
                 font-weight: 600;
                 font-size: 8.5pt;
-                color: #0369a1;
+                color: {COLORS['primary_light'] if COLORS['bg'] == '#020617' else '#0369a1'};
             }}
         """)
         self._lbl_bailleur_rs_badge.setVisible(False)
@@ -2791,7 +2799,7 @@ class TiersCreateDialogQt(QDialog):
             "(autres sociétés : Client / Fournisseur / Bailleur uniquement)."
         )
         lbl_emp_note.setWordWrap(True)
-        lbl_emp_note.setStyleSheet("color: #64748B; font-size: 8.5pt;")
+        lbl_emp_note.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 8.5pt;")
         fl_contrat.addRow(lbl_emp_note)
 
         grid_paie.addWidget(grp_contrat, 0, 0)
@@ -3440,7 +3448,7 @@ class TiersCreateDialogQt(QDialog):
             "seront mises à jour automatiquement à la validation."
         )
         lbl_h.setWordWrap(True)
-        lbl_h.setStyleSheet("color:#475569; font-size:8.8pt;")
+        lbl_h.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:8.8pt;")
         vl.addWidget(lbl_h)
 
         tbl = QTableWidget(0, 5)
@@ -3810,7 +3818,7 @@ class TiersCreateDialogQt(QDialog):
                     self._lbl_cle_status.setStyleSheet("color: #2563EB; font-weight: bold;")
             else:
                 self._lbl_cle_status.setText("—")
-                self._lbl_cle_status.setStyleSheet("color: #64748B;")
+                self._lbl_cle_status.setStyleSheet(f"color: {COLORS['text_secondary']};")
 
             if num and cle:
                 full = formater_matricule_fiscal(num, cle, tva, cat, etab)

@@ -376,12 +376,43 @@ class CalculatriceDialog(QDialog):
             logger.debug(f"Calculatrice _on_btn({txt}): {e}")
 
     def _safe_eval(self, expr: str) -> float:
-        """Évalue une expression arithmétique simple (chiffres + +-*/) sans exec arbitraire."""
+        """Évalue une expression arithmétique simple (chiffres + +-*/) via AST sans `eval()`."""
+        import ast
+        import operator
+
         clean = expr.replace("×", "*").replace("÷", "/").replace("−", "-")
-        # Sécurité : uniquement chiffres, points, opérateurs, espaces
-        if not re.match(r"^[-+*/.\d\s]+$", clean):
+        # Sécurité : uniquement chiffres, points, opérateurs, parenthèses, espaces
+        if not re.match(r"^[-+*/().\d\s]+$", clean):
             raise ValueError(f"Expression non autorisée : {expr}")
-        return eval(clean)  # noqa: S307
+
+        bin_ops = {
+            ast.Add: operator.add,
+            ast.Sub: operator.sub,
+            ast.Mult: operator.mul,
+            ast.Div: operator.truediv,
+        }
+        unary_ops = {
+            ast.UAdd: operator.pos,
+            ast.USub: operator.neg,
+        }
+
+        def _eval_node(node: ast.AST) -> float:
+            if isinstance(node, ast.Expression):
+                return _eval_node(node.body)
+            if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+                return float(node.value)
+            if isinstance(node, ast.UnaryOp):
+                u_fn = unary_ops.get(type(node.op))
+                if u_fn is not None:
+                    return float(u_fn(_eval_node(node.operand)))
+            if isinstance(node, ast.BinOp):
+                b_fn = bin_ops.get(type(node.op))
+                if b_fn is not None:
+                    return float(b_fn(_eval_node(node.left), _eval_node(node.right)))
+            raise ValueError(f"Opération non autorisée dans : {expr}")
+
+        tree = ast.parse(clean, mode="eval")
+        return _eval_node(tree)
 
     @staticmethod
     def _fmt(val: float) -> str:

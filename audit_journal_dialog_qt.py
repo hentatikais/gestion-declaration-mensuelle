@@ -36,7 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from msgbox_qt import _btn_style, styled_critical, styled_info, styled_question, styled_warning
-from theme_qt import apply_table_theme, clamp_dialog_to_screen
+from theme_qt import COLORS, apply_table_theme, clamp_dialog_to_screen
 
 logger = logging.getLogger(__name__)
 
@@ -109,21 +109,21 @@ class AuditJournalDialogQt(QDialog):
         kpi_hl.setSpacing(8)
         self._kpi_labels: dict[str, QLabel] = {}
         for key, title, bg, fg in [
-            ("total", "Total affiché", "#F8FAFC", "#0F172A"),
-            ("CREATION", "Créations", "#DCFCE7", "#166534"),
-            ("MODIFICATION", "Modifications", "#DBEAFE", "#1E40AF"),
-            ("SUPPRESSION", "Suppressions", "#FEE2E2", "#991B1B"),
-            ("CONNEXION", "Connexions", "#F3E8FF", "#6B21A8"),
+            ("total", "Total affiché", COLORS['surface_alt'], COLORS['text_primary']),
+            ("CREATION", "Créations", COLORS['success_light'], COLORS['success']),
+            ("MODIFICATION", "Modifications", COLORS['info_light'], COLORS['info']),
+            ("SUPPRESSION", "Suppressions", COLORS['error_light'], COLORS['error']),
+            ("CONNEXION", "Connexions", COLORS['surface_alt'], COLORS['kpi_ret']),
         ]:
             card = QFrame()
             card.setStyleSheet(
-                f"QFrame {{ background:{bg}; border:1px solid #E2E8F0; border-radius:6px; padding:4px 10px; }}"
+                f"QFrame {{ background:{bg}; border:1px solid {COLORS['border']}; border-radius:6px; padding:4px 10px; }}"
             )
             cl = QVBoxLayout(card)
             cl.setContentsMargins(6, 4, 6, 4)
             cl.setSpacing(1)
             l_t = QLabel(title)
-            l_t.setStyleSheet("color:#64748B; font-size:8pt; border:none; background:transparent;")
+            l_t.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:8pt; border:none; background:transparent;")
             l_v = QLabel("0")
             l_v.setStyleSheet(f"color:{fg}; font-size:13pt; font-weight:bold; border:none; background:transparent;")
             cl.addWidget(l_t)
@@ -237,7 +237,7 @@ class AuditJournalDialogQt(QDialog):
         dl.setContentsMargins(0, 4, 0, 0)
         dl.setSpacing(4)
         self._lbl_detail = QLabel("Sélectionnez une transaction pour afficher le détail (Avant / Après).")
-        self._lbl_detail.setStyleSheet("font-weight:bold; color:#1E293B; padding:2px 4px;")
+        self._lbl_detail.setStyleSheet(f"font-weight:bold; color:{COLORS['text_primary']}; padding:2px 4px;")
         dl.addWidget(self._lbl_detail)
 
         self._det_table = QTableWidget(0, 3)

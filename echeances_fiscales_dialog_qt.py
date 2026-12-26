@@ -127,22 +127,22 @@ class EcheancesFiscalesDialogQt(QDialog):
 
         def _make_card(title: str, bg: str, fg: str):
             fr = QFrame()
-            fr.setStyleSheet(f"background:{bg}; border-radius:8px; border:1px solid #CBD5E1; padding:8px;")
+            fr.setStyleSheet(f"background:{bg}; border-radius:8px; border:1px solid {COLORS['border']}; padding:8px;")
             fl = QVBoxLayout(fr)
             fl.setContentsMargins(8, 6, 8, 6)
             fl.setSpacing(2)
             lt = QLabel(title)
-            lt.setStyleSheet("font-size:8.5pt; font-weight:600; color:#475569; border:none;")
+            lt.setStyleSheet(f"font-size:8.5pt; font-weight:600; color:{COLORS['text_secondary']}; border:none; background:transparent;")
             lv = QLabel("0")
-            lv.setStyleSheet(f"font-size:14pt; font-weight:bold; color:{fg}; border:none;")
+            lv.setStyleSheet(f"font-size:14pt; font-weight:bold; color:{fg}; border:none; background:transparent;")
             fl.addWidget(lt)
             fl.addWidget(lv)
             return fr, lv
 
-        c1, self._kpi_ok = _make_card("✅ Déclarations à jour", "#ECFDF5", "#065F46")
-        c2, self._kpi_retard = _make_card("🔴 En retard", "#FEF2F2", "#991B1B")
-        c3, self._kpi_proche = _make_card("⏳ Échéance proche", "#FFFBEB", "#92400E")
-        c4, self._kpi_total = _make_card("💰 Total déclaré (exercice)", "#EFF6FF", "#1E40AF")
+        c1, self._kpi_ok = _make_card("✅ Déclarations à jour", COLORS['success_light'], COLORS['success'])
+        c2, self._kpi_retard = _make_card("🔴 En retard", COLORS['error_light'], COLORS['error'])
+        c3, self._kpi_proche = _make_card("⏳ Échéance proche", COLORS['warning_light'], COLORS['warning'])
+        c4, self._kpi_total = _make_card("💰 Total déclaré (exercice)", COLORS['info_light'], COLORS['info'])
         for c in (c1, c2, c3, c4):
             cards.addWidget(c)
         vl.addLayout(cards)
@@ -167,7 +167,7 @@ class EcheancesFiscalesDialogQt(QDialog):
         # ── Pied de fenêtre ───────────────────────────────────────────────
         foot = QHBoxLayout()
         lbl_hint = QLabel("💡 Double-cliquez sur un mois déclaré pour ouvrir directement sa déclaration.")
-        lbl_hint.setStyleSheet("color: #64748B; font-size: 8.5pt; font-style: italic;")
+        lbl_hint.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 8.5pt; font-style: italic;")
         foot.addWidget(lbl_hint)
         foot.addStretch()
 

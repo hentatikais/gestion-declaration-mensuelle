@@ -825,7 +825,7 @@ class ImportFacturesDialogQt(QDialog):
         gm.addLayout(row_tpl)
 
         self._lbl_file = QLabel("Aucun fichier sélectionné.")
-        self._lbl_file.setStyleSheet("color:#475569; font-style:italic; font-size:8.8pt;")
+        self._lbl_file.setStyleSheet(f"color:{COLORS['text_secondary']}; font-style:italic; font-size:8.8pt;")
         gm.addWidget(self._lbl_file)
 
         opt_row = QHBoxLayout()
@@ -860,8 +860,8 @@ class ImportFacturesDialogQt(QDialog):
 
         self._lbl_summary = QLabel("Sélectionnez un fichier Excel pour afficher l'aperçu avant import.")
         self._lbl_summary.setStyleSheet(
-            "background:#EFF6FF; border:1px solid #BFDBFE; border-radius:6px; "
-            "color:#1E3A8A; font-weight:700; font-size:9pt; padding:6px 10px;"
+            f"background:{COLORS['info_light']}; border:1px solid {COLORS['border']}; border-radius:6px; "
+            f"color:{COLORS['info']}; font-weight:700; font-size:9pt; padding:6px 10px;"
         )
         vl.addWidget(self._lbl_summary)
 
@@ -877,7 +877,7 @@ class ImportFacturesDialogQt(QDialog):
         self._btn_import.setStyleSheet(
             f"QPushButton{{background:{COLORS['success']};color:white;border:none;"
             f"border-radius:6px;padding:7px 16px;font-weight:600;}}"
-            f"QPushButton:disabled{{background:#CBD5E1;color:#64748B;}}"
+            f"QPushButton:disabled{{background:{COLORS['surface_alt']};color:{COLORS['text_disabled']};}}"
         )
         self._btn_import.clicked.connect(self._on_do_import)
         foot.addWidget(self._btn_import)

@@ -59,7 +59,7 @@ class AutresTaxesTabQt(QWidget):
             "⚠️ Codes 17-18 = taxes sur l'énergie — ne pas supprimer."
         )
         info.setWordWrap(True)
-        info.setStyleSheet("color:#0d6efd; font-style:italic;")
+        self._info_lbl = info
         vl.addWidget(info)
 
         bar = QHBoxLayout()
@@ -79,10 +79,16 @@ class AutresTaxesTabQt(QWidget):
         tot_bar.addStretch()
         tot_bar.addWidget(QLabel("TOTAL :"))
         self._total_lbl = QLabel("0.000 D")
-        self._total_lbl.setStyleSheet(
-            "color:#dc3545; font-weight:bold; font-size:13pt;")
         tot_bar.addWidget(self._total_lbl)
         vl.addLayout(tot_bar)
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        from theme_qt import COLORS
+        if hasattr(self, "_info_lbl"):
+            self._info_lbl.setStyleSheet(f"color: {COLORS['primary']}; font-style: italic;")
+        if hasattr(self, "_total_lbl"):
+            self._total_lbl.setStyleSheet(f"color: {COLORS['danger']}; font-weight: bold; font-size: 13pt;")
 
     @staticmethod
     def _make_table() -> QTableWidget:

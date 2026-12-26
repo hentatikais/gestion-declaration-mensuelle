@@ -149,7 +149,8 @@ def active_declarations_for_year(
     rectificative(s), seule la rectificative de plus haut rang est retenue, évitant
     tout double comptage dans les cumuls annuels (Résultat, Marge, Dashboard, IS/IRPP).
     """
-    from models import DeclarationMensuelle, TypeDeclaration
+    from sqlalchemy import or_
+    from models import DeclarationMensuelle, StatutDeclaration, TypeDeclaration
 
     decls = (
         session.query(DeclarationMensuelle)
@@ -157,6 +158,10 @@ def active_declarations_for_year(
             DeclarationMensuelle.societe_id == societe_id,
             DeclarationMensuelle.annee == annee,
             DeclarationMensuelle.mois <= max_mois,
+            or_(
+                DeclarationMensuelle.statut.is_(None),
+                DeclarationMensuelle.statut != StatutDeclaration.ANNULEE,
+            ),
         )
         .all()
     )

@@ -373,10 +373,12 @@ def stop_embedded_services_for_update() -> None:
                 pass
         database_pg.DatabaseManager._engine_cache.clear()
         database_pg.DatabaseManager._session_cache.clear()
-        if hasattr(database_pg, "_pg_atexit_stop"):
-            database_pg._pg_atexit_stop()
-        if hasattr(database_pg, "_pg_atexit_stop_pg0"):
-            database_pg._pg_atexit_stop_pg0()
+        stop_pg = getattr(database_pg, "_pg_atexit_stop", None)
+        if callable(stop_pg):
+            stop_pg()
+        stop_pg0 = getattr(database_pg, "_pg_atexit_stop_pg0", None)
+        if callable(stop_pg0):
+            stop_pg0()
     except Exception as e:
         logger.debug(f"stop_embedded_services_for_update: {e}")
 
@@ -403,6 +405,9 @@ def download_and_apply_update(
 # ─────────────────────────────────────────────────────────────────────────────
 # Threads QThread pour vérification & téléchargement non bloquants
 # ─────────────────────────────────────────────────────────────────────────────
+
+_ORPHAN_THREADS: list[QThread] = []
+
 
 class UpdateCheckThread(QThread):
     """Vérifie les mises à jour en arrière-plan sans bloquer l'UI."""
@@ -486,7 +491,7 @@ class UpdateDialogQt(QDialog):
         vl.setSpacing(10)
 
         hdr = QLabel(f"<b>🔄 Mise à jour logicielle (Velopack)</b>")
-        hdr.setStyleSheet(f"font-size: 13pt; color: {COLORS.get('primary_dark', '#1E3A8A')};")
+        hdr.setStyleSheet(f"font-size: 13pt; color: {COLORS.get('primary', '#2563EB')};")
         vl.addWidget(hdr)
 
         cur_ver = get_installed_version()
@@ -633,15 +638,13 @@ class UpdateDialogQt(QDialog):
             self._btn_install.setEnabled(False)
             return
 
+        from theme_qt import badge_style
         if res.available:
             self._lbl_status.setText(
                 f"✨ Nouvelle version disponible : v{res.target_version} "
                 f"(actuelle : v{res.current_version})"
             )
-            self._lbl_status.setStyleSheet(
-                "padding: 8px 12px; border-radius: 6px; font-weight: 700; "
-                "background-color: #ECFDF5; color: #047857; border: 1px solid #6EE7B7;"
-            )
+            self._lbl_status.setStyleSheet(badge_style("success", padding="8px 12px", radius=6, bold=True))
             self._notes.setPlainText(
                 res.release_notes or f"Version {res.target_version} prête à être téléchargée."
             )
@@ -650,10 +653,7 @@ class UpdateDialogQt(QDialog):
             self._lbl_status.setText(
                 f"✅ Votre application est à jour (v{res.current_version})."
             )
-            self._lbl_status.setStyleSheet(
-                "padding: 8px 12px; border-radius: 6px; font-weight: 600; "
-                "background-color: #ECFDF5; color: #047857; border: 1px solid #6EE7B7;"
-            )
+            self._lbl_status.setStyleSheet(badge_style("success", padding="8px 12px", radius=6, bold=False))
             self._btn_install.setEnabled(False)
 
     def _start_download(self) -> None:
@@ -696,10 +696,33 @@ class UpdateDialogQt(QDialog):
             )
             self.accept()
 
-    def closeEvent(self, event) -> None:
+    def _stop_worker_threads(self) -> None:
+        if getattr(self, "_threads_cleaned", False):
+            return
+        self._threads_cleaned = True
         for attr in ("_check_thread", "_dl_thread"):
             th = getattr(self, attr, None)
-            if th is not None and th.isRunning():
+            if th is None:
+                continue
+            setattr(self, attr, None)
+            try:
+                th.disconnect()
+            except Exception:
+                pass
+            if th.isRunning():
                 th.quit()
-                th.wait(3000)
+                if not th.wait(300):
+                    # Détacher du dialogue pour éviter le crash Qt "QThread: Destroyed while thread is still running"
+                    th.setParent(None)
+                    _ORPHAN_THREADS.append(th)
+                    th.finished.connect(
+                        lambda t=th: (_ORPHAN_THREADS.remove(t) if t in _ORPHAN_THREADS else None, t.deleteLater())
+                    )
+
+    def done(self, result: int) -> None:
+        self._stop_worker_threads()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._stop_worker_threads()
         super().closeEvent(event)

@@ -86,7 +86,7 @@ class BeneficiairesSearchDialog(QDialog):
         title_bar = QHBoxLayout()
         title = QLabel("👥  Bénéficiaires de retenues à la source")
         title.setStyleSheet(
-            f"color:{COLORS['primary_dark']}; font-size:13pt; font-weight:700;")
+            f"color:{COLORS['primary']}; font-size:13pt; font-weight:700;")
         title_bar.addWidget(title)
         title_bar.addStretch()
         title_bar.addWidget(QLabel("Année :"))
@@ -388,7 +388,7 @@ class _DetailDialog(QDialog):
 
         title = QLabel(f"Retenues de {nom} — {annee}")
         title.setStyleSheet(
-            f"color:{COLORS['primary_dark']}; font-size:12pt; font-weight:700;")
+            f"color:{COLORS['primary']}; font-size:12pt; font-weight:700;")
         vl.addWidget(title)
 
         t = QTableWidget(0, len(DET_COLS))

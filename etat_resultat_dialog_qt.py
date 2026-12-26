@@ -113,7 +113,7 @@ def calculer_etat_resultat_annuel(
             if ratio_n <= 0.0:
                 continue
             sign = -1.0 if (getattr(fv, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
-            ventes_ht += round(sign * float(fv.total_ht or 0.0) * ratio_n, 3)
+            ventes_ht += round(sign * abs(float(fv.total_ht or 0.0)) * ratio_n, 3)
     if decl_ids_next:
         for fv in (
             session.query(FactureVente)
@@ -124,7 +124,7 @@ def calculer_etat_resultat_annuel(
             if ratio_pour_n <= 0.0:
                 continue
             sign = -1.0 if (getattr(fv, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
-            mt = round(sign * float(fv.total_ht or 0.0) * ratio_pour_n, 3)
+            mt = round(sign * abs(float(fv.total_ht or 0.0)) * ratio_pour_n, 3)
             ventes_ht += mt
             ventes_reprises_n1 += mt
     ventes_ht = round(ventes_ht, 3)
@@ -146,7 +146,7 @@ def calculer_etat_resultat_annuel(
         nonlocal achats_especes_nd, nb_achats_especes_nd
 
         sign = -1.0 if (getattr(fa, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
-        ht = round(sign * float(fa.total_ht or 0.0) * ratio_eff, 3)
+        ht = round(sign * abs(float(fa.total_ht or 0.0)) * ratio_eff, 3)
         ta = getattr(fa, "type_achat", None)
         is_immo = _is_immobilisation(ta)
         if is_immo:
@@ -161,18 +161,18 @@ def calculer_etat_resultat_annuel(
         # TVA non déductible : si immobilisation exclue, rattachée à la Classe 2 (NCT 05), pas en charge directe
         tva_nd_ligne = 0.0
         if getattr(fa, "tva_7_non_ded", False):
-            tva_nd_ligne += round(sign * float(fa.tva_7 or 0.0) * ratio_eff, 3)
+            tva_nd_ligne += round(sign * abs(float(fa.tva_7 or 0.0)) * ratio_eff, 3)
         if getattr(fa, "tva_13_non_ded", False):
-            tva_nd_ligne += round(sign * float(fa.tva_13 or 0.0) * ratio_eff, 3)
+            tva_nd_ligne += round(sign * abs(float(fa.tva_13 or 0.0)) * ratio_eff, 3)
         if getattr(fa, "tva_19_non_ded", False):
-            tva_nd_ligne += round(sign * float(fa.tva_19 or 0.0) * ratio_eff, 3)
+            tva_nd_ligne += round(sign * abs(float(fa.tva_19 or 0.0)) * ratio_eff, 3)
         if is_immo and exclure_immobilisations:
             tva_non_ded_immo += tva_nd_ligne
         else:
             tva_non_ded += tva_nd_ligne
 
         # Timbre fiscal sur facture d'achat (Compte 6654 — déductible en Impôts & Taxes)
-        tb = round(sign * float(getattr(fa, "timbre", 0.0) or 0.0) * ratio_eff, 3)
+        tb = round(sign * abs(float(getattr(fa, "timbre", 0.0) or 0.0)) * ratio_eff, 3)
         timbres_achats += tb
 
         # Art. 14 CIRPPIS : charges payées en espèces >= 5 000 DT HT non déductibles fiscalement
@@ -772,21 +772,21 @@ class EtatResultatDialogQt(QDialog):
 
         def _card(title: str, bg: str, fg: str):
             fr = QFrame()
-            fr.setStyleSheet(f"background:{bg}; border-radius:8px; border:1px solid #CBD5E1; padding:6px;")
+            fr.setStyleSheet(f"background:{bg}; border-radius:8px; border:1px solid {COLORS['border']}; padding:6px;")
             fl = QVBoxLayout(fr)
             fl.setContentsMargins(8, 5, 8, 5)
             lt = QLabel(title)
-            lt.setStyleSheet("font-size:8.5pt; font-weight:600; color:#475569; border:none;")
+            lt.setStyleSheet(f"font-size:8.5pt; font-weight:600; color:{COLORS['text_secondary']}; border:none; background:transparent;")
             lv = QLabel("0.000 D")
-            lv.setStyleSheet(f"font-size:13pt; font-weight:bold; color:{fg}; border:none;")
+            lv.setStyleSheet(f"font-size:13pt; font-weight:bold; color:{fg}; border:none; background:transparent;")
             fl.addWidget(lt); fl.addWidget(lv)
             return fr, lv
 
-        c1, self._kpi_marge = _card("📊 Marge Brute", "#EFF6FF", "#1E40AF")
-        c2, self._kpi_rex = _card("🏭 Rés. Exploitation", "#F0FDF4", "#0F766E")
-        c3, self._kpi_rc = _card("📘 Rés. Avant Impôt", "#ECFDF5", "#065F46")
-        c4, self._kpi_rnet = _card("💎 Résultat Net", "#EEF2FF", "#3730A3")
-        c5, self._kpi_rf = _card("🏛️ Résultat Fiscal", "#FEF3C7", "#92400E")
+        c1, self._kpi_marge = _card("📊 Marge Brute", COLORS['info_light'], COLORS['info'])
+        c2, self._kpi_rex = _card("🏭 Rés. Exploitation", COLORS['success_light'], COLORS['success'])
+        c3, self._kpi_rc = _card("📘 Rés. Avant Impôt", COLORS['success_light'], COLORS['success'])
+        c4, self._kpi_rnet = _card("💎 Résultat Net", COLORS['surface_alt'], COLORS['kpi_mun'])
+        c5, self._kpi_rf = _card("🏛️ Résultat Fiscal", COLORS['warning_light'], COLORS['warning'])
         for c in (c1, c2, c3, c4, c5):
             cards.addWidget(c)
         vl.addLayout(cards)
@@ -1235,15 +1235,21 @@ class EtatResultatDialogQt(QDialog):
                     regime="IRPP" if nat == "PP" else "IS",
                 )
                 session.add(rec)
-            rec.benefice_fiscal = rf
+            loy_prod = round(float(self._last_res.get("loyers_produits_annuels", 0.0) or 0.0), 3)
             if rec.regime == "IS":
-                loy_prod = round(float(self._last_res.get("loyers_produits_annuels", 0.0) or 0.0), 3)
+                rec.benefice_fiscal = rf
                 prod_fin = round(float(self._last_res.get("produits_financiers", 0.0) or 0.0), 3)
                 if loy_prod > 0.0:
                     rec.is_produits_fonciers = loy_prod
                 if prod_fin > 0.0:
                     rec.is_produits_financiers = prod_fin
                 rec.is_produits_inclus_benefice = True
+            else:
+                if loy_prod > 0.0:
+                    rec.benefice_fiscal = max(0.0, round(rf - loy_prod, 3))
+                    rec.rev_fonciers_brut = loy_prod
+                else:
+                    rec.benefice_fiscal = rf
             session.commit()
         except Exception as e:
             session.rollback()

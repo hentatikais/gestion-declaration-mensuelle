@@ -39,15 +39,15 @@ CONFIG_FILE = APP_DIR / "app_state.json"
 def get_app_config() -> dict[str, Any]:
     """Retourne app config."""
     if not os.path.exists(CONFIG_FILE):
-        return {"theme": "dark"}
+        return {"theme": "light"}
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
             if isinstance(data, dict):
                 return data
-            return {"theme": "dark"}
+            return {"theme": "light"}
     except (json.JSONDecodeError, OSError, KeyError):
-        return {"theme": "dark"}
+        return {"theme": "light"}
 
 def save_app_config(config: dict[str, Any]) -> None:
     """Sauvegarde les données courantes (gère l'attribut lecture seule éventuel sous Windows)."""
@@ -66,8 +66,8 @@ def save_app_config(config: dict[str, Any]) -> None:
         logging.getLogger(__name__).warning(f"save_app_config: {e}")
 
 def get_theme():
-    """Retourne theme."""
-    return get_app_config().get("theme", "dark")
+    """Retourne theme (mode clair par défaut)."""
+    return get_app_config().get("theme", "light")
 
 def set_theme(theme_mode):
     """Définit theme."""

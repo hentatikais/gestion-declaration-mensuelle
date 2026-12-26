@@ -1103,7 +1103,7 @@ class CustomTabWidgetQt(QWidget):
         hdr = QHBoxLayout()
         title = f"{self.tab_def.get('icon', '📌 ')}{self.tab_def.get('label', 'Onglet personnalisé')}"
         lbl_t = QLabel(f"<b>{title}</b>")
-        lbl_t.setStyleSheet(f"font-size: 12.5pt; color: {COLORS.get('primary_dark', '#1E3A8A')};")
+        lbl_t.setStyleSheet(f"font-size: 12.5pt; color: {COLORS.get('primary', '#2563EB')};")
         hdr.addWidget(lbl_t)
         hdr.addStretch()
 
@@ -1113,7 +1113,7 @@ class CustomTabWidgetQt(QWidget):
             "global": "🌐 Données globales",
         }
         self._lbl_scope = QLabel(scope_lbl_map.get(self.tab_def.get("scope", "societe"), ""))
-        self._lbl_scope.setStyleSheet("color:#64748B; font-size:9pt; font-style:italic;")
+        self._lbl_scope.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:9pt; font-style:italic;")
         hdr.addWidget(self._lbl_scope)
         vl.addLayout(hdr)
 
@@ -1125,7 +1125,7 @@ class CustomTabWidgetQt(QWidget):
             fl = QFormLayout(form_host)
             empty = QLabel("Aucun champ configuré pour cet onglet. Ajoutez des champs dans Outils → 🎨 Studio Interface.")
             empty.setWordWrap(True)
-            empty.setStyleSheet("color:#64748B; font-style:italic; padding:12px;")
+            empty.setStyleSheet(f"color:{COLORS['text_secondary']}; font-style:italic; padding:12px;")
             fl.addRow(empty)
         elif use_canvas:
             max_x, max_y = 640, 420
@@ -1147,7 +1147,7 @@ class CustomTabWidgetQt(QWidget):
                     bv = QVBoxLayout(box)
                     bv.setContentsMargins(2, 2, 2, 2)
                     ed: QWidget = QLabel(f"<b>{lbl}</b>")
-                    ed.setStyleSheet(f"color:{COLORS.get('primary_dark', '#1E3A8A')}; font-size:11pt;")
+                    ed.setStyleSheet(f"color:{COLORS.get('primary', '#2563EB')}; font-size:11pt;")
                     bv.addWidget(ed)
                 elif ftype == "section":
                     bv = QVBoxLayout(box)
@@ -1157,7 +1157,7 @@ class CustomTabWidgetQt(QWidget):
                     sec_lbl.setStyleSheet(f"color:{COLORS.get('primary', '#2563EB')}; font-size:10pt;")
                     line = QFrame()
                     line.setFrameShape(QFrame.Shape.HLine)
-                    line.setStyleSheet("color:#CBD5E1;")
+                    line.setStyleSheet(f"color:{COLORS['border']};")
                     bv.addWidget(sec_lbl)
                     bv.addWidget(line)
                 elif ftype == "image":
@@ -1171,7 +1171,7 @@ class CustomTabWidgetQt(QWidget):
                         img_lbl.setPixmap(pm.scaled(max(24, fw - 8), max(24, fh - 8), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
                     else:
                         img_lbl.setText(f"🖼️ {lbl}\n(Image introuvable)")
-                        img_lbl.setStyleSheet("border:1px dashed #94A3B8; border-radius:6px; color:#64748B; background:#F8FAFC;")
+                        img_lbl.setStyleSheet(f"border:1px dashed {COLORS['text_muted']}; border-radius:6px; color:{COLORS['text_secondary']}; background:{COLORS['surface_alt']};")
                     if f.get("tooltip"):
                         img_lbl.setToolTip(str(f["tooltip"]))
                     bv.addWidget(img_lbl)
@@ -1197,13 +1197,13 @@ class CustomTabWidgetQt(QWidget):
                     bv.setContentsMargins(0, 0, 0, 0)
                     bg_c = str(f.get("options") or "").strip()
                     if not (bg_c.startswith("#") and len(bg_c) == 7):
-                        bg_c = "#F8FAFC"
+                        bg_c = COLORS['surface_alt']
                     card_fr = QFrame()
-                    card_fr.setStyleSheet(f"QFrame{{background:{bg_c}; border:1.5px solid #CBD5E1; border-radius:8px;}}")
+                    card_fr.setStyleSheet(f"QFrame{{background:{bg_c}; border:1.5px solid {COLORS['border']}; border-radius:8px;}}")
                     cv = QVBoxLayout(card_fr)
                     cv.setContentsMargins(10, 8, 10, 8)
                     c_hdr = QLabel(f"<b>{lbl}</b>")
-                    c_hdr.setStyleSheet(f"color:{COLORS.get('primary_dark', '#1E3A8A')}; border:none; background:transparent;")
+                    c_hdr.setStyleSheet(f"color:{COLORS.get('primary', '#2563EB')}; border:none; background:transparent;")
                     cv.addWidget(c_hdr)
                     cv.addStretch()
                     bv.addWidget(card_fr)
@@ -1236,7 +1236,7 @@ class CustomTabWidgetQt(QWidget):
                     elif ftype == "formula":
                         ed = QLineEdit()
                         ed.setReadOnly(True)
-                        ed.setStyleSheet("background:#F1F5F9; font-weight:bold; color:#0F766E;")
+                        ed.setStyleSheet(f"background:{COLORS['surface_alt']}; font-weight:bold; color:{COLORS['success']};")
                         self._formulas.append((key, str(f.get("options") or f.get("default") or ""), ed))
                     else:
                         ed = QLineEdit()
@@ -1248,7 +1248,7 @@ class CustomTabWidgetQt(QWidget):
                         self._required_keys[key] = lbl
                     lbl_txt = f"{lbl} <span style='color:#DC2626;'>*</span> :" if is_req else f"{lbl} :"
                     lb = QLabel(lbl_txt)
-                    lb.setStyleSheet("font-weight:600; font-size:9pt; color:#334155;")
+                    lb.setStyleSheet(f"font-weight:600; font-size:9pt; color:{COLORS['text_primary']};")
                     if lbl_pos in ("left", "right"):
                         bh = QHBoxLayout(box)
                         bh.setContentsMargins(2, 2, 2, 2)
@@ -1278,7 +1278,7 @@ class CustomTabWidgetQt(QWidget):
                 ftype = f.get("type", "text")
                 if ftype == "label":
                     lb = QLabel(f"<b>{lbl}</b>")
-                    lb.setStyleSheet(f"color:{COLORS.get('primary_dark', '#1E3A8A')}; font-size:11pt;")
+                    lb.setStyleSheet(f"color:{COLORS.get('primary', '#2563EB')}; font-size:11pt;")
                     fl.addRow(lb)
                     continue
                 if ftype == "multiline":
@@ -1308,7 +1308,7 @@ class CustomTabWidgetQt(QWidget):
 
         foot = QHBoxLayout()
         self._lbl_status = QLabel("")
-        self._lbl_status.setStyleSheet("color:#0F766E; font-weight:600; font-size:9pt;")
+        self._lbl_status.setStyleSheet(f"color:{COLORS['success']}; font-weight:600; font-size:9pt;")
         foot.addWidget(self._lbl_status)
         foot.addStretch()
         btn_save = QPushButton("💾 Enregistrer")
@@ -1387,5 +1387,5 @@ class CustomTabWidgetQt(QWidget):
             self._lbl_status.setText(f"⚠️ Champs obligatoires manquants : {', '.join(missing_req)}")
             return
         save_custom_tab_values(self.tab_def["id"], self._scope_key(), vals, path=self._data_path)
-        self._lbl_status.setStyleSheet("color:#0F766E; font-weight:600; font-size:9pt;")
+        self._lbl_status.setStyleSheet(f"color:{COLORS['success']}; font-weight:600; font-size:9pt;")
         self._lbl_status.setText("✅ Données enregistrées.")

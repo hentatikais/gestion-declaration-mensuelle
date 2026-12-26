@@ -703,7 +703,8 @@ class _SelectCertificatDialog(QDialog):
             for ci, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 if score >= 2:
-                    it.setBackground(QColor("#ECFDF5"))
+                    it.setBackground(QColor("#064E3B" if COLORS['bg'] == "#020617" else "#ECFDF5"))
+                    it.setForeground(QColor(COLORS['text_primary']))
                 self._table.setItem(r, ci, it)
         if scored:
             self._table.selectRow(0)
@@ -798,7 +799,8 @@ class _SelectFactureDialog(QDialog):
             for ci, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 if score >= 2:
-                    it.setBackground(QColor("#ECFDF5"))
+                    it.setBackground(QColor("#064E3B" if COLORS['bg'] == "#020617" else "#ECFDF5"))
+                    it.setForeground(QColor(COLORS['text_primary']))
                 self._table.setItem(r, ci, it)
         if scored:
             self._table.selectRow(0)
@@ -1288,17 +1290,17 @@ class _RapprochementTejDialog(QDialog):
         def make_card(title, value, subtext, bg_color, text_color):
             frame = QFrame()
             frame.setStyleSheet(
-                f"background:{bg_color};border-radius:8px;padding:10px;border:1px solid #ced4da;"
+                f"background:{bg_color};border-radius:8px;padding:10px;border:1px solid {COLORS['border']};"
             )
             fl = QVBoxLayout(frame)
             fl.setContentsMargins(8, 6, 8, 6)
             fl.setSpacing(2)
             lbl_t = QLabel(title)
-            lbl_t.setStyleSheet("font-size:9pt;font-weight:600;color:#495057;")
+            lbl_t.setStyleSheet(f"font-size:9pt;font-weight:600;color:{COLORS['text_secondary']};background:transparent;border:none;")
             lbl_v = QLabel(value)
-            lbl_v.setStyleSheet(f"font-size:14pt;font-weight:bold;color:{text_color};")
+            lbl_v.setStyleSheet(f"font-size:14pt;font-weight:bold;color:{text_color};background:transparent;border:none;")
             lbl_s = QLabel(subtext)
-            lbl_s.setStyleSheet("font-size:8pt;color:#6c757d;")
+            lbl_s.setStyleSheet(f"font-size:8pt;color:{COLORS['text_muted']};background:transparent;border:none;")
             fl.addWidget(lbl_t)
             fl.addWidget(lbl_v)
             fl.addWidget(lbl_s)
@@ -1308,7 +1310,7 @@ class _RapprochementTejDialog(QDialog):
             "📋 Factures ≥ 1000 DT",
             f"{n_achats}",
             f"Total : {tot_achats:,.3f} D TTC",
-            "#F1F5F9", "#1E293B"
+            COLORS['surface_alt'], COLORS['text_primary']
         )
         cards_layout.addWidget(f1)
 
@@ -1316,7 +1318,7 @@ class _RapprochementTejDialog(QDialog):
             "✅ Certificats Rapprochés",
             f"{n_conformes}",
             f"🔒 {n_valides} validé(s) · ⚡ {n_auto} auto à valider",
-            "#ECFDF5", "#065F46"
+            COLORS['success_light'], COLORS['success']
         )
         cards_layout.addWidget(f2)
 
@@ -1324,8 +1326,8 @@ class _RapprochementTejDialog(QDialog):
             "❌ Certificats Manquants",
             f"{n_manquants}",
             f"Montant : {tot_manquants:,.3f} D TTC",
-            "#FEF2F2" if n_manquants > 0 else "#F8FAFC",
-            "#991B1B" if n_manquants > 0 else "#64748B"
+            COLORS['error_light'] if n_manquants > 0 else COLORS['surface_alt'],
+            COLORS['error'] if n_manquants > 0 else COLORS['text_secondary']
         )
         cards_layout.addWidget(f3)
 
@@ -1333,7 +1335,7 @@ class _RapprochementTejDialog(QDialog):
             "💰 Total Retenues TEJ",
             f"{tot_retenues:,.3f} D",
             f"{len(self.retenue_details)} certificats",
-            "#EFF6FF", "#1E40AF"
+            COLORS['info_light'], COLORS['info']
         )
         cards_layout.addWidget(f4)
         vl.addLayout(cards_layout)
@@ -2161,8 +2163,9 @@ class FacturesTabQt(QWidget):
         # Filtres Avancés
         filter_box = QGroupBox("🔍 Filtres Avancés")
         filter_box.setStyleSheet(
-            "QGroupBox { font-weight: bold; border: 1px solid #ced4da; border-radius: 6px; margin-top: 10px; background-color: #f8f9fa; }"
-            "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; color: #495057; }"
+            f"QGroupBox {{ font-weight: bold; border: 1px solid {COLORS['border']}; border-radius: 6px; "
+            f"margin-top: 10px; background-color: {COLORS['surface']}; color: {COLORS['text_primary']}; }}"
+            f"QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 5px; color: {COLORS['text_secondary']}; }}"
         )
         fl = QHBoxLayout(filter_box)
         fl.setSpacing(10)
@@ -2257,8 +2260,8 @@ class FacturesTabQt(QWidget):
         self._btn_reset_achat = QPushButton("✖ Effacer")
         self._btn_reset_achat.setToolTip("Réinitialiser tous les filtres d'achat")
         self._btn_reset_achat.setStyleSheet(
-            "QPushButton { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; border-radius: 4px; padding: 5px 10px; font-weight: bold; }"
-            "QPushButton:hover { background: #e2e8f0; color: #0f172a; }"
+            f"QPushButton {{ background: {COLORS['surface_alt']}; color: {COLORS['text_primary']}; border: 1px solid {COLORS['border']}; border-radius: 4px; padding: 5px 10px; font-weight: bold; }}"
+            f"QPushButton:hover {{ background: {COLORS['hover_bg']}; color: {COLORS['text_primary']}; }}"
         )
         self._btn_reset_achat.clicked.connect(self._reset_filter_achat)
         fl.addWidget(self._btn_reset_achat)
@@ -2329,8 +2332,9 @@ class FacturesTabQt(QWidget):
         # Filtres Avancés
         filter_box = QGroupBox("🔍 Filtres Avancés")
         filter_box.setStyleSheet(
-            "QGroupBox { font-weight: bold; border: 1px solid #ced4da; border-radius: 6px; margin-top: 10px; background-color: #f8f9fa; }"
-            "QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 5px; color: #495057; }"
+            f"QGroupBox {{ font-weight: bold; border: 1px solid {COLORS['border']}; border-radius: 6px; "
+            f"margin-top: 10px; background-color: {COLORS['surface']}; color: {COLORS['text_primary']}; }}"
+            f"QGroupBox::title {{ subcontrol-origin: margin; left: 10px; padding: 0 5px; color: {COLORS['text_secondary']}; }}"
         )
         fl = QHBoxLayout(filter_box)
         fl.setSpacing(20)
@@ -2415,8 +2419,8 @@ class FacturesTabQt(QWidget):
         self._btn_reset_vente = QPushButton("✖ Effacer")
         self._btn_reset_vente.setToolTip("Réinitialiser tous les filtres de vente")
         self._btn_reset_vente.setStyleSheet(
-            "QPushButton { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; border-radius: 4px; padding: 5px 10px; font-weight: bold; }"
-            "QPushButton:hover { background: #e2e8f0; color: #0f172a; }"
+            f"QPushButton {{ background: {COLORS['surface_alt']}; color: {COLORS['text_primary']}; border: 1px solid {COLORS['border']}; border-radius: 4px; padding: 5px 10px; font-weight: bold; }}"
+            f"QPushButton:hover {{ background: {COLORS['hover_bg']}; color: {COLORS['text_primary']}; }}"
         )
         self._btn_reset_vente.clicked.connect(self._reset_filter_vente)
         fl.addWidget(self._btn_reset_vente)
@@ -2570,19 +2574,20 @@ class FacturesTabQt(QWidget):
         # Propagation aux boutons
         btns = [
             self._btn_add_achat, self._btn_edit_achat, self._btn_del_achat,
-            self._btn_import_achat, self._btn_exp_achat, self._btn_pdf_achat, self._btn_print_achat,
+            self._btn_import_achat, getattr(self, "_btn_sage100_achat", None),
+            self._btn_exp_achat, self._btn_pdf_achat, self._btn_print_achat,
             self._btn_add_vente, self._btn_edit_vente, self._btn_del_vente,
             self._btn_detail_vente, self._btn_import_vente, self._btn_sage100_vente,
             self._btn_exp_vente, self._btn_pdf_vente, self._btn_print_vente
         ]
         for b in btns:
-            if hasattr(b, "_style_type"):
+            if b is not None and hasattr(b, "_style_type"):
                 self._apply_btn_style(b, b._style_type)
         
-        # Rafraîchir les tableaux (alternance de lignes)
-        self._achat_table.viewport().update()
-        self._vente_table.viewport().update()
-        self._fodec_table.viewport().update()
+        # Rafraîchir les tableaux (alternance de lignes + styles)
+        for tbl in (self._achat_table, self._vente_table, self._fodec_table):
+            self._apply_table_style(tbl)
+            tbl.viewport().update()
         if hasattr(self, '_achat_total_table'):
             self._achat_total_table.viewport().update()
         if hasattr(self, '_vente_total_table'):
@@ -2665,7 +2670,63 @@ class FacturesTabQt(QWidget):
         return nom.strip().replace(" ", "_")[:30] or "societe"
 
     @staticmethod
-    def _make_table(cols: list) -> MultiSortTableWidget:
+    def _apply_table_style(t: MultiSortTableWidget) -> None:
+        t.setStyleSheet(f"""
+            QTableWidget {{
+                border: 1px solid {COLORS['border']};
+                background: {COLORS['bg']};
+                selection-background-color: #2563eb;
+                selection-color: #ffffff;
+            }}
+            QTableWidget::item:selected {{
+                background-color: #2563eb !important;
+                color: #ffffff !important;
+            }}
+            QTableWidget::item:selected:active {{
+                background-color: #2563eb !important;
+                color: #ffffff !important;
+            }}
+            QTableWidget::item:selected:!active {{
+                background-color: #2563eb !important;
+                color: #ffffff !important;
+            }}
+            QHeaderView::section {{
+                background:{COLORS['surface']};
+                font-weight:bold; 
+                padding:4px;
+                border:1px solid {COLORS['border']};
+                color: {COLORS['text_secondary']};
+            }}
+            QScrollBar:vertical {{
+                background: {COLORS['surface_alt']};
+                width: 12px;
+                border-radius: 6px;
+                margin: 0px;
+            }}
+            QScrollBar::handle:vertical {{
+                background: {COLORS['text_muted']};
+                min-height: 24px;
+                border-radius: 5px;
+                margin: 1px;
+            }}
+            QScrollBar::handle:vertical:hover {{
+                background: {COLORS['primary']};
+            }}
+            QScrollBar::handle:vertical:pressed {{
+                background: {COLORS['primary_dark']};
+            }}
+            QScrollBar::add-line:vertical,
+            QScrollBar::sub-line:vertical {{
+                height: 0px;
+            }}
+            QScrollBar::add-page:vertical,
+            QScrollBar::sub-page:vertical {{
+                background: none;
+            }}
+        """)
+
+    @classmethod
+    def _make_table(cls, cols: list) -> MultiSortTableWidget:
         raw_headers = [c[0] for c in cols]
         t = MultiSortTableWidget(0, len(cols), raw_headers)
         t.set_raw_headers(raw_headers)
@@ -2695,59 +2756,7 @@ class FacturesTabQt(QWidget):
         pal.setColor(QPalette.ColorGroup.Inactive, QPalette.ColorRole.HighlightedText, highlight_text)
         t.setPalette(pal)
 
-        t.setStyleSheet(f"""
-            QTableWidget {{
-                border: 1px solid {COLORS['border']};
-                background: {COLORS['bg']};
-                selection-background-color: #2563eb;
-                selection-color: #ffffff;
-            }}
-            QTableWidget::item:selected {{
-                background-color: #2563eb !important;
-                color: #ffffff !important;
-            }}
-            QTableWidget::item:selected:active {{
-                background-color: #2563eb !important;
-                color: #ffffff !important;
-            }}
-            QTableWidget::item:selected:!active {{
-                background-color: #2563eb !important;
-                color: #ffffff !important;
-            }}
-            QHeaderView::section {{
-                background:{COLORS['surface']};
-                font-weight:bold; 
-                padding:4px;
-                border:1px solid {COLORS['border']};
-                color: {COLORS['text_secondary']};
-            }}
-            QScrollBar:vertical {{
-                background: #f1f5f9;
-                width: 12px;
-                border-radius: 6px;
-                margin: 0px;
-            }}
-            QScrollBar::handle:vertical {{
-                background: #94a3b8;
-                min-height: 24px;
-                border-radius: 5px;
-                margin: 1px;
-            }}
-            QScrollBar::handle:vertical:hover {{
-                background: #2563eb;
-            }}
-            QScrollBar::handle:vertical:pressed {{
-                background: #1d4ed8;
-            }}
-            QScrollBar::add-line:vertical,
-            QScrollBar::sub-line:vertical {{
-                height: 0px;
-            }}
-            QScrollBar::add-page:vertical,
-            QScrollBar::sub-page:vertical {{
-                background: none;
-            }}
-        """)
+        cls._apply_table_style(t)
         return t
 
     @staticmethod

@@ -790,6 +790,8 @@ class MainWindowQt(QMainWindow):
         logger.info("_open_import_excel: ouverture dialog import")
         if not self._require_write():
             return
+        if self.current_declaration and not self._require_unlocked_declaration():
+            return
         if not self.current_societe:
             styled_warning(self, "Attention", "Veuillez sélectionner une société.")
             return
@@ -1579,8 +1581,8 @@ class MainWindowQt(QMainWindow):
         if new_p != cfm_p:
             styled_warning(self, "Erreur", "Les deux nouveaux mots de passe ne correspondent pas.")
             return
-        if len(new_p) < 6:
-            styled_warning(self, "Erreur", "Le nouveau mot de passe doit contenir au moins 6 caractères.")
+        if len(new_p) < 8:
+            styled_warning(self, "Erreur", "Le nouveau mot de passe doit contenir au moins 8 caractères.")
             return
         # Vérifier l'ancien mot de passe
         verified = self.db_manager.authenticate_user(self.current_user.username, old_p)
@@ -1594,7 +1596,9 @@ class MainWindowQt(QMainWindow):
             styled_critical(self, "Erreur", msg)
 
     def _open_beneficiaires(self):
-
+        from compat_bridge import require_feature
+        if not require_feature("tiers", self):
+            return
         if not self.current_societe:
             styled_warning(self, "Attention", "Veuillez sélectionner une société.")
             return
@@ -1608,6 +1612,9 @@ class MainWindowQt(QMainWindow):
 
     def _generate_dec_employeur(self):
         """Génère la déclaration employeur sur le template officiel DEC_EMPL_2022.pdf."""
+        from compat_bridge import require_feature
+        if not require_feature("export_tej", self):
+            return
         try:
             from dec_employeur_pdf import DecEmployeurDialog
             DecEmployeurDialog.generate_and_open(
@@ -1623,6 +1630,9 @@ class MainWindowQt(QMainWindow):
 
     def _open_documents_salaries(self, initial_tab: int = 0):
         """Ouvre le dialogue des formulaires officiels salariés sur l'imprimé demandé (0=IRPP, 1=N45, 2=AT18, 3=P02)."""
+        from compat_bridge import require_feature
+        if not require_feature("paie", self):
+            return
         if not self.current_societe:
             styled_warning(self, "Attention", "Veuillez sélectionner une société.")
             return
@@ -1777,6 +1787,9 @@ class MainWindowQt(QMainWindow):
 
     def _open_immobilisations(self):
         """Ouvre le registre des Immobilisations & Amortissements (Phase 2)."""
+        from compat_bridge import require_feature
+        if not require_feature("etat_resultat", self, write=True):
+            return
         try:
             from immobilisations_dialog_qt import ImmobilisationsDialogQt
             soc_id = self._get_active_societe_id()
@@ -1788,6 +1801,9 @@ class MainWindowQt(QMainWindow):
 
     def _open_charges_diverses(self):
         """Ouvre le registre des Frais Généraux, Charges Financières & Autres Produits (Phase 2)."""
+        from compat_bridge import require_feature
+        if not require_feature("etat_resultat", self):
+            return
         try:
             from charges_diverses_dialog_qt import ChargesDiversesDialogQt
             soc_id = self._get_active_societe_id()
@@ -1799,6 +1815,9 @@ class MainWindowQt(QMainWindow):
 
     def _open_contrats_location(self):
         """Ouvre la gestion des Contrats de Location (Charges & Produits)."""
+        from compat_bridge import require_feature
+        if not require_feature("reglements", self, write=True):
+            return
         try:
             soc_id = self._get_active_societe_id()
             if not soc_id:
@@ -1820,6 +1839,9 @@ class MainWindowQt(QMainWindow):
 
     def _open_echeancier_loyers(self):
         """Ouvre l'Échéancier & Règlements mensuels des Loyers (Charges & Produits)."""
+        from compat_bridge import require_feature
+        if not require_feature("reglements", self):
+            return
         try:
             soc_id = self._get_active_societe_id()
             if not soc_id:
@@ -2040,7 +2062,8 @@ class MainWindowQt(QMainWindow):
 
     def _merge_all_tiers_duplicates(self):
         """Lance la fusion automatique de tous les doublons de tiers pour la société courante."""
-        if not self._require_write():
+        from compat_bridge import require_feature
+        if not require_feature("tiers", self, write=True):
             return
         try:
             from msgbox_qt import styled_info
@@ -2163,6 +2186,9 @@ class MainWindowQt(QMainWindow):
 
     def _open_coords_editor(self, initial_tab: int = 0):
         """Ouvre la section demandée du Studio Interface (sans onglets, accès via sous-menus)."""
+        from compat_bridge import require_feature
+        if not require_feature("parametres", self, write=True):
+            return
         try:
             from ui_studio_dialog_qt import UiStudioDialogQt
             if not hasattr(self, "_coords_editor_dlg") or not self._coords_editor_dlg.isVisible():
@@ -2322,6 +2348,7 @@ class MainWindowQt(QMainWindow):
         logo = QWidget()
         logo.setFixedHeight(64)
         logo.setStyleSheet(f"background:{COLORS['primary_dark']};border-bottom:1px solid rgba(255,255,255,0.1);")
+        self._logo_widget = logo
         ll = QHBoxLayout(logo)
         ll.setContentsMargins(12, 0, 8, 0)
         self._logo_lbl = QLabel("📋 GestionDecl.")
@@ -2378,7 +2405,7 @@ class MainWindowQt(QMainWindow):
         hl.setContentsMargins(20, 0, 20, 0)
         self._page_title = QLabel(tr("Sociétés"))
         self._page_title.setStyleSheet(
-            f"color:{COLORS['primary_dark']};font-size:14pt;font-weight:700;background:transparent;")
+            f"color:{COLORS['primary']};font-size:14pt;font-weight:700;background:transparent;")
         hl.addWidget(self._page_title)
         hl.addStretch()
 
@@ -2402,7 +2429,7 @@ class MainWindowQt(QMainWindow):
         self._header_period_lbl = QLabel("—")
         self._header_period_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self._header_period_lbl.setStyleSheet(
-            f"color:{COLORS['primary_dark']};font-size:9pt;font-weight:700;"
+            f"color:{COLORS['primary']};font-size:9pt;font-weight:700;"
             "background:transparent;padding:0 6px;")
         self._header_period_lbl.setMinimumWidth(90)
         hl.addWidget(self._header_period_lbl)
@@ -2528,10 +2555,13 @@ class MainWindowQt(QMainWindow):
         self._refresh_menu_bar_style()
         self._refresh_status_bar_style()
         self._sidebar.setStyleSheet(f"background:{COLORS['sidebar_bg']}; border-right: 1px solid {COLORS['border']};")
+        if hasattr(self, '_logo_widget'):
+            self._logo_widget.setStyleSheet(
+                f"background:{COLORS['primary_dark']};border-bottom:1px solid rgba(255,255,255,0.1);")
         self._logo_lbl.setStyleSheet("color:white; font-size:13pt; font-weight:700; background:transparent;")
         self._section_lbl.setStyleSheet(
-            f"color:{COLORS['text_secondary']}; font-size:8pt; font-weight:600; "
-            f"letter-spacing:1px; background:transparent;")
+            "color:rgba(255,255,255,0.45); font-size:8pt; font-weight:600; "
+            "letter-spacing:1px; background:transparent;")
         
         # Titre de la page et étiquette d'en-tête
         self._page_title.setStyleSheet(
@@ -2539,7 +2569,7 @@ class MainWindowQt(QMainWindow):
         self._header_soc_lbl.setStyleSheet(
             f"color:{COLORS['text_secondary']}; font-size:9pt; background:transparent;")
         self._header_period_lbl.setStyleSheet(
-            f"color:{COLORS['primary_dark']};font-size:9pt;font-weight:700;"
+            f"color:{COLORS['primary']};font-size:9pt;font-weight:700;"
             "background:transparent;padding:0 6px;")
         self._header_total_lbl.setStyleSheet(
             f"color:{COLORS['text_secondary']}; font-size:9pt; background:transparent;")
@@ -2573,17 +2603,10 @@ class MainWindowQt(QMainWindow):
         # Mise à jour de la barre de statut (Status Chips)
         self._status_societe.refresh_theme()
         if hasattr(self, '_status_msg'):
-             self._status_msg.setStyleSheet(f"color:{COLORS['text_primary']};background:transparent;")
-        
-        # PROPAGATION AUX ONGLETS
-        for i in range(self._stack.count()):
-             tab = self._stack.widget(i)
-             if hasattr(tab, "refresh_theme"):
-                  tab.refresh_theme()
+             self._status_msg.setStyleSheet("color:white;background:transparent;")
         
         # ✅ Forcer le re-polish QSS récursivement sur TOUS les widgets enfants
-        # (QTableWidget, QHeaderView, etc. ne se rafraîchissent pas automatiquement
-        # après un app.setStyleSheet() dynamique sans cet appel explicite).
+        # (propage aussi refresh_theme() à tous les onglets sans double appel).
         refresh_all_themes(self, force_repaint=False)
         
         # Forcer le recalcul du style sur toute la fenêtre
@@ -2949,7 +2972,7 @@ class MainWindowQt(QMainWindow):
         if not self._require_write():
             return
         from models import StatutDeclaration
-        if getattr(self.current_declaration, "statut", None) in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+        if getattr(self.current_declaration, "statut", None) in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
             styled_warning(
                 self,
                 "Déclaration verrouillée",
@@ -2989,6 +3012,7 @@ class MainWindowQt(QMainWindow):
                     dm = session.query(DeclarationMensuelle).filter_by(id=self.current_declaration.id).first()
                     if dm:
                         tot = dm.calculate_total()
+                        dm.montant_total = tot
                         self.current_declaration.montant_total = tot
                         self._update_status_bar(self.current_declaration)
             except Exception as e:

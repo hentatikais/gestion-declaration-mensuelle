@@ -37,6 +37,7 @@ from PySide6.QtCore import Qt, Signal, Slot, QDate, QModelIndex, QSize
 from PySide6.QtGui import QFont, QStandardItemModel, QStandardItem
 
 from base_dialog_qt import BaseDialogQt
+from msgbox_qt import styled_warning
 from theme_qt import apply_calendar_style, COLORS
 from calculatrice_qt import get_calculator_icon
 
@@ -425,9 +426,9 @@ class AchatFactureDialogQt(BaseDialogQt):
             btn_calc.setFixedSize(28, 28)
             btn_calc.setToolTip("Ouvrir la calculatrice")
             btn_calc.setStyleSheet(
-                "QPushButton { border: 1px solid #ced4da; border-radius: 4px; "
+                f"QPushButton {{ border: 1px solid {COLORS['border']}; border-radius: 4px; "
                 "background: transparent; padding: 2px; }"
-                "QPushButton:hover { background: #e9ecef; border-color: #3b82f6; }"
+                f"QPushButton:hover {{ background: {COLORS['hover_bg']}; border-color: {COLORS['primary']}; }}"
             )
             btn_calc.clicked.connect(lambda checked, s=spin: self._open_calc(s))
             taux_grid.addWidget(btn_calc, r, 4,
@@ -473,7 +474,7 @@ class AchatFactureDialogQt(BaseDialogQt):
 
         self._lbl_regl_rapprochement = QLabel("❌ Non rapprochée")
         self._lbl_regl_rapprochement.setWordWrap(True)
-        self._lbl_regl_rapprochement.setStyleSheet("color: #64748B; font-weight: 600;")
+        self._lbl_regl_rapprochement.setStyleSheet(f"color: {COLORS['text_secondary']}; font-weight: 600;")
         regl_layout.addRow("Rapprochement RS / TEJ :", self._lbl_regl_rapprochement)
 
         self._lbl_regl_net = QLabel("0.000 D")
@@ -637,7 +638,7 @@ class AchatFactureDialogQt(BaseDialogQt):
 
             self._nav_lbl = QLabel()
             self._nav_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            self._nav_lbl.setStyleSheet("color:#495057; font-weight:bold; min-width:90px;")
+            self._nav_lbl.setStyleSheet(f"color:{COLORS['text_primary']}; font-weight:bold; min-width:90px;")
 
             self._btn_next = QPushButton("Suivant ►")
             self._btn_next.setMinimumWidth(110)
@@ -1302,7 +1303,7 @@ class AchatFactureDialogQt(BaseDialogQt):
         is_rapp = bool(getattr(f_obj, "is_rapproche_tej", False)) if f_obj is not None else False
         if not rd_id and not is_rapp:
             self._lbl_regl_rapprochement.setText("❌ Non rapprochée (RS non encore déduite du solde fournisseur)")
-            self._lbl_regl_rapprochement.setStyleSheet("color: #64748B; font-weight: 600;")
+            self._lbl_regl_rapprochement.setStyleSheet(f"color: {COLORS['text_secondary']}; font-weight: 600;")
             return
 
         tej_conf = ""
@@ -1808,16 +1809,20 @@ class AchatFactureDialogQt(BaseDialogQt):
 
     # ── Collecte données ─────────────────────────────────────────────────────
     def _collect_data(self) -> dict:
-        b0  = self._base_0_spin.value()
-        b7  = self._base_7_spin.value()
-        b13 = self._base_13_spin.value()
-        b19 = self._base_19_spin.value()
-        t7  = round(b7  * 0.07, 3)
-        t13 = round(b13 * 0.13, 3)
-        t19 = round(b19 * 0.19, 3)
-        ht  = round(b0 + b7 + b13 + b19, 3)
-        tva = round(t7 + t13 + t19, 3)
-        timbre = round(self._timbre_spin.value(), 3)
+        from decimal import Decimal
+        from ui_components_qt import to_decimal
+        b0_d  = to_decimal(self._base_0_spin.value())
+        b7_d  = to_decimal(self._base_7_spin.value())
+        b13_d = to_decimal(self._base_13_spin.value())
+        b19_d = to_decimal(self._base_19_spin.value())
+        t7_d  = to_decimal(b7_d  * Decimal("0.07"))
+        t13_d = to_decimal(b13_d * Decimal("0.13"))
+        t19_d = to_decimal(b19_d * Decimal("0.19"))
+        b0, b7, b13, b19 = float(b0_d), float(b7_d), float(b13_d), float(b19_d)
+        t7, t13, t19 = float(t7_d), float(t13_d), float(t19_d)
+        ht  = float(to_decimal(b0_d + b7_d + b13_d + b19_d))
+        tva = float(to_decimal(t7_d + t13_d + t19_d))
+        timbre = float(to_decimal(self._timbre_spin.value()))
         qd = self._date_edit.date()
 
         # Option 3 : recharger le tiers frais pour lire son nom, ou fallback texte

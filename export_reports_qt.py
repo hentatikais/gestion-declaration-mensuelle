@@ -81,7 +81,7 @@ class ExportReportsWidget(QWidget):
 
         title = QLabel("Export & Rapports")
         title.setStyleSheet(
-            f"color:{COLORS['primary_dark']}; font-size:14pt; font-weight:700;")
+            f"color:{COLORS['primary']}; font-size:14pt; font-weight:700;")
         vl.addWidget(title)
 
         grid = QGridLayout()
@@ -195,13 +195,13 @@ class ExportReportsWidget(QWidget):
                 def fmt(v):
                     """Formate une valeur numérique pour l'affichage."""
                     try: return f"{float(v or 0):.3f}"
-                    except: return "0.000"
+                    except (TypeError, ValueError): return "0.000"
 
                 def fmt_date(dt):
                     """Formate une date pour l'affichage."""
                     try:
                         return dt.strftime("%d/%m/%Y") if dt else ""
-                    except: return ""
+                    except (AttributeError, TypeError, ValueError): return ""
 
                 def add(type_, num, date, lib, compte, cod, debit, credit):
                     """Ajoute un élément à la collection."""
@@ -457,9 +457,20 @@ class ExportReportsWidget(QWidget):
     # ── Import Classeur1 ──────────────────────────────────────────────────────
     @Slot()
     def _import_classeur1(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         decl = self.get_current_declaration()
         if not decl:
             styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+            return
+        from models import StatutDeclaration
+        st = getattr(decl, "statut", None)
+        if st in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
+            styled_warning(
+                self, "Déclaration verrouillée",
+                f"Impossible d'importer dans une déclaration {st.value}."
+            )
             return
 
         path, _ = QFileDialog.getOpenFileName(

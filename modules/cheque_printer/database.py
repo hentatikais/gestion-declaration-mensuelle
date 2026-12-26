@@ -986,23 +986,98 @@ def update_document(doc_id: int, compte_id: Optional[int], tiers_id: Optional[in
                     date_emission: Optional[str], date_echeance: Optional[str],
                     lieu: Optional[str], motif: Optional[str],
                     donnees_extra: Optional[dict] = None, lignes: Optional[list] = None) -> None:
-    from models import CpDocument
+    from datetime import date as _date
+    from models import CpDocument, FactureAchat
     with _session_scope() as s:
         d = s.query(CpDocument).filter_by(id=doc_id).first()
         if not d:
             return
+        old_montant = round(float(d.montant or 0.0), 3)
+        old_numero = (d.numero or "").strip()
+        new_montant = round(float(montant), 3)
+        new_numero = (numero or "").strip()
+
+        # Extraire _allocations existantes (depuis donnees_extra ou l'ancien donnees_json)
+        extra_dict = dict(donnees_extra or {})
+        raw_allocs = extra_dict.get("_allocations")
+        if not isinstance(raw_allocs, list):
+            try:
+                prev_d = json.loads(d.donnees_json or "{}")
+                if isinstance(prev_d, dict) and isinstance(prev_d.get("_allocations"), list):
+                    raw_allocs = prev_d["_allocations"]
+                    extra_dict["_allocations"] = raw_allocs
+            except (ValueError, TypeError):
+                raw_allocs = None
+
+        if isinstance(raw_allocs, list) and raw_allocs:
+            allocs: list[list[Any]] = [
+                [int(it[0]), round(float(it[1]), 3)]
+                for it in raw_allocs
+                if isinstance(it, (list, tuple)) and len(it) >= 2
+            ]
+            if allocs:
+                new_dt = None
+                if date_emission:
+                    try:
+                        new_dt = _date.fromisoformat(date_emission[:10])
+                    except ValueError:
+                        new_dt = None
+                delta = round(new_montant - old_montant, 3)
+                # Mettre à jour les allocations en cas de changement de montant
+                if abs(delta) > 0.0005:
+                    if len(allocs) == 1:
+                        old_a = allocs[0][1]
+                        new_a = round(max(0.0, old_a + delta), 3)
+                        allocs[0][1] = new_a
+                        deltas_by_fa = {allocs[0][0]: round(new_a - old_a, 3)}
+                    else:
+                        sum_old = sum(abs(a[1]) for a in allocs)
+                        deltas_by_fa = {}
+                        rem = delta
+                        for idx_a, a in enumerate(allocs):
+                            old_a = a[1]
+                            if idx_a == len(allocs) - 1:
+                                step = round(rem, 3)
+                            else:
+                                ratio = (abs(old_a) / sum_old) if sum_old > 0.0 else (1.0 / len(allocs))
+                                step = round(delta * ratio, 3)
+                                rem = round(rem - step, 3)
+                            new_a = round(max(0.0, old_a + step), 3)
+                            a[1] = new_a
+                            deltas_by_fa[a[0]] = round(new_a - old_a, 3)
+                    extra_dict["_allocations"] = allocs
+                else:
+                    deltas_by_fa = {}
+
+                # Propager montant, date et référence aux FactureAchat liées
+                for fid, _amt in allocs:
+                    fa = s.query(FactureAchat).filter_by(id=fid).first()
+                    if fa is None:
+                        continue
+                    if fid in deltas_by_fa and abs(deltas_by_fa[fid]) > 0.0005:
+                        cur_mp = round(float(getattr(fa, "montant_paye", 0.0) or 0.0), 3)
+                        fa.montant_paye = round(max(0.0, cur_mp + deltas_by_fa[fid]), 3)
+                    if new_dt is not None:
+                        fa.date_paiement = new_dt
+                    if new_numero and hasattr(fa, "reference_paiement"):
+                        cur_ref = (getattr(fa, "reference_paiement", None) or "").strip()
+                        if not cur_ref or (old_numero and old_numero in cur_ref):
+                            fa.reference_paiement = (
+                                cur_ref.replace(old_numero, new_numero) if (old_numero and old_numero in cur_ref) else new_numero
+                            )
+
         t = _snapshot_tiers(s, tiers_id)
         c = _snapshot_compte(s, compte_id)
         d.compte_id = compte_id
         d.tiers_id = tiers_id
         d.numero = numero
-        d.montant = float(montant)
+        d.montant = new_montant
         d.montant_lettres = montant_lettres
         d.date_emission = date_emission
         d.date_echeance = date_echeance
         d.lieu = lieu
         d.motif = motif
-        d.donnees_json = json.dumps(donnees_extra or {}, ensure_ascii=False)
+        d.donnees_json = json.dumps(extra_dict, ensure_ascii=False)
         d.tiers_nom_snapshot = t["nom"]
         d.tiers_rib_snapshot = t["rib"]
         d.tiers_banque_beneficiaire_snapshot = t["banque_beneficiaire"]
@@ -1183,9 +1258,16 @@ def get_echelonnement(echelonnement_id: int) -> Optional[dict[str, Any]]:
 
 def delete_echelonnement(echelonnement_id: int, supprimer_documents: bool = False) -> None:
     from models import CpDocument, CpEchelonnement
+    doc_ids_to_del: list[int] = []
+    if supprimer_documents:
+        with _session_scope() as s:
+            doc_ids_to_del = [
+                int(d.id) for d in s.query(CpDocument).filter_by(echelonnement_id=echelonnement_id).all()
+                if d.id is not None
+            ]
+    for doc_id in doc_ids_to_del:
+        delete_document(doc_id)
     with _session_scope() as s:
-        if supprimer_documents:
-            s.query(CpDocument).filter_by(echelonnement_id=echelonnement_id).delete()
         e = s.query(CpEchelonnement).filter_by(id=echelonnement_id).first()
         if e:
             s.delete(e)

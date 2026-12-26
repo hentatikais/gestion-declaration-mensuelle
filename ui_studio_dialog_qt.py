@@ -393,7 +393,7 @@ class _VisualFormCanvas(QGraphicsView):
         self.setScene(self._scene)
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        self.setBackgroundBrush(QBrush(QColor("#E2E8F0")))
+        self.setBackgroundBrush(QBrush(QColor(COLORS["bg_secondary"])))
         self.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
         self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -1164,7 +1164,7 @@ class UiStudioDialogQt(QDialog):
         z_bar_ct = QHBoxLayout()
         z_bar_ct.setSpacing(4)
         self._lbl_ct_zoom = QLabel("100%")
-        self._lbl_ct_zoom.setStyleSheet("color:#475569; font-weight:600; font-size:8.5pt; padding:0 4px;")
+        self._lbl_ct_zoom.setStyleSheet(f"color:{COLORS['text_secondary']}; font-weight:600; font-size:8.5pt; padding:0 4px;")
         for txt_z, fn_z in [
             ("🔍 −", lambda: self._set_canvas_zoom(self._canvas, self._lbl_ct_zoom, self._canvas._zoom - 0.15)),
             ("100%", lambda: self._set_canvas_zoom(self._canvas, self._lbl_ct_zoom, 1.0)),
@@ -1172,7 +1172,7 @@ class UiStudioDialogQt(QDialog):
             ("⊡ Ajuster", lambda: self._lbl_ct_zoom.setText(f"{int(self._canvas.fit_to_view() * 100)}%")),
         ]:
             bz = QPushButton(txt_z)
-            bz.setStyleSheet(_btn_style("#E2E8F0", "#1E293B"))
+            bz.setStyleSheet(_btn_style(COLORS["bg_secondary"], COLORS["text_primary"]))
             bz.clicked.connect(fn_z)
             z_bar_ct.addWidget(bz)
         z_bar_ct.addWidget(self._lbl_ct_zoom)
@@ -1198,7 +1198,7 @@ class UiStudioDialogQt(QDialog):
         ]:
             ba = QPushButton(txt_a)
             ba.setToolTip(tip_a)
-            ba.setStyleSheet(_btn_style("#E2E8F0", "#1E293B"))
+            ba.setStyleSheet(_btn_style(COLORS["bg_secondary"], COLORS["text_primary"]))
             ba.clicked.connect(lambda _c=False, m=mode_a: self._align_ct_fields(m))
             z_bar_ct.addWidget(ba)
         z_bar_ct.addStretch()
@@ -1213,7 +1213,7 @@ class UiStudioDialogQt(QDialog):
         cb_vl.addWidget(self._canvas, stretch=1)
 
         self._lbl_ct_status = QLabel("Flèches : ±2 px · Shift+Flèches : ±10 px · Ctrl+D : Dupliquer · Ctrl+Molette : Zoom · Clic droit : Actions")
-        self._lbl_ct_status.setStyleSheet("color:#64748B; font-size:8pt; padding:2px 4px; background:#F8FAFC; border-radius:4px;")
+        self._lbl_ct_status.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:8pt; padding:2px 4px; background:{COLORS['surface_alt']}; border-radius:4px;")
         cb_vl.addWidget(self._lbl_ct_status)
         sp.addWidget(canvas_box)
 
@@ -1256,7 +1256,7 @@ class UiStudioDialogQt(QDialog):
         btn_opt_browse = QPushButton("📁")
         btn_opt_browse.setFixedWidth(32)
         btn_opt_browse.setToolTip("Choisir une image (PNG/JPG/SVG) ou un fichier local")
-        btn_opt_browse.setStyleSheet(_btn_style("#E2E8F0", "#1E293B"))
+        btn_opt_browse.setStyleSheet(_btn_style(COLORS["bg_secondary"], COLORS["text_primary"]))
         btn_opt_browse.clicked.connect(self._browse_field_option_file)
         h_opt.addWidget(self._ed_f_options, stretch=1)
         h_opt.addWidget(btn_opt_browse)
@@ -1383,10 +1383,10 @@ class UiStudioDialogQt(QDialog):
         cols_bar = QHBoxLayout()
         cols_bar.setSpacing(4)
         b_col_all = QPushButton("☑️ Tout afficher")
-        b_col_all.setStyleSheet(_btn_style("#E2E8F0", "#1E293B"))
+        b_col_all.setStyleSheet(_btn_style(COLORS["bg_secondary"], COLORS["text_primary"]))
         b_col_all.clicked.connect(lambda: self._set_all_win_cols_visible(True))
         b_col_none = QPushButton("⬜ Tout masquer")
-        b_col_none.setStyleSheet(_btn_style("#E2E8F0", "#1E293B"))
+        b_col_none.setStyleSheet(_btn_style(COLORS["bg_secondary"], COLORS["text_primary"]))
         b_col_none.clicked.connect(lambda: self._set_all_win_cols_visible(False))
         cols_bar.addWidget(b_col_all)
         cols_bar.addWidget(b_col_none)
@@ -1444,7 +1444,7 @@ class UiStudioDialogQt(QDialog):
             ("👁️ Aperçu réel", self._preview_selected_window_live),
         ]:
             bz = QPushButton(txt_z)
-            bz.setStyleSheet(_btn_style("#E2E8F0", "#1E293B"))
+            bz.setStyleSheet(_btn_style(COLORS["bg_secondary"], COLORS["text_primary"]))
             bz.clicked.connect(fn_z)
             z_bar_w.addWidget(bz)
         z_bar_w.addWidget(self._lbl_win_zoom)
@@ -1469,7 +1469,7 @@ class UiStudioDialogQt(QDialog):
         ]:
             ba = QPushButton(txt_a)
             ba.setToolTip(tip_a)
-            ba.setStyleSheet(_btn_style("#E2E8F0", "#1E293B"))
+            ba.setStyleSheet(_btn_style(COLORS["bg_secondary"], COLORS["text_primary"]))
             ba.clicked.connect(lambda _c=False, m=mode_a: self._align_win_fields(m))
             z_bar_w.addWidget(ba)
         z_bar_w.addStretch()
@@ -1485,7 +1485,7 @@ class UiStudioDialogQt(QDialog):
         rv.addWidget(self._win_canvas, stretch=1)
 
         self._lbl_win_status = QLabel("Flèches : ±2 px · Shift+Flèches : ±10 px · Suppr : Masquer/Afficher · Ctrl+Molette : Zoom · Clic droit : Actions")
-        self._lbl_win_status.setStyleSheet("color:#64748B; font-size:8pt; padding:2px 4px; background:#F8FAFC; border-radius:4px;")
+        self._lbl_win_status.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:8pt; padding:2px 4px; background:{COLORS['surface_alt']}; border-radius:4px;")
         rv.addWidget(self._lbl_win_status)
 
         # Mini-inspecteur du champ sélectionné sur la fenêtre
@@ -1622,7 +1622,7 @@ class UiStudioDialogQt(QDialog):
             bc.clicked.connect(lambda _c=False, hx=hex_c: self._ed_accent.setText(hx))
             h_acc.addWidget(bc)
         btn_pick = QPushButton("🎨 Choisir…")
-        btn_pick.setStyleSheet(_btn_style("#E2E8F0", "#1E293B"))
+        btn_pick.setStyleSheet(_btn_style(COLORS["bg_secondary"], COLORS["text_primary"]))
         btn_pick.clicked.connect(self._pick_accent_color)
         h_acc.addWidget(btn_pick)
         h_acc.addStretch()
@@ -2768,7 +2768,7 @@ class UiStudioDialogQt(QDialog):
             b = QPushButton(btn_txt)
             is_cur = (idx_t == self._current_win_subtab)
             b.setStyleSheet(
-                _btn_style("#2563EB", "#FFFFFF") if is_cur else _btn_style("#E2E8F0", "#1E293B")
+                _btn_style("#2563EB", "#FFFFFF") if is_cur else _btn_style(COLORS["bg_secondary"], COLORS["text_primary"])
             )
             b.clicked.connect(lambda _c=False, i=idx_t: self._select_win_subtab(i))
             self._win_subtabs_layout.addWidget(b)

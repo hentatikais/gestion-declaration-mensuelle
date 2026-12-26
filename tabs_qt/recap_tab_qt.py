@@ -426,18 +426,21 @@ class RecapTabQt(QWidget):
         tl = QHBoxLayout()
         total_card.layout().addLayout(tl)
         tl.setContentsMargins(16, 10, 16, 10)
-        lbl_tot_title = QLabel("Total général à payer :")
-        lbl_tot_title.setStyleSheet(
+        self._lbl_tot_title = QLabel("Total général à payer :")
+        self._lbl_tot_title.setStyleSheet(
             f"color:{COLORS['text_primary']}; font-size:12pt; font-weight:700; background:transparent;")
         self._total_lbl = QLabel("0.000 D")
         self._total_lbl.setStyleSheet(
             f"color:{COLORS['primary']}; font-size:16pt; font-weight:700; background:transparent;")
-        tl.addWidget(lbl_tot_title, stretch=0)
+        tl.addWidget(self._lbl_tot_title, stretch=0)
         tl.addStretch()
         tl.addWidget(self._total_lbl, stretch=0)
 
         vl.addStretch()
         logger.info("RecapTabQt: UI construite avec succès")
+
+    def refresh_theme(self):
+        self._apply_theme_styles()
 
     def _apply_theme_styles(self):
         from theme_qt import COLORS
@@ -448,6 +451,12 @@ class RecapTabQt(QWidget):
             self._hint_lbl.setStyleSheet(
                 f"color:{COLORS['text_secondary']}; font-size:9pt; "
                 "font-style:italic; background:transparent;")
+        if hasattr(self, "_lbl_tot_title"):
+            self._lbl_tot_title.setStyleSheet(
+                f"color:{COLORS['text_primary']}; font-size:12pt; font-weight:700; background:transparent;")
+        if hasattr(self, "_total_lbl"):
+            self._total_lbl.setStyleSheet(
+                f"color:{COLORS['primary']}; font-size:16pt; font-weight:700; background:transparent;")
 
     # ── Ouverture des fenêtres de détail ──────────────────────────────────────
     def _open_detail_marge(self, mode: str = "mois"):
@@ -1002,16 +1011,16 @@ class RecapTabQt(QWidget):
         self._total_lbl.setText(f"{total_gen:.3f} D")
         logger.info(f"RecapTabQt: total calculé = {total_gen:.3f} D")
 
-        # Synchroniser montant_total en mémoire, en base et dans la barre de statut (uniquement hors VALIDEE/PAYEE)
+        # Synchroniser montant_total en mémoire, en base et dans la barre de statut (uniquement hors VALIDEE/PAYEE/ANNULEE)
         from models import StatutDeclaration
-        _is_locked = getattr(d, "statut", None) in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE)
+        _is_locked = getattr(d, "statut", None) in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE)
         if not _is_locked and abs((d.montant_total or 0.0) - total_gen) > 0.0001:
             d.montant_total = total_gen
             try:
                 with self._db_session() as session:
                     from models import DeclarationMensuelle
                     dm = session.query(DeclarationMensuelle).filter_by(id=d.id).first()
-                    if dm and dm.statut not in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+                    if dm and dm.statut not in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
                         dm.montant_total = total_gen
             except Exception as e:
                 logger.warning(f"RecapTabQt: mise à jour montant_total échouée: {e}")

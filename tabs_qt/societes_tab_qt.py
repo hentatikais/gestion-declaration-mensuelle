@@ -31,6 +31,7 @@ from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtGui import QColor
 
 from compat_bridge import QtSignalBridge, require_write
+from theme_qt import COLORS
 
 logger = logging.getLogger(__name__)
 
@@ -973,7 +974,7 @@ class SocieteDialog(QDialog):
         self._mf_etab.setValidator(QRegularExpressionValidator(QRegularExpression(r"^\d{0,3}$")))
 
         self._lbl_cle_status = QLabel("—")
-        self._lbl_cle_status.setStyleSheet("color:#64748B; font-size:9pt;")
+        self._lbl_cle_status.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:9pt;")
 
         row_mf.addWidget(self._mf_num)
         row_mf.addWidget(self._mf_cle)
@@ -1249,7 +1250,7 @@ class SocieteDialog(QDialog):
                 "ℹ️ Enregistrez d'abord ce dossier pour ajouter et gérer ses banques et comptes bancaires."
             )
             lbl_save_first.setWordWrap(True)
-            lbl_save_first.setStyleSheet("color:#64748B; padding:16px; font-style:italic;")
+            lbl_save_first.setStyleSheet(f"color:{COLORS['text_secondary']}; padding:16px; font-style:italic;")
             bl.addWidget(lbl_save_first)
             bl.addStretch()
         self._soc_tabs.addTab(tab_bank, "🏦 Banques & Comptes")
@@ -1301,7 +1302,7 @@ class SocieteDialog(QDialog):
             rep_f.setText(rs)
             rep_f.setReadOnly(True)
             rep_f.setToolTip("Personne Physique (PP) : le représentant légal est automatiquement identique au nom / raison sociale.")
-            rep_f.setStyleSheet("background-color: #F1F5F9; color: #334155;")
+            rep_f.setStyleSheet(f"background-color: {COLORS['surface_alt']}; color: {COLORS['text_secondary']};")
             if not qual_f.text().strip():
                 qual_f.setText("Propriétaire")
         else:
@@ -1347,7 +1348,7 @@ class SocieteDialog(QDialog):
                     self._lbl_cle_status.setStyleSheet("color:#2563EB; font-weight:bold; font-size:9pt;")
             else:
                 self._lbl_cle_status.setText("—")
-                self._lbl_cle_status.setStyleSheet("color:#64748B; font-size:9pt;")
+                self._lbl_cle_status.setStyleSheet(f"color:{COLORS['text_secondary']}; font-size:9pt;")
 
             if num and cle:
                 self._fields["identifiant_fiscal"].setText(

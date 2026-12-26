@@ -129,6 +129,7 @@ DB_NAME  = "declarations"              # nom de la base
 
 # ── Singleton pgserver ──────────────────────────────────────────────────────
 _pg_server   = None
+_pg_atexit_stop_pg0: Any = None
 _pg_lock     = threading.Lock()
 _pg_service_mode = False  # True si PostgreSQL tourne via le service Windows (ne pas l'arrêter à la fermeture)
 
@@ -143,15 +144,24 @@ def _kill_stale_postgres() -> None:
     import time
 
     if platform.system() == "Windows":
-        # Tuer tous les postgres.exe restants (zombies/orphelins)
-        result = subprocess.run(
-            ["taskkill", "/F", "/IM", "postgres.exe"],
-            capture_output=True, creationflags=0x08000000
-        )
-        if result.returncode == 0:
-            logger.info("Processus postgres.exe zombies tues via taskkill.")
-        # Laisser le temps a Windows de liberer les verrous fichiers
-        time.sleep(2)
+        # Tuer uniquement le processus PostgreSQL lié à notre PG_DATA (via postmaster.pid)
+        pid_file = PG_DATA / "postmaster.pid"
+        stale_pid: Optional[int] = None
+        if pid_file.exists():
+            try:
+                first_line = pid_file.read_text(encoding="utf-8", errors="ignore").splitlines()[0].strip()
+                if first_line.isdigit():
+                    stale_pid = int(first_line)
+            except Exception:
+                stale_pid = None
+        if stale_pid is not None and stale_pid > 0:
+            result = subprocess.run(
+                ["taskkill", "/F", "/PID", str(stale_pid), "/T"],
+                capture_output=True, creationflags=0x08000000
+            )
+            if result.returncode == 0:
+                logger.info(f"Processus postgres.exe orphelin (PID {stale_pid}) arrêté via taskkill.")
+                time.sleep(1.5)
 
     # Supprimer les fichiers verrous qui bloquent pg_ctl start
     for fname in ("postmaster.pid", "postmaster.opts"):
@@ -184,34 +194,35 @@ def _optimize_pgconf(pgdata: Path) -> None:
         return
     try:
         content = conf_file.read_text(encoding="utf-8")
-        if "# GD_PERF_V2" in content:
+        if "# GD_PERF_V3" in content:
             return
         
         import re
         # Commenter toute definition existante des parametres qu on va optimiser
-        keys = ["max_connections", "shared_buffers", "fsync", "synchronous_commit", "full_page_writes", "wal_level"]
+        keys = [
+            "max_connections", "shared_buffers", "fsync", "synchronous_commit",
+            "full_page_writes", "wal_level", "autovacuum",
+            "max_wal_senders", "wal_writer_delay", "commit_delay",
+        ]
         for k in keys:
             pattern = rf'^\s*{k}\s*=.*$'
             content = re.sub(pattern, rf'# {k} = (overridden by GD)', content, flags=re.MULTILINE)
 
         perf_params = """
-# GD_PERF_V2 - Parametres performance GestionDeclarations
-fsync = off                        # pas de sync disque (donnees locales)
-synchronous_commit = off           # commits asynchrones
-full_page_writes = off             # moins d ecriture WAL
-wal_level = minimal                # WAL minimal
-max_wal_senders = 0                # requis avec wal_level=minimal
+# GD_PERF_V3 - Parametres fiabilite & performance GestionDeclarations
+fsync = on                         # durabilite disque (protection coupure courant)
+synchronous_commit = on            # integrite transactionnelle garantie
+full_page_writes = on              # protection contre pages partiellement ecrites
+wal_level = replica                # compatible outils standard
 checkpoint_completion_target = 0.9
 shared_buffers = 32MB              # reduit (app locale)
 work_mem = 4MB
 maintenance_work_mem = 32MB
 max_connections = 100              # marge pour tabs/threads
-autovacuum = off                   # pas d autovacuum en local
-wal_writer_delay = 2000ms          # flush WAL moins frequent
-commit_delay = 100000              # batch commits
+autovacuum = on                    # entretien automatique des tables/index
 """
         conf_file.write_text(content + "\n" + perf_params, encoding="utf-8")
-        logger.info("postgresql.conf optimise (V2 - 100 connections).")
+        logger.info("postgresql.conf optimise (V3 - durabilite activee, 100 connections).")
     except Exception as e:
         logger.warning(f"_optimize_pgconf: {e}")
 
@@ -780,21 +791,17 @@ def _start_pgserver(listen_all: bool = False):  # -> MockServer
             else:
                 pg0_config["listen_addresses"] = "localhost"
 
-            # Identique à _optimize_pgconf
+            # Identique à _optimize_pgconf (durabilité activée)
             pg0_config.update({
-                "fsync": "off",
-                "synchronous_commit": "off",
-                "full_page_writes": "off",
-                "wal_level": "minimal",
-                "max_wal_senders": "0",
+                "fsync": "on",
+                "synchronous_commit": "on",
+                "full_page_writes": "on",
                 "checkpoint_completion_target": "0.9",
                 "shared_buffers": "32MB",
                 "work_mem": "4MB",
                 "maintenance_work_mem": "32MB",
                 "max_connections": "100",
-                "autovacuum": "off",
-                "wal_writer_delay": "2000ms",
-                "commit_delay": "100000",
+                "autovacuum": "on",
             })
 
             pg = pg0.Pg0(
@@ -828,19 +835,28 @@ def _start_pgserver(listen_all: bool = False):  # -> MockServer
                         pass
                 raise
 
-            srv = MockServer(_server_port, password="postgres", pg_obj=pg)
+            pg_net_pwd = "postgres"
+            if listen_all:
+                try:
+                    pg_net_pwd = _secure_network_access(PG_DATA, candidate_ports=(_server_port, 5432)) or "postgres"
+                except Exception as _hba_e:
+                    logger.warning(f"pg0 _secure_network_access: {_hba_e}")
+
+            srv = MockServer(_server_port, password=pg_net_pwd, pg_obj=pg)
             logger.info(f"PostgreSQL (pg0) démarré sur le port {srv._gd_server_port}")
 
-            # Stop function for pg0 at exit
-            def _pg_atexit_stop_pg0():
+            # Stop function for pg0 at exit (également exposée au niveau module pour updater_qt)
+            def _stop_pg0_instance():
                 try:
-                    logger.info("pg0 : arrêt en cours (atexit)...")
+                    logger.info("pg0 : arrêt en cours...")
                     pg.stop()
                 except Exception as e:
-                    logger.debug(f"pg0 stop (atexit): {e}")
+                    logger.debug(f"pg0 stop: {e}")
 
+            global _pg_atexit_stop_pg0
+            _pg_atexit_stop_pg0 = _stop_pg0_instance
             _pg_server = srv
-            atexit.register(_pg_atexit_stop_pg0)
+            atexit.register(_stop_pg0_instance)
             return srv
 
 
@@ -1058,8 +1074,8 @@ class DatabaseManager:  # noqa: SIM115
         try:
             from audit_journal import install_audit_listeners
             install_audit_listeners(self.Session)
-        except Exception:
-            pass
+        except Exception as _ae:
+            logger.warning(f"install_audit_listeners: {_ae}")
         logger.info("Connexion SQLite OK.")
 
     # ── Initialisation engine client (Postgres réseau) ──────────────────────
@@ -1098,8 +1114,8 @@ class DatabaseManager:  # noqa: SIM115
         try:
             from audit_journal import install_audit_listeners
             install_audit_listeners(self.Session)
-        except Exception:
-            pass
+        except Exception as _ae:
+            logger.warning(f"install_audit_listeners: {_ae}")
         with self.engine.connect() as conn:
             conn.execute(text("SELECT 1"))
         logger.info("Connexion client PostgreSQL OK.")
@@ -1119,8 +1135,8 @@ class DatabaseManager:  # noqa: SIM115
         # Large pool to handle all concurrent tab loads at startup
         self.engine = create_engine(
             dsn, echo=False,
-            pool_size=100,      # Large base pool
-            max_overflow=150,   # Large overflow capacity  
+            pool_size=20,       # Compatible avec max_connections=100
+            max_overflow=30,    # Pic max 50 connexions (< 100)
             pool_pre_ping=True,
             pool_recycle=300,   # Recycle every 5 minutes
             pool_timeout=30,
@@ -1135,8 +1151,8 @@ class DatabaseManager:  # noqa: SIM115
         try:
             from audit_journal import install_audit_listeners
             install_audit_listeners(self.Session)
-        except Exception:
-            pass
+        except Exception as _ae:
+            logger.warning(f"install_audit_listeners: {_ae}")
         
         # Stockage dans le cache
         DatabaseManager._engine_cache[self._cache_key] = self.engine
@@ -2266,7 +2282,18 @@ class DatabaseManager:  # noqa: SIM115
         Returns:
             (can_delete, reason, counts_dict)
         """
-        from models import FactureAchat, FactureVente, ContratLocation, RetenueDetail, Tiers
+        from models import (
+            AugmentationSalariale,
+            CongeAbsence,
+            ContratLocation,
+            CpDocument,
+            CpEchelonnement,
+            FactureAchat,
+            FactureVente,
+            PaieMensuelle,
+            RetenueDetail,
+            Tiers,
+        )
         from sqlalchemy import func
         own_session = False
         if session is None:
@@ -2303,14 +2330,25 @@ class DatabaseManager:  # noqa: SIM115
             # 4. Retenues à la source
             nb_rd = session.query(RetenueDetail).filter_by(tiers_id=tiers_id).count()
 
+            # 5. Paie, RH et Moyens de paiement
+            nb_paie = session.query(PaieMensuelle).filter_by(tiers_id=tiers_id).count()
+            nb_aug = session.query(AugmentationSalariale).filter_by(tiers_id=tiers_id).count()
+            nb_cong = session.query(CongeAbsence).filter_by(tiers_id=tiers_id).count()
+            nb_cp_doc = session.query(CpDocument).filter_by(tiers_id=tiers_id).count()
+            nb_cp_ech = session.query(CpEchelonnement).filter_by(tiers_id=tiers_id).count()
+
             counts = {
                 "factures_achat": nb_fa,
                 "factures_vente": nb_fv,
                 "contrats_location": nb_cl,
                 "retenues": nb_rd,
+                "paies": nb_paie,
+                "augmentations": nb_aug,
+                "conges": nb_cong,
+                "paiements_cheques": nb_cp_doc + nb_cp_ech,
             }
 
-            total_links = nb_fa + nb_fv + nb_cl + nb_rd
+            total_links = nb_fa + nb_fv + nb_cl + nb_rd + nb_paie + nb_aug + nb_cong + nb_cp_doc + nb_cp_ech
             if total_links == 0:
                 return True, "", counts
 
@@ -2323,6 +2361,14 @@ class DatabaseManager:  # noqa: SIM115
                 reasons.append(f"• {nb_cl} contrat(s) de location")
             if nb_rd > 0:
                 reasons.append(f"• {nb_rd} ligne(s) de retenue à la source")
+            if nb_paie > 0:
+                reasons.append(f"• {nb_paie} fiche(s) de paie")
+            if nb_aug > 0:
+                reasons.append(f"• {nb_aug} augmentation(s) salariale(s)")
+            if nb_cong > 0:
+                reasons.append(f"• {nb_cong} congé(s) / absence(s)")
+            if (nb_cp_doc + nb_cp_ech) > 0:
+                reasons.append(f"• {nb_cp_doc + nb_cp_ech} document(s) / échelonnement(s) de paiement")
 
             return False, "\n".join(reasons), counts
         finally:
@@ -2592,6 +2638,14 @@ class DatabaseManager:  # noqa: SIM115
             if email is not None:
                 user.email = email
             if is_admin is not None:
+                if user.is_admin and not is_admin:
+                    other_admins = (
+                        session.query(User)
+                        .filter(User.is_admin == True, User.is_active == True, User.id != user.id)
+                        .count()
+                    )
+                    if other_admins == 0:
+                        return False, "Impossible de retirer le rôle administrateur au dernier administrateur actif."
                 user.is_admin = is_admin
             if new_password:
                 user.set_password(new_password)
@@ -2624,6 +2678,14 @@ class DatabaseManager:  # noqa: SIM115
             user = session.query(User).filter_by(id=user_id).first()
             if not user:
                 return False, f"Utilisateur ID {user_id} introuvable."
+            if user.is_active and user.is_admin:
+                other_admins = (
+                    session.query(User)
+                    .filter(User.is_admin == True, User.is_active == True, User.id != user.id)
+                    .count()
+                )
+                if other_admins == 0:
+                    return False, "Impossible de désactiver le dernier administrateur actif."
             user.is_active = not user.is_active
             session.commit()
             return True, user.is_active
@@ -2655,6 +2717,14 @@ class DatabaseManager:  # noqa: SIM115
         GENERIC_OK = (True, "Si un compte existe pour cet email, un code de "
                             "vérification vient d'être envoyé.")
 
+        # Vérifier la configuration SMTP AVANT d'interroger l'existence du compte (anti-énumération)
+        cfg_smtp = _load_settings_dict()
+        if not (cfg_smtp.get("smtp_host") and cfg_smtp.get("smtp_user")):
+            return False, (
+                "Aucun serveur email n'est configuré sur cette installation.\n"
+                "Contactez votre administrateur pour réinitialiser votre mot de passe."
+            )
+
         session = self.get_session()
         if session is None:
             return False, "Impossible d'ouvrir une session."
@@ -2669,16 +2739,17 @@ class DatabaseManager:  # noqa: SIM115
             user.reset_code = code
             user.reset_code_expires = datetime.now() + timedelta(minutes=15)
             session.commit()
+            if not hasattr(self, "_reset_otp_attempts"):
+                self._reset_otp_attempts = {}
+            self._reset_otp_attempts.pop((email or "").strip().lower(), None)
 
             email_sent = self._send_reset_code_email(email, user.username, code)
             if not email_sent:
-                # Aucun SMTP configuré : on annule le code généré (inutile) et
-                # on refuse explicitement — jamais d'affichage local du code.
                 user.reset_code = None
                 user.reset_code_expires = None
                 session.commit()
                 return False, (
-                    "Aucun serveur email n'est configuré sur cette installation.\n"
+                    "Impossible d'envoyer l'email de vérification (erreur SMTP).\n"
                     "Contactez votre administrateur pour réinitialiser votre mot de passe."
                 )
             return GENERIC_OK
@@ -2717,8 +2788,21 @@ class DatabaseManager:  # noqa: SIM115
                 session.commit()
                 return False, "Ce code a expiré. Veuillez en demander un nouveau."
             code_str = (user.reset_code or "")
+            email_key = (email or "").strip().lower()
+            if not hasattr(self, "_reset_otp_attempts"):
+                self._reset_otp_attempts = {}
             if not secrets.compare_digest(code_str, code):
+                attempts = self._reset_otp_attempts.get(email_key, 0) + 1
+                self._reset_otp_attempts[email_key] = attempts
+                if attempts >= 5:
+                    user.reset_code = None
+                    user.reset_code_expires = None
+                    session.commit()
+                    self._reset_otp_attempts.pop(email_key, None)
+                    return False, "Trop de tentatives invalides. Ce code a été annulé ; veuillez en demander un nouveau."
                 return False, "Code invalide ou expiré."
+
+            self._reset_otp_attempts.pop(email_key, None)
 
             user.set_password(new_password)
             user.reset_code = None

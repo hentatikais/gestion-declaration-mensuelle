@@ -160,14 +160,18 @@ def simuler_augmentation_salarie(
     cible: str,
     mode: str,
     valeur: float,
+    regime_horaire: str = "48h",
 ) -> Dict[str, Any]:
     """Simule une augmentation salariale ou de prime(s) sur un salarié sans modifier la DB."""
+    from utils_math import salaire_base_mensuel_equivalent
     anc_base = round(float(getattr(sal, "salaire_base", 0.0) or 0.0), 3)
+    mode_rem = str(getattr(sal, "mode_remuneration", None) or "MENSUEL").upper()
+    anc_base_mensuel = salaire_base_mensuel_equivalent(anc_base, mode_rem, regime_horaire=regime_horaire)
     anc_primes: Dict[str, float] = {
         k: round(float(getattr(sal, k, 0.0) or 0.0), 3) for k, _ in PRIME_FIELDS
     }
     anc_tot_primes = round(sum(anc_primes.values()), 3)
-    anc_brut = round(anc_base + anc_tot_primes, 3)
+    anc_brut = round(anc_base_mensuel + anc_tot_primes, 3)
 
     new_base = anc_base
     new_primes = dict(anc_primes)
@@ -191,7 +195,11 @@ def simuler_augmentation_salarie(
         type_aug = "GLOBALE"
         prime_cible = "TOUTES"
         anc_cible_val = anc_brut
-        new_cible_val = round(new_base + sum(new_primes.values()), 3)
+        new_cible_val = round(
+            salaire_base_mensuel_equivalent(new_base, mode_rem, regime_horaire=regime_horaire)
+            + sum(new_primes.values()),
+            3,
+        )
     elif cible == "TOUTES_PRIMES":
         for k in anc_primes:
             if mode == "POURCENTAGE":
@@ -220,7 +228,10 @@ def simuler_augmentation_salarie(
         new_cible_val = anc_base
 
     new_tot_primes = round(sum(new_primes.values()), 3)
-    new_brut = round(new_base + new_tot_primes, 3)
+    new_brut = round(
+        salaire_base_mensuel_equivalent(new_base, mode_rem, regime_horaire=regime_horaire) + new_tot_primes,
+        3,
+    )
     ecart_cible = round(new_cible_val - anc_cible_val, 3)
     ecart_brut = round(new_brut - anc_brut, 3)
     taux_eff = round((ecart_cible / anc_cible_val) * 100.0, 2) if anc_cible_val > 0 else 0.0
@@ -457,12 +468,14 @@ def avancer_echelon_salarie(
     )
     if sb_grille > 0:
         g_obj = session.query(GrilleSalaire).filter_by(id=next_ligne.grille_id).first()
-        sal.salaire_base = convertir_salaire_grille_pour_salarie(
+        sb_conv = convertir_salaire_grille_pour_salarie(
             sb_grille,
             mode_grille=str(getattr(g_obj, "mode_remuneration", None) or "MENSUEL") if g_obj is not None else "MENSUEL",
             mode_salarie=str(getattr(sal, "mode_remuneration", None) or "MENSUEL"),
             regime_horaire=str(getattr(g_obj, "regime_horaire", None) or "48h") if g_obj is not None else "48h",
         )
+        # Ne jamais diminuer involontairement un sursalaire négocié supérieur à la grille
+        sal.salaire_base = max(float(sal.salaire_base or 0.0), float(sb_conv))
 
     new_base = round(float(sal.salaire_base or 0.0), 3)
     new_brut = sal.salaire_brut_mensuel
@@ -1075,17 +1088,22 @@ def resoudre_remuneration_a_date(
                 grille_salaire_id=int(gid) if gid is not None else None,
             )
             if bp is not None:
+                applied_any = False
                 for k, _ in PRIME_FIELDS:
-                    primes_out[k] = round(float(getattr(bp, k, 0.0) or 0.0), 3)
+                    bp_val = round(float(getattr(bp, k, 0.0) or 0.0), 3)
+                    if bp_val > 0.0:
+                        primes_out[k] = bp_val
+                        applied_any = True
                 regimes_out = get_regimes_primes(bp)
-                d_bp = getattr(bp, "date_effet", None)
-                conv_lbl = str(getattr(bp, "convention", None) or "").strip()
-                tag_conv = f" · {conv_lbl}" if conv_lbl else ""
-                source_primes = (
-                    f"Barème primes{tag_conv} ({d_bp.strftime('%d/%m/%Y')})"
-                    if d_bp
-                    else f"Barème primes{tag_conv}"
-                )
+                if applied_any:
+                    d_bp = getattr(bp, "date_effet", None)
+                    conv_lbl = str(getattr(bp, "convention", None) or "").strip()
+                    tag_conv = f" · {conv_lbl}" if conv_lbl else ""
+                    source_primes = (
+                        f"Barème primes{tag_conv} ({d_bp.strftime('%d/%m/%Y')})"
+                        if d_bp
+                        else f"Barème primes{tag_conv}"
+                    )
         except Exception as e:
             logger.debug(f"resoudre_remuneration_a_date(primes): {e}")
 
@@ -2249,7 +2267,8 @@ class GrillesSalairesDialogQt(QDialog):
                 self._tbl_grille.insertRow(r)
                 it_cat = QTableWidgetItem(c_name)
                 it_cat.setTextAlignment(L)
-                it_cat.setBackground(QBrush(QColor("#F8FAFC")))
+                it_cat.setBackground(QBrush(QColor(COLORS['surface_alt'])))
+                it_cat.setForeground(QBrush(QColor(COLORS['text_primary'])))
                 f_c = it_cat.font()
                 f_c.setBold(True)
                 it_cat.setFont(f_c)

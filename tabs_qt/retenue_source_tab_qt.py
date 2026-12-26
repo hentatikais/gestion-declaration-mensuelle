@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtGui import QColor
 from compat_bridge import require_write
+from theme_qt import COLORS
 
 logger = logging.getLogger(__name__)
 
@@ -196,10 +197,17 @@ class RetenueSourceTabQt(QWidget):
         tot_bar.addStretch()
         tot_bar.addWidget(QLabel("TOTAL RETENUES :"))
         self._total_lbl = QLabel("0.000 D")
-        self._total_lbl.setStyleSheet(
-            "color:#dc3545; font-weight:bold; font-size:13pt;")
         tot_bar.addWidget(self._total_lbl)
         vl.addLayout(tot_bar)
+        self.refresh_theme()
+
+    def refresh_theme(self) -> None:
+        if hasattr(self, "_total_lbl"):
+            self._total_lbl.setStyleSheet(
+                f"color: {COLORS['danger']}; font-weight: bold; font-size: 13pt;"
+            )
+        if hasattr(self, "_lbl_tej_status") and self._lbl_tej_status.isVisible():
+            self._update_tej_status_badge(getattr(self, "_last_retenues", []))
 
     # ── Helpers UI ────────────────────────────────────────────────────────────
     @staticmethod
@@ -408,13 +416,14 @@ class RetenueSourceTabQt(QWidget):
         """Met à jour le badge de statut de dépôt TEJ de la déclaration courante."""
         if not hasattr(self, "_lbl_tej_status"):
             return
+        self._last_retenues = retenues or []
+        from theme_qt import badge_style
         if self._decl_tej_conf:
             short_ref = self._decl_tej_conf if len(self._decl_tej_conf) <= 18 else f"{self._decl_tej_conf[:15]}…"
             self._lbl_tej_status.setText(f"✅ Déposé sur TEJ (N° {short_ref})")
             self._lbl_tej_status.setToolTip(f"Dépôt TEJ confirmé — N° confirmation : {self._decl_tej_conf}")
             self._lbl_tej_status.setStyleSheet(
-                "background: #dcfce7; color: #166534; border: 1px solid #86efac; "
-                "padding: 3px 10px; border-radius: 10px; font-size: 8.5pt; font-weight: 700;"
+                badge_style("success", padding="3px 10px", radius=10, bold=True) + " font-size: 8.5pt;"
             )
             self._lbl_tej_status.setVisible(True)
         elif any(
@@ -424,8 +433,7 @@ class RetenueSourceTabQt(QWidget):
             self._lbl_tej_status.setText("⏳ Non déposé sur TEJ")
             self._lbl_tej_status.setToolTip("Aucun accusé de dépôt TEJ confirmé pour cette déclaration.")
             self._lbl_tej_status.setStyleSheet(
-                "background: #fef9c3; color: #854d0e; border: 1px solid #fde047; "
-                "padding: 3px 10px; border-radius: 10px; font-size: 8.5pt; font-weight: 600;"
+                badge_style("warning", padding="3px 10px", radius=10, bold=False) + " font-size: 8.5pt;"
             )
             self._lbl_tej_status.setVisible(True)
         else:
@@ -561,7 +569,7 @@ class RetenueSourceTabQt(QWidget):
                 for r in ret_rows:
                     dets = []
                     for d in sorted(
-                        r.details,
+                        [x for x in r.details if (getattr(x, "statut_tej", "Actif") or "Actif") != "Annulé"],
                         key=lambda x: (
                             str(getattr(x, "date_paiement", "") or ""),
                             (x.nom_beneficiaire or "").upper(),
@@ -621,6 +629,18 @@ class RetenueSourceTabQt(QWidget):
             styled_critical(self, "Erreur d'impression", f"Impossible de générer le PDF :\n{e}")
 
     # ── Actions retenue ───────────────────────────────────────────────────────
+    def _check_decl_editable(self, decl) -> bool:
+        """Refuse toute modification sur une déclaration validée, payée ou annulée."""
+        from models import StatutDeclaration
+        st = getattr(decl, "statut", None)
+        if st in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
+            styled_warning(
+                self, "Déclaration verrouillée",
+                f"Impossible de modifier les retenues : la déclaration est {st.value}."
+            )
+            return False
+        return True
+
     @Slot()
     def _add_retenue(self):
         if not require_write(self):
@@ -628,6 +648,8 @@ class RetenueSourceTabQt(QWidget):
         decl = self.get_current_declaration()
         if not decl:
             styled_warning(self, "Attention", "Veuillez charger une déclaration.")
+            return
+        if not self._check_decl_editable(decl):
             return
         dlg = RetenueDialog(self, self.db_manager, decl.id)
         if dlg.exec() == QDialog.DialogCode.Accepted:
@@ -647,6 +669,8 @@ class RetenueSourceTabQt(QWidget):
             return
         retenue_id = it.data(Qt.ItemDataRole.UserRole)
         decl = self.get_current_declaration()
+        if not decl or not self._check_decl_editable(decl):
+            return
         try:
             from models import RetenueSource
             # Lire les données dans la session et les capturer AVANT fermeture
@@ -676,6 +700,9 @@ class RetenueSourceTabQt(QWidget):
     def _del_retenue(self):
         if not require_write(self):
             return
+        decl = self.get_current_declaration()
+        if not decl or not self._check_decl_editable(decl):
+            return
         row = self._ret_table.currentRow()
         if row < 0:
             styled_warning(self, "Attention", "Sélectionnez une retenue.")
@@ -689,11 +716,21 @@ class RetenueSourceTabQt(QWidget):
             return
         retenue_id = it.data(Qt.ItemDataRole.UserRole)
         try:
-            from models import RetenueSource
+            from models import DeclarationMensuelle, FactureAchat, RetenueSource
             with self._db_session() as session:
                 r = session.query(RetenueSource).filter_by(id=retenue_id).first()
                 if r:
+                    det_ids = [d.id for d in r.details if d.id is not None]
+                    if det_ids:
+                        session.query(FactureAchat).filter(
+                            FactureAchat.retenue_detail_id.in_(det_ids)
+                        ).update({FactureAchat.retenue_detail_id: None}, synchronize_session=False)
+                    decl_id_r = r.declaration_id
                     session.delete(r)
+                    session.flush()
+                    dm = session.get(DeclarationMensuelle, decl_id_r)
+                    if dm is not None:
+                        dm.calculate_total()
             self.load_data()
             self.refresh_callback()
         except Exception as e:
@@ -1001,6 +1038,8 @@ class RetenueSourceTabQt(QWidget):
         if not decl:
             styled_warning(self, "Attention", "Veuillez charger une déclaration.")
             return
+        if not self._check_decl_editable(decl):
+            return
         try:
             from contrats_location_dialog_qt import synchroniser_retenues_loyers
             with self._db_session() as session:
@@ -1038,7 +1077,7 @@ class RetenueSourceTabQt(QWidget):
         if not retenue_id:
             return
         decl = self.get_current_declaration()
-        if not decl:
+        if not decl or not self._check_decl_editable(decl):
             return
         
         old_sum_a, old_sum_m = 0.0, 0.0
@@ -1063,6 +1102,9 @@ class RetenueSourceTabQt(QWidget):
     def _del_detail(self):
         if not require_write(self):
             return
+        decl = self.get_current_declaration()
+        if not decl or not self._check_decl_editable(decl):
+            return
         det_row = self._det_table.currentRow()
         if det_row < 0:
             styled_warning(self, "Attention", "Sélectionnez un bénéficiaire.")
@@ -1081,7 +1123,7 @@ class RetenueSourceTabQt(QWidget):
         retenue_id = None
         old_sum_a, old_sum_m = 0.0, 0.0
         try:
-            from models import RetenueDetail, RetenueSource
+            from models import FactureAchat, RetenueDetail, RetenueSource
             from sqlalchemy.orm import selectinload
             with self._db_session() as session:
                 d = session.query(RetenueDetail).filter_by(id=detail_id).first()
@@ -1089,8 +1131,12 @@ class RetenueSourceTabQt(QWidget):
                     retenue_id = d.retenue_id
                     r = session.query(RetenueSource).options(selectinload(RetenueSource.details)).filter_by(id=retenue_id).first()
                     if r:
-                        old_sum_a = sum(det.base_retenue or 0 for det in r.details)
-                        old_sum_m = sum(det.montant_retenue or 0 for det in r.details)
+                        active_dets = [det for det in r.details if (getattr(det, "statut_tej", "Actif") or "Actif") != "Annulé"]
+                        old_sum_a = sum(det.base_retenue or 0 for det in active_dets)
+                        old_sum_m = sum(det.montant_retenue or 0 for det in active_dets)
+                    session.query(FactureAchat).filter(
+                        FactureAchat.retenue_detail_id == detail_id
+                    ).update({FactureAchat.retenue_detail_id: None}, synchronize_session=False)
                     session.delete(d)
                     
             if retenue_id is not None:
@@ -1104,15 +1150,16 @@ class RetenueSourceTabQt(QWidget):
     def _refresh_retenue_totals(self, retenue_id, old_sum_a=None, old_sum_m=None):
         """Recalcule assiette+montant si un suivi implicite est détecté / limite auto-écrasement."""
         try:
-            from models import RetenueSource
+            from models import DeclarationMensuelle, RetenueSource
             from sqlalchemy.orm import selectinload
             with self._db_session() as session:
                 r = (session.query(RetenueSource)
                      .options(selectinload(RetenueSource.details))
                      .filter_by(id=retenue_id).first())
                 if r:
-                    new_sum_a = sum(d.base_retenue or 0 for d in r.details)
-                    new_sum_m = sum(d.montant_retenue or 0 for d in r.details)
+                    active_dets = [d for d in r.details if (getattr(d, "statut_tej", "Actif") or "Actif") != "Annulé"]
+                    new_sum_a = sum(d.base_retenue or 0 for d in active_dets)
+                    new_sum_m = sum(d.montant_retenue or 0 for d in active_dets)
                     
                     if old_sum_a is None: old_sum_a = new_sum_a
                     if old_sum_m is None: old_sum_m = new_sum_m
@@ -1130,6 +1177,10 @@ class RetenueSourceTabQt(QWidget):
                         r.montant = new_sum_m
                     elif new_sum_m > (r.montant or 0):
                         r.montant = new_sum_m
+                    session.flush()
+                    dm = session.get(DeclarationMensuelle, r.declaration_id)
+                    if dm is not None:
+                        dm.calculate_total()
 
             self.load_data()
         except Exception as e:
@@ -1198,7 +1249,7 @@ class _Sage100RsParamsDialog(QDialog):
         from PySide6.QtWidgets import QFrame
         sep = QFrame()
         sep.setFrameShape(QFrame.Shape.HLine)
-        sep.setStyleSheet("color:#dee2e6;")
+        sep.setStyleSheet(f"color:{COLORS['border']};")
         form.addRow(sep)
         lbl_header = QLabel("Comptes État RS par case DGI :")
         lbl_header.setStyleSheet("font-weight:600;font-size:9pt;")
@@ -1399,6 +1450,11 @@ class RetenueDialog(QDialog):
                 setattr(r, 'assiette', assiette)
                 setattr(r, 'taux', taux)
                 setattr(r, 'montant', montant)
+                session.flush()
+                from models import DeclarationMensuelle
+                dm = session.get(DeclarationMensuelle, self.declaration_id)
+                if dm is not None:
+                    dm.calculate_total()
             self.accept()
         except Exception as e:
             logger.error(f"RetenueDialog._save: {e}", exc_info=True)

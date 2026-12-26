@@ -195,16 +195,25 @@ def calculer_solde_conges_salarie(
                 "solde_restant": round(solde_init, 2),
             }
         # Si date_solde_conge_initial est renseignée et correspond exactement au mois demandé,
-        # le solde initial inclut déjà ce mois : pas de double crédit.
+        # le solde initial inclut déjà l'acquis de ce mois : pas de double crédit, mais on lit les congés/absences du mois.
         has_init_date = getattr(tiers_obj, "date_solde_conge_initial", None) is not None
         if has_init_date and (start_y, start_m) == (annee, mois):
-            pris_ov = float(jours_conges_mois_override) if jours_conges_mois_override is not None else 0.0
+            synth_init = (
+                get_synthese_conges_mois(session, int(tid), annee, mois)
+                if (session is not None and tid is not None)
+                else {"jours_conges": 0.0, "jours_absences_payees": 0.0, "jours_absences_non_payees": 0.0}
+            )
+            pris_ov = (
+                float(jours_conges_mois_override)
+                if jours_conges_mois_override is not None
+                else float(synth_init.get("jours_conges", 0.0) or 0.0)
+            )
             return {
                 "solde_anterieur": round(solde_init, 2),
                 "acquis_mois": 0.0,
                 "pris_mois": round(pris_ov, 2),
-                "absences_payees_mois": 0.0,
-                "absences_non_payees_mois": 0.0,
+                "absences_payees_mois": round(float(synth_init.get("jours_absences_payees", 0.0) or 0.0), 2),
+                "absences_non_payees_mois": round(float(synth_init.get("jours_absences_non_payees", 0.0) or 0.0), 2),
                 "solde_restant": round(solde_init - pris_ov, 2),
             }
         # Si date_solde_conge_initial est renseignée, les mois antérieurs commencent le mois suivant la date de solde
@@ -309,6 +318,10 @@ def enregistrer_conge_absence(
         or getattr(tiers_obj, "salarie_societe_id", None)
         or getattr(tiers_obj, "societe_id", None)
     )
+    final_payee = payee_def if est_payee is None else est_payee
+    final_deduit = final_payee and (
+        deduit_def if deduit_solde_conge is None else deduit_solde_conge
+    )
     ca = CongeAbsence(
         societe_id=soc_id,
         tiers_id=int(getattr(tiers_obj, "id", 0)),
@@ -317,8 +330,8 @@ def enregistrer_conge_absence(
         date_debut=date_debut,
         date_fin=date_fin if date_fin >= date_debut else date_debut,
         nb_jours=nb_val,
-        est_payee=payee_def if est_payee is None else est_payee,
-        deduit_solde_conge=deduit_def if deduit_solde_conge is None else deduit_solde_conge,
+        est_payee=final_payee,
+        deduit_solde_conge=final_deduit,
         mois_paie=mp,
         annee_paie=ap,
         motif=(motif or "").strip() or None,
@@ -512,6 +525,7 @@ class CongesAbsencesDialogQt(QDialog):
         self._chk_deduit = QCheckBox("Déduit solde congés")
         self._chk_deduit.setChecked(True)
         row2.addWidget(self._chk_deduit)
+        self._chk_payee.toggled.connect(self._on_payee_toggled)
 
         row2.addWidget(QLabel("Motif :"))
         self._ed_motif = QLineEdit()
@@ -615,12 +629,26 @@ class CongesAbsencesDialogQt(QDialog):
         self._load_saisies_table()
         self._load_soldes_table()
 
+    @Slot(bool)
+    def _on_payee_toggled(self, checked: bool) -> None:
+        """Une absence non payée ne peut pas déduire le solde de congés payés."""
+        if not checked:
+            self._chk_deduit.setChecked(False)
+            self._chk_deduit.setEnabled(False)
+            self._chk_deduit.setToolTip(
+                "Une absence non payée ne déduit pas le solde de congés payés."
+            )
+        else:
+            self._chk_deduit.setEnabled(True)
+            self._chk_deduit.setToolTip("")
+
     @Slot()
     def _on_type_changed(self) -> None:
         code = str(self._cb_type.currentData() or "CONGE_ANNUEL")
         _, j_def, payee, deduit = TYPE_ABSENCE_MAP.get(code, ("", 1.0, True, True))
         self._chk_payee.setChecked(payee)
-        self._chk_deduit.setChecked(deduit)
+        self._on_payee_toggled(payee)
+        self._chk_deduit.setChecked(payee and deduit)
         self._sp_jours.setValue(j_def)
         qd1 = self._dt_debut.date()
         d1 = date(qd1.year(), qd1.month(), qd1.day())
@@ -819,7 +847,7 @@ class CongesAbsencesDialogQt(QDialog):
         d2 = date(q2.year(), q2.month(), q2.day())
         nb = round(self._sp_jours.value(), 2)
         payee = self._chk_payee.isChecked()
-        deduit = self._chk_deduit.isChecked()
+        deduit = payee and self._chk_deduit.isChecked()
         motif = self._ed_motif.text().strip()
         with self._db_session() as s:
             t = s.query(Tiers).filter_by(id=int(tid)).first()

@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-rc.2 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-rc.3 (Édition Qt)
 
 > **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
 > **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
@@ -23,7 +23,7 @@
 14. [Workflow Mensuel Type (Check-list Comptable)](#14-workflow-mensuel-type-check-list-comptable)
 15. [Raccourcis Clavier & Paramètres](#15-raccourcis-clavier--paramètres)
 16. [FAQ & Dépannage Avancé](#16-faq--dépannage-avancé)
-17. [Notes de Version (v1.0.0-rc.2 & Historique)](#17-notes-de-version-v100-rc2--historique)
+17. [Notes de Version (v1.0.0-rc.3 & Historique)](#17-notes-de-version-v100-rc3--historique)
 
 ---
 
@@ -478,9 +478,15 @@ Accessibles depuis le menu **Déclaration** :
 
 ---
 
-## 17. Notes de Version (v1.0.0-rc.2 & Historique)
+## 17. Notes de Version (v1.0.0-rc.3 & Historique)
 
-### 17.1 Version 1.0.0-rc.2 (Release Candidate 2 — Fiabilisation & Audit logique)
+### 17.1 Version 1.0.0-rc.3 (Release Candidate 3 — Thème clair, Sauvegarde v2.1 & Durcissement complet)
+* **Mode Clair par défaut & Thème Clair/Sombre unifié** : passage en mode clair par défaut sur toute l'application, correction des palettes et contrastes sur plus de 40 écrans et dialogues, `refresh_theme()` sur les onglets fiscaux et helpers réutilisables (`btn_style`, `badge_style`, `make_kpi_card`).
+* **Sauvegarde / Restauration Société v2.1 intégrale** : export et restauration complets incluant les 14 tables métier auparavant non couvertes (Contrats/Augmentations/Échéances de loyer, IRPP/IS, État de résultat, Immobilisations, Charges diverses, Grilles/Versions/Barèmes de primes/Augmentations, Congés & Absences, Comptes/Banques/Échelonnements/Documents de paiement) avec remappage complet des clés étrangères.
+* **Fiabilisation fiscale, Paie & Paiements** : prorata automatique de la RS sur les règlements groupés partiels, propagation des modifications de chèques/traites/virements vers les factures d'achat liées, clonage générique complet des déclarations rectificatives, exclusion stricte des déclarations `ANNULEE` et des certificats TEJ `Annulé`, conversion unifiée Mensuel/Journalier/Horaire (`salaire_base_mensuel_equivalent`), et couplage cohérent des cases *Payée* / *Déduit solde congés*.
+* **Sécurité, PostgreSQL & Architecture** : durabilité PostgreSQL restaurée (`fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `autovacuum=on`), verrouillage OTP anti-force brute, contrôle anti-suppression du dernier administrateur, permissions granulaires `require_feature(...)` par module, remplacement de `eval()` dans la calculatrice par un évaluateur AST, et découpage modulaire (`paie_engine.py`, `tej_dashboard_dialog_qt.py`, `tej_loyers_dialog_qt.py`). **366 tests automatisés verts**.
+
+### 17.2 Version 1.0.0-rc.2 (Release Candidate 2 — Fiabilisation & Audit logique)
 * **CNSS Trimestrielle (DS, PDF, TXT, Excel)** : correction du champ `total_brut` dans l'assistant rapide (montants complets dans le fichier DS et les états PDF/Excel), exclusion effective des primes exonérées de CNSS (`taux_cnss`), mode CD sur le bouton PDF et harmonisation LF 2025/2026 (`9,68 %` / `17,07 %`).
 * **Synchronisation fiscale automatique (Factures & Import Excel Simple)** : recalcul automatique de `TVA`, `TimbreFiscal`, `AutresTaxesCA` (FODEC) et `DeclarationMensuelle.montant_total` après import Excel simple ou suppression de factures ; respect de la TVA non déductible et des ventes spéciales ; droit de timbre toujours positif sur un avoir.
 * **Export TEJ** : calcul exact du **Code DGI 33** (RS 25 % sur la **TVA** avec `<TaxeAdditionnelle Code="RSTVA25">`), catégories `PP`/`PM` alignées sur `Societe.nature_dossier` et `Tiers.type_personne`, loyers basés sur `ContratLocation.soumis_tva`/`taux_tva`, exclusion des certificats `Annulé`, ventilation multi-taux en Cas B et `<AnneeFacturation>` issu de la date réelle de facture.

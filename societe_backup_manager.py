@@ -67,7 +67,7 @@ from theme_qt import COLORS
 from msgbox_qt import styled_info, styled_warning, styled_critical
 
 logger = logging.getLogger("societe_backup")
-BACKUP_SCHEMA_VERSION = "2.0"
+BACKUP_SCHEMA_VERSION = "2.1"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -183,15 +183,40 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
         nb_rs_det = 0
         nb_tej_logs = 0
 
-        # Mappage local pour rapprocher factures, retenues et rectificatives
+        # Mappage local pour rapprocher factures, retenues, loyers et rectificatives
         fa_to_bkid: Dict[int, int] = {}
+        fv_to_bkid: Dict[int, int] = {}
         rd_to_bkid: Dict[int, int] = {}
         decl_to_bkid: Dict[int, int] = {d.id: idx for idx, d in enumerate(declarations, start=1)}
 
         global_fa_idx = 1
+        global_fv_idx = 1
         global_rd_idx = 1
 
-        from models import PaieMensuelle
+        from models import (
+            AugmentationLoyer,
+            AugmentationSalariale,
+            BaremePrimes,
+            ChargeDiverse,
+            CongeAbsence,
+            ContratLocation,
+            CpBanque,
+            CpCompte,
+            CpDocument,
+            CpEchelonnement,
+            DeclarationIrppIs,
+            EcheanceLoyer,
+            EtatResultatAnnuel,
+            GrilleSalaire,
+            GrilleSalaireLigne,
+            GrilleSalaireVersion,
+            Immobilisation,
+            PaieMensuelle,
+        )
+
+        # Pré-indexation des contrats de location pour remapper RetenueDetail.contrat_location_id
+        all_contrats = session.query(ContratLocation).filter_by(societe_id=societe_id).all()
+        contrat_to_bkid: Dict[int, int] = {c.id: idx for idx, c in enumerate(all_contrats, start=1)}
 
         for d_idx, d in enumerate(declarations, start=1):
             decl_dict = _model_to_dict(
@@ -244,6 +269,8 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
                         rd_d["_backup_tier_id"] = tier_to_bkid[det.tiers_id]
                     if det.facture_achat_id:
                         rd_d["_orig_fa_id"] = det.facture_achat_id
+                    if getattr(det, "contrat_location_id", None) in contrat_to_bkid:
+                        rd_d["_backup_contrat_id"] = contrat_to_bkid[det.contrat_location_id]
                     details_list.append(rd_d)
                     global_rd_idx += 1
                     nb_rs_det += 1
@@ -261,6 +288,8 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
                     fa_d["_backup_tier_id"] = tier_to_bkid[fa.fournisseur_tiers_id]
                 if fa.retenue_detail_id:
                     fa_d["_orig_rd_id"] = fa.retenue_detail_id
+                if getattr(fa, "rapprochement_decl_id", None) in decl_to_bkid:
+                    fa_d["_backup_rapp_decl_id"] = decl_to_bkid[fa.rapprochement_decl_id]
                 fa_list.append(fa_d)
                 global_fa_idx += 1
                 nb_fa += 1
@@ -270,9 +299,12 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             fv_list = []
             for fv in (d.factures_vente or []):
                 fv_d = _model_to_dict(fv, exclude_cols=("id", "declaration_id", "societe_id", "client_tiers_id"))
+                fv_d["_backup_fv_id"] = global_fv_idx
+                fv_to_bkid[fv.id] = global_fv_idx
                 if fv.client_tiers_id in tier_to_bkid:
                     fv_d["_backup_tier_id"] = tier_to_bkid[fv.client_tiers_id]
                 fv_list.append(fv_d)
+                global_fv_idx += 1
                 nb_fv += 1
             decl_dict["factures_vente"] = fv_list
 
@@ -298,6 +330,118 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
                     if orig_fa and orig_fa in fa_to_bkid:
                         rd_d["_backup_fa_id"] = fa_to_bkid[orig_fa]
 
+        # 5. Contrats de location (avec augmentations et échéances)
+        contrats_list = []
+        for c_idx, ct in enumerate(all_contrats, start=1):
+            ct_d = _model_to_dict(ct, exclude_cols=("id", "societe_id", "bailleur_tiers_id"))
+            ct_d["_backup_contrat_id"] = c_idx
+            if ct.bailleur_tiers_id in tier_to_bkid:
+                ct_d["_backup_tier_id"] = tier_to_bkid[ct.bailleur_tiers_id]
+            ct_d["augmentations"] = [
+                _model_to_dict(au, exclude_cols=("id", "contrat_id"))
+                for au in session.query(AugmentationLoyer).filter_by(contrat_id=ct.id).all()
+            ]
+            ech_l = []
+            for ec in session.query(EcheanceLoyer).filter_by(contrat_id=ct.id).all():
+                ec_d = _model_to_dict(ec, exclude_cols=("id", "contrat_id", "societe_id", "facture_vente_id"))
+                if ec.facture_vente_id in fv_to_bkid:
+                    ec_d["_backup_fv_id"] = fv_to_bkid[ec.facture_vente_id]
+                ech_l.append(ec_d)
+            ct_d["echeances"] = ech_l
+            contrats_list.append(ct_d)
+
+        # 6. Fiscalité annuelle & comptabilité (IRPP/IS, État résultat, Immobilisations, Charges diverses)
+        irpp_is_list = [
+            _model_to_dict(r, exclude_cols=("id", "societe_id"))
+            for r in session.query(DeclarationIrppIs).filter_by(societe_id=societe_id).all()
+        ]
+        etats_res_list = [
+            _model_to_dict(r, exclude_cols=("id", "societe_id"))
+            for r in session.query(EtatResultatAnnuel).filter_by(societe_id=societe_id).all()
+        ]
+        immos_list = []
+        for im in session.query(Immobilisation).filter_by(societe_id=societe_id).all():
+            im_d = _model_to_dict(im, exclude_cols=("id", "societe_id", "facture_achat_id"))
+            if im.facture_achat_id in fa_to_bkid:
+                im_d["_backup_fa_id"] = fa_to_bkid[im.facture_achat_id]
+            immos_list.append(im_d)
+        charges_div_list = [
+            _model_to_dict(ch, exclude_cols=("id", "societe_id"))
+            for ch in session.query(ChargeDiverse).filter_by(societe_id=societe_id).all()
+        ]
+
+        # 7. RH : Grilles de salaires (lignes + versions), Barèmes primes, Augmentations, Congés
+        all_grilles = session.query(GrilleSalaire).filter_by(societe_id=societe_id).all()
+        grille_to_bkid: Dict[int, int] = {g.id: idx for idx, g in enumerate(all_grilles, start=1)}
+        grilles_list = []
+        for g_idx, gr in enumerate(all_grilles, start=1):
+            g_d = _model_to_dict(gr, exclude_cols=("id", "societe_id"))
+            g_d["_backup_grille_id"] = g_idx
+            g_d["lignes"] = [
+                _model_to_dict(lg, exclude_cols=("id", "grille_id"))
+                for lg in session.query(GrilleSalaireLigne).filter_by(grille_id=gr.id).all()
+            ]
+            g_d["versions"] = [
+                _model_to_dict(v, exclude_cols=("id", "grille_id"))
+                for v in session.query(GrilleSalaireVersion).filter_by(grille_id=gr.id).all()
+            ]
+            grilles_list.append(g_d)
+
+        baremes_primes_list = []
+        for bp in session.query(BaremePrimes).filter_by(societe_id=societe_id).all():
+            bp_d = _model_to_dict(bp, exclude_cols=("id", "societe_id", "grille_salaire_id"))
+            if getattr(bp, "grille_salaire_id", None) in grille_to_bkid:
+                bp_d["_backup_grille_id"] = grille_to_bkid[bp.grille_salaire_id]
+            baremes_primes_list.append(bp_d)
+
+        augs_sal_list = []
+        for ag in session.query(AugmentationSalariale).filter_by(societe_id=societe_id).all():
+            ag_d = _model_to_dict(ag, exclude_cols=("id", "societe_id", "tiers_id"))
+            if ag.tiers_id in tier_to_bkid:
+                ag_d["_backup_tier_id"] = tier_to_bkid[ag.tiers_id]
+            augs_sal_list.append(ag_d)
+
+        conges_list = []
+        for cg in session.query(CongeAbsence).filter_by(societe_id=societe_id).all():
+            cg_d = _model_to_dict(cg, exclude_cols=("id", "societe_id", "tiers_id"))
+            if cg.tiers_id in tier_to_bkid:
+                cg_d["_backup_tier_id"] = tier_to_bkid[cg.tiers_id]
+            conges_list.append(cg_d)
+
+        # 8. Moyens de paiement (Comptes bancaires, Échelonnements, Documents)
+        banques_by_id = {b.id: b.nom for b in session.query(CpBanque).all()}
+        all_comptes = session.query(CpCompte).filter_by(societe_id=societe_id).all()
+        compte_to_bkid: Dict[int, int] = {cp.id: idx for idx, cp in enumerate(all_comptes, start=1)}
+        cp_comptes_list = []
+        for cp_idx, cp in enumerate(all_comptes, start=1):
+            cp_d = _model_to_dict(cp, exclude_cols=("id", "societe_id", "banque_id"))
+            cp_d["_backup_compte_id"] = cp_idx
+            cp_d["_banque_nom"] = banques_by_id.get(cp.banque_id, "")
+            cp_comptes_list.append(cp_d)
+
+        all_echel = session.query(CpEchelonnement).filter_by(societe_id=societe_id).all()
+        echel_to_bkid: Dict[int, int] = {e.id: idx for idx, e in enumerate(all_echel, start=1)}
+        cp_echel_list = []
+        for e_idx, ec in enumerate(all_echel, start=1):
+            ec_d = _model_to_dict(ec, exclude_cols=("id", "societe_id", "compte_id", "tiers_id", "modele_id"))
+            ec_d["_backup_echel_id"] = e_idx
+            if ec.compte_id in compte_to_bkid:
+                ec_d["_backup_compte_id"] = compte_to_bkid[ec.compte_id]
+            if ec.tiers_id in tier_to_bkid:
+                ec_d["_backup_tier_id"] = tier_to_bkid[ec.tiers_id]
+            cp_echel_list.append(ec_d)
+
+        cp_docs_list = []
+        for doc in session.query(CpDocument).filter_by(societe_id=societe_id).all():
+            doc_d = _model_to_dict(doc, exclude_cols=("id", "societe_id", "compte_id", "tiers_id", "modele_id", "echelonnement_id"))
+            if doc.compte_id in compte_to_bkid:
+                doc_d["_backup_compte_id"] = compte_to_bkid[doc.compte_id]
+            if doc.tiers_id in tier_to_bkid:
+                doc_d["_backup_tier_id"] = tier_to_bkid[doc.tiers_id]
+            if doc.echelonnement_id in echel_to_bkid:
+                doc_d["_backup_echel_id"] = echel_to_bkid[doc.echelonnement_id]
+            cp_docs_list.append(doc_d)
+
         stats = {
             "nb_declarations": len(decls_list),
             "nb_tiers": len(tiers_list),
@@ -305,6 +449,11 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             "nb_factures_vente": nb_fv,
             "nb_certificats_tej": nb_rs_det,
             "nb_tej_logs": nb_tej_logs,
+            "nb_contrats_location": len(contrats_list),
+            "nb_immobilisations": len(immos_list),
+            "nb_grilles_salaires": len(grilles_list),
+            "nb_conges": len(conges_list),
+            "nb_cp_documents": len(cp_docs_list),
             "declarations": len(decls_list),
             "tiers": len(tiers_list),
             "factures_achat": nb_fa,
@@ -320,6 +469,18 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             "sage100_params": sage_params,
             "tiers": tiers_list,
             "declarations": decls_list,
+            "contrats_location": contrats_list,
+            "declarations_irpp_is": irpp_is_list,
+            "etats_resultat_annuels": etats_res_list,
+            "immobilisations": immos_list,
+            "charges_diverses": charges_div_list,
+            "grilles_salaires": grilles_list,
+            "baremes_primes": baremes_primes_list,
+            "augmentations_salariales": augs_sal_list,
+            "conges_absences": conges_list,
+            "cp_comptes": cp_comptes_list,
+            "cp_echelonnements": cp_echel_list,
+            "cp_documents": cp_docs_list,
             "stats": stats,
         }
 
@@ -529,6 +690,58 @@ def restore_societe_complete(
                 # Supprimer les déclarations
                 session.query(DeclarationMensuelle).filter(DeclarationMensuelle.id.in_(decl_ids)).delete(synchronize_session=False)
 
+            # Purger les tables métier étendues uniquement si présentes dans la sauvegarde (rétrocompatibilité v2.0)
+            from models import (
+                AugmentationLoyer as _AL,
+                AugmentationSalariale as _AS,
+                BaremePrimes as _BP,
+                ChargeDiverse as _CD,
+                CongeAbsence as _CA,
+                ContratLocation as _CL,
+                CpCompte as _CC,
+                CpDocument as _CDoc,
+                CpEchelonnement as _CEch,
+                DeclarationIrppIs as _DI,
+                EcheanceLoyer as _EL,
+                EtatResultatAnnuel as _ER,
+                GrilleSalaire as _GS,
+                GrilleSalaireLigne as _GSL,
+                GrilleSalaireVersion as _GSV,
+                Immobilisation as _IM,
+            )
+            if "contrats_location" in backup_data:
+                ct_ids = [r[0] for r in session.query(_CL.id).filter_by(societe_id=target_soc_id).all()]
+                if ct_ids:
+                    session.query(_AL).filter(_AL.contrat_id.in_(ct_ids)).delete(synchronize_session=False)
+                    session.query(_EL).filter(_EL.contrat_id.in_(ct_ids)).delete(synchronize_session=False)
+                session.query(_CL).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "declarations_irpp_is" in backup_data:
+                session.query(_DI).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "etats_resultat_annuels" in backup_data:
+                session.query(_ER).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "immobilisations" in backup_data:
+                session.query(_IM).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "charges_diverses" in backup_data:
+                session.query(_CD).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "baremes_primes" in backup_data:
+                session.query(_BP).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "grilles_salaires" in backup_data:
+                gr_ids = [r[0] for r in session.query(_GS.id).filter_by(societe_id=target_soc_id).all()]
+                if gr_ids:
+                    session.query(_GSL).filter(_GSL.grille_id.in_(gr_ids)).delete(synchronize_session=False)
+                    session.query(_GSV).filter(_GSV.grille_id.in_(gr_ids)).delete(synchronize_session=False)
+                session.query(_GS).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "augmentations_salariales" in backup_data:
+                session.query(_AS).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "conges_absences" in backup_data:
+                session.query(_CA).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "cp_documents" in backup_data:
+                session.query(_CDoc).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "cp_echelonnements" in backup_data:
+                session.query(_CEch).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "cp_comptes" in backup_data:
+                session.query(_CC).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+
             # Détacher les liaisons de tiers
             session.execute(tiers_societes.delete().where(tiers_societes.c.societe_id == target_soc_id))
             session.flush()
@@ -620,8 +833,8 @@ def restore_societe_complete(
                         if isinstance(ct_map, dict) and old_soc_id_str in ct_map:
                             ct_map[str(target_soc_id)] = ct_map.pop(old_soc_id_str)
                             t_kwargs["comptes_tiers_par_societe"] = json.dumps(ct_map, ensure_ascii=False)
-                    except Exception:
-                        pass
+                    except Exception as _e:
+                        logger.debug(f"Remap comptes_tiers_par_societe ignoré : {_e}")
                 t_kwargs["societe_id"] = target_soc_id
                 if is_sal_soc:
                     t_kwargs["salarie_societe_id"] = target_soc_id
@@ -635,10 +848,18 @@ def restore_societe_complete(
         # ── Restauration des Déclarations Mensuelles ──────────────────────────
         decl_id_map: Dict[int, int] = {}
         fa_id_map: Dict[int, int] = {}
+        fv_id_map: Dict[int, int] = {}
         rd_id_map: Dict[int, int] = {}
         fa_to_reconcile: List[Tuple[Any, int]] = []
+        fa_rapp_to_reconcile: List[Tuple[Any, int]] = []
         rd_to_reconcile: List[Tuple[Any, int]] = []
+        rd_contrat_to_reconcile: List[Tuple[Any, int]] = []
         decl_orig_to_reconcile: List[Tuple[Any, int]] = []
+
+        def _cols_only_top(model_cls, raw_d: dict, extra_skip: tuple[str, ...] = ()) -> dict:
+            allowed = {c.name for c in model_cls.__table__.columns}
+            skip_set = {"id", *extra_skip}
+            return {k: v for k, v in raw_d.items() if k in allowed and k not in skip_set}
 
         total_restored_decls = 0
         total_restored_fa = 0
@@ -679,9 +900,14 @@ def restore_societe_complete(
                 decl_orig_to_reconcile.append((new_decl, int(dec_data["_backup_orig_decl_id"])))
             total_restored_decls += 1
 
+            def _cols_only(model_cls, raw_d: dict, extra_skip: tuple[str, ...] = ()) -> dict:
+                allowed = {c.name for c in model_cls.__table__.columns}
+                skip_set = {"id", "declaration_id", *extra_skip}
+                return {k: v for k, v in raw_d.items() if k in allowed and k not in skip_set}
+
             # Paies mensuelles
             for pd_d in dec_data.get("paies_mensuelles", []):
-                p_kwargs = {k: v for k, v in pd_d.items() if hasattr(PaieMensuelle, k) and not k.startswith("_") and k != "id"}
+                p_kwargs = _cols_only(PaieMensuelle, pd_d)
                 _coerce_dates(PaieMensuelle, p_kwargs)
                 p_kwargs["declaration_id"] = new_decl_id
                 p_kwargs["societe_id"] = target_soc_id
@@ -692,27 +918,35 @@ def restore_societe_complete(
 
             # Sous-tables 1-to-1
             if dec_data.get("tva"):
-                session.add(TVA(declaration_id=new_decl_id, **dec_data["tva"]))
+                tva_kw = _cols_only(TVA, dec_data["tva"])
+                _coerce_dates(TVA, tva_kw)
+                session.add(TVA(declaration_id=new_decl_id, **tva_kw))
             if dec_data.get("tfp"):
-                session.add(TFP(declaration_id=new_decl_id, **dec_data["tfp"]))
+                tfp_kw = _cols_only(TFP, dec_data["tfp"])
+                _coerce_dates(TFP, tfp_kw)
+                session.add(TFP(declaration_id=new_decl_id, **tfp_kw))
             if dec_data.get("foprolos"):
-                session.add(FOPROLOS(declaration_id=new_decl_id, **dec_data["foprolos"]))
+                fop_kw = _cols_only(FOPROLOS, dec_data["foprolos"])
+                _coerce_dates(FOPROLOS, fop_kw)
+                session.add(FOPROLOS(declaration_id=new_decl_id, **fop_kw))
             if dec_data.get("droit_consommation"):
-                dc_kwargs = dict(dec_data["droit_consommation"])
+                dc_kwargs = _cols_only(DroitConsommation, dec_data["droit_consommation"])
                 dc_kwargs["date_creation"] = _deserialize_datetime(dc_kwargs.get("date_creation")) or datetime.now()
                 dc_kwargs["date_modification"] = _deserialize_datetime(dc_kwargs.get("date_modification")) or datetime.now()
                 session.add(DroitConsommation(declaration_id=new_decl_id, **dc_kwargs))
             if dec_data.get("taxes_municipales"):
-                tm_kwargs = dict(dec_data["taxes_municipales"])
+                tm_kwargs = _cols_only(TaxesMunicipales, dec_data["taxes_municipales"])
                 tm_kwargs["created_at"] = _deserialize_datetime(tm_kwargs.get("created_at")) or datetime.now()
                 tm_kwargs["updated_at"] = _deserialize_datetime(tm_kwargs.get("updated_at")) or datetime.now()
                 session.add(TaxesMunicipales(declaration_id=new_decl_id, **tm_kwargs))
 
             # Sous-tables 1-to-N
             for tx in dec_data.get("autres_taxes_ca", []):
-                session.add(AutresTaxesCA(declaration_id=new_decl_id, **tx))
+                tx_kw = _cols_only(AutresTaxesCA, tx)
+                session.add(AutresTaxesCA(declaration_id=new_decl_id, **tx_kw))
             for tf in dec_data.get("timbre_fiscal", []):
-                session.add(TimbreFiscal(declaration_id=new_decl_id, **tf))
+                tf_kw = _cols_only(TimbreFiscal, tf)
+                session.add(TimbreFiscal(declaration_id=new_decl_id, **tf_kw))
 
             # Factures d'achat (Passe 1 : sans retenue_detail_id pour éviter cycle FK)
             for fa_d in dec_data.get("factures_achat", []):
@@ -720,10 +954,7 @@ def restore_societe_complete(
                 bkid_rd = fa_d.get("_backup_rd_id")
                 bkid_tier = fa_d.get("_backup_tier_id")
 
-                fa_kwargs = {}
-                for k, v in fa_d.items():
-                    if hasattr(FactureAchat, k) and not k.startswith("_") and k != "id":
-                        fa_kwargs[k] = v
+                fa_kwargs = _cols_only(FactureAchat, fa_d, extra_skip=("retenue_detail_id",))
                 _coerce_dates(FactureAchat, fa_kwargs)
 
                 fa_kwargs["declaration_id"] = new_decl_id
@@ -739,12 +970,14 @@ def restore_societe_complete(
                     fa_id_map[bkid_fa] = cast(Any, new_fa).id
                 if bkid_rd:
                     fa_to_reconcile.append((new_fa, bkid_rd))
+                if fa_d.get("_backup_rapp_decl_id"):
+                    fa_rapp_to_reconcile.append((new_fa, int(fa_d["_backup_rapp_decl_id"])))
                 total_restored_fa += 1
 
             # Retenues à la source & détails
             for rs_d in dec_data.get("retenues_source", []):
                 details = rs_d.get("details", [])
-                rs_clean = {k: v for k, v in rs_d.items() if hasattr(RetenueSource, k)}
+                rs_clean = _cols_only(RetenueSource, rs_d)
                 new_rs = RetenueSource(declaration_id=new_decl_id, **rs_clean)
                 session.add(new_rs)
                 session.flush()
@@ -754,10 +987,8 @@ def restore_societe_complete(
                     bkid_tier = rd_d.get("_backup_tier_id")
                     bkid_fa = rd_d.get("_backup_fa_id")
 
-                    rd_kwargs = {}
-                    for k, v in rd_d.items():
-                        if hasattr(RetenueDetail, k) and not k.startswith("_"):
-                            rd_kwargs[k] = v
+                    rd_kwargs = _cols_only(RetenueDetail, rd_d, extra_skip=("retenue_id",))
+                    _coerce_dates(RetenueDetail, rd_kwargs)
 
                     rd_kwargs["declaration_id"] = new_decl_id
                     rd_kwargs["retenue_id"] = new_rs.id
@@ -771,44 +1002,233 @@ def restore_societe_complete(
                     session.flush()
                     if bkid_fa and bkid_fa not in fa_id_map:
                         rd_to_reconcile.append((new_rd, int(bkid_fa)))
+                    if rd_d.get("_backup_contrat_id"):
+                        rd_contrat_to_reconcile.append((new_rd, int(rd_d["_backup_contrat_id"])))
                     if bkid_rd:
                         rd_id_map[bkid_rd] = cast(Any, new_rd).id
 
             # Factures de vente
             for fv_d in dec_data.get("factures_vente", []):
+                bkid_fv = fv_d.get("_backup_fv_id")
                 bkid_tier = fv_d.get("_backup_tier_id")
-                fv_kwargs = {}
-                for k, v in fv_d.items():
-                    if hasattr(FactureVente, k) and not k.startswith("_") and k != "id":
-                        fv_kwargs[k] = v
+                fv_kwargs = _cols_only(FactureVente, fv_d)
                 _coerce_dates(FactureVente, fv_kwargs)
                 fv_kwargs["declaration_id"] = new_decl_id
                 fv_kwargs["societe_id"] = target_soc_id
                 if bkid_tier and bkid_tier in tier_id_map:
                     fv_kwargs["client_tiers_id"] = tier_id_map[bkid_tier]
-                session.add(FactureVente(**fv_kwargs))
+                new_fv = FactureVente(**fv_kwargs)
+                session.add(new_fv)
+                if bkid_fv:
+                    session.flush()
+                    fv_id_map[bkid_fv] = cast(Any, new_fv).id
                 total_restored_fv += 1
 
             # TEJ logs
             for tl_d in dec_data.get("tej_submissions", []):
-                tl_kwargs = {}
-                for k, v in tl_d.items():
-                    if hasattr(TejSubmissionLog, k):
-                        if k == "date_soumission":
-                            tl_kwargs[k] = _deserialize_datetime(v) or datetime.now()
-                        else:
-                            tl_kwargs[k] = v
+                tl_kwargs = _cols_only(TejSubmissionLog, tl_d)
+                if "date_soumission" in tl_kwargs:
+                    tl_kwargs["date_soumission"] = _deserialize_datetime(tl_kwargs["date_soumission"]) or datetime.now()
                 tl_kwargs["declaration_id"] = new_decl_id
                 tl_kwargs["societe_id"] = target_soc_id
                 session.add(TejSubmissionLog(**tl_kwargs))
 
-        # Passe 2 : finaliser les rapprochements FactureAchat <-> RetenueDetail et rectificatives
+        # ── Restauration des 14 tables métier étendues (v2.1+) ───────────────
+        from models import (
+            AugmentationLoyer,
+            AugmentationSalariale,
+            BaremePrimes,
+            ChargeDiverse,
+            CongeAbsence,
+            ContratLocation,
+            CpBanque,
+            CpCompte,
+            CpDocument,
+            CpEchelonnement,
+            DeclarationIrppIs,
+            EcheanceLoyer,
+            EtatResultatAnnuel,
+            GrilleSalaire,
+            GrilleSalaireLigne,
+            GrilleSalaireVersion,
+            Immobilisation,
+        )
+
+        # Contrats de location + augmentations + échéances
+        contrat_id_map: Dict[int, int] = {}
+        for ct_d in backup_data.get("contrats_location", []):
+            bk_ct = ct_d.get("_backup_contrat_id")
+            ct_kw = _cols_only_top(ContratLocation, ct_d, extra_skip=("societe_id", "bailleur_tiers_id"))
+            _coerce_dates(ContratLocation, ct_kw)
+            ct_kw["societe_id"] = target_soc_id
+            bk_t = ct_d.get("_backup_tier_id")
+            if bk_t and bk_t in tier_id_map:
+                ct_kw["bailleur_tiers_id"] = tier_id_map[bk_t]
+            new_ct = ContratLocation(**ct_kw)
+            session.add(new_ct)
+            session.flush()
+            if bk_ct:
+                contrat_id_map[int(bk_ct)] = cast(Any, new_ct).id
+            for au_d in ct_d.get("augmentations", []):
+                au_kw = _cols_only_top(AugmentationLoyer, au_d, extra_skip=("contrat_id",))
+                _coerce_dates(AugmentationLoyer, au_kw)
+                au_kw["contrat_id"] = new_ct.id
+                session.add(AugmentationLoyer(**au_kw))
+            for ec_d in ct_d.get("echeances", []):
+                ec_kw = _cols_only_top(EcheanceLoyer, ec_d, extra_skip=("contrat_id", "societe_id", "facture_vente_id"))
+                _coerce_dates(EcheanceLoyer, ec_kw)
+                ec_kw["contrat_id"] = new_ct.id
+                ec_kw["societe_id"] = target_soc_id
+                bk_fv = ec_d.get("_backup_fv_id")
+                if bk_fv and bk_fv in fv_id_map:
+                    ec_kw["facture_vente_id"] = fv_id_map[bk_fv]
+                session.add(EcheanceLoyer(**ec_kw))
+
+        # Fiscalité annuelle & comptabilité
+        for ir_d in backup_data.get("declarations_irpp_is", []):
+            ir_kw = _cols_only_top(DeclarationIrppIs, ir_d, extra_skip=("societe_id",))
+            _coerce_dates(DeclarationIrppIs, ir_kw)
+            ir_kw["societe_id"] = target_soc_id
+            session.add(DeclarationIrppIs(**ir_kw))
+        for er_d in backup_data.get("etats_resultat_annuels", []):
+            er_kw = _cols_only_top(EtatResultatAnnuel, er_d, extra_skip=("societe_id",))
+            _coerce_dates(EtatResultatAnnuel, er_kw)
+            er_kw["societe_id"] = target_soc_id
+            session.add(EtatResultatAnnuel(**er_kw))
+        for im_d in backup_data.get("immobilisations", []):
+            im_kw = _cols_only_top(Immobilisation, im_d, extra_skip=("societe_id", "facture_achat_id"))
+            _coerce_dates(Immobilisation, im_kw)
+            im_kw["societe_id"] = target_soc_id
+            bk_fa = im_d.get("_backup_fa_id")
+            if bk_fa and bk_fa in fa_id_map:
+                im_kw["facture_achat_id"] = fa_id_map[bk_fa]
+            session.add(Immobilisation(**im_kw))
+        for ch_d in backup_data.get("charges_diverses", []):
+            ch_kw = _cols_only_top(ChargeDiverse, ch_d, extra_skip=("societe_id",))
+            _coerce_dates(ChargeDiverse, ch_kw)
+            ch_kw["societe_id"] = target_soc_id
+            session.add(ChargeDiverse(**ch_kw))
+
+        # RH : Grilles, Barèmes primes, Augmentations, Congés
+        grille_id_map: Dict[int, int] = {}
+        for gr_d in backup_data.get("grilles_salaires", []):
+            bk_gr = gr_d.get("_backup_grille_id")
+            gr_kw = _cols_only_top(GrilleSalaire, gr_d, extra_skip=("societe_id",))
+            _coerce_dates(GrilleSalaire, gr_kw)
+            gr_kw["societe_id"] = target_soc_id
+            new_gr = GrilleSalaire(**gr_kw)
+            session.add(new_gr)
+            session.flush()
+            if bk_gr:
+                grille_id_map[int(bk_gr)] = cast(Any, new_gr).id
+            for lg_d in gr_d.get("lignes", []):
+                lg_kw = _cols_only_top(GrilleSalaireLigne, lg_d, extra_skip=("grille_id",))
+                _coerce_dates(GrilleSalaireLigne, lg_kw)
+                lg_kw["grille_id"] = new_gr.id
+                session.add(GrilleSalaireLigne(**lg_kw))
+            for v_d in gr_d.get("versions", []):
+                v_kw = _cols_only_top(GrilleSalaireVersion, v_d, extra_skip=("grille_id",))
+                _coerce_dates(GrilleSalaireVersion, v_kw)
+                v_kw["grille_id"] = new_gr.id
+                session.add(GrilleSalaireVersion(**v_kw))
+
+        for bp_d in backup_data.get("baremes_primes", []):
+            bp_kw = _cols_only_top(BaremePrimes, bp_d, extra_skip=("societe_id", "grille_salaire_id"))
+            _coerce_dates(BaremePrimes, bp_kw)
+            bp_kw["societe_id"] = target_soc_id
+            bk_gr = bp_d.get("_backup_grille_id")
+            if bk_gr and int(bk_gr) in grille_id_map:
+                bp_kw["grille_salaire_id"] = grille_id_map[int(bk_gr)]
+            session.add(BaremePrimes(**bp_kw))
+
+        for ag_d in backup_data.get("augmentations_salariales", []):
+            bk_t = ag_d.get("_backup_tier_id")
+            if not (bk_t and bk_t in tier_id_map):
+                continue
+            ag_kw = _cols_only_top(AugmentationSalariale, ag_d, extra_skip=("societe_id", "tiers_id"))
+            _coerce_dates(AugmentationSalariale, ag_kw)
+            ag_kw["societe_id"] = target_soc_id
+            ag_kw["tiers_id"] = tier_id_map[bk_t]
+            session.add(AugmentationSalariale(**ag_kw))
+
+        for cg_d in backup_data.get("conges_absences", []):
+            bk_t = cg_d.get("_backup_tier_id")
+            if not (bk_t and bk_t in tier_id_map):
+                continue
+            cg_kw = _cols_only_top(CongeAbsence, cg_d, extra_skip=("societe_id", "tiers_id"))
+            _coerce_dates(CongeAbsence, cg_kw)
+            cg_kw["societe_id"] = target_soc_id
+            cg_kw["tiers_id"] = tier_id_map[bk_t]
+            session.add(CongeAbsence(**cg_kw))
+
+        # Moyens de paiement (Comptes bancaires, Échelonnements, Documents)
+        compte_id_map: Dict[int, int] = {}
+        for cp_d in backup_data.get("cp_comptes", []):
+            bk_cp = cp_d.get("_backup_compte_id")
+            bn_nom = str(cp_d.get("_banque_nom") or "").strip() or "Banque"
+            bq = session.query(CpBanque).filter_by(nom=bn_nom).first()
+            if bq is None:
+                bq = CpBanque(nom=bn_nom)
+                session.add(bq)
+                session.flush()
+            cp_kw = _cols_only_top(CpCompte, cp_d, extra_skip=("societe_id", "banque_id"))
+            _coerce_dates(CpCompte, cp_kw)
+            cp_kw["societe_id"] = target_soc_id
+            cp_kw["banque_id"] = bq.id
+            new_cp = CpCompte(**cp_kw)
+            session.add(new_cp)
+            session.flush()
+            if bk_cp:
+                compte_id_map[int(bk_cp)] = cast(Any, new_cp).id
+
+        echel_id_map: Dict[int, int] = {}
+        for ec_d in backup_data.get("cp_echelonnements", []):
+            bk_ec = ec_d.get("_backup_echel_id")
+            ec_kw = _cols_only_top(CpEchelonnement, ec_d, extra_skip=("societe_id", "compte_id", "tiers_id", "modele_id"))
+            _coerce_dates(CpEchelonnement, ec_kw)
+            ec_kw["societe_id"] = target_soc_id
+            bk_cp = ec_d.get("_backup_compte_id")
+            if bk_cp and int(bk_cp) in compte_id_map:
+                ec_kw["compte_id"] = compte_id_map[int(bk_cp)]
+            bk_t = ec_d.get("_backup_tier_id")
+            if bk_t and bk_t in tier_id_map:
+                ec_kw["tiers_id"] = tier_id_map[bk_t]
+            new_ec = CpEchelonnement(**ec_kw)
+            session.add(new_ec)
+            session.flush()
+            if bk_ec:
+                echel_id_map[int(bk_ec)] = cast(Any, new_ec).id
+
+        for doc_d in backup_data.get("cp_documents", []):
+            doc_kw = _cols_only_top(
+                CpDocument, doc_d, extra_skip=("societe_id", "compte_id", "tiers_id", "modele_id", "echelonnement_id")
+            )
+            _coerce_dates(CpDocument, doc_kw)
+            doc_kw["societe_id"] = target_soc_id
+            bk_cp = doc_d.get("_backup_compte_id")
+            if bk_cp and int(bk_cp) in compte_id_map:
+                doc_kw["compte_id"] = compte_id_map[int(bk_cp)]
+            bk_t = doc_d.get("_backup_tier_id")
+            if bk_t and bk_t in tier_id_map:
+                doc_kw["tiers_id"] = tier_id_map[bk_t]
+            bk_ec = doc_d.get("_backup_echel_id")
+            if bk_ec and int(bk_ec) in echel_id_map:
+                doc_kw["echelonnement_id"] = echel_id_map[int(bk_ec)]
+            session.add(CpDocument(**doc_kw))
+
+        # Passe 2 : finaliser les rapprochements FactureAchat <-> RetenueDetail, Loyers et rectificatives
         for fa_obj, bkid_rd in fa_to_reconcile:
             if bkid_rd in rd_id_map:
                 fa_obj.retenue_detail_id = rd_id_map[bkid_rd]
+        for fa_obj, bkid_rapp in fa_rapp_to_reconcile:
+            if bkid_rapp in decl_id_map:
+                fa_obj.rapprochement_decl_id = decl_id_map[bkid_rapp]
         for rd_obj, bkid_fa in rd_to_reconcile:
             if bkid_fa in fa_id_map:
                 rd_obj.facture_achat_id = fa_id_map[bkid_fa]
+        for rd_obj, bkid_ct in rd_contrat_to_reconcile:
+            if bkid_ct in contrat_id_map:
+                rd_obj.contrat_location_id = contrat_id_map[bkid_ct]
         for d_obj, bkid_orig in decl_orig_to_reconcile:
             if bkid_orig in decl_id_map:
                 d_obj.declaration_originale_id = decl_id_map[bkid_orig]
@@ -878,7 +1298,7 @@ class RestoreSocieteDialog(QDialog):
 
         # En-tête
         title = QLabel("Restauration Complète de Société")
-        title.setStyleSheet(f"font-size: 14pt; font-weight: bold; color: {COLORS.get('primary_dark', '#1e3a8a')};")
+        title.setStyleSheet(f"font-size: 14pt; font-weight: bold; color: {COLORS.get('primary', '#2563EB')};")
         layout.addWidget(title)
 
         # Résumé sauvegarde

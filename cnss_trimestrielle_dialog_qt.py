@@ -1139,7 +1139,7 @@ class CnssTrimestrielleDialogQt(QDialog):
             f"<b>Déclaration Trimestrielle des Salaires CNSS (DS)</b> — "
             f"{self._societe_info.get('raison_sociale', '')}"
         )
-        hdr.setStyleSheet("font-size: 12pt; color: #0F172A;")
+        hdr.setStyleSheet(f"font-size: 12pt; color: {COLORS['text_primary']};")
         vl.addWidget(hdr)
 
         # Panneau Paramètres (Période + Employeur + Mode)
@@ -1295,7 +1295,7 @@ class CnssTrimestrielleDialogQt(QDialog):
         dl.setSpacing(6)
 
         self._lbl_ds_info = QLabel("")
-        self._lbl_ds_info.setStyleSheet("font-weight:600; color:#1E3A8A;")
+        self._lbl_ds_info.setStyleSheet(f"font-weight:600; color:{COLORS['primary_light'] if COLORS['bg'] == '#020617' else COLORS['primary_dark']};")
         dl.addWidget(self._lbl_ds_info)
 
         self._txt_ds_preview = QPlainTextEdit()
@@ -1458,6 +1458,10 @@ class CnssTrimestrielleDialogQt(QDialog):
                 else:
                     gkey = f"N:{nom.upper()}"
 
+                t_cnss = float(getattr(l, "taux_cnss", 0.0) or 0.0)
+                if t_cnss <= 0.0:
+                    continue
+
                 if gkey not in grouped:
                     a8, ac2 = parse_cnss_affiliation(mat_raw)
                     grouped[gkey] = {
@@ -1477,8 +1481,7 @@ class CnssTrimestrielleDialogQt(QDialog):
                     brut = round(max(0.0, brut_raw - p_non_cnss), 3)
                 else:
                     ret_cnss = float(getattr(l, "retenue_cnss", 0.0) or 0.0)
-                    t_cnss = float(getattr(l, "taux_cnss", 0.0) or 0.0)
-                    if ret_cnss > 0.0 and t_cnss > 0.0 and abs(brut_raw * (t_cnss / 100.0) - ret_cnss) > 0.05:
+                    if ret_cnss > 0.0 and abs(brut_raw * (t_cnss / 100.0) - ret_cnss) > 0.05:
                         brut = min(brut_raw, round(ret_cnss / (t_cnss / 100.0), 3))
                     else:
                         brut = brut_raw
@@ -1523,7 +1526,8 @@ class CnssTrimestrielleDialogQt(QDialog):
             it.setTextAlignment(align)
             if not editable:
                 it.setFlags(readonly_flags)
-                it.setBackground(QColor("#F8FAFC"))
+                it.setBackground(QColor(COLORS['surface_alt']))
+                it.setForeground(QColor(COLORS['text_secondary']))
             return it
 
         self._table.setItem(idx, self.COL_PAGE, _mk(f"{page:03d}", Qt.AlignmentFlag.AlignCenter, False))
@@ -1955,6 +1959,9 @@ def charger_lignes_cnss_depuis_paie(
         else:
             gkey = f"N:{nom.upper()}"
 
+        t_cnss = float(getattr(l, "taux_cnss", 0.0) or 0.0)
+        if t_cnss <= 0.0:
+            continue
         if gkey not in grouped:
             a8, ac2 = parse_cnss_affiliation(mat_raw)
             grouped[gkey] = {
@@ -1973,8 +1980,7 @@ def charger_lignes_cnss_depuis_paie(
             brut = round(max(0.0, brut_raw - p_non_cnss), 3)
         else:
             ret_cnss = float(getattr(l, "retenue_cnss", 0.0) or 0.0)
-            t_cnss = float(getattr(l, "taux_cnss", 0.0) or 0.0)
-            if ret_cnss > 0.0 and t_cnss > 0.0 and abs(brut_raw * (t_cnss / 100.0) - ret_cnss) > 0.05:
+            if ret_cnss > 0.0 and abs(brut_raw * (t_cnss / 100.0) - ret_cnss) > 0.05:
                 brut = min(brut_raw, round(ret_cnss / (t_cnss / 100.0), 3))
             else:
                 brut = brut_raw

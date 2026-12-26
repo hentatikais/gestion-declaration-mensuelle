@@ -445,6 +445,7 @@ def creer_rs_globale_reglement_groupe(
     montant_rs_manuel: Optional[float] = None,
     forcer_sous_seuil: bool = False,
     taux_rs_manuel: Optional[float] = None,
+    allocations_map: Optional[dict[int, float]] = None,
 ) -> Optional[dict]:
     """Crée une retenue à la source globale (un seul `RetenueDetail`) pour les
     `FactureAchat` réglées qui n'ont pas encore de RS liée, dans la déclaration
@@ -513,11 +514,12 @@ def creer_rs_globale_reglement_groupe(
         taux_dec = (t_man / 100.0) if t_man > 0.5 else t_man
 
     # Inclure uniquement les avoirs non encore rattachés à une RS
-    avoir_ids_sel = [
-        f.id for f in facs
+    avoirs_eligibles = [
+        f for f in facs
         if not getattr(f, "retenue_detail_id", None)
         and (getattr(f, "type_facture", "Normal") or "").strip().lower().startswith("avoir")
     ]
+    avoir_ids_sel = [f.id for f in avoirs_eligibles]
     tranches = calculer_detail_tva_factures(session, [f.id for f in eligibles] + avoir_ids_sel)
     if not tranches:
         return None
@@ -531,8 +533,31 @@ def creer_rs_globale_reglement_groupe(
         if not getattr(f, "retenue_detail_id", None)
     )))
 
+    # Prorata en cas de règlement partiel (si allocations_map fourni)
+    ratio_partiel = 1.0
+    if allocations_map is not None and ttc_total > 0.0005:
+        total_paye_elig = flt(max(
+            0.0,
+            sum(max(0.0, float(allocations_map.get(f.id, 0.0) or 0.0)) for f in eligibles)
+            - sum(abs(float(allocations_map.get(f.id, 0.0) or 0.0)) for f in avoirs_eligibles),
+        ))
+        expected_rs_full = (
+            flt(float(montant_rs_manuel))
+            if has_manual_rs
+            else (flt(base_globale * taux_dec) if taux_dec > 0.0 else 0.0)
+        )
+        expected_net = flt(max(0.0, ttc_total - expected_rs_full))
+        if expected_net > 0.0005 and 0.0005 < total_paye_elig < expected_net - 0.05:
+            ratio_partiel = min(1.0, total_paye_elig / expected_net)
+            for tr in tranches:
+                tr["ht"] = flt(tr["ht"] * ratio_partiel)
+                tr["tva"] = flt(tr["tva"] * ratio_partiel)
+                tr["ttc"] = flt(tr["ht"] + tr["tva"])
+            base_globale = flt(sum(tr["ttc"] for tr in tranches))
+            ttc_total = flt(ttc_total * ratio_partiel)
+
     if has_manual_rs and base_globale > 0.0:
-        if taux_dec <= 0.0 or abs(base_globale * taux_dec - float(montant_rs_manuel)) > 0.05:
+        if taux_dec <= 0.0:
             taux_dec = round(float(montant_rs_manuel) / base_globale, 6)
 
     if taux_dec <= 0.0 and not has_manual_rs:
@@ -601,9 +626,10 @@ def creer_rs_globale_reglement_groupe(
     nums = [getattr(f, "facture_numero", None) or f"#{f.id}" for f in eligibles]
     num_cert = (ref_clean or ", ".join(nums))[:50]
     dt_str = date_paiement.strftime("%d/%m/%Y")
+    partiel_note = f" — Partiel {ratio_partiel * 100:.1f}%" if ratio_partiel < 0.9999 else ""
     intitule_det = (
         f"{CODES_RETENUES.get(code_rs, f'RS Code {code_rs}')} — "
-        f"Groupée ({len(eligibles)} fact. | {' ; '.join(parts_lbl)})"
+        f"Groupée ({len(eligibles)} fact.{partiel_note} | {' ; '.join(parts_lbl)})"
     )[:500]
 
     det = RetenueDetail(
@@ -628,14 +654,17 @@ def creer_rs_globale_reglement_groupe(
     session.add(det)
     session.flush()
 
-    for f in eligibles:
+    for f in eligibles + avoirs_eligibles:
         f.retenue_detail_id = det.id
         if hasattr(f, "is_rapproche_tej"):
             f.is_rapproche_tej = True
         if hasattr(f, "rapprochement_decl_id"):
             f.rapprochement_decl_id = decl_id
 
-    all_dets = session.query(RetenueDetail).filter_by(retenue_id=rs_row.id).all()
+    all_dets = [
+        d for d in session.query(RetenueDetail).filter_by(retenue_id=rs_row.id).all()
+        if (getattr(d, "statut_tej", "Actif") or "Actif") != "Annulé"
+    ]
     rs_row.assiette = flt(sum(float(d.base_retenue or 0.0) for d in all_dets))
     rs_row.montant = flt(sum(float(d.montant_retenue or 0.0) for d in all_dets))
     if decl is not None and hasattr(decl, "calculate_total"):
@@ -650,6 +679,7 @@ def creer_rs_globale_reglement_groupe(
         "rs_globale": rs_globale,
         "nb_factures": len(eligibles),
         "tranches_tva": tranches,
+        "ratio_partiel": ratio_partiel,
     }
 
 
@@ -1144,6 +1174,7 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         r = self._rows[idx]
         new_rs = flt(sp_rs.value())
         r["rs_tej"] = new_rs
+        r["_rs_edited_manually"] = True
         if r.get("is_avoir"):
             r["rs_source"] = "RS sur avoir saisie manuellement" if abs(new_rs) > 0.0005 else "Avoir (déduit du règlement)"
             net_abs = flt(max(0.0, abs(r["ttc"]) - abs(new_rs)))
@@ -1183,6 +1214,7 @@ class ReglementGroupeDialogQt(BaseDialogQt):
                 if not self._row_checks[idx].isChecked():
                     continue
                 base_rs = flt(max(0.0, abs(r["ttc"]) - float(r.get("timbre", 0.0) or 0.0)))
+                r["_rs_edited_manually"] = False
                 if r.get("is_avoir"):
                     rs_val = -flt(base_rs * taux_dec)
                     r["rs_tej"] = rs_val
@@ -1286,6 +1318,19 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         self._btn_save.setEnabled(nb > 0)
         self._refresh_rs_globale_panel()
 
+    def _effective_row_rs(self, idx: int) -> float:
+        """Retourne la RS de la ligne `idx`, proratisée si le paiement est partiel
+        et que l'utilisateur n'a pas saisi manuellement une RS spécifique."""
+        r = self._rows[idx]
+        rs_val = float(r.get("rs_tej", 0.0) or 0.0)
+        if abs(rs_val) <= 0.0005 or r.get("_rs_edited_manually"):
+            return rs_val
+        paid = abs(float(self._row_spins[idx].value() or 0.0))
+        reste = abs(float(r.get("reste", 0.0) or 0.0))
+        if reste > 0.005 and 0.0005 < paid < reste - 0.05:
+            return flt(rs_val * min(1.0, paid / reste))
+        return rs_val
+
     def _refresh_rs_globale_panel(self) -> None:
         """Met à jour l'état du fichier TEJ du mois en cours et le détail par taux TVA."""
         if not getattr(self, "_is_achat", False) or not hasattr(self, "_chk_create_rs"):
@@ -1305,7 +1350,7 @@ class ReglementGroupeDialogQt(BaseDialogQt):
             self._chk_create_rs.setEnabled(False)
             self._chk_create_rs.setChecked(False)
             self._lbl_tej_status.setText("ℹ️ Aucune facture sans RS sélectionnée")
-            self._lbl_tej_status.setStyleSheet("color: #64748B; font-weight: 600;")
+            self._lbl_tej_status.setStyleSheet(f"color: {COLORS['text_secondary']}; font-weight: 600;")
             self._lbl_rs_tva_detail.setText("Toutes les factures sélectionnées ont déjà une RS liée (ou aucun montant à régler).")
             return
 
@@ -1325,9 +1370,18 @@ class ReglementGroupeDialogQt(BaseDialogQt):
 
         rs_tot_net = flt(max(
             0.0,
-            sum(r.get("rs_tej", 0.0) for r in selected_no_rs)
-            + sum(r.get("rs_tej", 0.0) for r in selected_avoirs),
+            sum(
+                self._effective_row_rs(i)
+                for i, sp in enumerate(self._row_spins)
+                if abs(sp.value()) > 0.0005 and not self._rows[i].get("has_rs_liee")
+            ),
         ))
+        is_any_partial = any(
+            abs(self._rows[i].get("reste", 0.0)) > 0.005
+            and 0.0005 < abs(sp.value()) < abs(self._rows[i].get("reste", 0.0)) - 0.05
+            for i, sp in enumerate(self._row_spins)
+            if abs(sp.value()) > 0.0005 and not self._rows[i].get("has_rs_liee")
+        )
         if not est_valable:
             self._chk_create_rs.setEnabled(False)
             self._chk_create_rs.setChecked(False)
@@ -1352,6 +1406,7 @@ class ReglementGroupeDialogQt(BaseDialogQt):
                 + "  |  ".join(parts)
                 + (
                     f"  →  RS nette à créer : {self._fmt(rs_tot_net)} D"
+                    + (" (prorata partiel)" if is_any_partial else "")
                     if rs_tot_net > 0.0005
                     else "  (RS à 0 D — saisissez la RS dans la colonne ou cliquez « Appliquer RS »)"
                 )
@@ -1375,7 +1430,7 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         ref = self._ref_edit.text().strip()
 
         rs_manuel_total = flt(max(0.0, sum(
-            self._rows[i].get("rs_tej", 0.0)
+            self._effective_row_rs(i)
             for i, sp in enumerate(self._row_spins)
             if abs(sp.value()) > 0.0005 and not self._rows[i].get("has_rs_liee")
         ))) if self._is_achat else 0.0
@@ -1411,6 +1466,7 @@ class ReglementGroupeDialogQt(BaseDialogQt):
                         montant_rs_manuel=rs_manuel_total if rs_manuel_total > 0.0005 else None,
                         forcer_sous_seuil=rs_manuel_total > 0.0005,
                         taux_rs_manuel=taux_man,
+                        allocations_map={fid: amt for fid, amt in allocations},
                     )
 
             self.reglement_saved.emit(nb_maj, total_regle)

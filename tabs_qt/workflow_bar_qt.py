@@ -47,6 +47,11 @@ STATUS_STYLES = {
         "color": "#6A1B9A",
         "label": "💳  Payée",
     },
+    "annulée": {
+        "bg":    "#FEE2E2",
+        "color": "#991B1B",
+        "label": "🚫  Annulée",
+    },
 }
 
 
@@ -75,8 +80,21 @@ class WorkflowBarQt(QWidget):
         self.setStyleSheet(
             f"background:{COLORS['surface']};"
             f"border-bottom:1px solid {COLORS['border']};")
+        self._last_declaration = None
+        self._wf_btns: list[tuple[QPushButton, str]] = []
         self._build_ui()
         self._setup_shortcuts()
+
+    def refresh_theme(self):
+        self.setStyleSheet(
+            f"background:{COLORS['surface']};"
+            f"border-bottom:1px solid {COLORS['border']};")
+        for btn, color in getattr(self, "_wf_btns", []):
+            self._apply_wf_btn_style(btn, color)
+        if hasattr(self, "_status_badge") and self._last_declaration is None:
+            self._status_badge.setStyleSheet(
+                f"background:{COLORS['surface_alt']}; color:{COLORS['text_hint']};"
+                "border-radius:12px; padding:4px 14px; font-size:9pt;")
 
     def _build_ui(self):
         hl = QHBoxLayout(self)
@@ -142,8 +160,7 @@ class WorkflowBarQt(QWidget):
             return f"rgba({r}, {g}, {b}, {alpha:.2f})"
         return hex_color
 
-    @staticmethod
-    def _make_btn(label: str, color: str, signal: Any,
+    def _make_btn(self, label: str, color: str, signal: Any,
                   shortcut: str = "") -> QPushButton:
         btn = QPushButton(label)
         tooltip = label.split()[-1]
@@ -151,6 +168,12 @@ class WorkflowBarQt(QWidget):
             tooltip += f" ({shortcut})"
         btn.setToolTip(tooltip)
         btn.setFixedHeight(32)
+        self._apply_wf_btn_style(btn, color)
+        btn.clicked.connect(signal.emit)
+        self._wf_btns.append((btn, color))
+        return btn
+
+    def _apply_wf_btn_style(self, btn: QPushButton, color: str) -> None:
         bg = WorkflowBarQt._hex_rgba(color, 0.12)
         bg_hv = WorkflowBarQt._hex_rgba(color, 0.22)
         bg_pr = WorkflowBarQt._hex_rgba(color, 0.34)
@@ -173,13 +196,11 @@ class WorkflowBarQt(QWidget):
                 background:{bg_pr};
             }}
             QPushButton:disabled {{
-                background:#EEEEEE;
-                color:#BDBDBD;
-                border-color:#EEEEEE;
+                background:{COLORS['surface_alt']};
+                color:{COLORS['text_disabled']};
+                border-color:{COLORS['border']};
             }}
         """)
-        btn.clicked.connect(signal.emit)
-        return btn
 
     def _setup_shortcuts(self):
         """Raccourcis clavier globaux."""
@@ -196,10 +217,11 @@ class WorkflowBarQt(QWidget):
 
     def update_status(self, declaration):
         """Met à jour le badge statut et active/désactive les boutons."""
+        self._last_declaration = declaration
         if not declaration:
             self._status_badge.setText("—  Aucune déclaration")
             self._status_badge.setStyleSheet(
-                f"background:#F5F5F5; color:{COLORS['text_hint']};"
+                f"background:{COLORS['surface_alt']}; color:{COLORS['text_hint']};"
                 "border-radius:12px; padding:4px 14px; font-size:9pt;")
             for btn in [self._btn_validate, self._btn_pay,
                         self._btn_rectify, self._btn_save]:

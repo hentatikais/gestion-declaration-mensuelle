@@ -82,7 +82,7 @@ class UserFormDialog(QDialog):
 
         # Header
         title = QLabel("👤  " + ("Nouvel utilisateur" if not self.user else f"Modifier l'utilisateur — {self.user.username}"))
-        title.setStyleSheet(f"font-size:13pt;font-weight:bold;color:{COLORS['primary_dark']};")
+        title.setStyleSheet(f"font-size:13pt;font-weight:bold;color:{COLORS['primary']};")
         layout.addWidget(title)
 
         tabs = QTabWidget()
@@ -203,10 +203,10 @@ class UserFormDialog(QDialog):
         soc_mode_row.addStretch()
 
         _soc_btn_css = (
-            "QPushButton { background:#E2E8F0; color:#1E293B; border:1px solid #CBD5E1; "
+            f"QPushButton {{ background:{COLORS['surface_alt']}; color:{COLORS['text_primary']}; border:1px solid {COLORS['border']}; "
             "border-radius:4px; padding:2px 10px; min-height:0px; font-size:8.5pt; font-weight:600; }"
-            "QPushButton:hover { background:#CBD5E1; }"
-            "QPushButton:disabled { background:#F1F5F9; color:#94A3B8; border-color:#E2E8F0; }"
+            f"QPushButton:hover {{ background:{COLORS['hover_bg']}; }}"
+            f"QPushButton:disabled {{ background:{COLORS['surface']}; color:{COLORS['text_disabled']}; border-color:{COLORS['border']}; }}"
         )
         self._btn_soc_all = QPushButton("Tout cocher")
         self._btn_soc_all.setFixedHeight(26)
@@ -521,7 +521,7 @@ class UsersManagementDialog(QDialog):
         hdr = QHBoxLayout()
         title = QLabel("👥  Gestion des utilisateurs")
         title.setStyleSheet(
-            f"font-size:14pt;font-weight:bold;color:{COLORS['primary_dark']};")
+            f"font-size:14pt;font-weight:bold;color:{COLORS['primary']};")
         sub = QLabel("Créez, modifiez ou désactivez les comptes utilisateurs.")
         sub.setStyleSheet(f"color:{COLORS['text_secondary']};font-size:9pt;")
         hdr_left = QVBoxLayout()
@@ -566,15 +566,15 @@ class UsersManagementDialog(QDialog):
             }}
             QHeaderView::section {{
                 background: {COLORS['primary_50']};
-                color: {COLORS['primary_dark']};
+                color: {COLORS['primary_light'] if COLORS['bg'] == '#020617' else COLORS['primary_dark']};
                 font-weight: 600;
                 padding: 6px;
                 border: none;
                 border-bottom: 2px solid {COLORS['primary']};
             }}
             QTableWidget::item:selected {{
-                background: {COLORS['primary_50']};
-                color: {COLORS['primary_dark']};
+                background: {COLORS['selected_bg']};
+                color: {COLORS['text_primary']};
             }}
         """)
         layout.addWidget(self._table)

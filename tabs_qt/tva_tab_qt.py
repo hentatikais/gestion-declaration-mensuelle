@@ -80,11 +80,7 @@ class TVATabQt(QWidget):
         # Bannière d'alerte TVA créditrice (Sprint 1 — #8)
         self._credit_banner = QLabel("")
         self._credit_banner.setWordWrap(True)
-        self._credit_banner.setStyleSheet(
-            "background-color: #FEF3C7; color: #92400E; border: 1px solid #F59E0B;"
-            "border-radius: 6px; padding: 8px 12px; font-weight: 600; font-size: 9.5pt;"
-            "margin: 6px 8px 2px 8px;"
-        )
+        self._apply_banner_theme()
         self._credit_banner.setVisible(False)
         layout.addWidget(self._credit_banner)
 
@@ -95,6 +91,19 @@ class TVATabQt(QWidget):
         self._tabs.addTab(self._build_collectee_tab(),  tr("📈 TVA Collectée"))
         self._tabs.addTab(self._build_deductible_tab(), tr("📉 TVA Déductible"))
         self._tabs.addTab(self._build_calcul_tab(),     tr("🧮 Calcul & Report").replace("&", "&&"))
+
+    def _apply_banner_theme(self) -> None:
+        from theme_qt import COLORS
+        if hasattr(self, "_credit_banner"):
+            self._credit_banner.setStyleSheet(
+                f"background-color: {COLORS['warning_light']}; color: {COLORS['warning']}; "
+                f"border: 1px solid {COLORS['warning']};"
+                "border-radius: 6px; padding: 8px 12px; font-weight: 600; font-size: 9.5pt;"
+                "margin: 6px 8px 2px 8px;"
+            )
+
+    def refresh_theme(self) -> None:
+        self._apply_banner_theme()
 
     # ── Onglet Collectée ─────────────────────────────────────────────────────
     def _build_collectee_tab(self) -> QWidget:
@@ -525,11 +534,11 @@ class TVATabQt(QWidget):
         try:
             from models import (FactureAchat, FactureVente, TVA,
                                 DeclarationMensuelle, AutresTaxesCA, StatutDeclaration)
-            if getattr(decl, "statut", None) in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+            if getattr(decl, "statut", None) in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
                 return
             with self._db_session() as session:
                 decl_check = session.query(DeclarationMensuelle).filter_by(id=decl.id).first()
-                if decl_check and decl_check.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+                if decl_check and decl_check.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
                     return
                 factures_v = session.query(FactureVente).filter_by(
                     declaration_id=decl.id).all()
@@ -567,15 +576,42 @@ class TVATabQt(QWidget):
                     if not getattr(fa, 'tva_19_non_ded', False): total += abs(fa.tva_19 or 0)
                     return s * total
 
+                def _base_ded(fa) -> float:
+                    """Base HT déductible d'une facture achat (exclusion des taux non déductibles)."""
+                    s = _sign_a(fa)
+                    total = 0.0
+                    if not getattr(fa, 'tva_7_non_ded',  False): total += abs(fa.base_7  or 0)
+                    if not getattr(fa, 'tva_13_non_ded', False): total += abs(fa.base_13 or 0)
+                    if not getattr(fa, 'tva_19_non_ded', False): total += abs(fa.base_19 or 0)
+                    return s * total
+
+                _KNOWN_OTHER_TYPES = {
+                    'immobilisations', 'equipements_locaux',
+                    'equipements_importes', 'autres_importes',
+                }
+
+                def _is_autres_locaux(fa) -> bool:
+                    ta = (getattr(fa, 'type_achat', None) or '').strip()
+                    return ta in ('autres_locaux', 'frais_generaux', 'Normal', '') or ta not in _KNOWN_OTHER_TYPES
+
                 def _ded(type_achat):
                     return sum(_tva_ded(f) for f in factures_a if f.type_achat == type_achat)
+
+                def _bded(type_achat):
+                    return sum(_base_ded(f) for f in factures_a if f.type_achat == type_achat)
 
                 d_immo  = _ded('immobilisations')
                 d_eq_lo = _ded('equipements_locaux')
                 d_eq_im = _ded('equipements_importes')
-                d_au_lo = _ded('autres_locaux') + _ded('frais_generaux')
+                d_au_lo = sum(_tva_ded(f) for f in factures_a if _is_autres_locaux(f))
                 d_au_im = _ded('autres_importes')
                 total_d = round(d_immo + d_eq_lo + d_eq_im + d_au_lo + d_au_im, 3)
+
+                b_immo  = round(_bded('immobilisations'), 3)
+                b_eq_lo = round(_bded('equipements_locaux'), 3)
+                b_eq_im = round(_bded('equipements_importes'), 3)
+                b_au_lo = round(sum(_base_ded(f) for f in factures_a if _is_autres_locaux(f)), 3)
+                b_au_im = round(_bded('autres_importes'), 3)
 
                 # Bases HT et TVA non déductibles (pour info. complémentaire page 6)
                 total_base_nd = round(sum(
@@ -642,7 +678,7 @@ class TVATabQt(QWidget):
                 # FODEC (Code 1) — avoirs soustraits (Uniquement pour activité Industrielle)
                 is_industrie = False
                 if decl_obj and decl_obj.societe and decl_obj.societe.type_activite:
-                    is_industrie = decl_obj.societe.type_activite.strip().lower() == "industrie"
+                    is_industrie = "industr" in decl_obj.societe.type_activite.strip().lower()
 
                 fodec_base = 0.0
                 fodec_total = 0.0
@@ -689,11 +725,18 @@ class TVATabQt(QWidget):
                 if tva is None:
                     tva = TVA(declaration_id=decl.id)
                     session.add(tva)
+                    if decl_obj is not None:
+                        decl_obj.tva = tva
 
                 tva.ca_taux_7_base  = c7;  tva.ca_taux_7_tva  = t7
                 tva.ca_taux_13_base = c13; tva.ca_taux_13_tva = t13
                 tva.ca_taux_19_base = c19; tva.ca_taux_19_tva = t19
                 tva.ca_taux_autre_base = caut; tva.ca_taux_autre_tva = taut
+                tva.achats_immobilisations_base     = b_immo
+                tva.achats_equipements_locaux_base  = b_eq_lo
+                tva.achats_equipements_importes_base = b_eq_im
+                tva.achats_autres_locaux_base       = b_au_lo
+                tva.achats_autres_importes_base     = b_au_im
                 tva.achats_immobilisations_tva      = d_immo
                 tva.achats_equipements_locaux_tva   = d_eq_lo
                 tva.achats_equipements_importes_tva = d_eq_im
@@ -725,9 +768,12 @@ class TVATabQt(QWidget):
                 tva.tva_a_payer          = a_payer
                 tva.reste_a_payer        = a_payer
                 tva.montant_restituable  = n_report
-                
-                # Mise à jour du montant total global de la déclaration
-                decl_obj.calculate_total()
+
+                # Flush pour que decl_obj voie tva et fodec_tax fraîchement créés avant calculate_total()
+                session.flush()
+                if decl_obj is not None:
+                    session.expire(decl_obj, ["autres_taxes_ca"])
+                    decl_obj.calculate_total()
 
             self.load_data()
             if not silent:
@@ -794,7 +840,7 @@ class TVATabQt(QWidget):
                     id=decl.id).first()
                 if not decl_obj:
                     return False
-                if decl_obj.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+                if decl_obj.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
                     return False
                 tva: Any = decl_obj.tva
                 if tva is None:

@@ -2,12 +2,13 @@
 # theme_qt.py
 """
 Design Système Premium pour GestionDeclarations.
-Supporte les modes Sombre (par défaut) et Clair avec Glassmorphism.
+Supporte les modes Clair (par défaut) et Sombre avec Glassmorphism.
 Palette : Bleu Professionnel / Ardoise (Slate).
 """
 from __future__ import annotations
+from typing import Optional
 from PySide6.QtWidgets import (
-    QApplication, QPushButton, QWidget,
+    QApplication, QFrame, QLabel, QPushButton, QWidget,
     QVBoxLayout, QTableWidget, QHeaderView, QAbstractScrollArea, QToolTip
 )
 import logging
@@ -24,14 +25,20 @@ DARK_COLORS = {
     "primary":        "#3B82F6",   # Bleu 500
     "primary_dark":   "#1D4ED8",   # Bleu 700
     "primary_light":  "#60A5FA",   # Bleu 400
-    "primary_50":     "rgba(59, 130, 246, 0.12)",
+    "primary_hover":  "#2563EB",
+    "primary_50":     "rgba(59, 130, 246, 0.14)",
+    "secondary":      "#475569",
 
     "accent":         "#F59E0B",
     "accent_light":   "#FBBF24",
 
     "bg":             "#020617",   # Slate 950 (Fond très profond)
+    "bg_secondary":   "#1E293B",
     "surface":        "#0F172A",   # Slate 900 (Surfaces)
+    "surface_alt":    "#162033",   # Slate 850 (Lignes alternées / en-têtes)
     "surface_hover":  "#1E293B",   # Slate 800
+    "hover_bg":       "#1E293B",
+    "selected_bg":    "#1E3A5F",   # Sélection lisible sur fond sombre
     "sidebar_bg":     "#020617",   # Identique au fond pour unité
     "sidebar_hover":  "#1E293B",
     "sidebar_active": "#334155",
@@ -40,18 +47,24 @@ DARK_COLORS = {
 
     "text_primary":   "#F8FAFC",   # Slate 50
     "text_secondary": "#94A3B8",   # Slate 400
+    "text_muted":     "#64748B",
+    "text_disabled":  "#475569",
     "text_hint":      "#64748B",
     "text_on_primary":"#FFFFFF",
 
     "success":        "#10B981",   # Emerald 500
-    "success_light":  "rgba(16, 185, 129, 0.1)",
+    "success_hover":  "#059669",
+    "success_light":  "rgba(16, 185, 129, 0.14)",
     "warning":        "#F59E0B",
-    "warning_light":  "rgba(245, 158, 11, 0.1)",
+    "warning_hover":  "#D97706",
+    "warning_light":  "rgba(245, 158, 11, 0.14)",
     "error":          "#EF4444",   # Rose 500
+    "error_hover":    "#DC2626",
     "danger":         "#EF4444",   # Alias compatibilité
-    "error_light":    "rgba(239, 68, 68, 0.1)",
+    "error_light":    "rgba(239, 68, 68, 0.14)",
     "info":           "#3B82F6",
-    "info_light":     "rgba(59, 130, 246, 0.1)",
+    "info_hover":     "#2563EB",
+    "info_light":     "rgba(59, 130, 246, 0.14)",
 
     "border":         "#1E293B",   # Slate 800
     "border_focus":   "#3B82F6",
@@ -70,14 +83,20 @@ LIGHT_COLORS = {
     "primary":        "#2563EB",   # Bleu 600
     "primary_dark":   "#1E40AF",   # Bleu 800
     "primary_light":  "#3B82F6",
+    "primary_hover":  "#1D4ED8",
     "primary_50":     "rgba(37, 99, 235, 0.08)",
+    "secondary":      "#64748B",
 
     "accent":         "#D97706",
     "accent_light":   "#F59E0B",
 
     "bg":             "#F8FAFC",   # Slate 50
+    "bg_secondary":   "#F1F5F9",
     "surface":        "#FFFFFF",
+    "surface_alt":    "#F8FAFC",
     "surface_hover":  "#F1F5F9",
+    "hover_bg":       "#F1F5F9",
+    "selected_bg":    "#DBEAFE",
     "sidebar_bg":     "#1E293B",   # Slate 800
     "sidebar_hover":  "#334155",
     "sidebar_active": "#475569",
@@ -86,17 +105,23 @@ LIGHT_COLORS = {
 
     "text_primary":   "#0F172A",   # Slate 900
     "text_secondary": "#475569",   # Slate 600
+    "text_muted":     "#64748B",
+    "text_disabled":  "#94A3B8",
     "text_hint":      "#94A3B8",
     "text_on_primary":"#FFFFFF",
 
     "success":        "#059669",
+    "success_hover":  "#047857",
     "success_light":  "#ECFDF5",
     "warning":        "#D97706",
+    "warning_hover":  "#B45309",
     "warning_light":  "#FFFBEB",
     "error":          "#DC2626",
+    "error_hover":    "#B91C1C",
     "danger":         "#DC2626",
     "error_light":    "#FEF2F2",
     "info":           "#2563EB",
+    "info_hover":     "#1D4ED8",
     "info_light":     "#EFF6FF",
 
     "border":         "#E2E8F0",   # Slate 200
@@ -112,8 +137,8 @@ LIGHT_COLORS = {
     "kpi_total":      "#BE123C",
 }
 
-# Variable globale pour l'accès aux couleurs actuelles (partagée via mutation)
-COLORS = DARK_COLORS.copy()
+# Variable globale pour l'accès aux couleurs actuelles (partagée via mutation — clair par défaut)
+COLORS = LIGHT_COLORS.copy()
 
 def _spin_arrow_svg_paths(color_hex: str) -> tuple[str, str]:
     """Génère (en cache temp) 2 icônes SVG nettes ▲/▼ pour QSpinBox/QDoubleSpinBox."""
@@ -459,7 +484,7 @@ QScrollBar::handle:vertical {{
    via QToolTip.setPalette()/setFont() dans apply_theme() ci-dessous. */
 """
 
-def apply_theme(app: QApplication, mode: str = "dark"):
+def apply_theme(app: QApplication, mode: str = "light"):
     """Applique le thème Premium à l'application."""
     palette_data = DARK_COLORS if mode == "dark" else LIGHT_COLORS
     
@@ -486,9 +511,8 @@ def apply_theme(app: QApplication, mode: str = "dark"):
     # ✅ QToolTip est un widget singleton interne à Qt, mis en cache dès son
     # premier affichage et non rattaché à l'arbre de widgets de l'application.
     # app.setPalette()/setStyleSheet() seuls ne le rafraîchissent pas toujours
-    # après un changement de thème à chaud (d'où le bug visible uniquement en
-    # passant du mode sombre — thème de démarrage — au mode clair). On force
-    # explicitement sa palette via l'API dédiée.
+    # après un changement de thème à chaud (on force explicitement sa palette
+    # via l'API dédiée).
     QToolTip.setPalette(palette)
     from PySide6.QtGui import QFont
     QToolTip.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
@@ -546,7 +570,7 @@ def refresh_all_themes(widget: QWidget, force_repaint: bool = True):
         logger.debug(f"apply_theme_to_widget: {e}")
 
 
-def apply_theme_with_refresh(app: QApplication, main_window: QWidget, mode: str = "dark"):
+def apply_theme_with_refresh(app: QApplication, main_window: QWidget, mode: str = "light"):
     """
     Applique le thème ET rafraîchit immédiatement tous les widgets.
     À utiliser quand on change de thème en direct, pour éviter d'avoir à redémarrer.
@@ -680,6 +704,9 @@ class MaterialCard(QWidget):
             }}
         """)
     
+    def refresh_theme(self):
+        self._apply_style()
+
     def layout(self):
         """Retourne le layout principal du widget."""
         return self._layout
@@ -690,7 +717,7 @@ def apply_table_theme(table) -> None:
     table.setStyleSheet(f"""
         QTableWidget {{
             background-color: {COLORS['surface']};
-            alternate-background-color: {COLORS.get('surface_alt', '#F8FAFC')};
+            alternate-background-color: {COLORS['surface_alt']};
             color: {COLORS['text_primary']};
             gridline-color: {COLORS['divider']};
             border: 1px solid {COLORS['border']};
@@ -698,11 +725,11 @@ def apply_table_theme(table) -> None:
             font-size: 9.5pt;
         }}
         QTableWidget::item:selected {{
-            background-color: {COLORS.get('selected_bg', '#E2E8F0')};
+            background-color: {COLORS['selected_bg']};
             color: {COLORS['text_primary']};
         }}
         QHeaderView::section {{
-            background-color: {COLORS.get('surface_alt', '#F8FAFC')};
+            background-color: {COLORS['surface_alt']};
             color: {COLORS['text_secondary']};
             font-weight: 600;
             padding: 6px;
@@ -1045,3 +1072,69 @@ def clamp_dialog_to_screen(dialog: QWidget, ratio: float = 0.90) -> None:
     """Adapte la taille d'un dialogue à son contenu sans troncage, puis la borne à `ratio`
     (par défaut 90%) de l'écran disponible afin d'éviter tout débordement en 1366×768."""
     auto_fit_dialog(dialog, max_ratio=ratio)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Helpers de composants thématisés réutilisables
+# ─────────────────────────────────────────────────────────────────────────────
+def btn_style(
+    bg: str,
+    fg: str = "#FFFFFF",
+    padding: str = "5px 12px",
+    radius: int = 6,
+    border: str = "",
+) -> str:
+    """Génère un QSS cohérent pour un bouton (hover/pressed calculés automatiquement)."""
+    c_bg = QColor(bg)
+    hv = c_bg.darker(112).name() if c_bg.isValid() else bg
+    pr = c_bg.darker(125).name() if c_bg.isValid() else bg
+    bdr = f"border: 1px solid {border};" if border else "border: none;"
+    return (
+        f"QPushButton {{ background-color: {bg}; color: {fg}; {bdr} "
+        f"border-radius: {radius}px; padding: {padding}; font-weight: 600; }} "
+        f"QPushButton:hover {{ background-color: {hv}; }} "
+        f"QPushButton:pressed {{ background-color: {pr}; }} "
+        f"QPushButton:disabled {{ background-color: {COLORS['border']}; color: {COLORS['text_muted']}; }}"
+    )
+
+
+def badge_style(variant: str = "neutral", padding: str = "6px 10px", radius: int = 6, bold: bool = True) -> str:
+    """Génère un QSS thématisé (clair/sombre) pour un badge ou bandeau d'état."""
+    mapping = {
+        "success": (COLORS["success_light"], COLORS["success"], COLORS["success"]),
+        "warning": (COLORS["warning_light"], COLORS["warning"], COLORS["warning"]),
+        "danger":  (COLORS["error_light"],   COLORS["danger"],  COLORS["danger"]),
+        "info":    (COLORS["info_light"],    COLORS["info"],    COLORS["info"]),
+        "neutral": (COLORS["bg_secondary"],  COLORS["text_secondary"], COLORS["border"]),
+    }
+    bg, fg, bd = mapping.get(variant, mapping["neutral"])
+    fw = "700" if bold else "600"
+    return (
+        f"background-color: {bg}; color: {fg}; border: 1px solid {bd}; "
+        f"border-radius: {radius}px; padding: {padding}; font-weight: {fw};"
+    )
+
+
+def make_kpi_card(
+    title: str,
+    value: str = "0.000 D",
+    accent_key: str = "primary",
+    parent: Optional[QWidget] = None,
+) -> tuple[QFrame, QLabel, QLabel]:
+    """Crée une carte KPI thématisée `(frame, lbl_title, lbl_value)` qui suit `COLORS`."""
+    card = QFrame(parent)
+    accent = COLORS.get(accent_key, COLORS["primary"])
+    card.setStyleSheet(
+        f"QFrame {{ background-color: {COLORS['surface']}; border: 1px solid {COLORS['border']}; "
+        f"border-left: 4px solid {accent}; border-radius: 8px; }}"
+    )
+    vl = QVBoxLayout(card)
+    vl.setContentsMargins(10, 8, 10, 8)
+    vl.setSpacing(2)
+    lbl_t = QLabel(title, card)
+    lbl_t.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 8.5pt; font-weight: 600; border: none; background: transparent;")
+    lbl_v = QLabel(value, card)
+    lbl_v.setStyleSheet(f"color: {accent}; font-size: 13pt; font-weight: 700; border: none; background: transparent;")
+    vl.addWidget(lbl_t)
+    vl.addWidget(lbl_v)
+    return card, lbl_t, lbl_v

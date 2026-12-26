@@ -196,3 +196,25 @@ def format_matricule_cnss(value: str | None) -> str:
     if len(digits) <= 8:
         return digits
     return f"{digits[:8]}-{digits[8:]}"
+
+
+def salaire_base_mensuel_equivalent(
+    salaire_base: float,
+    mode_remuneration: str | None = "MENSUEL",
+    regime_horaire: str | None = "48h",
+) -> float:
+    """Convertit un salaire de base (mensuel, journalier ou horaire) en équivalent mensuel.
+
+    - Régime 48 h (défaut Tunisie) : 208 h / mois, 26 j / mois.
+    - Régime 40 h                  : 173,333… h / mois, 22 j / mois.
+    """
+    base = float(salaire_base or 0.0)
+    mode = (mode_remuneration or "MENSUEL").strip().upper()
+    is_40h = (regime_horaire or "48h").strip().lower() == "40h"
+    if mode == "HORAIRE":
+        coeff = (173.0 + 1.0 / 3.0) if is_40h else 208.0
+        return round(base * coeff, 3)
+    if mode == "JOURNALIER":
+        coeff = 22.0 if is_40h else 26.0
+        return round(base * coeff, 3)
+    return round(base, 3)
