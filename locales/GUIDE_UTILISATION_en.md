@@ -1,4 +1,4 @@
-# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-rc.2 (Qt Edition)
+# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-rc.3 (Qt Edition)
 
 > **Target Audience:** Accountants, financial managers, accounting firms, and business owners in Tunisia.  
 > **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Multi-role Third-Party Directory, Payroll (CNSS · IRPP · CSS), IRPP / Corporate Tax & Provisional Installments, Annual Dashboard, and Accounting Exports.
@@ -23,7 +23,7 @@
 14. [Standard Monthly Workflow (Accounting Checklist)](#14-standard-monthly-workflow-accounting-checklist)
 15. [Keyboard Shortcuts & Settings](#15-keyboard-shortcuts--settings)
 16. [FAQ & Advanced Troubleshooting](#16-faq--advanced-troubleshooting)
-17. [Release Notes (v1.0.0-rc.2 & History)](#17-release-notes-v100-rc2--history)
+17. [Release Notes (v1.0.0-rc.3 & History)](#17-release-notes-v100-rc3--history)
 
 ---
 
@@ -446,9 +446,15 @@ Accessible from the **Declaration** menu:
 
 ---
 
-## 17. Release Notes (v1.0.0-rc.2 & History)
+## 17. Release Notes (v1.0.0-rc.3 & History)
 
-### 17.1 Version 1.0.0-rc.2 (Release Candidate 2 — Logic Hardening)
+### 17.1 Version 1.0.0-rc.3 (Release Candidate 3 — Light Theme, Full Backup v2.1 & Deep Hardening)
+* **Default Light Mode & Unified Light/Dark Theme**: switched default theme to Light mode across the entire application, fixed palettes and contrast across 40+ views and dialogs, added `refresh_theme()` on fiscal tabs, and introduced reusable theme helpers (`btn_style`, `badge_style`, `make_kpi_card`).
+* **Complete Company Backup/Restore v2.1**: full export and restore covering all 14 additional business tables (Lease Contracts/Increases/Installments, IRPP/IS, Income Statement, Fixed Assets, Misc Expenses, Salary Grids/Versions/Allowances/Raises, Leave & Absences, Payment Accounts/Banks/Installments/Documents) with full foreign-key remapping.
+* **Tax, Payroll & Payment Accuracy**: automatic prorata WHT calculation on partial grouped payments, propagation of cheque/bill/wire edits to linked purchase invoices, generic full cloning of rectificative declarations, strict exclusion of `ANNULEE` returns and cancelled TEJ certificates, unified Monthly/Daily/Hourly salary conversion (`salaire_base_mensuel_equivalent`), and coupled *Paid* / *Deduct leave balance* checkboxes.
+* **Security, PostgreSQL & Architecture**: restored durable PostgreSQL settings (`fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `autovacuum=on`), OTP brute-force lockout, last-admin deletion guard, per-module `require_feature(...)` permissions, AST-based safe calculator evaluator replacing `eval()`, and modular extraction (`paie_engine.py`, `tej_dashboard_dialog_qt.py`, `tej_loyers_dialog_qt.py`). **366 passing automated tests**.
+
+### 17.2 Version 1.0.0-rc.2 (Release Candidate 2 — Logic Hardening)
 * **Quarterly CNSS (DS, PDF, TXT, Excel)**: fixed `total_brut` in the quick wizard, proper exclusion of CNSS-exempt allowances (`taux_cnss`), CD mode PDF header, and LF 2025/2026 rate harmonization (`9.68%` / `17.07%`).
 * **Automatic Tax Sync (Invoices & Simple Excel Import)**: automatic recalculation of `TVA`, `TimbreFiscal`, `AutresTaxesCA` (FODEC), and `DeclarationMensuelle.montant_total` on simple Excel import and invoice deletion; non-deductible VAT & special sales preserved; stamp duty kept positive on credit notes.
 * **TEJ Export**: exact **Code DGI 33** calculation (25% WHT on **VAT** with `<TaxeAdditionnelle Code="RSTVA25">`), `PP`/`PM` categories aligned with `Societe.nature_dossier` and `Tiers.type_personne`, rent VAT from `ContratLocation.soumis_tva`/`taux_tva`, cancelled certificates excluded, and real invoice year in `<AnneeFacturation>`.
