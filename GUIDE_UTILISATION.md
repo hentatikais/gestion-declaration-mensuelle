@@ -51,13 +51,13 @@ L'application supporte deux moteurs de base de données de façon transparente :
 ## 2. Interface, Navigation, Thèmes & Multilingue (FR / AR / EN)
 
 ### 2.1 Découpage de la fenêtre principale
-1. **Barre de menus supérieure** : *Fichier*, *Déclaration* *(regroupé par nature : **📄 Déclaration Mensuelle**, **🏛️ IRPP / IS & Acomptes**, **💼 Paie & Déclaration Employeur**, **🏠 Contrats de Location & Loyers**, **📊 Pilotage & Suivi**, **💳 Impression Chèques · Traites · Virements**)*, *📁 Tiers & Bénéficiaires*, *Paramètres*, *Utilisateurs*, *Outils*, *Aide*.
-2. **Barre latérale gauche (repliable)** : accès direct aux 9 modules (*Sociétés*, *Retenues*, *TFP / FOPROLOS*, *Droit Conso.*, *TVA*, *Autres taxes CA*, *Factures*, *Taxes Munic.*, *Récapitulatif*). Seules les taxes activées sur la déclaration courante s'affichent. *Les Contrats de location ne figurent plus dans la barre latérale : ils restent accessibles depuis l'onglet **🏢 Sociétés** (bouton **🏢 Contrats de location**), voir §8.*
-3. **Bandeau d'en-tête** : affiche le nom de la société active, la période (`MM/AAAA`), les boutons **◀ / ▶** (mois précédent / suivant) et le bouton **🌙 / ☀️** (bascule thème sombre / clair).
+1. **Barre de menus supérieure (8 menus métier)** : *Fichier* *(sauvegarde, PDF, exports, import Excel, sauvegarde/restauration société)*, *Fiscalité* *(déclaration mensuelle, TEJ, IRPP/IS, Déclaration Employeur, État de résultat, Immobilisations, Charges diverses)*, *Paie & RH* *(saisie paie, conventions/grilles, congés/absences, CNSS trimestrielle, imprimés salariés)*, *Trésorerie* *(moyens de paiement Chèques/Espèces/Traites/Virements, contrats & échéancier de loyers)*, *Tiers*, *Pilotage* *(tableau de bord annuel, échéances, recherche globale)*, *Administration* *(paramétrage fiscal, paie & CNSS, connexion DB, langue, utilisateurs, studio UI)* et *Aide*.
+2. **Barre latérale gauche (repliable)** : accès direct aux 9 modules (*Sociétés*, *Retenues*, *TFP / FOPROLOS*, *Droit Conso.*, *TVA*, *Autres taxes CA*, *Factures*, *Taxes Munic.*, *Récapitulatif*). Seules les taxes activées sur la déclaration courante s'affichent. *Les Contrats de location sont accessibles depuis **Trésorerie → 🏠 Contrats de Location** ou depuis l'onglet **🏢 Sociétés**, voir §8.*
+3. **Bandeau d'en-tête** : affiche le nom de la société active, la période (`MM/AAAA`), les boutons **◀ / ▶** (mois précédent / suivant) et le bouton **🌙 / ☀️** (bascule **Mode Clair par défaut** / Mode Sombre).
 4. **Barre d'état inférieure** : affiche le **statut** de la déclaration, le **Net à payer total (D)** recalculé en direct, et le moteur DB actif.
 
 ### 2.2 Changement de langue (Français / العربية / English)
-1. Ouvrez **Paramètres → 🌐 Langue / اللغة / Language**.
+1. Ouvrez **Administration → 🌐 Langue / اللغة / Language**.
 2. Choisissez :
    * **🇫🇷 Français** *(gauche à droite — LTR)*
    * **🇹🇳 العربية** *(droite à gauche — **RTL automatique** sur menus, formulaires et tableaux)*
@@ -92,15 +92,15 @@ Au premier lancement sur une base vierge, un compte `admin` est créé avec un m
    * **Raison sociale**, **Matricule Fiscal** (`1234567A/A/M/000`), **Code TVA**, **Code catégorie**, **Registre de commerce**.
    * **Type d'activité** : *Industrie* (TFP `1%` + FODEC `1%` sur ventes) ou *Commerce / Services* (TFP `2%`, sans FODEC).
    * **Coordonnées** : adresse, ville, téléphone, email.
-   * **Taux Accident de Travail (AT %)** : propre à chaque dossier (variable selon le secteur d'activité). Il s'ajoute automatiquement au taux de CNSS patronale global défini dans *Paramètres → 💼 Paie & CNSS*.
+   * **Taux Accident de Travail (AT %)** : propre à chaque dossier (variable selon le secteur d'activité). Il s'ajoute automatiquement au taux de CNSS patronale global défini dans *Administration → 💼 Paie & CNSS*.
 
 ### 4.2 Notes libres sur chaque déclaration
 * Dans le tableau **Déclarations** de l'onglet Sociétés, une colonne **📝** signale les déclarations comportant une note (survolez l'icône pour lire le texte en infobulle).
 * Cliquez sur une déclaration puis sur le bouton **📝 Notes** pour saisir ou modifier vos observations internes (ex. *« Crédit TVA vérifié, attestation exonération N°124 »*).
 
-### 4.3 Sauvegarde intégrale et transfert multi-postes (`.gdbackup`)
-* **Exporter une société** : *Paramètres → Sauvegarder société* (ou bouton Exporter). Le fichier `.gdbackup` inclut : la société, toutes ses déclarations, toutes ses taxes, toutes ses factures d'achat et de vente, ses retenues détaillées, ses contrats de location, son historique d'augmentations et ses tiers associés.
-* **Restaurer une société** : *Paramètres → Restaurer société*.
+### 4.3 Sauvegarde intégrale et transfert multi-postes (`.gdbackup` v2.1)
+* **Exporter une société** : *Fichier → Sauvegarder société* (ou bouton Exporter). L'archive `.gdbackup` **v2.1** inclut l'intégralité du dossier : société, déclarations, taxes, factures d'achat/vente, retenues détaillées, tiers associés, contrats/augmentations/échéances de loyers, IRPP/IS, état de résultat, immobilisations, charges diverses, grilles salariales/primes/augmentations, congés & absences, ainsi que les comptes, banques, échelonnements et documents de paiement.
+* **Restaurer une société** : *Fichier → Restaurer société*.
   * Si la société n'existe pas encore : restauration directe complète.
   * Si le matricule fiscal existe déjà : 3 choix sécurisés — **Remplacer** (purge propre en cascade + réimport), **Créer une copie** (nouveau MF et nom suffixé `(Copie)`), ou **Annuler**.
 
@@ -493,26 +493,26 @@ Accessibles depuis le menu **Déclaration** :
 * **Déclarations, Rectificatives & Moyens de paiement** : copie complète des rectificatives (Timbre + bases TVA achats & ventes spéciales), pré-remplissage du `reste_a_payer` lors des paiements partiels avec tolérance millime, et blocage anti-dépassement si l'affectation aux factures dépasse le montant du chèque/traite/virement/espèces.
 * **Paie, Bulletins PDF, Congés, Grilles & Fiche Tiers** : pondération exacte des primes mensuelles et journalières sur les bulletins PDF, préservation du `13E_MOIS`/`14E_MOIS` et des heures saisies au recalcul, cumul IRPP filtré sur les déclarations actives, solde de congés initial exact, priorité uniforme des barèmes de primes par convention, et réinitialisation MF/TVA/RS lors de la navigation Précédent/Suivant dans la Fiche Tiers.
 
-### 17.2 Version 1.0.0-rc.1 (Release Candidate 1)
+### 17.3 Version 1.0.0-rc.1 (Release Candidate 1)
 * **Nouvelle barre de menus métier (8 menus)** : Fichier, Fiscalité, Paie & RH, Trésorerie, Tiers, Pilotage, Administration et Aide — accès direct en un clic à la Paie, aux Moyens de paiement, aux Loyers et au Pilotage.
 * **Import Excel Simple des Factures (Achats & Ventes) + Fichier exemple .xlsx** : en complément du modèle PolySoft (Classeur1.xlsx), import 1 ligne = 1 facture avec téléchargement d'un modèle exemple prêt à remplir, gestion complète du **FODEC 1 %** (intégré à la base TVA 19 % / 13 % / 7 %), anti-doublon, création automatique des Tiers et **colonne Contrôle des écarts TVA/TTC** (tolérance d'arrondi <= 0,010 D + option conserver Excel ou recalcul auto).
 * **Assistant Déclaration Trimestrielle CNSS** (*Paie & RH → Déclaration Trimestrielle CNSS*) : choix de l'année et du trimestre, synthèse en direct des 3 mois de paie mensuelle, contrôle CNSS et sélection par cases à cocher des fichiers à générer (Fichier magnétique DS, Bordereau CD PDF, Déclaration Manuelle PDF, Fiche de contrôle TXT, Excel) + bouton *Ouvrir le tableau détaillé*.
 * **Workflow Rectificative sécurisé** : la création d'une déclaration rectificative est strictement verrouillée tant que la déclaration n'est pas **Validée et Payée** (barre de workflow et menu *Fiscalité*).
-* **Connexion distante Tailscale (IPv4 + IPv6)** : ajout automatique de la plage Tailscale IPv6 (d7a:115c:a1e0::/48) dans pg_hba.conf dès que 100.64.0.0/10 est configuré.
+* **Connexion distante Tailscale (IPv4 + IPv6)** : ajout automatique de la plage Tailscale IPv6 (`fd7a:115c:a1e0::/48`) dans `pg_hba.conf` dès que `100.64.0.0/10` est configuré.
 
-### 17.3 Versions 1.0.0-beta.5 à 1.0.0-beta.7
+### 17.4 Versions 1.0.0-beta.5 à 1.0.0-beta.7
 * **Paie Horaire (DT/h) et Journalière (DT/j) aux heures/jours réels** : prise en charge des 3 modes (*Mensuel*, *Journalier*, *Horaire*) dans la fiche salarié, le journal de paie (**8 h/jour réel** : 192 h à 216 h selon le mois, avec saisie manuelle des heures) et le bulletin de paie PDF.
 * **Conventions Collectives (1 à 3 grilles) & Avancements d'échelon** : gestion par Convention Collective regroupant jusqu'à 3 grilles (*Mensuelle*, *Journalière*, *Horaire*) + barème daté des primes partagé, routage automatique par mode de paie, revalorisation multi-grilles, et **alerte d'avancement d'échelon** dans le Journal de Paie avec rattrapage multi-échelons à la version datée exacte.
 * **Primes & Indemnités individuelles sur la Fiche Salarié** : bouton 🎁 Primes & Indemnités… dans l'onglet *Paie & IRPP* de chaque salarié (synchronisé avec les 5 rubriques), tandis que *Administration → Paie & CNSS* conserve le *Catalogue Primes & Indemnités* global.
 * **Moyens de paiement unifiés & Espèces** (*Trésorerie → Moyens de paiement*) : sélecteur déroulant unique (*Chèque*, *Espèces*, *Traite*, *Virement*), imputation des avoirs dans *Factures ouvertes*, historique unifié et annulation automatique du règlement lors de la suppression.
-* **TEJ & Règlement groupé** : brouillon TEJ stocké en base (declarations_mensuelles.tej_draft_state_json, partagé réseau/Tailscale), gestion des avoirs fournisseurs dans TEJ et le règlement groupé multi-mois, et saisie manuelle de RS sur factures < 1 000 DT.
+* **TEJ & Règlement groupé** : brouillon TEJ stocké en base (`declarations_mensuelles.tej_draft_state_json`, partagé réseau/Tailscale), gestion des avoirs fournisseurs dans TEJ et le règlement groupé multi-mois, et saisie manuelle de RS sur factures < 1 000 DT.
 
-### 17.3 Versions 1.0.0-beta.1 à 1.0.0-beta.4
+### 17.5 Versions 1.0.0-beta.1 à 1.0.0-beta.4
 * **Audit complet Sécurité & Logique (356 tests verts)** : droits *fail-closed* en lecture seule, verrouillage strict VALIDEE/PAYEE, écritures SCE équilibrées, export Sage 100 fiabilisé, fusion Tiers sur les 10 tables liées et restauration .gdbackup sans conflit FK.
 * **Circuit TEJ complet** : propagation automatique des Accusés PDF TEJ (✅ Déposé sur TEJ), exclusion stricte des salaires (Codes 1, 2, 3 → 📋 Décl. Employeur), et déclarations rectificatives mixtes (Ajouter + Modifier + Supprimer).
 * **Loyers, Congés, TCL & IRPP/IS** : contrats de location *Charges / Produits* avec échéancier (*Trésorerie*), module *Congés Payés & Absences Exceptionnelles* (Art. 115), 350 municipalités TCL + Page 11 PDF, Produits Fonciers/Financiers IS et anti-doublons Tiers trans-dossier.
 
-### 17.4 Version 0.9.6
+### 17.6 Version 0.9.6
 * **Impression Chèques, Traites (IORT — NT 112.23) & Ordres de Virement** avec affectation FIFO aux factures ouvertes et gestion des Banques & Comptes par dossier.
 * **Module Paie conforme Code du Travail (Art. 143/144/145)** : régimes 48h / 40h, clôture séquentielle, Livre de Paie & Fiches de Paie PDF, IRPP cumulatif annuel et import Excel PolyPaye.
 * **Mises à jour automatiques Velopack** (*Aide → Vérifier les mises à jour…*) et support complet de l'arabe dans les PDF.

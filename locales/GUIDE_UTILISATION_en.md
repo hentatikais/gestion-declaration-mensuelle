@@ -51,13 +51,13 @@ At each startup, `DatabaseManager.create_tables()` automatically checks the data
 ## 2. Interface, Navigation, Themes & Multilingual (FR / AR / EN)
 
 ### 2.1 Main Window Layout
-1. **Top Menu Bar**: *File*, *Declaration* *(grouped by nature: **📄 Monthly Declaration**, **🏛️ IRPP / Corporate Tax & Installments**, **💼 Payroll & Employer Declaration**, **🏠 Lease Contracts & Rents**, **📊 Dashboard & Tracking**, **💳 Cheques · Bills · Transfers**)*, *📁 Contacts & Beneficiaries*, *Settings*, *Users*, *Tools*, *Help*.
-2. **Collapsible Left Sidebar**: direct access to the 9 modules (*Companies*, *Withholding Tax*, *TFP / FOPROLOS*, *Excise Duty*, *VAT*, *Other Turnover Taxes*, *Invoices*, *Municipal Taxes*, *Summary*). Only taxes enabled on the current declaration are displayed. *Lease Contracts are no longer in the sidebar: they remain available from the **🏢 Companies** tab (**🏢 Lease contracts** button), see §8.*
-3. **Header Banner**: displays the active company name, period (`MM/YYYY`), **◀ / ▶** buttons (previous / next month), and the **🌙 / ☀️** button (dark / light theme toggle).
+1. **Top Menu Bar (8 Business Menus)**: *File* *(Save, PDF, Exports, Excel Import, Company Backup/Restore)*, *Taxation* *(Monthly Return, TEJ, IRPP/IS, Employer Declaration, Income Statement, Fixed Assets, Misc Expenses)*, *Payroll & HR* *(Payroll Entry, Collective Agreements & Grids, Leave & Absences, Quarterly CNSS, Employee Forms)*, *Treasury* *(Payment Methods: Cheques/Cash/Bills/Transfers, Lease Contracts & Rent Schedule)*, *Third Parties*, *Dashboard* *(Annual Dashboard, Tax Deadlines, Global Search)*, *Administration* *(Tax Settings, Payroll & CNSS, DB Connection, Language, Users, UI Studio)*, and *Help*.
+2. **Collapsible Left Sidebar**: direct access to the 9 modules (*Companies*, *Withholding Tax*, *TFP / FOPROLOS*, *Excise Duty*, *VAT*, *Other Turnover Taxes*, *Invoices*, *Municipal Taxes*, *Summary*). Only taxes enabled on the current declaration are displayed. *Lease Contracts are accessible from **Treasury → 🏠 Lease Contracts** or the **🏢 Companies** tab, see §8.*
+3. **Header Banner**: displays the active company name, period (`MM/YYYY`), **◀ / ▶** buttons (previous / next month), and the **🌙 / ☀️** button (**Default Light Mode** / Dark Mode toggle).
 4. **Bottom Status Bar**: displays the declaration **status**, live recalculated **Total Net Payable (D)**, and active database engine.
 
 ### 2.2 Switching Language (Français / العربية / English)
-1. Open **Settings → 🌐 Language / Langue / اللغة**.
+1. Open **Administration → 🌐 Language / Langue / اللغة**.
 2. Choose:
    * **🇫🇷 Français** *(Left-to-Right — LTR)*
    * **🇹🇳 العربية** *(Right-to-Left — **automatic RTL** on menus, forms, and tables)*
@@ -91,15 +91,15 @@ On first launch with an empty database, an `admin` account is created with a ran
    * **Company Name**, **Tax ID (Matricule Fiscal)** (`1234567A/A/M/000`), **VAT Code**, **Category Code**, **Trade Register**.
    * **Activity Type**: *Industry* (TFP `1%` + FODEC `1%` on sales) or *Commerce / Services* (TFP `2%`, no FODEC).
    * **Contact Details**: address, city, phone, email.
-   * **Work Accident rate (AT %)**: specific to each company file (depends on the business sector). It is automatically added to the global employer CNSS rate defined in *Settings → 💼 Payroll & CNSS*.
+   * **Work Accident rate (AT %)**: specific to each company file (depends on the business sector). It is automatically added to the global employer CNSS rate defined in *Administration → 💼 Payroll & CNSS*.
 
 ### 4.2 Free Notes on Each Declaration
 * In the **Declarations** table of the Companies tab, a **📝** column flags declarations with a note (hover to read the tooltip).
 * Select a declaration and click **📝 Notes** to enter or edit internal remarks (e.g., *"VAT credit verified, exemption certificate #124"*).
 
-### 4.3 Full Backup & Multi-Workstation Transfer (`.gdbackup`)
-* **Export a company**: *Settings → Backup company*. The `.gdbackup` archive includes the company, all declarations, taxes, purchase & sales invoices, withholding details, lease contracts, rent increase history, and linked contacts.
-* **Restore a company**: *Settings → Restore company*.
+### 4.3 Full Backup & Multi-Workstation Transfer (`.gdbackup` v2.1)
+* **Export a company**: *File → Backup company*. The **v2.1** `.gdbackup` archive includes the entire company file: declarations, taxes, purchase & sales invoices, withholding details, linked contacts, lease contracts/increases/installments, IRPP/IS, income statement, fixed assets, misc expenses, salary grids/allowances/raises, leave & absences, and payment accounts/banks/installments/documents.
+* **Restore a company**: *File → Restore company*.
   * If the company does not exist yet: direct full restore.
   * If the Tax ID already exists: 3 safe options — **Replace** (clean cascade purge + re-import), **Create a copy** (new Tax ID and `(Copy)` suffix), or **Cancel**.
 
@@ -461,26 +461,26 @@ Accessible from the **Declaration** menu:
 * **Returns, Rectificatives & Payments**: complete rectificative cloning (stamp duty + all VAT bases), partial payment pre-filling with `reste_a_payer`, and over-allocation guard on cheque/bill/wire/cash payments.
 * **Payroll, PDF Payslips, Leave, Grids & Third-Party Cards**: exact monthly/daily allowance weighting on PDF payslips, `13E_MOIS`/hourly hours preserved on recalculation, rectified-return filtering in cumulative IRPP, accurate initial leave balance, and clean state reset on Third-Party Previous/Next navigation.
 
-### 17.2 Version 1.0.0-rc.1 (Release Candidate 1)
+### 17.3 Version 1.0.0-rc.1 (Release Candidate 1)
 * **Reorganized 8-Menu Bar**: File, Taxation, Payroll & HR, Treasury, Third Parties, Dashboard, Administration, and Help — 1-click access to daily workflows.
 * **Simple Invoice Excel Import (Purchases & Sales) + Sample .xlsx**: complements PolySoft (Classeur1.xlsx) with a 1-row = 1-invoice format, downloadable sample workbook, full **1% FODEC** support (19%/13%/7% VAT base), duplicate prevention, auto Third-Party creation, and **VAT/TTC discrepancy control** (<= 0.010 DT rounding tolerance + option to keep Excel amounts or auto-recalculate).
 * **Quarterly CNSS Declaration Wizard** (*Payroll & HR → Quarterly CNSS Declaration*): select year and quarter, view real-time 3-month payroll summary, run CNSS checks, and pick which files to generate in one batch (DS magnetic file, CD Bordereau PDF, Manual I16 PDF, TXT recap, Excel) + *Open detailed table* button.
 * **Strict Rectificative Workflow**: creating a rectificative return is strictly locked until the declaration is **Validated and Paid**.
-* **Tailscale Remote Connection (IPv4 + IPv6)**: automatically appends Tailscale IPv6 (d7a:115c:a1e0::/48) to pg_hba.conf whenever 100.64.0.0/10 is enabled.
+* **Tailscale Remote Connection (IPv4 + IPv6)**: automatically appends Tailscale IPv6 (`fd7a:115c:a1e0::/48`) to `pg_hba.conf` whenever `100.64.0.0/10` is enabled.
 
-### 17.3 Versions 1.0.0-beta.5 to 1.0.0-beta.7
+### 17.4 Versions 1.0.0-beta.5 to 1.0.0-beta.7
 * **Hourly (DT/h) & Daily (DT/day) Payroll on Real Hours/Days**: full support across employee cards, payroll journal (**8 h/real workday**: 192 h–216 h), and PDF payslips.
 * **Collective Agreements (1–3 Grids) & Echelon Advancements**: up to 3 grids (*Monthly*, *Daily*, *Hourly*) + shared dated allowances per agreement, multi-grid revalorisation, and in-journal echelon advancement alert with multi-step catch-up using exact dated grid versions.
 * **Per-Employee Allowances on Employee Card**: dedicated 🎁 Primes & Indemnités… button in the employee *Payroll & IRPP* tab, while *Administration → Payroll & CNSS* manages the global allowance catalog.
 * **Unified Payment Methods & Cash** (*Treasury → Payment Methods*): single dropdown (*Cheque*, *Cash*, *Bill of Exchange*, *Wire Transfer*), credit note deduction in *Open Invoices*, unified History, and automatic invoice payment reversal on delete.
-* **TEJ & Grouped Payments**: DB-backed TEJ draft state (	ej_draft_state_json), supplier credit notes in TEJ & multi-month grouped payments, and manual WHT on invoices < 1,000 DT.
+* **TEJ & Grouped Payments**: DB-backed TEJ draft state (`tej_draft_state_json`), supplier credit notes in TEJ & multi-month grouped payments, and manual WHT on invoices < 1,000 DT.
 
-### 17.3 Versions 1.0.0-beta.1 to 1.0.0-beta.4
+### 17.5 Versions 1.0.0-beta.1 to 1.0.0-beta.4
 * **Full Security & Logic Audit (356 passing tests)**: fail-closed read-only permissions, strict VALIDEE/PAYEE locking, balanced SCE exports, hardened Sage 100 export, 10-table Third-Party merge, and FK-safe .gdbackup restore.
 * **TEJ Workflow & Mixed Rectificative**: automatic TEJ PDF receipt propagation (✅ Déposé sur TEJ), strict exclusion of salary WHT (Codes 1, 2, 3 → 📋 Décl. Employeur), and mixed rectificative XML (Add + Modify + Delete).
 * **Leases, Paid Leave, TCL & IRPP/IS**: Charge/Income lease contracts with payment schedule (*Treasury*), Paid Leave & Special Absences (Art. 115), 350 Tunisian municipalities for TCL + Page 11 PDF, and cross-company Third-Party deduplication.
 
-### 17.4 Version 0.9.6
+### 17.6 Version 0.9.6
 * **Cheques, Bills of Exchange (IORT — NT 112.23) & Wire Transfers** with FIFO open-invoice allocation and per-company Bank Accounts.
 * **Tunisian Labor Code Payroll (Art. 143/144/145)**: 48h/40h regimes, sequential closing, Payroll Journal & Payslip PDFs, cumulative IRPP, and PolyPaye Excel import.
 * **Velopack Automatic Updates** (*Help → Check for updates…*) and full Arabic PDF support.
