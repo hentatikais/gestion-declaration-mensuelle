@@ -1040,20 +1040,20 @@ class DecEmployeurPDF:
 
         for i, tpl_page in enumerate(reader.pages):
             pg_num = i + 1
+            added_page = writer.add_page(tpl_page)
             if pg_num in overlays:
                 ov = PdfReader(io.BytesIO(overlays[pg_num]))
                 if ov.pages:
-                    tpl_page.merge_page(ov.pages[0])
-            writer.add_page(tpl_page)
+                    added_page.merge_page(ov.pages[0])
 
             # Cloner depuis un PdfReader neuf pour éviter toute mutation partagée de flux PDF
             if pg_num in extra_pages:
                 for extra_ov in extra_pages[pg_num]:
                     fresh = PdfReader(self.template).pages[i]
+                    added_extra = writer.add_page(fresh)
                     ov = PdfReader(io.BytesIO(extra_ov))
                     if ov.pages:
-                        fresh.merge_page(ov.pages[0])
-                    writer.add_page(fresh)
+                        added_extra.merge_page(ov.pages[0])
 
         with open(output_path, "wb") as f:
             writer.write(f)
