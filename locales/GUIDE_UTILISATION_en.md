@@ -1,4 +1,4 @@
-# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-rc.4 (Qt Edition)
+# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-rc.5 (Qt Edition)
 
 > **Target Audience:** Accountants, financial managers, accounting firms, and business owners in Tunisia.  
 > **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Multi-role Third-Party Directory, Payroll (CNSS · IRPP · CSS), IRPP / Corporate Tax & Provisional Installments, Annual Dashboard, and Accounting Exports.
@@ -23,7 +23,7 @@
 14. [Standard Monthly Workflow (Accounting Checklist)](#14-standard-monthly-workflow-accounting-checklist)
 15. [Keyboard Shortcuts & Settings](#15-keyboard-shortcuts--settings)
 16. [FAQ & Advanced Troubleshooting](#16-faq--advanced-troubleshooting)
-17. [Release Notes (v1.0.0-rc.4 & History)](#17-release-notes-v100-rc4--history)
+17. [Release Notes (v1.0.0-rc.5 & History)](#17-release-notes-v100-rc5--history)
 
 ---
 
@@ -472,9 +472,14 @@ Accessible from the **Declaration** menu:
 
 ---
 
-## 17. Release Notes (v1.0.0-rc.4 & History)
+## 17. Release Notes (v1.0.0-rc.5 & History)
 
-### 17.1 Version 1.0.0-rc.4 (Release Candidate 4 — Full Audit, Annual Closing & Auto-Backup)
+### 17.1 Version 1.0.0-rc.5 (Release Candidate 5 — Full Business Logic Audit: 47 Fixes)
+* **Monthly Tax & Invoicing**: preserved negative purchase credit-note bases on reload, `ventes_suspens`/`ventes_export` separation + automatic stamp duty & Classeur1 sync, Export TCL at `0.1%` in `calculate_total()`, TFP training advance ceiling based on **N-1** (Decree 2009-292), multi-rate FODEC proration and non-negative guard, and valid negative VAT when credit notes exceed invoices.
+* **TEJ, Withholding Tax & Payments**: fixed **0.5% (Code 30)** rate threshold (`>= 0.5`), full **Code 33 (25% WHT on VAT)** + `RSTVA25` XML import consistency, aligned `DGI_TO_TEJ_OPERATION` ↔ `op_to_dgi`, partial payment Cas B proration & zero phantom residual balance, global 1,000 DT threshold on grouped payments, excluded cancelled certificates in PDF reports, and `cheque_printer` partial-payment deduplication.
+* **Payroll, CNSS, Leave & Annual Accounting**: cumulative IRPP Formula 2 on preload and line dialog, overtime preservation & invariant Art. 90 daily hourly rate, individual sursalaire & allowance preservation, 40h/mid-year 13th/14th month fixes, leave balance continuity + working-day counting, Art. 40-IV parents deduction after professional expenses, invoiced income-lease deduplication, atomic Tiers merge, Financial Income (Class 75) category, and **374 passing tests (0 skipped)**.
+
+### 17.2 Version 1.0.0-rc.4 (Release Candidate 4 — Full Audit, Annual Closing & Auto-Backup)
 * **Full Audit & Counter-Audit (34 fixes)**: accurate credit-note deduction and no VAT double-counting on simple import, chained rectificative numbering (`MAX + 1`), FODEC VAT & Export/Suspension preservation on VAT recalculation, per-supplier TEJ certificate matching, supplier WHT rate preservation & cumulative partial WHT tracking, FK unlinking before invoice deletion, and `ANXEMP_1` / `RECAP_DEC_EMP` + CNSS P 02 alignment.
 * **New Business Features**: **Annual Closing Checklist** (*Dashboard → ✅ Annual Closing Checklist…*), 1-click auto-creation of a **Fixed Asset** record from a purchase invoice, `1.000 DT` stamp duty alignment on income lease schedules + ±15-day duplicate guard on automatic rent increases, **Scheduled Auto-Backup `.gdbackup` v2.1** with rotation (*File → ⏱️ Auto-Backup…*), and **Excel (`.xlsx`) export** of the Audit Journal.
 * **Security, Read-Only & CI**: Fernet encryption of the PostgreSQL network password, fixed SMTP password reset, read-only `require_write` across all dialogs, hardened Windows installer (`{autopf}`, targeted `postgres.exe` stop), GitHub Actions CI, and **369 passing tests**.

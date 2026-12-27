@@ -177,6 +177,7 @@
     "Nouveautés principales de la version 1.0.0-rc.2 :": "Key highlights in v1.0.0-rc.2:",
     "Nouveautés principales de la version 1.0.0-rc.3 :": "Key highlights in v1.0.0-rc.3:",
     "Nouveautés principales de la version 1.0.0-rc.4 :": "Key highlights in v1.0.0-rc.4:",
+    "Nouveautés principales de la version 1.0.0-rc.5 :": "Key highlights in v1.0.0-rc.5:",
     "Audit complet & Durcissement Fiscal, Paie et TEJ": "Full Audit & Tax, Payroll & TEJ Hardening",
     "Correction de 34 points d’audit (avoirs TVA sans double comptage, rectificatives en chaîne, anti-collision TEJ par fournisseur, préservation TVA FODEC, taux RS fournisseur, liquidation Paie 13/14 mois, CSS manuelle Formule 2, ANXEMP_1 aligné sur RECAP).": "Fixed 34 audit findings (credit-note VAT without double-counting, chained rectificatives, per-supplier TEJ matching, FODEC VAT preservation, supplier WHT rate, Payroll/CSS Formula 2, ANXEMP_1 aligned with RECAP).",
     "Clôture Annuelle, Immobilisations Auto & Auto-Backup": "Annual Closing, Auto Fixed Assets & Auto-Backup",

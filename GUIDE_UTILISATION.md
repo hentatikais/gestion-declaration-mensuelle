@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-rc.4 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-rc.5 (Édition Qt)
 
 > **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
 > **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
@@ -23,7 +23,7 @@
 14. [Workflow Mensuel Type (Check-list Comptable)](#14-workflow-mensuel-type-check-list-comptable)
 15. [Raccourcis Clavier & Paramètres](#15-raccourcis-clavier--paramètres)
 16. [FAQ & Dépannage Avancé](#16-faq--dépannage-avancé)
-17. [Notes de Version (v1.0.0-rc.4 & Historique)](#17-notes-de-version-v100-rc4--historique)
+17. [Notes de Version (v1.0.0-rc.5 & Historique)](#17-notes-de-version-v100-rc5--historique)
 
 ---
 
@@ -504,9 +504,14 @@ Accessibles depuis le menu **Déclaration** :
 
 ---
 
-## 17. Notes de Version (v1.0.0-rc.4 & Historique)
+## 17. Notes de Version (v1.0.0-rc.5 & Historique)
 
-### 17.1 Version 1.0.0-rc.4 (Release Candidate 4 — Audit intégral, Clôture Annuelle & Auto-Backup)
+### 17.1 Version 1.0.0-rc.5 (Release Candidate 5 — Audit intégral des logiques métier : 47 correctifs)
+* **Fiscalité mensuelle & Facturation** : conservation des bases d'avoirs achat importés en négatif, séparation `ventes_suspens`/`ventes_export` et synchronisation automatique du Timbre Fiscal et du Classeur1, TCL Export à `0,1 %` dans `calculate_total()`, plafond d'avance TFP basé sur **N-1** (Décret 2009-292), proratisation FODEC multi-taux et bornage `>= 0`, validation autorisant la TVA négative en cas d'avoirs majoritaires.
+* **TEJ, Retenues à la Source & Paiements** : correction du taux **0,5 % (Code 30)** (seuil `>= 0.5`), cohérence complète **Code 33 (RS 25 % sur TVA)** + import XML `RSTVA25`, réalignement `DGI_TO_TEJ_OPERATION` ↔ `op_to_dgi`, proratisation Cas B et solde final exact sur règlements partiels multiples, seuil 1 000 DT évalué sur le paiement global, exclusion des certificats `Annulé` dans les PDF et déduplication historique `cheque_printer`.
+* **Paie, CNSS, Congés & Comptabilité annuelle** : IRPP cumulatif Formule 2 au préchargement et en fiche ligne, conservation des heures sup et taux horaire Art. 90 invariant en mode `JOURNALIER`, préservation du sursalaire et primes individuelles, 13e/14e mois en 40h/en cours d'année, continuité du solde congés + jours ouvrables, déduction parents Art. 40-IV après frais pro, déduplication des loyers produits facturés, fusion Tiers atomique, catégorie Produits Financiers (75) et **374 tests verts (0 skipped)**.
+
+### 17.2 Version 1.0.0-rc.4 (Release Candidate 4 — Audit intégral, Clôture Annuelle & Auto-Backup)
 * **Audit complet & contre-audit (34 correctifs)** : déduction exacte des avoirs et suppression du double comptage TVA à l'import simple, rectificatives en chaîne (`MAX + 1`), préservation TVA FODEC & ventes Export/Suspension au recalcul TVA, anti-collision certificats TEJ entre fournisseurs, préservation du taux RS fournisseur et suivi cumulé des RS partielles, déliage FK avant suppression de factures, et cohérence `ANXEMP_1` / `RECAP_DEC_EMP` + Attestation CNSS P 02.
 * **Nouvelles fonctionnalités métier** : **Check-list de Clôture Annuelle** (*Pilotage → ✅ Check-list de clôture annuelle…*), création automatique en 1 clic d'une fiche **Immobilisation** depuis une facture d'achat d'équipement, cohérence du timbre `1,000 DT` sur les échéances de loyers produits + anti-doublon ±15 jours sur augmentations automatiques, **Sauvegarde automatique `.gdbackup` v2.1** avec rotation (*Fichier → ⏱️ Sauvegarde automatique…*), et **Export Excel (`.xlsx`)** du Journal d'audit.
 * **Sécurité, Mode Consultation & Packaging** : chiffrement Fernet du mot de passe réseau PG, réinitialisation mot de passe SMTP réparée, mode consultation (`require_write`) étendu à tous les dialogues, installateur Windows durci (`{autopf}` sans `users-modify`, arrêt ciblé de `postgres.exe`), CI GitHub Actions et **369 tests verts**.
