@@ -47,7 +47,7 @@ class TestSyntax:
         "achat_facture_dialog_qt.py",
         "vente_facture_dialog_qt.py",
         "workflow_dialogs_qt.py",
-        "workflow_bar_qt.py",
+        "tabs_qt/workflow_bar_qt.py",
         "export_reports_qt.py",
         "beneficiaires_qt.py",
         "settings_qt.py",
@@ -91,7 +91,7 @@ class TestSyntax:
 
     def test_all_tabs_have_load_data(self):
         """Chaque tab Qt doit avoir une méthode load_data."""
-        tab_files = [f for f in self.QT_FILES if f.startswith("tabs_qt/")]
+        tab_files = [f for f in self.QT_FILES if f.startswith("tabs_qt/") and f.endswith("_tab_qt.py")]
         for fname in tab_files:
             path = PROJECT / fname
             if not path.exists():
