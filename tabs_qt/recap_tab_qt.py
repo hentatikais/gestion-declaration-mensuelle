@@ -534,42 +534,34 @@ class RecapTabQt(QWidget):
                 )
                 decl_ids_ytd = list(decl_id_to_mois.keys()) or [int(decl.id)]
 
-                ventes_annee = (session.query(
-                    func.coalesce(func.sum(
-                        case(
-                            (FactureVente.type_facture == 'Avoir', -func.abs(FactureVente.total_ht)),
-                            else_=func.abs(FactureVente.total_ht)
-                        )
-                    ), 0.0)
+                from utils_math import ratio_exercice_n, is_achat_hors_marge_brute, is_achat_frais_generaux
+
+                fvs_ytd = session.query(FactureVente).filter(
+                    FactureVente.declaration_id.in_(decl_ids_ytd)
+                ).all()
+                ventes_annee = sum(
+                    (-1.0 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1.0)
+                    * abs(float(f.total_ht or 0.0))
+                    * ratio_exercice_n(f)
+                    for f in fvs_ytd
                 )
-                    .filter(FactureVente.declaration_id.in_(decl_ids_ytd))
-                    .scalar() or 0.0)
-                _ta_lower = func.lower(func.coalesce(FactureAchat.type_achat, ''))
-                achats_annee = (session.query(
-                    func.coalesce(func.sum(
-                        case(
-                            (FactureAchat.type_facture == 'Avoir', -func.abs(FactureAchat.total_ht)),
-                            else_=func.abs(FactureAchat.total_ht)
-                        )
-                    ), 0.0)
+                fas_ytd = session.query(FactureAchat).filter(
+                    FactureAchat.declaration_id.in_(decl_ids_ytd)
+                ).all()
+                achats_annee = sum(
+                    (-1.0 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1.0)
+                    * abs(float(f.total_ht or 0.0))
+                    * ratio_exercice_n(f)
+                    for f in fas_ytd
+                    if not is_achat_hors_marge_brute(getattr(f, 'type_achat', None))
                 )
-                    .filter(FactureAchat.declaration_id.in_(decl_ids_ytd),
-                            ~_ta_lower.like('%immob%'),
-                            ~_ta_lower.like('%equip%'),
-                            ~_ta_lower.like('%équip%'),
-                            ~_ta_lower.like('%frais%'))
-                    .scalar() or 0.0)
-                frais_generaux_annee = (session.query(
-                    func.coalesce(func.sum(
-                        case(
-                            (FactureAchat.type_facture == 'Avoir', -func.abs(FactureAchat.total_ht)),
-                            else_=func.abs(FactureAchat.total_ht)
-                        )
-                    ), 0.0)
+                frais_generaux_annee = sum(
+                    (-1.0 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1.0)
+                    * abs(float(f.total_ht or 0.0))
+                    * ratio_exercice_n(f)
+                    for f in fas_ytd
+                    if is_achat_frais_generaux(getattr(f, 'type_achat', None))
                 )
-                    .filter(FactureAchat.declaration_id.in_(decl_ids_ytd),
-                            _ta_lower.like('%frais%'))
-                    .scalar() or 0.0)
                 marge_annee = float(ventes_annee) - float(achats_annee)
 
                 # ── Loyers contractuels CHARGE (613) pour la Marge Nette (inclut résiliés avec date_fin) ──
@@ -596,7 +588,7 @@ class RecapTabQt(QWidget):
                     rs_loyers = (session.query(func.coalesce(func.sum(RetenueSource.assiette), 0.0))
                         .filter(
                             RetenueSource.declaration_id.in_(decl_ids_ytd),
-                            (RetenueSource.code.in_(["4", "5"]) | RetenueSource.intitule.ilike("%loyer%"))
+                            (RetenueSource.code.in_([4, 5]) | RetenueSource.intitule.ilike("%loyer%"))
                         )
                         .scalar() or 0.0)
                     loyers_annee = float(rs_loyers)
@@ -1044,18 +1036,24 @@ class RecapTabQt(QWidget):
                 )
 
         # ── Marges Brute et Nette (Ventes HT - Achats HT hors immo/équip./frais généraux - Loyers - Frais généraux) ──
-        from utils_math import is_achat_hors_marge_brute, is_achat_frais_generaux
+        from utils_math import is_achat_hors_marge_brute, is_achat_frais_generaux, ratio_exercice_n
         ventes_ht_mois = sum(
-            (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1) * abs(float(f.total_ht or 0))
+            (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1)
+            * abs(float(f.total_ht or 0))
+            * ratio_exercice_n(f)
             for f in (d.factures_vente or [])
         )
         achats_ht_mois = sum(
-            (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1) * abs(float(f.total_ht or 0))
+            (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1)
+            * abs(float(f.total_ht or 0))
+            * ratio_exercice_n(f)
             for f in (d.factures_achat or [])
             if not is_achat_hors_marge_brute(getattr(f, 'type_achat', None))
         )
         frais_generaux_mois = sum(
-            (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1) * abs(float(f.total_ht or 0))
+            (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1)
+            * abs(float(f.total_ht or 0))
+            * ratio_exercice_n(f)
             for f in (d.factures_achat or [])
             if is_achat_frais_generaux(getattr(f, 'type_achat', None))
         )

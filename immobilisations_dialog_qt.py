@@ -39,10 +39,14 @@ IMMOB_CATEGORIES = [
 ]
 
 
-def _parse_iso_date(s: Optional[str]) -> Optional[date]:
+def _parse_iso_date(s: Any) -> Optional[date]:
     if not s:
         return None
-    txt = s.strip()[:10]
+    if isinstance(s, datetime):
+        return s.date()
+    if isinstance(s, date):
+        return s
+    txt = str(s).strip()[:10]
     for fmt in ("%Y-%m-%d", "%d/%m/%Y", "%d-%m-%Y"):
         try:
             return datetime.strptime(txt, fmt).date()
@@ -481,6 +485,9 @@ class ImmobilisationsDialogQt(QDialog):
             session.close()
 
     def _add_immo(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         if self.societe_id is None:
             return
         dlg = _ImmobilisationEditDialog(self)
@@ -503,6 +510,9 @@ class ImmobilisationsDialogQt(QDialog):
             session.close()
 
     def _edit_immo(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         r = self._table.currentRow()
         iid = self._row_ids.get(r)
         if not iid:
@@ -531,6 +541,9 @@ class ImmobilisationsDialogQt(QDialog):
             session.close()
 
     def _del_immo(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         r = self._table.currentRow()
         iid = self._row_ids.get(r)
         if not iid:
@@ -556,6 +569,9 @@ class ImmobilisationsDialogQt(QDialog):
             session.close()
 
     def _import_from_factures(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         if self.societe_id is None:
             return
         session = self.db_manager.get_session()

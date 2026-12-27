@@ -1133,19 +1133,35 @@ class TejXmlExporter:
                         .filter_by(declaration_id=declaration_id, facture_achat_id=fac_id)
                         .first()
                     )
+                def _same_beneficiary(rd_obj) -> bool:
+                    it_tid = item.get("tiers_id") or (getattr(fa_row, "fournisseur_tiers_id", None) if fa_row else None)
+                    if it_tid and getattr(rd_obj, "tiers_id", None):
+                        return int(rd_obj.tiers_id) == int(it_tid)
+                    it_mf = str(item.get("fournisseur_mf") or "").strip().upper()
+                    rd_mf = str(getattr(rd_obj, "identifiant_fiscal_beneficiaire", "") or "").strip().upper()
+                    if it_mf and rd_mf:
+                        return it_mf == rd_mf
+                    it_nom = str(item.get("fournisseur_nom") or "").strip().lower()
+                    rd_nom = str(getattr(rd_obj, "nom_beneficiaire", "") or "").strip().lower()
+                    if it_nom and rd_nom:
+                        return it_nom == rd_nom
+                    return True
+
                 ref_num = str(item.get("ref_declarant") or item.get("facture_numero") or "").strip()
                 if not existing and ref_num:
-                    existing = (
+                    cands = (
                         session.query(RetenueDetail)
                         .filter_by(declaration_id=declaration_id, num_cert=ref_num)
-                        .first()
+                        .all()
                     )
+                    existing = next((c for c in cands if _same_beneficiary(c)), None)
                 if not existing and item.get("facture_numero") and item.get("facture_numero") != ref_num:
-                    existing = (
+                    cands = (
                         session.query(RetenueDetail)
                         .filter_by(declaration_id=declaration_id, num_cert=item.get("facture_numero"))
-                        .first()
+                        .all()
                     )
+                    existing = next((c for c in cands if _same_beneficiary(c)), None)
 
                 dp_val = item.get("date_paiement") or item.get("date_paiement_str") or item.get("date_facture_str")
                 dc_val = item.get("date_creation") or item.get("date_facture_str")

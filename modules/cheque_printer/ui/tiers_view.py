@@ -37,7 +37,9 @@ class TiersDialog(QDialog):
         form.addRow("Banque bénéficiaire:", self.edit_banque)
         layout.addLayout(form)
 
-        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
+        )
         buttons.accepted.connect(self.accept)
         buttons.rejected.connect(self.reject)
         layout.addWidget(buttons)
@@ -96,9 +98,9 @@ class TiersView(QWidget):
 
         self.table = QTableWidget(0, 6)
         self.table.setHorizontalHeaderLabels(["Type", "Nom", "Téléphone", "Matricule fiscal", "RIB", "Banque"])
-        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
-        self.table.setSelectionBehavior(QTableWidget.SelectRows)
-        self.table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         layout.addWidget(self.table)
 
     def refresh(self):
@@ -125,7 +127,7 @@ class TiersView(QWidget):
 
     def add_tiers(self):
         dlg = TiersDialog(self)
-        if dlg.exec() == QDialog.Accepted:
+        if dlg.exec() == QDialog.DialogCode.Accepted:
             data = dlg.get_data()
             if not data["nom"]:
                 QMessageBox.warning(self, "Erreur", "Le nom est obligatoire.")
@@ -139,7 +141,7 @@ class TiersView(QWidget):
             QMessageBox.information(self, "Info", "Sélectionnez un tiers à modifier.")
             return
         dlg = TiersDialog(self, row)
-        if dlg.exec() == QDialog.Accepted:
+        if dlg.exec() == QDialog.DialogCode.Accepted:
             data = dlg.get_data()
             db.update_tiers(row["id"], **data)
             self.refresh()
@@ -148,6 +150,9 @@ class TiersView(QWidget):
         row = self._selected_row()
         if not row:
             return
-        if QMessageBox.question(self, "Confirmer", f"Supprimer '{row['nom']}' ?") == QMessageBox.Yes:
-            db.delete_tiers(row["id"])
-            self.refresh()
+        if QMessageBox.question(self, "Confirmer", f"Supprimer '{row['nom']}' ?") == QMessageBox.StandardButton.Yes:
+            try:
+                db.delete_tiers(row["id"])
+                self.refresh()
+            except Exception as e:
+                QMessageBox.warning(self, "Suppression impossible", str(e))

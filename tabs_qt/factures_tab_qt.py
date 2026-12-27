@@ -4304,11 +4304,14 @@ class FacturesTabQt(QWidget):
             return
         try:
             with self._db_session() as session:
-                from models import RetenueDetail
+                from models import Immobilisation, RetenueDetail
                 from import_factures_simple_qt import synchroniser_declaration_apres_import_factures
                 session.query(RetenueDetail).filter(
                     RetenueDetail.facture_achat_id.in_(fids)
                 ).update({RetenueDetail.facture_achat_id: None}, synchronize_session=False)
+                session.query(Immobilisation).filter(
+                    Immobilisation.facture_achat_id.in_(fids)
+                ).update({Immobilisation.facture_achat_id: None}, synchronize_session=False)
                 for fid in fids:
                     fa = session.query(FactureAchat).filter_by(
                         id=fid, declaration_id=decl.id
@@ -5002,7 +5005,11 @@ class FacturesTabQt(QWidget):
             return
         try:
             with self._db_session() as session:
+                from models import EcheanceLoyer
                 from import_factures_simple_qt import synchroniser_declaration_apres_import_factures
+                session.query(EcheanceLoyer).filter(
+                    EcheanceLoyer.facture_vente_id.in_(fids)
+                ).update({EcheanceLoyer.facture_vente_id: None}, synchronize_session=False)
                 for fid in fids:
                     fv = session.query(FactureVente).filter_by(
                         id=fid, declaration_id=decl.id
@@ -5549,9 +5556,9 @@ class FacturesTabQt(QWidget):
         if not decl:
             styled_warning(self, "Attention", "Veuillez charger une déclaration.")
             return
-        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
             styled_warning(self, "Déclaration verrouillée",
-                           "Impossible d'importer des factures : la déclaration est validée ou payée.")
+                           f"Impossible d'importer des factures : la déclaration est {decl.statut.value}.")
             return
         from import_factures_simple_qt import ImportFacturesDialogQt
         dlg = ImportFacturesDialogQt(
@@ -5570,9 +5577,9 @@ class FacturesTabQt(QWidget):
         if not decl:
             styled_warning(self, "Attention", "Veuillez charger une déclaration.")
             return
-        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
             styled_warning(self, "Déclaration verrouillée",
-                           "Impossible d'importer des factures : la déclaration est validée ou payée.")
+                           f"Impossible d'importer des factures : la déclaration est {decl.statut.value}.")
             return
         from import_factures_simple_qt import ImportFacturesDialogQt
         dlg = ImportFacturesDialogQt(
@@ -5596,9 +5603,9 @@ class FacturesTabQt(QWidget):
         if not decl:
             styled_warning(self, "Attention", "Veuillez charger une déclaration.")
             return
-        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE):
+        if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
             styled_warning(self, "Déclaration verrouillée",
-                           "Impossible d'importer des factures : la déclaration est validée ou payée.")
+                           f"Impossible d'importer des factures : la déclaration est {decl.statut.value}.")
             return
 
         path, _ = QFileDialog.getOpenFileName(self, "Sélectionner Classeur1.xlsx", "", "Excel (*.xlsx *.xls)")
@@ -5826,9 +5833,19 @@ class FacturesTabQt(QWidget):
                 return
 
             with self._db_session() as session:
-                from models import FactureVente, DeclarationMensuelle, TimbreFiscal, AutresTaxesCA, TVA
+                from models import EcheanceLoyer, FactureVente, DeclarationMensuelle, TimbreFiscal, AutresTaxesCA, TVA
                 decl_obj = session.query(DeclarationMensuelle).filter_by(id=decl.id).first()
-                session.query(FactureVente).filter_by(declaration_id=decl.id).delete()
+                if decl_obj and decl_obj.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
+                    styled_warning(self, "Déclaration verrouillée", f"Import impossible : déclaration {decl_obj.statut.value}.")
+                    return
+                old_fv_ids = [
+                    rid for (rid,) in session.query(FactureVente.id).filter_by(declaration_id=decl.id).all()
+                ]
+                if old_fv_ids:
+                    session.query(EcheanceLoyer).filter(
+                        EcheanceLoyer.facture_vente_id.in_(old_fv_ids)
+                    ).update({EcheanceLoyer.facture_vente_id: None}, synchronize_session=False)
+                session.query(FactureVente).filter_by(declaration_id=decl.id).delete(synchronize_session=False)
 
                 tot_timbre = 0.0
                 tot_fodec = 0.0

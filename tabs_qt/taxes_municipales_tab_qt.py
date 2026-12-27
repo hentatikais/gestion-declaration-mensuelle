@@ -1045,6 +1045,7 @@ class TaxesMunicipalesTabQt(QWidget):
                 if not tm:
                     tm = TaxesMunicipales(declaration_id=decl.id)
                     session.add(tm)
+                    d.taxes_municipales = tm
                     changed = True
 
                 if (
@@ -1427,6 +1428,7 @@ class TaxesMunicipalesTabQt(QWidget):
                 if not tm:
                     tm = TaxesMunicipales(declaration_id=decl.id)
                     session.add(tm)
+                    d.taxes_municipales = tm
                 
                 # TCL
                 tm.tcl_base      = tcl_ca
@@ -1557,8 +1559,12 @@ class TaxesMunicipalesTabQt(QWidget):
                 self._tcl_ca_export.blockSignals(True)
                 self._tcl_ca_export.setValue(0.0)
                 self._tcl_ca_export.blockSignals(False)
+            self._tcl_ir.blockSignals(True)
             self._tcl_ir.setValue(0.0)
+            self._tcl_ir.blockSignals(False)
+            self._tcl_min.blockSignals(True)
             self._tcl_min.setValue(0.0)
+            self._tcl_min.blockSignals(False)
             self._hotel_nuitees.setValue(0)
             self._hotel_haute_saison.setChecked(False)
             self._hotel_exonere.setChecked(False)

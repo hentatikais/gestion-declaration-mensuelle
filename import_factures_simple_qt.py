@@ -129,9 +129,11 @@ def _norm_type_facture(raw: Any, is_negative: bool = False) -> str:
 
 def _norm_type_achat(raw: Any) -> str:
     s = _norm_header(raw)
-    if "immo" in s or "equip" in s:
-        return "Immobilisation"
-    return "Exploitation"
+    if "immo" in s:
+        return "immobilisations"
+    if "equip" in s:
+        return "equipements_locaux"
+    return "autres_locaux"
 
 
 def generer_modele_excel_factures(filepath: str, mode: str = "achat") -> str:
@@ -496,13 +498,46 @@ def importer_factures_simple_en_base(
     remplacer: bool = False,
 ) -> dict[str, int]:
     """Insère les factures parsées dans `FactureAchat` ou `FactureVente` avec anti-doublon et rattachement Tiers."""
-    from models import FactureAchat, FactureVente, Tiers, TypeTiers
+    from models import (
+        DeclarationMensuelle,
+        EcheanceLoyer,
+        FactureAchat,
+        FactureVente,
+        Immobilisation,
+        RetenueDetail,
+        StatutDeclaration,
+        Tiers,
+        TypeTiers,
+    )
+
+    decl_chk = session.get(DeclarationMensuelle, declaration_id)
+    if decl_chk is not None and decl_chk.statut in (
+        StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE
+    ):
+        raise ValueError(
+            f"Import impossible : la déclaration cible est déjà {decl_chk.statut.value}."
+        )
 
     is_achat = (mode.strip().lower() == "achat")
     ModelCls = FactureAchat if is_achat else FactureVente
 
     if remplacer:
-        session.query(ModelCls).filter_by(declaration_id=declaration_id).delete()
+        old_ids = [
+            row_id for (row_id,) in session.query(ModelCls.id).filter_by(declaration_id=declaration_id).all()
+        ]
+        if old_ids:
+            if is_achat:
+                session.query(RetenueDetail).filter(
+                    RetenueDetail.facture_achat_id.in_(old_ids)
+                ).update({RetenueDetail.facture_achat_id: None}, synchronize_session=False)
+                session.query(Immobilisation).filter(
+                    Immobilisation.facture_achat_id.in_(old_ids)
+                ).update({Immobilisation.facture_achat_id: None}, synchronize_session=False)
+            else:
+                session.query(EcheanceLoyer).filter(
+                    EcheanceLoyer.facture_vente_id.in_(old_ids)
+                ).update({EcheanceLoyer.facture_vente_id: None}, synchronize_session=False)
+        session.query(ModelCls).filter_by(declaration_id=declaration_id).delete(synchronize_session=False)
         session.flush()
 
     existing_keys: set[tuple[str, str]] = set()
@@ -587,6 +622,11 @@ def importer_factures_simple_en_base(
             b_fod = 0.0
             if abs(r["fodec"]) > 0.0:
                 b_fod = round(r["ht_19"] + r["ht_13"] + r["ht_7"], 3) or r["total_ht"]
+            tv_import = (
+                "export" if r["type_facture"] == "Export"
+                else ("suspension" if r["type_facture"] == "Suspension"
+                      else ("exoneree" if r["type_facture"] == "Exonéré" else "normale"))
+            )
             fv = FactureVente(
                 declaration_id=declaration_id,
                 societe_id=societe_id,
@@ -596,6 +636,7 @@ def importer_factures_simple_en_base(
                 client=r["tiers_nom"],
                 client_tiers_id=t_obj.id if t_obj is not None else None,
                 type_facture=r["type_facture"],
+                type_vente=tv_import,
                 base_19=r["ht_19"],
                 tva_19=r["tva_19"],
                 base_13=r["ht_13"],
@@ -638,70 +679,87 @@ def synchroniser_declaration_apres_import_factures(
 
     if is_achat:
         achats = session.query(FactureAchat).filter_by(declaration_id=declaration_id).all()
-        immo_b = immo_t = aut_b = aut_t = exo_b = susp_b = nd_b = nd_t = 0.0
+        immo_b = immo_t = eq_loc_b = eq_loc_t = eq_imp_b = eq_imp_t = 0.0
+        aut_loc_b = aut_loc_t = aut_imp_b = aut_imp_t = 0.0
+        exo_b = susp_b = nd_b = nd_t = 0.0
         for fa in achats:
+            sign = -1.0 if (getattr(fa, "type_facture", "Normal") or "").strip().lower().startswith("avoir") else 1.0
             b_ded = t_ded = 0.0
             for b_val, t_val, is_nd in (
-                (float(fa.base_19 or 0.0), float(fa.tva_19 or 0.0), bool(getattr(fa, "tva_19_non_ded", False))),
-                (float(fa.base_13 or 0.0), float(fa.tva_13 or 0.0), bool(getattr(fa, "tva_13_non_ded", False))),
-                (float(fa.base_7 or 0.0), float(fa.tva_7 or 0.0), bool(getattr(fa, "tva_7_non_ded", False))),
+                (abs(float(fa.base_19 or 0.0)), abs(float(fa.tva_19 or 0.0)), bool(getattr(fa, "tva_19_non_ded", False))),
+                (abs(float(fa.base_13 or 0.0)), abs(float(fa.tva_13 or 0.0)), bool(getattr(fa, "tva_13_non_ded", False))),
+                (abs(float(fa.base_7 or 0.0)), abs(float(fa.tva_7 or 0.0)), bool(getattr(fa, "tva_7_non_ded", False))),
             ):
                 if is_nd:
-                    nd_b += b_val
-                    nd_t += t_val
+                    nd_b += sign * b_val
+                    nd_t += sign * t_val
                 else:
-                    b_ded += b_val
-                    t_ded += t_val
-            if (fa.type_achat or "").strip().lower().startswith("immo"):
+                    b_ded += sign * b_val
+                    t_ded += sign * t_val
+            ta = (fa.type_achat or "").strip().lower()
+            if ta.startswith("immo"):
                 immo_b += b_ded
                 immo_t += t_ded
+            elif ta == "equipements_locaux":
+                eq_loc_b += b_ded
+                eq_loc_t += t_ded
+            elif ta == "equipements_importes":
+                eq_imp_b += b_ded
+                eq_imp_t += t_ded
+            elif ta == "autres_importes":
+                aut_imp_b += b_ded
+                aut_imp_t += t_ded
             else:
-                aut_b += b_ded
-                aut_t += t_ded
+                aut_loc_b += b_ded
+                aut_loc_t += t_ded
             if fa.is_exonere:
-                exo_b += float(fa.base_0 or 0.0)
+                exo_b += sign * abs(float(fa.base_0 or 0.0))
             elif fa.is_suspension:
-                susp_b += float(fa.base_0 or 0.0)
+                susp_b += sign * abs(float(fa.base_0 or 0.0))
         tva_rec.achats_immobilisations_base = round(immo_b, 3)
         tva_rec.achats_immobilisations_tva = round(immo_t, 3)
-        tva_rec.achats_autres_locaux_base = round(aut_b, 3)
-        tva_rec.achats_autres_locaux_tva = round(aut_t, 3)
+        tva_rec.achats_equipements_locaux_base = round(eq_loc_b, 3)
+        tva_rec.achats_equipements_locaux_tva = round(eq_loc_t, 3)
+        tva_rec.achats_equipements_importes_base = round(eq_imp_b, 3)
+        tva_rec.achats_equipements_importes_tva = round(eq_imp_t, 3)
+        tva_rec.achats_autres_locaux_base = round(aut_loc_b, 3)
+        tva_rec.achats_autres_locaux_tva = round(aut_loc_t, 3)
+        tva_rec.achats_autres_importes_base = round(aut_imp_b, 3)
+        tva_rec.achats_autres_importes_tva = round(aut_imp_t, 3)
         tva_rec.achats_exoneres_base = round(exo_b, 3)
         tva_rec.achats_suspension_base = round(susp_b, 3)
         tva_rec.base_non_deductible_total = round(nd_b, 3)
         tva_rec.tva_non_deductible_total = round(nd_t, 3)
         tva_rec.total_tva_deductible = round(
-            float(tva_rec.achats_immobilisations_tva or 0.0)
-            + float(tva_rec.achats_equipements_locaux_tva or 0.0)
-            + float(tva_rec.achats_equipements_importes_tva or 0.0)
-            + float(tva_rec.achats_autres_locaux_tva or 0.0)
-            + float(tva_rec.achats_autres_importes_tva or 0.0),
+            immo_t + eq_loc_t + eq_imp_t + aut_loc_t + aut_imp_t,
             3,
         )
     else:
         ventes = session.query(FactureVente).filter_by(declaration_id=declaration_id).all()
         b7 = t7 = b13 = t13 = b19 = t19 = exp_b = susp_b = quai_b = tot_timbre = tot_fodec = tot_base_fodec = 0.0
         for fv in ventes:
-            b7 += float(fv.base_7 or 0.0)
-            t7 += float(fv.tva_7 or 0.0)
-            b13 += float(fv.base_13 or 0.0)
-            t13 += float(fv.tva_13 or 0.0)
-            b19 += float(fv.base_19 or 0.0)
-            t19 += float(fv.tva_19 or 0.0)
-            exp_b += float(fv.ventes_export or 0.0)
-            susp_b += float(fv.ventes_suspens or 0.0)
+            sign = -1.0 if (getattr(fv, "type_facture", "Normal") or "").strip().lower().startswith("avoir") else 1.0
+            b7 += sign * abs(float(fv.base_7 or 0.0))
+            t7 += sign * abs(float(fv.tva_7 or 0.0))
+            b13 += sign * abs(float(fv.base_13 or 0.0))
+            t13 += sign * abs(float(fv.tva_13 or 0.0))
+            b19 += sign * abs(float(fv.base_19 or 0.0))
+            t19 += sign * abs(float(fv.tva_19 or 0.0))
+            exp_b += sign * abs(float(fv.ventes_export or 0.0))
+            susp_b += sign * abs(float(fv.ventes_suspens or 0.0))
             tv_sp = (getattr(fv, "type_vente", None) or "").strip().lower()
-            b_sp = float(getattr(fv, "base_vente_sp", 0.0) or 0.0)
-            if abs(b_sp) > 0.0:
+            b_sp = abs(float(getattr(fv, "base_vente_sp", 0.0) or 0.0))
+            if b_sp > 0.0:
                 if "export" in tv_sp:
-                    exp_b += b_sp
+                    exp_b += sign * b_sp
                 elif "quai" in tv_sp:
-                    quai_b += b_sp
+                    quai_b += sign * b_sp
                 elif "susp" in tv_sp:
-                    susp_b += b_sp
-            tot_timbre += float(fv.timbre or 0.0)
-            tot_fodec += float(fv.fodec or 0.0)
-            tot_base_fodec += float(fv.base_fodec or 0.0)
+                    susp_b += sign * b_sp
+            # Droit de timbre fiscal toujours positif (y compris sur un avoir)
+            tot_timbre += abs(float(fv.timbre or 0.0))
+            tot_fodec += sign * abs(float(fv.fodec or 0.0))
+            tot_base_fodec += sign * abs(float(fv.base_fodec or 0.0))
         tva_rec.ca_taux_7_base = round(b7, 3)
         tva_rec.ca_taux_7_tva = round(t7, 3)
         tva_rec.ca_taux_13_base = round(b13, 3)
@@ -748,8 +806,10 @@ def synchroniser_declaration_apres_import_factures(
         tva_rec.reste_a_payer = 0.0
         tva_rec.montant_restituable = round((tot_d + rep) - tot_c, 3)
 
+    session.flush()
     decl_obj = session.get(DeclarationMensuelle, declaration_id)
     if decl_obj is not None:
+        session.expire(decl_obj, ["tva", "timbre_fiscal", "autres_taxes_ca"])
         decl_obj.calculate_total()
 
 

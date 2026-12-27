@@ -644,7 +644,18 @@ class DeclarationMensuelle(Base):
         if not self.peut_etre_rectifiee:
             raise ValueError(f"Impossible de rectifier (statut: {self.statut.value})")
 
-        numero = len(self.rectificatives) + 1 if self.rectificatives else 1
+        from sqlalchemy import func
+        max_num = (
+            session.query(func.max(DeclarationMensuelle.numero_rectification))
+            .filter(
+                DeclarationMensuelle.societe_id == self.societe_id,
+                DeclarationMensuelle.mois == self.mois,
+                DeclarationMensuelle.annee == self.annee,
+                DeclarationMensuelle.type_declaration == TypeDeclaration.RECTIFICATIVE,
+            )
+            .scalar()
+        )
+        numero = int(max_num or 0) + 1
         rectif = DeclarationMensuelle(
             societe_id=self.societe_id,
             mois=self.mois, annee=self.annee,

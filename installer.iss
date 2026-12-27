@@ -6,7 +6,7 @@
 #endif
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0-rc.3"
+  #define AppVersion "1.0.0-rc.4"
 #endif
 
 #ifndef SourceDir
@@ -38,17 +38,14 @@ CloseApplicationsFilter=*.exe,*.dll
 RestartApplications=no
 Compression=lzma2
 SolidCompression=yes
-PrivilegesRequired=admin
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=Output
 OutputBaseFilename=GestionDeclarations_Setup
 Password=
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
-
-[Dirs]
-; Autoriser Velopack (Update.exe) à appliquer les mises à jour automatiques sans erreur de droits
-Name: "{app}"; Permissions: users-modify
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -69,7 +66,8 @@ begin
   // (les données dans %APPDATA%\GestionDeclarations restent intactes)
   Exec('taskkill.exe', '/F /IM GestionDeclarations.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Exec('taskkill.exe', '/F /IM Update.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec('taskkill.exe', '/F /IM postgres.exe', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  // Arrêter uniquement l'instance PostgreSQL embarquée de GestionDeclarations (sans toucher aux autres serveurs PG)
+  Exec('powershell.exe', '-NoProfile -ExecutionPolicy Bypass -Command "Get-CimInstance Win32_Process -Filter \"Name=''postgres.exe''\" | Where-Object { $_.CommandLine -like ''*GestionDeclarations*'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
   Sleep(1000);
   Result := '';
 end;

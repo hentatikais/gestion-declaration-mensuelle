@@ -554,5 +554,150 @@ def test_reglement_groupe_rs_prorata_partiel_et_complet(mini_db):
         assert abs(res_full["ratio_partiel"] - 1.0) < 1e-4
         assert abs(res_full["base_globale"] - 2000.0) < 1e-2
         assert abs(res_full["rs_globale"] - 20.0) < 1e-2
+        # Sur paiement partiel, fa1 ne doit PAS être verrouillée par retenue_detail_id (solde encore à payer)
+        assert fa1.retenue_detail_id is None
+        # Sur paiement complet, fa2 doit être liée au RetenueDetail
+        assert fa2.retenue_detail_id == res_full["retenue_detail_id"]
+    finally:
+        s.close()
+
+
+def test_sync_import_factures_avoirs_et_sans_double_comptage(mini_db):
+    """C1 : synchroniser_declaration_apres_import_factures déduit les avoirs et ne double-compte pas la TVA."""
+    from import_factures_simple_qt import synchroniser_declaration_apres_import_factures
+    from models import TVA
+
+    s = mini_db.get_session()
+    try:
+        soc: Any = Societe(raison_sociale="Soc Sync", identifiant_fiscal="2222222B")
+        s.add(soc)
+        s.flush()
+        decl: Any = DeclarationMensuelle(societe_id=soc.id, annee=2026, mois=4)
+        s.add(decl)
+        s.flush()
+        # Simuler une TVA pré-existante sur equipements_locaux
+        tva_init: Any = TVA(declaration_id=decl.id, achats_equipements_locaux_tva=50.0)
+        s.add(tva_init)
+        s.flush()
+
+        fa_norm: Any = FactureAchat(
+            societe_id=soc.id, declaration_id=decl.id, fournisseur="F1",
+            facture_numero="FA-1", date_facture=date(2026, 4, 5),
+            type_facture="Normal", type_achat="autres_locaux",
+            base_19=1000.0, tva_19=190.0, total_ht=1000.0, total_tva=190.0, total_ttc=1190.0,
+        )
+        fa_avoir: Any = FactureAchat(
+            societe_id=soc.id, declaration_id=decl.id, fournisseur="F1",
+            facture_numero="AV-1", date_facture=date(2026, 4, 6),
+            type_facture="Avoir", type_achat="autres_locaux",
+            base_19=200.0, tva_19=38.0, total_ht=200.0, total_tva=38.0, total_ttc=238.0,
+        )
+        s.add_all([fa_norm, fa_avoir])
+        s.flush()
+
+        synchroniser_declaration_apres_import_factures(s, decl.id, "achat")
+        tva_after: Any = s.query(TVA).filter_by(declaration_id=decl.id).first()
+        # 190 - 38 = 152 (et equipements_locaux remis à 0, pas de double comptage +50)
+        assert abs(float(tva_after.achats_autres_locaux_tva or 0.0) - 152.0) < 1e-3
+        assert abs(float(tva_after.achats_equipements_locaux_tva or 0.0)) < 1e-3
+        assert abs(float(tva_after.total_tva_deductible or 0.0) - 152.0) < 1e-3
+    finally:
+        s.close()
+
+
+def test_rectificative_en_chaine_sans_collision(mini_db):
+    """C2 : rectifier depuis une 1re rectificative payée attribue numero_rectification = 2 sans IntegrityError."""
+    s = mini_db.get_session()
+    try:
+        soc: Any = Societe(raison_sociale="Soc Rect Chain", identifiant_fiscal="3333333C")
+        s.add(soc)
+        s.flush()
+        d0: Any = DeclarationMensuelle(
+            societe_id=soc.id, annee=2026, mois=5, statut=StatutDeclaration.PAYEE,
+        )
+        s.add(d0)
+        s.flush()
+
+        r1: Any = d0.creer_rectificative(s, "Rectif 1")
+        assert r1.numero_rectification == 1
+        r1.statut = StatutDeclaration.PAYEE
+        s.flush()
+
+        r2: Any = r1.creer_rectificative(s, "Rectif 2")
+        s.flush()
+        assert r2.numero_rectification == 2
+    finally:
+        s.close()
+
+
+def test_ameliorations_immo_auto_cloture_loyers_et_autobackup(mini_db, tmp_path):
+    """Couvre #1 (immo auto), #3 (check-list clôture), #4 (loyers timbre + anti-doublon) et #6 (auto-backup rotation)."""
+    from achat_facture_dialog_qt import creer_immobilisation_depuis_facture_achat
+    from cloture_annuelle_dialog_qt import calculer_bilan_cloture_annuelle
+    from contrats_location_dialog_qt import (
+        generer_echeances_loyers_mois,
+        generer_historique_augmentations_auto,
+    )
+    from societe_backup_manager import run_auto_backup_all_societes
+
+    s = mini_db.get_session()
+    try:
+        soc: Any = Societe(raison_sociale="Soc Ameliorations", identifiant_fiscal="4444444D")
+        s.add(soc)
+        s.flush()
+        d1: Any = DeclarationMensuelle(societe_id=soc.id, annee=2026, mois=1, statut=StatutDeclaration.PAYEE)
+        s.add(d1)
+        s.flush()
+
+        # #1 : Facture d'immobilisation -> création auto Immobilisation (HT + TVA ND)
+        fa_im: Any = FactureAchat(
+            societe_id=soc.id, declaration_id=d1.id, fournisseur="Equip TN",
+            facture_numero="IM-01", date_facture=date(2026, 1, 10),
+            type_achat="immobilisations", base_19=5000.0, tva_19=950.0,
+            tva_19_non_ded=True, total_ht=5000.0, total_tva=950.0, total_ttc=5950.0,
+        )
+        s.add(fa_im)
+        s.flush()
+        im: Any = creer_immobilisation_depuis_facture_achat(s, fa_im)
+        assert im.facture_achat_id == fa_im.id
+        assert abs(float(im.valeur_origine or 0.0) - 5950.0) < 1e-3
+
+        # #3 : Check-list clôture annuelle
+        bilan = calculer_bilan_cloture_annuelle(s, soc.id, 2026)
+        assert bilan["fa_immo_non_inscrites"] == 0
+        assert bilan["nb_total"] == 6
+
+        # #4 : Loyer PRODUIT inclut timbre 1.000 DT dans TTC (RS calculée hors timbre)
+        ct: Any = ContratLocation(
+            societe_id=soc.id, designation_local="Local A", bailleur_nom="Locataire",
+            loyer_initial_ht=1000.0, loyer_mensuel_ht=1000.0,
+            date_debut="2025-01-01", is_actif=True, sens_contrat="PRODUIT",
+            soumis_tva=True, taux_tva=19.0, taux_retenue=0.10,
+            taux_augmentation=5.0, periodicite_augmentation="Annuelle (1 an)",
+        )
+        s.add(ct)
+        s.flush()
+        echs = generer_echeances_loyers_mois(s, soc.id, 2026, 1)
+        assert len(echs) == 1
+        assert abs(float(echs[0].montant_ttc or 0.0) - 1191.0) < 1e-3
+        assert abs(float(echs[0].montant_rs or 0.0) - 119.0) < 1e-3
+
+        # Augmentation manuelle au 2026-01-05 (±15 j de 2026-01-01) -> aucun doublon créé
+        s.add(AugmentationLoyer(
+            contrat_id=ct.id, date_effet="2026-01-05",
+            ancien_loyer=1000.0, nouveau_loyer=1060.0, taux_pourcentage=6.0, motif="Manuelle",
+        ))
+        s.flush()
+        created_augs = generer_historique_augmentations_auto(s, ct, date(2026, 2, 1))
+        assert len(created_augs) == 0
+        assert abs(float(ct.loyer_mensuel_ht or 0.0) - 1060.0) < 1e-3
+        s.commit()
+
+        # #6 : Auto-backup + rotation keep_last=2
+        bk_dir = tmp_path / "auto_bk"
+        r_bk = run_auto_backup_all_societes(mini_db, str(bk_dir), keep_last=2)
+        assert r_bk["exported"] == 1
+        assert not r_bk["errors"]
+        assert len(list(bk_dir.glob("*.gdbackup"))) == 1
     finally:
         s.close()

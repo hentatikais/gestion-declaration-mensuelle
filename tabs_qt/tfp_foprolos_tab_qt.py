@@ -483,6 +483,17 @@ class TFPFoprolosTabQt(QWidget):
             self._tfp_avance_lbl.setText(f"{avance_eff:.3f} D")
             self._tfp_a_payer_lbl.setText(f"{reste:.3f} D")
         else:
+            best_idx = 0
+            for i, (_lbl, t, exo) in enumerate(TFP_SECTEURS):
+                if auto_exo and exo:
+                    best_idx = i
+                    break
+                elif not auto_exo and not exo and abs(t - auto_taux) < 0.0001:
+                    best_idx = i
+                    break
+            self._tfp_secteur_combo.blockSignals(True)
+            self._tfp_secteur_combo.setCurrentIndex(best_idx)
+            self._tfp_secteur_combo.blockSignals(False)
             self._tfp_exonere.blockSignals(True)
             self._tfp_exonere.setChecked(auto_exo)
             self._tfp_exonere.blockSignals(False)
@@ -558,6 +569,7 @@ class TFPFoprolosTabQt(QWidget):
                 if tfp is None:
                     tfp = TFP(declaration_id=decl.id)
                     session.add(tfp)
+                    decl_obj.tfp = tfp
                 exo = self._tfp_exonere.isChecked()
                 tfp.societe_exoneree = exo
                 tfp.base_imposition  = 0 if exo else self._tfp_base_spin.value()
@@ -578,6 +590,7 @@ class TFPFoprolosTabQt(QWidget):
                 if fopro is None:
                     fopro = FOPROLOS(declaration_id=decl.id)
                     session.add(fopro)
+                    decl_obj.foprolos = fopro
                 fopro.base_contribution = self._fopro_base_spin.value()
                 fopro.taux              = self._fopro_taux_spin.value()
                 fopro.contribution_due  = round(

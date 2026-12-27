@@ -499,6 +499,19 @@ def _force_password_change(parent, db_manager, current_user) -> bool:
                 session.close()
 
         current_user.must_change_password = False
+        # Supprimer le fichier de mot de passe initial s'il existe encore
+        try:
+            import tempfile
+            from pathlib import Path as _Path
+            from config_manager import APP_DIR as _APP_DIR
+            for _cand in (
+                _APP_DIR / "PREMIERE_CONNEXION_ADMIN.txt",
+                _Path(tempfile.gettempdir()) / "GestionDeclarations" / "PREMIERE_CONNEXION_ADMIN.txt",
+            ):
+                if _cand.exists():
+                    _cand.unlink()
+        except Exception as _del_e:
+            logger.debug(f"_force_password_change cleanup admin txt: {_del_e}")
         styled_info(parent, "✅ Mot de passe défini", "Votre nouveau mot de passe a été enregistré.")
         return True
 

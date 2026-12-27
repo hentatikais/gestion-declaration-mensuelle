@@ -91,7 +91,10 @@ def construire_valeurs(type_doc, compte, tiers, numero, montant, lieu,
             "RIB_COMPTE_2": r_cp,
             "RIB_CLE_2": r_cl,
             "TIRE_NOM": compte["titulaire"] if compte else "",
-            "TIRE_ADRESSE": (compte.get("adresse") or "") if (compte and hasattr(compte, "get")) else "",
+            "TIRE_ADRESSE": (
+                (adresse_tiers or "").strip()
+                or ((compte.get("adresse") or "") if (compte and hasattr(compte, "get")) else "")
+            ),
             "TIREUR_NOM": tiers["nom"] if tiers else "",
             "BENEFICIAIRE_NOM": tiers["nom"] if tiers else "",
             "DOMICILIATION": domicil or (f"{compte['banque_nom']} - {compte['numero']}" if compte else ""),

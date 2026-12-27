@@ -267,13 +267,19 @@ def appliquer_augmentation_salarie(
     societe_id: Optional[int] = None,
 ) -> Optional[AugmentationSalariale]:
     """Applique l'augmentation au salarié en base et crée l'entrée d'historique AugmentationSalariale."""
-    sim = simuler_augmentation_salarie(sal, cible, mode, valeur)
+    soc_id = societe_id or getattr(sal, "salarie_societe_id", None) or getattr(sal, "societe_id", None)
+    regime_h = "48h"
+    if soc_id and session is not None:
+        from models import Societe
+        soc_obj = session.get(Societe, int(soc_id))
+        if soc_obj is not None and getattr(soc_obj, "paie_regime_horaire", None):
+            regime_h = str(soc_obj.paie_regime_horaire)
+    sim = simuler_augmentation_salarie(sal, cible, mode, valeur, regime_horaire=regime_h)
     if abs(sim["ecart_brut"]) < 0.0005 and not sim["updates"]:
         return None
     for field, new_v in sim["updates"].items():
         setattr(sal, field, new_v)
 
-    soc_id = societe_id or getattr(sal, "salarie_societe_id", None) or getattr(sal, "societe_id", None)
     hist = AugmentationSalariale(
         societe_id=soc_id,
         tiers_id=sal.id,
@@ -3822,7 +3828,10 @@ class GrillesSalairesDialogQt(QDialog):
                 sals = [x for x in sals if x.grille_salaire_id == scope_val]
             elif scope == "INDIVIDUEL" and scope_val:
                 sals = [x for x in sals if x.id == scope_val]
-            sims = [simuler_augmentation_salarie(sal, cible, mode, val) for sal in sals]
+            from models import Societe as _SocAug
+            _soc_aug = s.get(_SocAug, self.societe_id) if self.societe_id else None
+            _reg_h = str(getattr(_soc_aug, "paie_regime_horaire", "48h") or "48h")
+            sims = [simuler_augmentation_salarie(sal, cible, mode, val, regime_horaire=_reg_h) for sal in sals]
 
         self._tbl_aug_prev.blockSignals(True)
         self._tbl_aug_prev.setRowCount(0)

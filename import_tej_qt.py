@@ -1022,7 +1022,8 @@ class TejImportPreviewDialog(QDialog):
 def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
                            certificates: List[Dict[str, Any]],
                            replace_existing: bool = True,
-                           cancelled_certificates: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+                           cancelled_certificates: Optional[List[Dict[str, Any]]] = None,
+                           mark_as_deposited: bool = True) -> Dict[str, Any]:
     """
     Applique l'importation TEJ dans la base de données.
     Règles :
@@ -1704,7 +1705,7 @@ def apply_tej_import_to_db(session, declaration_id: int, societe_id: int,
     # créer (si absent) une entrée TejSubmissionLog en statut « Déposé sur TEJ » afin que
     # le solde fournisseur, le relevé Débit/Crédit, le rapprochement et le tableau de bord TEJ
     # reconnaissent immédiatement ces retenues comme déposées/confirmées.
-    if active_certs:
+    if active_certs and mark_as_deposited:
         try:
             from models import TejSubmissionLog, DeclarationMensuelle
             decl_obj = session.query(DeclarationMensuelle).filter_by(id=declaration_id).first()

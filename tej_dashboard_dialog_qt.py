@@ -458,6 +458,9 @@ class TejDashboardDialog(QDialog):
     def _mark_depose_and_confirm(self):
         """Ouvre un dialogue unique imposant la saisie conjointe de « Déposé sur TEJ »
         et du « N° de confirmation TEJ » (condition requise pour passer les exports suivants en Rectificatif)."""
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         log_id = self._selected_log_id()
         if log_id is None:
             return
@@ -933,6 +936,9 @@ class TejDashboardDialog(QDialog):
         return cls._parse_tej_xml_root_metadata(root, filename=filename)
 
     def _integrate_xml_to_history(self) -> None:
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         """Intègre un fichier XML TEJ existant dans l'historique des dépôts selon société/année/mois du fichier."""
         fp, _ = QFileDialog.getOpenFileName(
             self, "Sélectionner un fichier XML TEJ à intégrer", "", "Fichiers XML (*.xml)"
@@ -1043,6 +1049,9 @@ class TejDashboardDialog(QDialog):
         )
 
     def _integrate_selected_to_retenues(self) -> None:
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         """Intègre les certificats du dépôt sélectionné dans les Retenues selon la société, l'année et le mois du fichier."""
         fp: Optional[str] = None
         xml_db: Optional[str] = None
@@ -1303,6 +1312,14 @@ class TejDashboardDialog(QDialog):
                         "Cochez « Tous les mois du fichier » si la date des certificats diffère du mois de déclaration.",
                     )
                     return
+                # Ne marquer la déclaration comme "Déposé sur TEJ" que si l'entrée d'historique
+                # sélectionnée est effectivement déposée/confirmée (pas un brouillon local "Généré")
+                _lg_sel = session.query(TejSubmissionLog).filter_by(id=log_id).first() if log_id is not None else None
+                _mark_dep = (
+                    _lg_sel is None
+                    or (getattr(_lg_sel, "statut", "") or "") in ("Déposé sur TEJ", "Confirmé")
+                    or bool((getattr(_lg_sel, "confirmation_num", "") or "").strip())
+                )
                 summary = apply_tej_import_to_db(
                     session=session,
                     declaration_id=int(decl.id),
@@ -1310,6 +1327,7 @@ class TejDashboardDialog(QDialog):
                     certificates=sel_certs,
                     replace_existing=False,
                     cancelled_certificates=canc_certs,
+                    mark_as_deposited=_mark_dep,
                 )
                 session.commit()
                 self._retenues_modified = True
@@ -1340,6 +1358,9 @@ class TejDashboardDialog(QDialog):
             styled_critical(self, "Erreur d'intégration", f"Impossible d'intégrer les retenues :\n{e}")
 
     def _delete_selected(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         """Supprime l'entrée de log sélectionnée (après confirmation)."""
         log_id = self._selected_log_id()
         if log_id is None:

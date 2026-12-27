@@ -586,14 +586,16 @@ def add_tiers(type_: str, nom: str, adresse: str = "", telephone: str = "",
 
 def update_tiers(tiers_id: int, type_: str, nom: str, adresse: str, telephone: str,
                  matricule_fiscal: str, rib: str, banque_beneficiaire: str, actif: int = 1) -> None:
-    from models import Tiers, TypeTiers
+    from models import Tiers
     is_cli = (type_ == "client")
     with _session_scope() as s:
         t = s.query(Tiers).filter_by(id=tiers_id).first()
         if t:
-            t.type_tiers = TypeTiers.CLIENT if is_cli else TypeTiers.FOURNISSEUR
-            t.is_fournisseur = not is_cli
-            t.is_client = is_cli
+            # Préserver les rôles existants (multi-rôles, Salarié, Bailleur) : ajout non destructif
+            if is_cli:
+                t.is_client = True
+            else:
+                t.is_fournisseur = True
             t.nom = nom.strip()
             t.adresse = adresse or None
             t.telephone = telephone or None
@@ -604,6 +606,11 @@ def update_tiers(tiers_id: int, type_: str, nom: str, adresse: str, telephone: s
 
 def delete_tiers(tiers_id: int) -> None:
     from models import Tiers
+    db_mgr = _db_manager
+    if db_mgr is not None and hasattr(db_mgr, "check_tiers_deletable"):
+        ok_del, reason = db_mgr.check_tiers_deletable(tiers_id)
+        if not ok_del:
+            raise ValueError(reason or "Impossible de supprimer ce tiers car il est lié à des pièces existantes.")
     with _session_scope() as s:
         t = s.query(Tiers).filter_by(id=tiers_id).first()
         if t:
@@ -1025,21 +1032,22 @@ def update_document(doc_id: int, compte_id: Optional[int], tiers_id: Optional[in
                 delta = round(new_montant - old_montant, 3)
                 # Mettre à jour les allocations en cas de changement de montant
                 if abs(delta) > 0.0005:
-                    if len(allocs) == 1:
-                        old_a = allocs[0][1]
+                    pos_allocs = [a for a in allocs if a[1] >= 0.0]
+                    deltas_by_fa = {}
+                    if len(pos_allocs) == 1:
+                        old_a = pos_allocs[0][1]
                         new_a = round(max(0.0, old_a + delta), 3)
-                        allocs[0][1] = new_a
-                        deltas_by_fa = {allocs[0][0]: round(new_a - old_a, 3)}
-                    else:
-                        sum_old = sum(abs(a[1]) for a in allocs)
-                        deltas_by_fa = {}
+                        pos_allocs[0][1] = new_a
+                        deltas_by_fa = {pos_allocs[0][0]: round(new_a - old_a, 3)}
+                    elif len(pos_allocs) > 1:
+                        sum_old = sum(a[1] for a in pos_allocs)
                         rem = delta
-                        for idx_a, a in enumerate(allocs):
+                        for idx_a, a in enumerate(pos_allocs):
                             old_a = a[1]
-                            if idx_a == len(allocs) - 1:
+                            if idx_a == len(pos_allocs) - 1:
                                 step = round(rem, 3)
                             else:
-                                ratio = (abs(old_a) / sum_old) if sum_old > 0.0 else (1.0 / len(allocs))
+                                ratio = (old_a / sum_old) if sum_old > 0.0 else (1.0 / len(pos_allocs))
                                 step = round(delta * ratio, 3)
                                 rem = round(rem - step, 3)
                             new_a = round(max(0.0, old_a + step), 3)

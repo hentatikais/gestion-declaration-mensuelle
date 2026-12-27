@@ -1300,6 +1300,9 @@ class IrppIsAcomptesDialogQt(QDialog):
             self._on_regime_changed()
 
     def _save_data(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         if not self.societe_id or not self.db_manager:
             styled_warning(self, "Attention", "Aucune société sélectionnée.")
             return

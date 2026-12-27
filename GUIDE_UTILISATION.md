@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-rc.3 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-rc.4 (Édition Qt)
 
 > **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
 > **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
@@ -23,7 +23,7 @@
 14. [Workflow Mensuel Type (Check-list Comptable)](#14-workflow-mensuel-type-check-list-comptable)
 15. [Raccourcis Clavier & Paramètres](#15-raccourcis-clavier--paramètres)
 16. [FAQ & Dépannage Avancé](#16-faq--dépannage-avancé)
-17. [Notes de Version (v1.0.0-rc.3 & Historique)](#17-notes-de-version-v100-rc3--historique)
+17. [Notes de Version (v1.0.0-rc.4 & Historique)](#17-notes-de-version-v100-rc4--historique)
 
 ---
 
@@ -478,41 +478,46 @@ Accessibles depuis le menu **Déclaration** :
 
 ---
 
-## 17. Notes de Version (v1.0.0-rc.3 & Historique)
+## 17. Notes de Version (v1.0.0-rc.4 & Historique)
 
-### 17.1 Version 1.0.0-rc.3 (Release Candidate 3 — Thème clair, Sauvegarde v2.1 & Durcissement complet)
+### 17.1 Version 1.0.0-rc.4 (Release Candidate 4 — Audit intégral, Clôture Annuelle & Auto-Backup)
+* **Audit complet & contre-audit (34 correctifs)** : déduction exacte des avoirs et suppression du double comptage TVA à l'import simple, rectificatives en chaîne (`MAX + 1`), préservation TVA FODEC & ventes Export/Suspension au recalcul TVA, anti-collision certificats TEJ entre fournisseurs, préservation du taux RS fournisseur et suivi cumulé des RS partielles, déliage FK avant suppression de factures, et cohérence `ANXEMP_1` / `RECAP_DEC_EMP` + Attestation CNSS P 02.
+* **Nouvelles fonctionnalités métier** : **Check-list de Clôture Annuelle** (*Pilotage → ✅ Check-list de clôture annuelle…*), création automatique en 1 clic d'une fiche **Immobilisation** depuis une facture d'achat d'équipement, cohérence du timbre `1,000 DT` sur les échéances de loyers produits + anti-doublon ±15 jours sur augmentations automatiques, **Sauvegarde automatique `.gdbackup` v2.1** avec rotation (*Fichier → ⏱️ Sauvegarde automatique…*), et **Export Excel (`.xlsx`)** du Journal d'audit.
+* **Sécurité, Mode Consultation & Packaging** : chiffrement Fernet du mot de passe réseau PG, réinitialisation mot de passe SMTP réparée, mode consultation (`require_write`) étendu à tous les dialogues, installateur Windows durci (`{autopf}` sans `users-modify`, arrêt ciblé de `postgres.exe`), CI GitHub Actions et **369 tests verts**.
+
+### 17.2 Version 1.0.0-rc.3 (Release Candidate 3 — Thème clair, Sauvegarde v2.1 & Durcissement complet)
 * **Mode Clair par défaut & Thème Clair/Sombre unifié** : passage en mode clair par défaut sur toute l'application, correction des palettes et contrastes sur plus de 40 écrans et dialogues, `refresh_theme()` sur les onglets fiscaux et helpers réutilisables (`btn_style`, `badge_style`, `make_kpi_card`).
 * **Sauvegarde / Restauration Société v2.1 intégrale** : export et restauration complets incluant les 14 tables métier auparavant non couvertes (Contrats/Augmentations/Échéances de loyer, IRPP/IS, État de résultat, Immobilisations, Charges diverses, Grilles/Versions/Barèmes de primes/Augmentations, Congés & Absences, Comptes/Banques/Échelonnements/Documents de paiement) avec remappage complet des clés étrangères.
 * **Fiabilisation fiscale, Paie & Paiements** : prorata automatique de la RS sur les règlements groupés partiels, propagation des modifications de chèques/traites/virements vers les factures d'achat liées, clonage générique complet des déclarations rectificatives, exclusion stricte des déclarations `ANNULEE` et des certificats TEJ `Annulé`, conversion unifiée Mensuel/Journalier/Horaire (`salaire_base_mensuel_equivalent`), et couplage cohérent des cases *Payée* / *Déduit solde congés*.
 * **Sécurité, PostgreSQL & Architecture** : durabilité PostgreSQL restaurée (`fsync=on`, `synchronous_commit=on`, `full_page_writes=on`, `autovacuum=on`), verrouillage OTP anti-force brute, contrôle anti-suppression du dernier administrateur, permissions granulaires `require_feature(...)` par module, remplacement de `eval()` dans la calculatrice par un évaluateur AST, et découpage modulaire (`paie_engine.py`, `tej_dashboard_dialog_qt.py`, `tej_loyers_dialog_qt.py`). **366 tests automatisés verts**.
 
-### 17.2 Version 1.0.0-rc.2 (Release Candidate 2 — Fiabilisation & Audit logique)
+### 17.3 Version 1.0.0-rc.2 (Release Candidate 2 — Fiabilisation & Audit logique)
 * **CNSS Trimestrielle (DS, PDF, TXT, Excel)** : correction du champ `total_brut` dans l'assistant rapide (montants complets dans le fichier DS et les états PDF/Excel), exclusion effective des primes exonérées de CNSS (`taux_cnss`), mode CD sur le bouton PDF et harmonisation LF 2025/2026 (`9,68 %` / `17,07 %`).
 * **Synchronisation fiscale automatique (Factures & Import Excel Simple)** : recalcul automatique de `TVA`, `TimbreFiscal`, `AutresTaxesCA` (FODEC) et `DeclarationMensuelle.montant_total` après import Excel simple ou suppression de factures ; respect de la TVA non déductible et des ventes spéciales ; droit de timbre toujours positif sur un avoir.
 * **Export TEJ** : calcul exact du **Code DGI 33** (RS 25 % sur la **TVA** avec `<TaxeAdditionnelle Code="RSTVA25">`), catégories `PP`/`PM` alignées sur `Societe.nature_dossier` et `Tiers.type_personne`, loyers basés sur `ContratLocation.soumis_tva`/`taux_tva`, exclusion des certificats `Annulé`, ventilation multi-taux en Cas B et `<AnneeFacturation>` issu de la date réelle de facture.
 * **Déclarations, Rectificatives & Moyens de paiement** : copie complète des rectificatives (Timbre + bases TVA achats & ventes spéciales), pré-remplissage du `reste_a_payer` lors des paiements partiels avec tolérance millime, et blocage anti-dépassement si l'affectation aux factures dépasse le montant du chèque/traite/virement/espèces.
 * **Paie, Bulletins PDF, Congés, Grilles & Fiche Tiers** : pondération exacte des primes mensuelles et journalières sur les bulletins PDF, préservation du `13E_MOIS`/`14E_MOIS` et des heures saisies au recalcul, cumul IRPP filtré sur les déclarations actives, solde de congés initial exact, priorité uniforme des barèmes de primes par convention, et réinitialisation MF/TVA/RS lors de la navigation Précédent/Suivant dans la Fiche Tiers.
 
-### 17.3 Version 1.0.0-rc.1 (Release Candidate 1)
+### 17.4 Version 1.0.0-rc.1 (Release Candidate 1)
 * **Nouvelle barre de menus métier (8 menus)** : Fichier, Fiscalité, Paie & RH, Trésorerie, Tiers, Pilotage, Administration et Aide — accès direct en un clic à la Paie, aux Moyens de paiement, aux Loyers et au Pilotage.
 * **Import Excel Simple des Factures (Achats & Ventes) + Fichier exemple .xlsx** : en complément du modèle PolySoft (Classeur1.xlsx), import 1 ligne = 1 facture avec téléchargement d'un modèle exemple prêt à remplir, gestion complète du **FODEC 1 %** (intégré à la base TVA 19 % / 13 % / 7 %), anti-doublon, création automatique des Tiers et **colonne Contrôle des écarts TVA/TTC** (tolérance d'arrondi <= 0,010 D + option conserver Excel ou recalcul auto).
 * **Assistant Déclaration Trimestrielle CNSS** (*Paie & RH → Déclaration Trimestrielle CNSS*) : choix de l'année et du trimestre, synthèse en direct des 3 mois de paie mensuelle, contrôle CNSS et sélection par cases à cocher des fichiers à générer (Fichier magnétique DS, Bordereau CD PDF, Déclaration Manuelle PDF, Fiche de contrôle TXT, Excel) + bouton *Ouvrir le tableau détaillé*.
 * **Workflow Rectificative sécurisé** : la création d'une déclaration rectificative est strictement verrouillée tant que la déclaration n'est pas **Validée et Payée** (barre de workflow et menu *Fiscalité*).
 * **Connexion distante Tailscale (IPv4 + IPv6)** : ajout automatique de la plage Tailscale IPv6 (`fd7a:115c:a1e0::/48`) dans `pg_hba.conf` dès que `100.64.0.0/10` est configuré.
 
-### 17.4 Versions 1.0.0-beta.5 à 1.0.0-beta.7
+### 17.5 Versions 1.0.0-beta.5 à 1.0.0-beta.7
 * **Paie Horaire (DT/h) et Journalière (DT/j) aux heures/jours réels** : prise en charge des 3 modes (*Mensuel*, *Journalier*, *Horaire*) dans la fiche salarié, le journal de paie (**8 h/jour réel** : 192 h à 216 h selon le mois, avec saisie manuelle des heures) et le bulletin de paie PDF.
 * **Conventions Collectives (1 à 3 grilles) & Avancements d'échelon** : gestion par Convention Collective regroupant jusqu'à 3 grilles (*Mensuelle*, *Journalière*, *Horaire*) + barème daté des primes partagé, routage automatique par mode de paie, revalorisation multi-grilles, et **alerte d'avancement d'échelon** dans le Journal de Paie avec rattrapage multi-échelons à la version datée exacte.
 * **Primes & Indemnités individuelles sur la Fiche Salarié** : bouton 🎁 Primes & Indemnités… dans l'onglet *Paie & IRPP* de chaque salarié (synchronisé avec les 5 rubriques), tandis que *Administration → Paie & CNSS* conserve le *Catalogue Primes & Indemnités* global.
 * **Moyens de paiement unifiés & Espèces** (*Trésorerie → Moyens de paiement*) : sélecteur déroulant unique (*Chèque*, *Espèces*, *Traite*, *Virement*), imputation des avoirs dans *Factures ouvertes*, historique unifié et annulation automatique du règlement lors de la suppression.
 * **TEJ & Règlement groupé** : brouillon TEJ stocké en base (`declarations_mensuelles.tej_draft_state_json`, partagé réseau/Tailscale), gestion des avoirs fournisseurs dans TEJ et le règlement groupé multi-mois, et saisie manuelle de RS sur factures < 1 000 DT.
 
-### 17.5 Versions 1.0.0-beta.1 à 1.0.0-beta.4
+### 17.6 Versions 1.0.0-beta.1 à 1.0.0-beta.4
 * **Audit complet Sécurité & Logique (356 tests verts)** : droits *fail-closed* en lecture seule, verrouillage strict VALIDEE/PAYEE, écritures SCE équilibrées, export Sage 100 fiabilisé, fusion Tiers sur les 10 tables liées et restauration .gdbackup sans conflit FK.
 * **Circuit TEJ complet** : propagation automatique des Accusés PDF TEJ (✅ Déposé sur TEJ), exclusion stricte des salaires (Codes 1, 2, 3 → 📋 Décl. Employeur), et déclarations rectificatives mixtes (Ajouter + Modifier + Supprimer).
 * **Loyers, Congés, TCL & IRPP/IS** : contrats de location *Charges / Produits* avec échéancier (*Trésorerie*), module *Congés Payés & Absences Exceptionnelles* (Art. 115), 350 municipalités TCL + Page 11 PDF, Produits Fonciers/Financiers IS et anti-doublons Tiers trans-dossier.
 
-### 17.6 Version 0.9.6
+### 17.7 Version 0.9.6
 * **Impression Chèques, Traites (IORT — NT 112.23) & Ordres de Virement** avec affectation FIFO aux factures ouvertes et gestion des Banques & Comptes par dossier.
 * **Module Paie conforme Code du Travail (Art. 143/144/145)** : régimes 48h / 40h, clôture séquentielle, Livre de Paie & Fiches de Paie PDF, IRPP cumulatif annuel et import Excel PolyPaye.
 * **Mises à jour automatiques Velopack** (*Aide → Vérifier les mises à jour…*) et support complet de l'arabe dans les PDF.

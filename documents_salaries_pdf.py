@@ -2105,9 +2105,20 @@ def aggreger_salaires_trimestriels_cnss(
             ok = True
         if not ok:
             continue
+        t_cnss = float(getattr(p, "taux_cnss", 0.0) or 0.0)
+        if t_cnss <= 0.0:
+            continue
+        brut_raw = round(float(p.salaire_brut or 0.0), 3)
+        ret_cnss = float(getattr(p, "retenue_cnss", 0.0) or 0.0)
+        if ret_cnss <= 0.0 and brut_raw > 0.0:
+            brut_soumis = 0.0
+        elif ret_cnss > 0.0 and abs(brut_raw * (t_cnss / 100.0) - ret_cnss) > 0.05:
+            brut_soumis = min(brut_raw, round(ret_cnss / (t_cnss / 100.0), 3))
+        else:
+            brut_soumis = brut_raw
         an = int(p.annee)
         tr = (int(p.mois) - 1) // 3 + 1
-        by_trim[(an, tr)] = round(by_trim.get((an, tr), 0.0) + float(p.salaire_brut or 0.0), 3)
+        by_trim[(an, tr)] = round(by_trim.get((an, tr), 0.0) + brut_soumis, 3)
         if p.salarie_nom:
             nom_ref = str(p.salarie_nom)
 

@@ -23,7 +23,7 @@ NOTE (Option 3 — évitement DetachedInstanceError) :
 from __future__ import annotations
 from contextlib import contextmanager
 import logging
-from datetime import datetime
+from datetime import date, datetime
 from typing import Optional, Callable, Any
 
 from PySide6.QtWidgets import (
@@ -42,6 +42,54 @@ from theme_qt import apply_calendar_style, COLORS
 from calculatrice_qt import get_calculator_icon
 
 logger = logging.getLogger(__name__)
+
+
+def creer_immobilisation_depuis_facture_achat(
+    session: Any,
+    fa: Any,
+    categorie: str = "Matériel & outillage",
+    compte_sce: str = "223",
+    taux_amortissement: float = 15.0,
+) -> Any:
+    """Crée une `Immobilisation` pré-remplie à partir d'une `FactureAchat` d'immobilisation/équipement.
+    Retourne l'objet existant si déjà liée, ou le nouvel objet créé (flushé)."""
+    from models import Immobilisation
+
+    existing = session.query(Immobilisation).filter_by(facture_achat_id=fa.id).first()
+    if existing is not None:
+        return existing
+
+    tva_nd = 0.0
+    if getattr(fa, "tva_19_non_ded", False):
+        tva_nd += abs(float(getattr(fa, "tva_19", 0.0) or 0.0))
+    if getattr(fa, "tva_13_non_ded", False):
+        tva_nd += abs(float(getattr(fa, "tva_13", 0.0) or 0.0))
+    if getattr(fa, "tva_7_non_ded", False):
+        tva_nd += abs(float(getattr(fa, "tva_7", 0.0) or 0.0))
+    vo = round(abs(float(getattr(fa, "total_ht", 0.0) or 0.0)) + tva_nd, 3)
+
+    df = getattr(fa, "date_facture", None)
+    dt_acq = df.date() if hasattr(df, "date") and callable(df.date) else (df or date.today())
+    fourn = (getattr(fa, "fournisseur", None) or "").strip()
+    num = (getattr(fa, "facture_numero", None) or "").strip()
+    desig = f"Équipement / Immo — {fourn} ({num})" if (fourn or num) else f"Immobilisation #{fa.id}"
+
+    dt_acq_str = dt_acq.strftime("%Y-%m-%d") if hasattr(dt_acq, "strftime") else str(dt_acq)[:10]
+    im = Immobilisation(
+        societe_id=fa.societe_id,
+        designation=desig[:200],
+        categorie=categorie,
+        compte_sce=compte_sce,
+        date_acquisition=dt_acq_str,
+        valeur_origine=vo,
+        taux_amortissement=taux_amortissement,
+        facture_achat_id=fa.id,
+        is_actif=True,
+        notes=f"Créée depuis Facture Achat {num or f'#{fa.id}'} ({fourn or '—'})",
+    )
+    session.add(im)
+    session.flush()
+    return im
 
 # ── Types d'achat ────────────────────────────────────────────────────────────
 TYPE_ACHAT_CHOICES = [
@@ -1453,8 +1501,11 @@ class AchatFactureDialogQt(BaseDialogQt):
                     fa_db.is_rapproche_tej = True
                     fa_db.rapprochement_decl_id = decl_id
 
-                # Recalculer le total de la rubrique RetenueSource et de la déclaration
-                all_dets = session.query(RetenueDetail).filter_by(retenue_id=rs_row.id).all()
+                # Recalculer le total de la rubrique RetenueSource et de la déclaration (hors Annulé)
+                all_dets = [
+                    d for d in session.query(RetenueDetail).filter_by(retenue_id=rs_row.id).all()
+                    if (getattr(d, "statut_tej", "Actif") or "Actif") != "Annulé"
+                ]
                 rs_row.assiette = round(sum(float(d.base_retenue or 0.0) for d in all_dets), 3)
                 rs_row.montant = round(sum(float(d.montant_retenue or 0.0) for d in all_dets), 3)
                 if dm_obj is not None:
@@ -1934,6 +1985,52 @@ class AchatFactureDialogQt(BaseDialogQt):
                     for regl_attr in ('montant_paye', 'mode_paiement', 'reference_paiement', 'date_echeance', 'date_paiement'):
                         if hasattr(f, regl_attr):
                             setattr(f, regl_attr, data.get(regl_attr))
+                session.flush()
+                saved_fa_id = f.id
+
+            # #1 : Proposer la création automatique dans le registre des Immobilisations & Amortissements
+            if not silent and saved_fa_id and data.get('type_facture', 'Normal') != 'Avoir':
+                from utils_math import is_achat_immobilisation
+                if is_achat_immobilisation(data.get('type_achat')):
+                    try:
+                        with self._db_session() as s_chk:
+                            from models import Immobilisation
+                            exists_im = s_chk.query(Immobilisation).filter_by(facture_achat_id=saved_fa_id).first() is not None
+                        if not exists_im:
+                            from msgbox_qt import styled_question, styled_info
+                            if styled_question(
+                                self,
+                                "🏗️ Créer la fiche d'Immobilisation ?",
+                                f"Cette facture ({data.get('facture_numero') or '—'}) est classée en Immobilisation / Équipement.\n\n"
+                                "Voulez-vous créer automatiquement la fiche dans le registre des Immobilisations & Amortissements\n"
+                                "pour que ses dotations (681) soient déduites du Résultat et de la Marge nette ?",
+                                yes_text="Créer l'immobilisation",
+                                no_text="Plus tard",
+                            ):
+                                created_info = None
+                                with self._db_session() as s_im:
+                                    fa_fresh = s_im.get(FactureAchat, saved_fa_id)
+                                    if fa_fresh is not None:
+                                        im_obj = creer_immobilisation_depuis_facture_achat(s_im, fa_fresh)
+                                        if im_obj is not None:
+                                            created_info = (
+                                                str(im_obj.designation or ""),
+                                                float(im_obj.valeur_origine or 0.0),
+                                                float(im_obj.taux_amortissement or 15.0),
+                                            )
+                                if created_info is not None:
+                                    desig_c, vo_c, tx_c = created_info
+                                    styled_info(
+                                        self,
+                                        "Immobilisation créée ✅",
+                                        (
+                                            f"Fiche « {desig_c} » créée (Valeur d'origine : "
+                                            f"{vo_c:,.3f} DT — taux par défaut : {tx_c:.2f} %).\n"
+                                            "Vous pouvez ajuster la catégorie et le taux dans Fiscalité → 🏗️ Immobilisations."
+                                        ).replace(",", " "),
+                                    )
+                    except Exception as _im_e:
+                        logger.warning(f"Auto-création immobilisation échouée : {_im_e}")
 
             result = {**data, 'action': action}
             self.saved.emit(result)

@@ -1262,7 +1262,10 @@ def exporter_support_magnetique_dgi(data: Dict[str, Any], output_dir: str) -> Li
                 else:
                     code_s = str(b.get("code_num") or 0).zfill(2)[:2]
                     lines_out.append((ident, nom, code_s, float(b.get("base") or 0.0), float(b.get("montant") or 0.0)))
-            tot_base_f = sum(x[3] for x in lines_out)
+            tot_base_f = sum(
+                x[3] for x in lines_out
+                if not (ann_num == 1 and x[2] == "03")
+            )
             tot_ret_f = sum(x[4] for x in lines_out)
             for idx, (ident, nom, code_s, b_val, r_val) in enumerate(lines_out, start=1):
                 f.write(

@@ -290,11 +290,14 @@ def generer_echeances_loyers_mois(
             continue
         sens = "PRODUIT" if getattr(c, "is_produit", False) else "CHARGE"
         soumis_tva = bool(getattr(c, "soumis_tva", False))
-        t_tva = float(getattr(c, "taux_tva", 19.0) or 19.0) if soumis_tva else 0.0
+        raw_tva = getattr(c, "taux_tva", None)
+        t_tva = (19.0 if raw_tva is None else float(raw_tva)) if soumis_tva else 0.0
         mt_tva = round(loyer_ht * (t_tva / 100.0), 3) if t_tva > 0.0 else 0.0
-        mt_ttc = round(loyer_ht + mt_tva, 3)
+        base_rs_loyer = round(loyer_ht + mt_tva, 3) if soumis_tva else loyer_ht
+        timbre_prod = 1.0 if sens == "PRODUIT" else 0.0
+        mt_ttc = round(loyer_ht + mt_tva + timbre_prod, 3)
         t_rs = float(c.taux_retenue or 0.0)
-        mt_rs = round(mt_ttc * t_rs, 3) if soumis_tva else round(loyer_ht * t_rs, 3)
+        mt_rs = round(base_rs_loyer * t_rs, 3)
         net_val = round(max(0.0, mt_ttc - mt_rs), 3)
 
         ech = session.query(EcheanceLoyer).filter_by(
@@ -520,6 +523,12 @@ def generer_historique_augmentations_auto(session: Any, contrat: Any, date_cible
     # Récupérer les augmentations existantes pour ce contrat
     existing_augs = session.query(AugmentationLoyer).filter_by(contrat_id=c.id).order_by(AugmentationLoyer.date_effet.asc()).all()
     existing_by_date = {str(a.date_effet): a for a in existing_augs}
+    existing_parsed: list[tuple[date, Any]] = []
+    for a in existing_augs:
+        try:
+            existing_parsed.append((datetime.strptime(str(a.date_effet)[:10], "%Y-%m-%d").date(), a))
+        except Exception:
+            pass
 
     init_val = getattr(c, 'loyer_initial_ht', None) or getattr(c, 'loyer_mensuel_ht', None) or 0.0
     cur_loyer = float(init_val)
@@ -528,8 +537,15 @@ def generer_historique_augmentations_auto(session: Any, contrat: Any, date_cible
     # Boucle sur les échéances jusqu'à la date cible
     while cur_echeance <= date_cible:
         echeance_str = cur_echeance.strftime("%Y-%m-%d")
-        if echeance_str in existing_by_date:
-            cur_loyer = float(existing_by_date[echeance_str].nouveau_loyer or cur_loyer)
+        matched_aug = existing_by_date.get(echeance_str)
+        if matched_aug is None:
+            # Tolérance ±15 jours pour reconnaître une augmentation manuelle saisie à date proche
+            for dt_ex, aug_ex in existing_parsed:
+                if abs((dt_ex - cur_echeance).days) <= 15:
+                    matched_aug = aug_ex
+                    break
+        if matched_aug is not None:
+            cur_loyer = float(matched_aug.nouveau_loyer or cur_loyer)
         else:
             nouv_loyer = round(cur_loyer * (1.0 + (taux / 100.0)), 3)
             aug = AugmentationLoyer(
@@ -543,12 +559,15 @@ def generer_historique_augmentations_auto(session: Any, contrat: Any, date_cible
             session.add(aug)
             created.append(aug)
             existing_by_date[echeance_str] = aug
+            existing_parsed.append((cur_echeance, aug))
             cur_loyer = nouv_loyer
 
         cur_echeance = add_contract_period(cur_echeance, per)
 
-    # Mettre à jour le loyer en vigueur et la prochaine échéance sur le contrat
-    c.loyer_mensuel_ht = cur_loyer
+    # Ne pas écraser loyer_mensuel_ht si une augmentation manuelle postérieure à date_cible existe déjà
+    has_newer_manual = any(dt_ex > date_cible for dt_ex, _ in existing_parsed)
+    if not has_newer_manual:
+        c.loyer_mensuel_ht = cur_loyer
     c.date_prochaine_augmentation = cur_echeance.strftime("%Y-%m-%d")
 
     return created
@@ -2351,12 +2370,18 @@ class ContratsLocationDialogQt(QDialog):
         return it.data(Qt.ItemDataRole.UserRole) if it else None
 
     def _on_add_contrat(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         dlg = ContratEditDialogQt(self, self.db_session, self.societe_id)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._load_contrats()
             self.contrats_updated.emit()
 
     def _on_edit_contrat(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         cid = self._selected_contrat_id()
         if not cid:
             styled_warning(self, "Sélection", "Veuillez sélectionner un contrat à modifier.")
@@ -2386,6 +2411,9 @@ class ContratsLocationDialogQt(QDialog):
         self._load_contrats()
 
     def _on_del_contrat(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         cid = self._selected_contrat_id()
         if not cid:
             styled_warning(self, "Sélection", "Veuillez sélectionner un contrat à supprimer.")

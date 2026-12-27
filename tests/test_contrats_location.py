@@ -553,8 +553,8 @@ def test_phase2_echeances_facturation_produits_et_alertes(session, qapp_session)
     e_ch = next(e for e in echs if e.sens_contrat == "CHARGE")
     e_pr = next(e for e in echs if e.sens_contrat == "PRODUIT")
     assert e_ch.montant_ht == 1000.0 and e_ch.montant_rs == 100.0 and e_ch.net_a_regler == 900.0
-    assert e_pr.montant_ht == 2000.0 and e_pr.montant_tva == 380.0 and e_pr.montant_ttc == 2380.0
-    assert e_pr.montant_rs == 238.0 and e_pr.net_a_regler == 2142.0
+    assert e_pr.montant_ht == 2000.0 and e_pr.montant_tva == 380.0 and e_pr.montant_ttc == 2381.0
+    assert e_pr.montant_rs == 238.0 and e_pr.net_a_regler == 2143.0
 
     # 2. Génération factures de vente pour contrats PRODUIT (idempotente)
     res1 = generer_factures_vente_loyers(session, cast(int, decl.id))

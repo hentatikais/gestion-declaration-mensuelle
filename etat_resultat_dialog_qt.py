@@ -1154,6 +1154,9 @@ class EtatResultatDialogQt(QDialog):
             self._table.setItem(r, 2, it2)
 
     def _save_data(self, silent: bool = False):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         if not self.societe_id or not self.db_manager:
             return
         session = self.db_manager.get_session()
@@ -1214,6 +1217,9 @@ class EtatResultatDialogQt(QDialog):
         self._recalc()
 
     def _transfer_to_irpp_is(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         if not self.societe_id or not self.db_manager:
             return
         self._save_data(silent=True)

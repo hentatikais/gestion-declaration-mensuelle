@@ -495,6 +495,7 @@ class MainWindowQt(QMainWindow):
         m_file.addSeparator()
         m_file.addAction(rw_act("Sauvegarder société", self._backup_societe, icon="💾"))
         m_file.addAction(rw_act("Restaurer société", self._restore_societe, icon="📂"))
+        m_file.addAction(rw_act("⏱️ Sauvegarde automatique…", self._configure_auto_backup, icon="⏱️"))
         m_file.addSeparator()
         m_file.addAction(act("Quitter", self.close, "Ctrl+Q", "🚪"))
 
@@ -518,14 +519,14 @@ class MainWindowQt(QMainWindow):
         m_fisc.addAction(act("📋 Déclaration Employeur (Annuelle · Template officiel & DGI)…", self._generate_dec_employeur, icon="📋"))
         m_fisc.addSeparator()
         m_fisc.addAction(act("📈 État de Résultat Comptable & Fiscal…", self._open_etat_resultat, icon="📈"))
-        m_fisc.addAction(rw_act("🏗️ Immobilisations & Amortissements…", self._open_immobilisations, icon="🏗️"))
-        m_fisc.addAction(rw_act("🧾 Frais Généraux & Charges Diverses…", self._open_charges_diverses, icon="🧾"))
+        m_fisc.addAction(act("🏗️ Immobilisations & Amortissements…", self._open_immobilisations, icon="🏗️"))
+        m_fisc.addAction(act("🧾 Frais Généraux & Charges Diverses…", self._open_charges_diverses, icon="🧾"))
 
         # ── 3. Paie & RH ──────────────────────────────────────────────────
         m_emp = mb.addMenu(_escape_qt_ampersand(tr("Paie & RH")))
-        m_emp.addAction(rw_act("💼 Saisie de la Paie (RS · TFP · FOPROLOS)…", self._open_paie_mensuelle, icon="💼"))
-        m_emp.addAction(rw_act("📜 Conventions Collectives, Grilles & Augmentations…", self._open_grilles_salaires, icon="📜"))
-        m_emp.addAction(rw_act("🌴 Congés Payés & Absences Exceptionnelles…", self._open_conges_absences, icon="🌴"))
+        m_emp.addAction(act("💼 Saisie de la Paie (RS · TFP · FOPROLOS)…", self._open_paie_mensuelle, icon="💼"))
+        m_emp.addAction(act("📜 Conventions Collectives, Grilles & Augmentations…", self._open_grilles_salaires, icon="📜"))
+        m_emp.addAction(act("🌴 Congés Payés & Absences Exceptionnelles…", self._open_conges_absences, icon="🌴"))
         m_emp.addSeparator()
         m_emp.addAction(act("💿 Déclaration Trimestrielle CNSS (DS — Manuel & CD)…", self._open_cnss_trimestrielle, icon="💿"))
         m_emp_docs = add_submenu(m_emp, "📑 Imprimés Salariés & CNSS", "📑")
@@ -539,7 +540,7 @@ class MainWindowQt(QMainWindow):
         m_treso = mb.addMenu(tr("Trésorerie"))
         m_treso.addAction(act("Moyens de paiement (Chèques · Espèces · Traites · Virements)…", self._open_cheque_printer, icon="💳"))
         m_treso.addSeparator()
-        m_treso.addAction(rw_act("🏠 Contrats de Location (Charges & Produits)…", self._open_contrats_location, icon="🏠"))
+        m_treso.addAction(act("🏠 Contrats de Location (Charges & Produits)…", self._open_contrats_location, icon="🏠"))
         m_treso.addAction(act("📅 Échéancier & Règlements des Loyers…", self._open_echeancier_loyers, icon="📅"))
 
         # ── 5. Tiers (Fichier Tiers & États Retenues) ─────────────────────
@@ -561,6 +562,7 @@ class MainWindowQt(QMainWindow):
         # ── 6. Pilotage ───────────────────────────────────────────────────
         m_pil = mb.addMenu(tr("Pilotage"))
         m_pil.addAction(act("📊 Tableau de bord annuel…", self._open_dashboard_annuel, icon="📊"))
+        m_pil.addAction(act("✅ Check-list de clôture annuelle…", self._open_cloture_annuelle, icon="✅"))
         m_pil.addAction(act("📅 Calendrier des échéances fiscales…", self._open_echeances_fiscales, icon="📅"))
         m_pil.addAction(act("🔍 Recherche globale factures (Ctrl+F)", self._open_global_search, "Ctrl+F", "🔍"))
 
@@ -1653,6 +1655,9 @@ class MainWindowQt(QMainWindow):
 
     def _generate_etats_retenues(self, mode: str = "global"):
         """Ouvre le dialogue de génération des états retenues PDF."""
+        from compat_bridge import require_feature
+        if not require_feature("tiers", self):
+            return
         if not self.current_societe:
             styled_warning(self, "Attention", "Veuillez sélectionner une société.")
             return
@@ -1755,6 +1760,99 @@ class MainWindowQt(QMainWindow):
             logger.error(f"_open_echeances_fiscales: {e}", exc_info=True)
             styled_critical(self, "Erreur", str(e))
 
+    def _open_cloture_annuelle(self):
+        """Ouvre la check-list de clôture annuelle (Fiscale, Sociale & Comptable)."""
+        from compat_bridge import require_feature
+        if not require_feature("dashboard", self):
+            return
+        try:
+            from cloture_annuelle_dialog_qt import ClotureAnnuelleDialogQt
+            soc_id = self._get_active_societe_id()
+            annee = self.current_declaration.annee if self.current_declaration else None
+            callbacks = {
+                "tej": self._export_tej_xml,
+                "cnss": self._open_cnss_trimestrielle,
+                "immobilisations": self._open_immobilisations,
+                "etat_resultat": self._open_etat_resultat,
+                "irpp_is": self._open_irpp_is_acomptes,
+            }
+            dlg = ClotureAnnuelleDialogQt(
+                self, self.db_manager, societe_id=soc_id, annee=annee, action_callbacks=callbacks
+            )
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_cloture_annuelle: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
+
+    def _configure_auto_backup(self):
+        """Configure la sauvegarde automatique .gdbackup v2.1 avec rotation."""
+        from compat_bridge import require_feature
+        if not require_feature("backup", self, write=True):
+            return
+        from PySide6.QtWidgets import QCheckBox, QDialog, QFileDialog, QFormLayout, QLineEdit, QSpinBox, QDialogButtonBox
+        from config_manager import get_auto_backup_config, save_auto_backup_config
+        from societe_backup_manager import run_auto_backup_all_societes
+
+        cfg = get_auto_backup_config()
+        dlg = QDialog(self)
+        dlg.setWindowTitle("⏱️ Sauvegarde automatique (.gdbackup v2.1)")
+        dlg.setMinimumWidth(520)
+        vl = QVBoxLayout(dlg)
+        form = QFormLayout()
+        chk_en = QCheckBox("Activer la sauvegarde automatique à la fermeture")
+        chk_en.setChecked(cfg["enabled"])
+        form.addRow(chk_en)
+        row_dir = QHBoxLayout()
+        ed_dir = QLineEdit(cfg["folder"])
+        ed_dir.setPlaceholderText("Dossier de destination (local, OneDrive ou réseau)…")
+        btn_b = QPushButton("Parcourir…")
+        btn_b.clicked.connect(lambda: ed_dir.setText(QFileDialog.getExistingDirectory(dlg, "Dossier de sauvegarde", ed_dir.text()) or ed_dir.text()))
+        row_dir.addWidget(ed_dir, 1)
+        row_dir.addWidget(btn_b)
+        form.addRow("Dossier :", row_dir)
+        sp_keep = QSpinBox()
+        sp_keep.setRange(1, 100)
+        sp_keep.setValue(cfg["keep_last"])
+        sp_keep.setSuffix(" archives / société")
+        form.addRow("Rotation :", sp_keep)
+        vl.addLayout(form)
+
+        row_btns = QHBoxLayout()
+        btn_now = QPushButton("▶ Sauvegarder maintenant")
+        def _run_now():
+            folder = ed_dir.text().strip()
+            if not folder:
+                styled_warning(dlg, "Dossier requis", "Choisissez d'abord un dossier de destination.")
+                return
+            res = run_auto_backup_all_societes(self.db_manager, folder, keep_last=sp_keep.value())
+            errs = res.get("errors") or []
+            if errs:
+                styled_warning(
+                    dlg,
+                    "Sauvegarde automatique (avec alertes)",
+                    f"{res.get('exported', 0)} société(s) sauvegardée(s) dans :\n{res.get('dir', folder)}\n\n"
+                    "Erreurs rencontrées :\n• " + "\n• ".join(str(x) for x in errs[:5]),
+                )
+            else:
+                styled_info(
+                    dlg,
+                    "Sauvegarde automatique ✅",
+                    f"{res.get('exported', 0)} société(s) sauvegardée(s) dans :\n{res.get('dir', folder)}\n"
+                    f"Anciennes archives purgées (rotation) : {res.get('deleted_old', 0)}",
+                )
+        btn_now.clicked.connect(_run_now)
+        row_btns.addWidget(btn_now)
+        row_btns.addStretch()
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel)
+        bb.accepted.connect(dlg.accept)
+        bb.rejected.connect(dlg.reject)
+        row_btns.addWidget(bb)
+        vl.addLayout(row_btns)
+
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            save_auto_backup_config(chk_en.isChecked(), ed_dir.text().strip(), sp_keep.value(), on_close=True)
+            styled_info(self, "Enregistré ✅", "Configuration de sauvegarde automatique enregistrée.")
+
     def _open_dashboard_annuel(self):
         """Ouvre le tableau de bord annuel pour la société courante (Sprint 3)."""
         from compat_bridge import require_feature
@@ -1788,7 +1886,7 @@ class MainWindowQt(QMainWindow):
     def _open_immobilisations(self):
         """Ouvre le registre des Immobilisations & Amortissements (Phase 2)."""
         from compat_bridge import require_feature
-        if not require_feature("etat_resultat", self, write=True):
+        if not require_feature("etat_resultat", self):
             return
         try:
             from immobilisations_dialog_qt import ImmobilisationsDialogQt
@@ -1816,7 +1914,7 @@ class MainWindowQt(QMainWindow):
     def _open_contrats_location(self):
         """Ouvre la gestion des Contrats de Location (Charges & Produits)."""
         from compat_bridge import require_feature
-        if not require_feature("reglements", self, write=True):
+        if not require_feature("reglements", self):
             return
         try:
             soc_id = self._get_active_societe_id()
@@ -1971,6 +2069,10 @@ class MainWindowQt(QMainWindow):
 
     def _open_global_search(self):
         """Ouvre la recherche globale sur toutes les factures (Ctrl+F, Sprint 4)."""
+        from permissions_manager import can_access_tab
+        if not can_access_tab(self.current_user, "factures"):
+            styled_warning(self, "Accès refusé", "Vous n'avez pas accès au module Factures.")
+            return
         try:
             from recherche_globale_dialog_qt import RechercheGlobaleFacturesDialogQt
             soc_id = self._get_active_societe_id(allow_fallback=False)
@@ -2051,6 +2153,10 @@ class MainWindowQt(QMainWindow):
 
     def _open_factures_sans_tiers(self):
         """Ouvre la liste des factures ayant un tiers non enregistré (Remarque 11)."""
+        from permissions_manager import can_access_tab
+        if not can_access_tab(self.current_user, "factures"):
+            styled_warning(self, "Accès refusé", "Vous n'avez pas accès au module Factures.")
+            return
         try:
             from factures_sans_tiers_dialog_qt import FacturesSansTiersDialogQt
             soc_id = self._get_active_societe_id()
@@ -2322,6 +2428,9 @@ class MainWindowQt(QMainWindow):
             styled_critical(self, "Erreur", str(e))
 
     def _open_updates(self):
+        from compat_bridge import require_feature
+        if not require_feature("parametres", self, write=True):
+            return
         try:
             from updater_qt import UpdateDialogQt
             UpdateDialogQt(self).exec()
@@ -3083,6 +3192,30 @@ class MainWindowQt(QMainWindow):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.No)
         if r == QMessageBox.StandardButton.Yes:
+            # Auto-sauvegarde .gdbackup v2.1 à la fermeture si activée
+            try:
+                from config_manager import get_auto_backup_config
+                ab_cfg = get_auto_backup_config()
+                if ab_cfg["enabled"] and ab_cfg["on_close"] and ab_cfg["folder"]:
+                    from societe_backup_manager import run_auto_backup_all_societes
+                    run_auto_backup_all_societes(
+                        self.db_manager, ab_cfg["folder"], keep_last=ab_cfg["keep_last"]
+                    )
+            except Exception as _ab_e:
+                logger.warning(f"closeEvent auto_backup: {_ab_e}")
+            # Détacher proprement le thread de vérification des mises à jour s'il tourne encore
+            try:
+                bg_thr = getattr(self, "_bg_update_thread", None)
+                if bg_thr is not None and bg_thr.isRunning():
+                    bg_thr.setParent(None)
+                    from updater_qt import _ORPHAN_THREADS
+                    _ORPHAN_THREADS.append(bg_thr)
+                    bg_thr.finished.connect(
+                        lambda t=bg_thr: _ORPHAN_THREADS.remove(t) if t in _ORPHAN_THREADS else None
+                    )
+                    bg_thr.quit()
+            except Exception as _te:
+                logger.debug(f"closeEvent detach _bg_update_thread: {_te}")
             try:
                 from audit_journal import log_user_transaction
                 u_name = getattr(self.current_user, "username", None) or "invité"

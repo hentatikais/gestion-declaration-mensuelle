@@ -124,6 +124,27 @@ def calculer_reste_a_payer_factures(
                         rs_par_facture[f.id] = flt(rs_total / max(1, len(all_linked)))
                     rs_source_par_facture[f.id] = f"Certificat RS groupé ({len(all_linked)} fact.)"
 
+        # Suivi cumulé des RS partielles déjà émises sur des factures non encore soldées
+        unlinked_fa_ids = [
+            f.id for f in rows if not getattr(f, "retenue_detail_id", None)
+        ]
+        rs_deja_emise_map: dict[int, float] = {}
+        if unlinked_fa_ids:
+            partial_rds = (
+                session.query(RetenueDetail)
+                .filter(RetenueDetail.facture_achat_id.in_(unlinked_fa_ids))
+                .all()
+            )
+            for prd in partial_rds:
+                if (getattr(prd, "statut_tej", "Actif") or "Actif") == "Annulé":
+                    continue
+                fa_ref = getattr(prd, "facture_achat_id", None)
+                if fa_ref is not None:
+                    rs_deja_emise_map[int(fa_ref)] = flt(
+                        rs_deja_emise_map.get(int(fa_ref), 0.0)
+                        + float(getattr(prd, "montant_retenue", 0.0) or 0.0)
+                    )
+
         # Charger les fiches fournisseurs pour fallback RS sur les factures sans certificat lié
         t_ids = {
             getattr(f, "fournisseur_tiers_id", None)
@@ -189,6 +210,7 @@ def calculer_reste_a_payer_factures(
         rs_src = rs_source_par_facture.get(f.id, "") if is_achat else ""
         taux_defaut_dec = 0.0
 
+        rs_deja_emise = rs_deja_emise_map.get(f.id, 0.0) if is_achat else 0.0
         if is_achat:
             tid = getattr(f, "fournisseur_tiers_id", None)
             t_obj = tiers_map.get(tid) if tid else None
@@ -198,10 +220,18 @@ def calculer_reste_a_payer_factures(
                 if rs_val <= 0.0:
                     base_rs = flt(max(0.0, ttc - timbre))
                     if taux_defaut_dec > 0.0 and base_rs > 0.0 and (ttc >= 1000.0 or taux_defaut_dec >= 0.05):
-                        rs_val = flt(base_rs * taux_defaut_dec)
-                        rs_src = f"Estimée fiche fournisseur ({taux_defaut_dec * 100:.2f}% hors timbre)"
+                        rs_tot_est = flt(base_rs * taux_defaut_dec)
+                        if rs_deja_emise > 0.0005:
+                            rs_val = flt(max(0.0, rs_tot_est - rs_deja_emise))
+                            rs_src = (
+                                f"RS résiduelle ({taux_defaut_dec * 100:.2f}% — "
+                                f"déjà émise : {rs_deja_emise:.3f} D)"
+                            )
+                        else:
+                            rs_val = rs_tot_est
+                            rs_src = f"Estimée fiche fournisseur ({taux_defaut_dec * 100:.2f}% hors timbre)"
 
-        net_du = flt(max(0.0, ttc - rs_val))
+        net_du = flt(max(0.0, ttc - rs_val - rs_deja_emise))
         deja_paye = flt(float(getattr(f, "montant_paye", 0.0) or 0.0))
         reste = flt(max(0.0, net_du - deja_paye))
         result.append({
@@ -542,9 +572,9 @@ def creer_rs_globale_reglement_groupe(
             - sum(abs(float(allocations_map.get(f.id, 0.0) or 0.0)) for f in avoirs_eligibles),
         ))
         expected_rs_full = (
-            flt(float(montant_rs_manuel))
-            if has_manual_rs
-            else (flt(base_globale * taux_dec) if taux_dec > 0.0 else 0.0)
+            flt(base_globale * taux_dec)
+            if taux_dec > 0.0
+            else (flt(float(montant_rs_manuel)) if has_manual_rs else 0.0)
         )
         expected_net = flt(max(0.0, ttc_total - expected_rs_full))
         if expected_net > 0.0005 and 0.0005 < total_paye_elig < expected_net - 0.05:
@@ -655,11 +685,20 @@ def creer_rs_globale_reglement_groupe(
     session.flush()
 
     for f in eligibles + avoirs_eligibles:
-        f.retenue_detail_id = det.id
-        if hasattr(f, "is_rapproche_tej"):
-            f.is_rapproche_tej = True
-        if hasattr(f, "rapprochement_decl_id"):
-            f.rapprochement_decl_id = decl_id
+        # Ne verrouiller retenue_detail_id sur la facture que si le règlement est complet
+        # (afin de permettre la création de la RS complémentaire lors du paiement du solde)
+        is_settled = ratio_partiel >= 0.9999
+        if not is_settled:
+            paid_cum = abs(float(getattr(f, "montant_paye", 0.0) or 0.0))
+            ttc_f = abs(float(getattr(f, "total_ttc", 0.0) or 0.0))
+            est_rs_f = flt(ttc_f * taux_dec) if taux_dec > 0.0 else 0.0
+            is_settled = ttc_f > 0.0 and (paid_cum + est_rs_f >= ttc_f - 0.05)
+        if is_settled:
+            f.retenue_detail_id = det.id
+            if hasattr(f, "is_rapproche_tej"):
+                f.is_rapproche_tej = True
+            if hasattr(f, "rapprochement_decl_id"):
+                f.rapprochement_decl_id = decl_id
 
     all_dets = [
         d for d in session.query(RetenueDetail).filter_by(retenue_id=rs_row.id).all()
@@ -1043,6 +1082,7 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         self._row_rs_spins.clear()
 
         # Pré-remplir le taux RS manuel avec le taux par défaut du fournisseur si disponible
+        self._manual_rs_rate_applied = False
         if self._is_achat and hasattr(self, "_spin_rs_taux_manuel"):
             for r in self._rows:
                 td = float(r.get("taux_rs_defaut", 0.0) or 0.0)
@@ -1205,6 +1245,7 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         if taux_dec <= 0.0:
             self.show_warning("Saisissez un taux RS supérieur à 0 %.")
             return
+        self._manual_rs_rate_applied = True
         self._updating_ui = True
         try:
             col_reste = 7
@@ -1436,7 +1477,7 @@ class ReglementGroupeDialogQt(BaseDialogQt):
         ))) if self._is_achat else 0.0
         taux_man = (
             self._spin_rs_taux_manuel.value()
-            if (self._is_achat and hasattr(self, "_spin_rs_taux_manuel"))
+            if (self._is_achat and hasattr(self, "_spin_rs_taux_manuel") and getattr(self, "_manual_rs_rate_applied", False))
             else None
         )
 

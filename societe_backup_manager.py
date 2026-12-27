@@ -143,8 +143,10 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
         logger.info(f"Début sauvegarde complète société '{soc.raison_sociale}' (Base: {source_db_type})")
 
         # 1. Fiche société
-        soc_data = _model_to_dict(soc, exclude_cols=("id",))
+        soc_data = _model_to_dict(soc, exclude_cols=("id", "grille_salaire_id"))
         soc_data["_orig_societe_id"] = societe_id
+        if getattr(soc, "grille_salaire_id", None) is not None:
+            soc_data["_orig_grille_salaire_id"] = soc.grille_salaire_id
 
         # 2. Paramètres Sage 100
         from config_manager import (
@@ -161,7 +163,9 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
         tiers_list = []
         tier_to_bkid: Dict[int, int] = {}
         all_tiers = session.query(Tiers).filter(
-            (Tiers.societe_id == societe_id) | (Tiers.societes_associees.any(id=societe_id))
+            (Tiers.societe_id == societe_id)
+            | (Tiers.salarie_societe_id == societe_id)
+            | (Tiers.societes_associees.any(id=societe_id))
         ).all()
 
         for idx, t in enumerate(all_tiers, start=1):
@@ -170,6 +174,8 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             td["_backup_tier_id"] = idx
             if getattr(t, "salarie_societe_id", None) == societe_id:
                 td["_is_salarie_of_soc"] = True
+            if getattr(t, "grille_salaire_id", None) is not None:
+                td["_orig_grille_salaire_id"] = t.grille_salaire_id
             tiers_list.append(td)
 
         # 4. Déclarations mensuelles et toute leur arborescence
@@ -377,6 +383,7 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
         for g_idx, gr in enumerate(all_grilles, start=1):
             g_d = _model_to_dict(gr, exclude_cols=("id", "societe_id"))
             g_d["_backup_grille_id"] = g_idx
+            g_d["_orig_grille_id"] = gr.id
             g_d["lignes"] = [
                 _model_to_dict(lg, exclude_cols=("id", "grille_id"))
                 for lg in session.query(GrilleSalaireLigne).filter_by(grille_id=gr.id).all()
@@ -1111,16 +1118,21 @@ def restore_societe_complete(
 
         # RH : Grilles, Barèmes primes, Augmentations, Congés
         grille_id_map: Dict[int, int] = {}
+        orig_grille_id_map: Dict[int, int] = {}
         for gr_d in backup_data.get("grilles_salaires", []):
             bk_gr = gr_d.get("_backup_grille_id")
+            orig_gr_id = gr_d.get("_orig_grille_id")
             gr_kw = _cols_only_top(GrilleSalaire, gr_d, extra_skip=("societe_id",))
             _coerce_dates(GrilleSalaire, gr_kw)
             gr_kw["societe_id"] = target_soc_id
             new_gr = GrilleSalaire(**gr_kw)
             session.add(new_gr)
             session.flush()
+            new_gr_id = cast(Any, new_gr).id
             if bk_gr:
-                grille_id_map[int(bk_gr)] = cast(Any, new_gr).id
+                grille_id_map[int(bk_gr)] = new_gr_id
+            if orig_gr_id is not None:
+                orig_grille_id_map[int(orig_gr_id)] = new_gr_id
             for lg_d in gr_d.get("lignes", []):
                 lg_kw = _cols_only_top(GrilleSalaireLigne, lg_d, extra_skip=("grille_id",))
                 _coerce_dates(GrilleSalaireLigne, lg_kw)
@@ -1131,6 +1143,19 @@ def restore_societe_complete(
                 _coerce_dates(GrilleSalaireVersion, v_kw)
                 v_kw["grille_id"] = new_gr.id
                 session.add(GrilleSalaireVersion(**v_kw))
+
+        # Remapper Societe.grille_salaire_id et Tiers.grille_salaire_id si présents
+        if orig_grille_id_map:
+            soc_orig_gr = (backup_data.get("societe") or {}).get("_orig_grille_salaire_id")
+            if soc_orig_gr is not None and int(soc_orig_gr) in orig_grille_id_map:
+                cast(Any, target_soc).grille_salaire_id = orig_grille_id_map[int(soc_orig_gr)]
+            for td in backup_data.get("tiers", []):
+                bk_tid = td.get("_backup_tier_id")
+                t_orig_gr = td.get("_orig_grille_salaire_id")
+                if bk_tid and bk_tid in tier_id_map and t_orig_gr is not None and int(t_orig_gr) in orig_grille_id_map:
+                    t_rest = session.get(Tiers, tier_id_map[bk_tid])
+                    if t_rest is not None:
+                        cast(Any, t_rest).grille_salaire_id = orig_grille_id_map[int(t_orig_gr)]
 
         for bp_d in backup_data.get("baremes_primes", []):
             bp_kw = _cols_only_top(BaremePrimes, bp_d, extra_skip=("societe_id", "grille_salaire_id"))
@@ -1263,6 +1288,58 @@ def restore_societe_complete(
         raise
     finally:
         session.close()
+
+
+def run_auto_backup_all_societes(
+    db_manager: Any,
+    target_dir: str,
+    keep_last: int = 10,
+) -> dict[str, Any]:
+    """Sauvegarde automatique (.gdbackup v2.1) de toutes les sociétés dans `target_dir`
+    avec rotation (conserve les `keep_last` archives les plus récentes par société)."""
+    import re as _re
+    from models import Societe
+
+    out_dir = Path(target_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+    keep_n = max(1, keep_last or 10)
+
+    session = db_manager.get_session() if db_manager else None
+    if session is None:
+        return {"exported": 0, "deleted_old": 0, "errors": ["Session DB indisponible"], "dir": str(out_dir)}
+    try:
+        socs = session.query(Societe).order_by(Societe.id.asc()).all()
+        soc_list = [(int(s.id), str(s.raison_sociale or f"soc_{s.id}")) for s in socs]
+    finally:
+        session.close()
+
+    exported = 0
+    deleted_old = 0
+    errors: list[str] = []
+    for sid, nom in soc_list:
+        safe = _re.sub(r"[^A-Za-z0-9_-]+", "_", nom).strip("_")[:40] or f"soc_{sid}"
+        prefix = f"auto_backup_{sid}_{safe}_"
+        dest = out_dir / f"{prefix}{ts}.gdbackup"
+        try:
+            export_societe_complete(db_manager, sid, str(dest))
+            exported += 1
+            existing = sorted(
+                out_dir.glob(f"{prefix}*.gdbackup"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for old_f in existing[keep_n:]:
+                try:
+                    old_f.unlink()
+                    deleted_old += 1
+                except Exception:
+                    pass
+        except Exception as e:
+            errors.append(f"{nom}: {e}")
+            logger.warning(f"run_auto_backup_all_societes({nom}): {e}")
+
+    return {"exported": exported, "deleted_old": deleted_old, "errors": errors, "dir": str(out_dir)}
 
 
 # ─────────────────────────────────────────────────────────────────────────────

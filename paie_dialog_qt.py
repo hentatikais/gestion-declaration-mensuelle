@@ -2146,7 +2146,21 @@ class PaieDialogQt(QDialog):
                     return {"autres_primes": total_pr}
 
                 if row is None:
-                    payload.update(_repartir_primes_depuis_profil(tot_primes))
+                    _h_sup_s = float(payload.get("heures_sup", 0.0) or 0.0)
+                    _m_hs_new = 0.0
+                    if _h_sup_s > 0.0:
+                        _b_hs = calculer_brut_depuis_pointage(
+                            salaire_base_ref=_b_ref_save,
+                            primes_ref=0.0,
+                            jours_travailles=0.0,
+                            heures_sup=_h_sup_s,
+                            base_jours=_b_j_save,
+                            regime_horaire=self._regime_horaire,
+                            mode_remuneration=_mode_r_save,
+                        )
+                        _m_hs_new = min(tot_primes, round(float(_b_hs.get("montant_heures_sup", 0.0) or 0.0), 3))
+                    payload["montant_heures_sup"] = _m_hs_new
+                    payload.update(_repartir_primes_depuis_profil(round(max(0.0, tot_primes - _m_hs_new), 3)))
                     tid = self._ensure_salarie_tiers(session, payload)
                     payload["tiers_id"] = tid
                     row = PaieMensuelle(

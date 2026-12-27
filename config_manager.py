@@ -628,19 +628,49 @@ def calculer_primes_selon_pointage(
         "details": details_out,
     }
 
+def get_auto_backup_config() -> dict:
+    """Retourne la configuration de sauvegarde automatique `.gdbackup`."""
+    cfg = get_app_config()
+    ab = cfg.get("auto_backup")
+    if not isinstance(ab, dict):
+        ab = {}
+    return {
+        "enabled": bool(ab.get("enabled", False)),
+        "folder": str(ab.get("folder", "") or ""),
+        "keep_last": max(1, int(ab.get("keep_last", 10) or 10)),
+        "on_close": bool(ab.get("on_close", True)),
+    }
+
+
+def save_auto_backup_config(enabled: bool, folder: str, keep_last: int = 10, on_close: bool = True) -> None:
+    """Enregistre la configuration de sauvegarde automatique dans app_state.json."""
+    cfg = get_app_config()
+    cfg["auto_backup"] = {
+        "enabled": bool(enabled),
+        "folder": str(folder or "").strip(),
+        "keep_last": max(1, int(keep_last or 10)),
+        "on_close": bool(on_close),
+    }
+    save_app_config(cfg)
+
+
 # ── Sécurité réseau PostgreSQL (mode serveur) ─────────────────────────────────
 import secrets as _secrets
 
 def get_or_create_pg_network_password() -> str:
     """Retourne le mot de passe réseau du rôle 'postgres', en le générant et
-    en le mémorisant (une seule fois) s'il n'existe pas encore. Utilisé
-    uniquement quand PostgreSQL écoute sur le réseau (mode serveur), pour
-    qu'un accès distant ne soit jamais possible sans mot de passe."""
+    en le mémorisant chiffré (`enc:...`) s'il n'existe pas encore."""
     cfg = get_app_config()
-    pw = cfg.get("pg_network_password")
-    if not pw:
+    raw = cfg.get("pg_network_password")
+    if not raw:
         pw = _secrets.token_urlsafe(18)
-        cfg["pg_network_password"] = pw
+        cfg["pg_network_password"] = encrypt_secret(pw)
+        save_app_config(cfg)
+        return pw
+    pw = decrypt_secret(str(raw))
+    # Migration transparente : chiffrer un ancien mot de passe encore en clair
+    if isinstance(raw, str) and not raw.startswith("enc:"):
+        cfg["pg_network_password"] = encrypt_secret(pw)
         save_app_config(cfg)
     return pw
 

@@ -314,7 +314,7 @@ class TVATabQt(QWidget):
         rml = QHBoxLayout(report_box)
         rml.setSpacing(10)
         rml.addWidget(QLabel("Montant report :"))
-        self._report_spin = self._make_spin(readonly=False)
+        self._report_spin = self._make_spin(readonly=False, allow_negative=False)
         self._report_spin.setFixedWidth(160)
         self._report_spin.valueChanged.connect(self._update_calcul)
         rml.addWidget(self._report_spin)
@@ -339,9 +339,10 @@ class TVATabQt(QWidget):
 
     # ── Helpers UI ───────────────────────────────────────────────────────────
     @staticmethod
-    def _make_spin(readonly: bool = True) -> QDoubleSpinBox:
+    def _make_spin(readonly: bool = True, allow_negative: bool = True) -> QDoubleSpinBox:
         from ui_components_qt import MoneySpinBox
-        s = MoneySpinBox(min_val=0.0, max_val=999_999_999.0, decimals=3)
+        min_v = -999_999_999.0 if allow_negative else 0.0
+        s = MoneySpinBox(min_val=min_v, max_val=999_999_999.0, decimals=3)
         s.setValue(0.0)
         s.setMinimumWidth(155)
         if readonly:
@@ -467,14 +468,10 @@ class TVATabQt(QWidget):
     def _update_calcul(self):
         """Recalcule TVA à payer / report depuis les valeurs affichées."""
         from ui_components_qt import format_tnd, to_decimal
-        # Collectée
+        # Collectée (lit les montants TVA affichés pour préserver la TVA sur FODEC des industries)
         total_c = 0.0
-        for _, base_attr, tva_attr, rate in TVA_COLLECTEE_RATES:
-            b = self._collectee_spins[base_attr].value()
-            if rate is not None:
-                t = round(b * rate, 3)
-            else:
-                t = float(to_decimal(self._collectee_tva_lbls[tva_attr].text().replace(" D", "")))
+        for _, base_attr, tva_attr, _rate in TVA_COLLECTEE_RATES:
+            t = float(to_decimal(self._collectee_tva_lbls[tva_attr].text().replace(" DT", "").replace(" D", "").strip()))
             total_c += t
         self._total_collectee_lbl.setText(format_tnd(total_c))
 
@@ -752,14 +749,25 @@ class TVATabQt(QWidget):
 
                 # Ventes spéciales — TVA calculée mais NON collectée
                 def _vsp(type_v):
-                    return (
-                        round(sum(_sign_v(fv) * abs(getattr(fv, 'base_vente_sp', 0) or 0)
-                                  for fv in factures_v
-                                  if getattr(fv, 'type_vente', 'normale') == type_v), 3),
-                        round(sum(_sign_v(fv) * abs(getattr(fv, 'tva_vente_sp', 0) or 0)
-                                  for fv in factures_v
-                                  if getattr(fv, 'type_vente', 'normale') == type_v), 3),
-                    )
+                    b_tot = 0.0
+                    t_tot = 0.0
+                    for fv in factures_v:
+                        s_v = _sign_v(fv)
+                        tv = (getattr(fv, 'type_vente', 'normale') or 'normale').strip().lower()
+                        b_sp = abs(float(getattr(fv, 'base_vente_sp', 0) or 0))
+                        t_sp = abs(float(getattr(fv, 'tva_vente_sp', 0) or 0))
+                        if tv == type_v and (b_sp > 0.0 or t_sp > 0.0):
+                            b_tot += s_v * b_sp
+                            t_tot += s_v * t_sp
+                        elif type_v == 'export':
+                            b_exp = abs(float(getattr(fv, 'ventes_export', 0) or 0))
+                            if b_exp > 0.0:
+                                b_tot += s_v * b_exp
+                        elif type_v == 'suspension':
+                            b_susp = abs(float(getattr(fv, 'ventes_suspens', 0) or 0))
+                            if b_susp > 0.0:
+                                b_tot += s_v * b_susp
+                    return (round(b_tot, 3), round(t_tot, 3))
                 tva.ventes_export_base,     tva.ventes_export_tva     = _vsp('export')
                 tva.ventes_quai_base,       tva.ventes_quai_tva       = _vsp('quai')
                 tva.ventes_suspension_base, tva.ventes_suspension_tva = _vsp('suspension')
@@ -846,12 +854,11 @@ class TVATabQt(QWidget):
                 if tva is None:
                     tva = TVA(declaration_id=decl.id)
                     session.add(tva)
+                    decl_obj.tva = tva
 
-                for _, base_attr, tva_attr, rate in TVA_COLLECTEE_RATES:
+                for _, base_attr, tva_attr, _rate in TVA_COLLECTEE_RATES:
                     setattr(tva, base_attr, self._collectee_spins[base_attr].value())
-                    if rate is not None:
-                        setattr(tva, tva_attr,
-                                round(self._collectee_spins[base_attr].value() * rate, 3))
+                    setattr(tva, tva_attr, _parse(self._collectee_tva_lbls[tva_attr]))
 
                 for _, tva_attr, _ in TVA_DEDUCTIBLE_CATS:
                     setattr(tva, tva_attr, _parse(self._deductible_lbls[tva_attr]))

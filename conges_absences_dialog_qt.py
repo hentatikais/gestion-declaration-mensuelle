@@ -224,14 +224,20 @@ def calculer_solde_conges_salarie(
     else:
         nb_mois_avant = max(0, mois - 1)
 
-    droit_m = calculer_droit_conge_mensuel(tiers_obj, annee, mois)
+    d_sortie = getattr(tiers_obj, "date_sortie", None)
+    sortie_ym = (int(d_sortie.year), int(d_sortie.month)) if (d_sortie is not None and hasattr(d_sortie, "year")) else None
+
+    droit_m = 0.0 if (sortie_ym is not None and (annee, mois) > sortie_ym) else calculer_droit_conge_mensuel(tiers_obj, annee, mois)
     # Cumuler mois par mois afin que la majoration d'ancienneté Art. 115 ne s'applique pas rétroactivement
+    # et arrêter l'acquisition après la date de sortie du salarié
     acquis_avant = 0.0
     if nb_mois_avant > 0:
         cur_y, cur_m = annee, mois
         for step_back in range(1, nb_mois_avant + 1):
             total_m = (cur_y * 12 + (cur_m - 1)) - step_back
             y_i, m_i = divmod(total_m, 12)
+            if sortie_ym is not None and (y_i, m_i + 1) > sortie_ym:
+                continue
             acquis_avant += calculer_droit_conge_mensuel(tiers_obj, y_i, m_i + 1)
     acquis_avant = round(acquis_avant, 2)
 

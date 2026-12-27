@@ -359,6 +359,7 @@ class DroitConsoTabQt(QWidget):
                 if dc is None:
                     dc = DroitConsommation(declaration_id=decl.id)
                     session.add(dc)
+                    d.droit_consommation = dc
                 for _, q_attr, t_attr, m_attr, _, _ in DC_PRODUCTS:
                     setattr(dc, q_attr, self._prod_spins[q_attr].value())
                     setattr(dc, t_attr, self._prod_taux[t_attr].value())
@@ -381,6 +382,7 @@ class DroitConsoTabQt(QWidget):
                     dc_val = 0.0
                 dc.dc_a_payer = dc_val
                 dc.reste_du   = dc_val
+                dc.total_dc   = dc_val
                 dc.total_ventes_dc = sum(float(self._prod_lbls[m_attr].text().replace(" D", "")) for _, _, _, m_attr, _, _ in DC_PRODUCTS)
                 dc.total_achats_dc = round(ach_loc_mt + ach_imp_mt, 3)
                 session.flush()

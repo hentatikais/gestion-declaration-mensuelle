@@ -125,8 +125,12 @@ def preflight_check(require_inno: bool = True) -> None:
 
     critical_py = [
         "startup_fix_qt.py", "app_qt.py", "models.py", "database_pg.py",
-        "tiers_dialogs_qt.py", "paie_dialog_qt.py", "cnss_trimestrielle_dialog_qt.py", "irpp_is_acomptes_dialog_qt.py",
-        "settings_qt.py", "config_manager.py", "updater_qt.py", "feedback_dialog_qt.py", "paie_pdf_qt.py", "permissions_manager.py",
+        "tiers_dialogs_qt.py", "paie_engine.py", "paie_dialog_qt.py",
+        "cnss_trimestrielle_dialog_qt.py", "irpp_is_acomptes_dialog_qt.py",
+        "export_tej.py", "tej_dashboard_dialog_qt.py", "tej_loyers_dialog_qt.py",
+        "import_factures_simple_qt.py", "cloture_annuelle_dialog_qt.py",
+        "settings_qt.py", "config_manager.py", "updater_qt.py", "feedback_dialog_qt.py",
+        "paie_pdf_qt.py", "permissions_manager.py",
         "pg_service_manager.py", "db_connection_dialog_qt.py", "db_setup_qt.py",
         "reglement_groupe_dialog_qt.py", "affectation_rs_tiers_dialog_qt.py",
         "import_paie_excel.py",
@@ -308,7 +312,12 @@ def build_version(
         "--include-module=workflow_dialogs_qt",
         "--include-module=export_reports_qt",
         "--include-module=export_tej",
+        "--include-module=tej_dashboard_dialog_qt",
+        "--include-module=tej_loyers_dialog_qt",
         "--include-module=import_tej_qt",
+        "--include-module=import_factures_simple_qt",
+        "--include-module=cloture_annuelle_dialog_qt",
+        "--include-module=paie_engine",
         "--include-module=pdf_generator",
         "--include-module=export_pdf",
         "--include-module=dec_employeur_pdf",
@@ -642,4 +651,5 @@ if __name__ == "__main__":
         print(f"\n[ERREUR FATALE] {e}")
         sys.exit(1)
     finally:
-        set_trial_mode(False)
+        if not check_only:
+            set_trial_mode(False)

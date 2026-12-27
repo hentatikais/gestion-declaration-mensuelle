@@ -2179,6 +2179,21 @@ class DatabaseManager:  # noqa: SIM115
                 except Exception:
                     pass
 
+        # Étape 4 : remapper primes_salaries dans paie_config.json (clé = str(tiers_id))
+        if changed:
+            try:
+                from config_manager import get_paie_config, save_paie_config
+                pcfg = get_paie_config()
+                ps_map = pcfg.get("primes_salaries")
+                if isinstance(ps_map, dict) and ps_map:
+                    id_map_str = {str(o): str(nw) for o, nw in changed}
+                    new_ps_map = {id_map_str.get(k, k): v for k, v in ps_map.items()}
+                    if new_ps_map != ps_map:
+                        pcfg["primes_salaries"] = new_ps_map
+                        save_paie_config(pcfg)
+            except Exception as _pe:
+                logger.warning(f"reindex_tiers_ids remap primes_salaries: {_pe}")
+
         return {"total_tiers": n, "reindexed": len(changed), "next_id": n + 1}
 
     def prepare_next_month_declaration(self, current_decl_id: int) -> dict:
@@ -2580,6 +2595,8 @@ class DatabaseManager:  # noqa: SIM115
         if session is None:
             return False, "Impossible d'ouvrir une session."
         try:
+            if not password or len(password.strip()) < 8:
+                return False, "Le mot de passe doit contenir au moins 8 caractères."
             # Vérification unicité
             if session.query(User).filter_by(username=username).first():
                 return False, f"L'identifiant '{username}' est déjà utilisé."
@@ -2636,7 +2653,16 @@ class DatabaseManager:  # noqa: SIM115
             if prenom is not None:
                 user.prenom = prenom
             if email is not None:
-                user.email = email
+                email_clean = email.strip()
+                if email_clean:
+                    dup_em = (
+                        session.query(User)
+                        .filter(User.email == email_clean, User.id != user.id)
+                        .first()
+                    )
+                    if dup_em is not None:
+                        return False, f"L'adresse email '{email_clean}' est déjà utilisée."
+                user.email = email_clean or user.email
             if is_admin is not None:
                 if user.is_admin and not is_admin:
                     other_admins = (
@@ -2648,6 +2674,8 @@ class DatabaseManager:  # noqa: SIM115
                         return False, "Impossible de retirer le rôle administrateur au dernier administrateur actif."
                 user.is_admin = is_admin
             if new_password:
+                if len(new_password.strip()) < 8:
+                    return False, "Le nouveau mot de passe doit contenir au moins 8 caractères."
                 user.set_password(new_password)
             if permissions_json is not None:
                 user.permissions_json = permissions_json
@@ -2719,7 +2747,12 @@ class DatabaseManager:  # noqa: SIM115
 
         # Vérifier la configuration SMTP AVANT d'interroger l'existence du compte (anti-énumération)
         cfg_smtp = _load_settings_dict()
-        if not (cfg_smtp.get("smtp_host") and cfg_smtp.get("smtp_user")):
+        smtp_block = cfg_smtp.get("smtp") if isinstance(cfg_smtp.get("smtp"), dict) else {}
+        has_smtp = bool(
+            (smtp_block.get("host") and smtp_block.get("user"))
+            or (cfg_smtp.get("smtp_host") and cfg_smtp.get("smtp_user"))
+        )
+        if not has_smtp:
             return False, (
                 "Aucun serveur email n'est configuré sur cette installation.\n"
                 "Contactez votre administrateur pour réinitialiser votre mot de passe."

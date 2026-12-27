@@ -1481,7 +1481,9 @@ class CnssTrimestrielleDialogQt(QDialog):
                     brut = round(max(0.0, brut_raw - p_non_cnss), 3)
                 else:
                     ret_cnss = float(getattr(l, "retenue_cnss", 0.0) or 0.0)
-                    if ret_cnss > 0.0 and abs(brut_raw * (t_cnss / 100.0) - ret_cnss) > 0.05:
+                    if ret_cnss <= 0.0 and brut_raw > 0.0:
+                        brut = 0.0
+                    elif ret_cnss > 0.0 and abs(brut_raw * (t_cnss / 100.0) - ret_cnss) > 0.05:
                         brut = min(brut_raw, round(ret_cnss / (t_cnss / 100.0), 3))
                     else:
                         brut = brut_raw
@@ -1980,7 +1982,9 @@ def charger_lignes_cnss_depuis_paie(
             brut = round(max(0.0, brut_raw - p_non_cnss), 3)
         else:
             ret_cnss = float(getattr(l, "retenue_cnss", 0.0) or 0.0)
-            if ret_cnss > 0.0 and abs(brut_raw * (t_cnss / 100.0) - ret_cnss) > 0.05:
+            if ret_cnss <= 0.0 and brut_raw > 0.0:
+                brut = 0.0
+            elif ret_cnss > 0.0 and abs(brut_raw * (t_cnss / 100.0) - ret_cnss) > 0.05:
                 brut = min(brut_raw, round(ret_cnss / (t_cnss / 100.0), 3))
             else:
                 brut = brut_raw

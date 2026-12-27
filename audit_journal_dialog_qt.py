@@ -257,10 +257,15 @@ class AuditJournalDialogQt(QDialog):
         # Barre inférieure
         foot = QHBoxLayout()
         foot.setSpacing(8)
-        btn_csv = QPushButton("📊 Exporter CSV (Excel)")
+        btn_csv = QPushButton("📊 Exporter CSV")
         btn_csv.setStyleSheet(_btn_style("#0F766E", "#FFFFFF"))
         btn_csv.clicked.connect(self._export_csv)
         foot.addWidget(btn_csv)
+
+        btn_xlsx = QPushButton("📗 Exporter Excel (.xlsx)")
+        btn_xlsx.setStyleSheet(_btn_style("#047857", "#FFFFFF"))
+        btn_xlsx.clicked.connect(self._export_excel)
+        foot.addWidget(btn_xlsx)
 
         btn_pdf = QPushButton("📄 Exporter PDF")
         btn_pdf.setStyleSheet(_btn_style("#1E3A8A", "#FFFFFF"))
@@ -493,6 +498,47 @@ class AuditJournalDialogQt(QDialog):
             styled_info(self, "Export réussi ✅", f"{len(self._rows_cache)} transaction(s) exportée(s) :\n{path}")
         except Exception as e:
             styled_critical(self, "Erreur d'export", str(e))
+
+    def _export_excel(self) -> None:
+        if not self._rows_cache:
+            styled_warning(self, "Export Excel", "Aucune transaction à exporter.")
+            return
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Exporter le journal en Excel", f"journal_transactions_{datetime.now().strftime('%Y%m%d')}.xlsx",
+            "Classeur Excel (*.xlsx)",
+        )
+        if not path:
+            return
+        try:
+            import openpyxl
+            from openpyxl.styles import Font, PatternFill
+
+            wb = openpyxl.Workbook()
+            ws = wb.active
+            assert ws is not None
+            ws.title = "Journal Audit"
+            headers = ["Date & Heure", "Utilisateur", "Action", "Module", "Société", "Résumé", "Poste", "Détails JSON"]
+            ws.append(headers)
+            hdr_fill = PatternFill("solid", fgColor="1E3A8A")
+            hdr_font = Font(bold=True, color="FFFFFF")
+            for col_i in range(1, len(headers) + 1):
+                c = ws.cell(row=1, column=col_i)
+                c.fill = hdr_fill
+                c.font = hdr_font
+            for rec in self._rows_cache:
+                ws.append([
+                    rec["created_at"], rec["user"], rec["action"], rec["module"],
+                    rec["societe"], rec["summary"], rec["machine"], rec.get("details_json") or "",
+                ])
+            for col_cells in ws.columns:
+                max_len = max(len(str(c.value or "")) for c in col_cells[:200])
+                col_letter = getattr(col_cells[0], "column_letter", None)
+                if col_letter:
+                    ws.column_dimensions[col_letter].width = min(max_len + 3, 55)
+            wb.save(path)
+            styled_info(self, "Export Excel réussi ✅", f"{len(self._rows_cache)} transaction(s) exportée(s) :\n{path}")
+        except Exception as e:
+            styled_critical(self, "Erreur d'export Excel", str(e))
 
     def _export_pdf(self) -> None:
         if not self._rows_cache:

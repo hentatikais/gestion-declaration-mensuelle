@@ -404,7 +404,7 @@ def calculer_irpp_css_formule2(
     css_pct = max(0.0, float(css_taux_pct or 0.0))
     css_an = round(rev_net_arr * (css_pct / 100.0), 3) if rev_net_arr > 5000.0 else 0.0
 
-    # Prorata mensuel Formule N°2 : liquidation au 12e mois (ou dernier mois de l'exercice), sinon prorata imp_m / rev_annuel
+    # Prorata mensuel Formule N°2 : liquidation au dernier mois de l'exercice (`nb_an`), sinon prorata imp_m / rev_annuel
     is_liquidation = has_prev and ((nb_payes >= nb_an) or (mois is not None and mois >= nb_an))
     if is_liquidation:
         irpp_m = round(max(0.0, irpp_an - float(cum_irpp_prev or 0.0)), 3)
@@ -474,7 +474,19 @@ def calculer_ligne_paie(
         css_m = f2["css_mois"]
     else:
         rs_irpp = max(0.0, round(float(rs_irpp_manuel or 0.0), 3))
-        css_m = round(imposable * (max(0.0, css_taux_pct) / 100.0), 3) if (imposable * 12.0) > 5_000.0 else 0.0
+        f2_css = calculer_irpp_css_formule2(
+            imposable_mensuel=imposable,
+            chef_famille=chef_famille,
+            nb_enfants=nb_enfants,
+            nb_enfants_etudiants=nb_enfants_etudiants,
+            nb_enfants_handicapes=nb_enfants_handicapes,
+            parents_charge=parents_charge,
+            autres_deductions_irpp=autres_deductions_irpp,
+            css_taux_pct=css_taux_pct,
+            bareme=bareme,
+            use_cumul=False,
+        )
+        css_m = f2_css["css_mois"]
 
     net = max(0.0, round(brut - cnss - rs_irpp - css_m, 3))
     return {
@@ -613,7 +625,8 @@ def synchroniser_paie_vers_declaration(session, declaration_id: int) -> dict[str
         tfp_row.taxe_due = 0.0
         tfp_row.reste_a_payer = 0.0
     else:
-        tfp_row.taxe_due = round(base_tfp * float(tfp_row.taux or 0.02), 3)
+        taux_tfp = 0.02 if tfp_row.taux is None else float(tfp_row.taux)
+        tfp_row.taxe_due = round(base_tfp * taux_tfp, 3)
         tfp_row.reste_a_payer = max(0.0, round(tfp_row.taxe_due - float(tfp_row.avance_formation or 0.0), 3))
 
     # 4. FOPROLOS (1%)
@@ -622,7 +635,8 @@ def synchroniser_paie_vers_declaration(session, declaration_id: int) -> dict[str
         fopro_row = FOPROLOS(declaration_id=declaration_id, taux=0.01)
         session.add(fopro_row)
     fopro_row.base_contribution = base_fopro
-    fopro_row.contribution_due = round(base_fopro * float(fopro_row.taux or 0.01), 3)
+    taux_fopro = 0.01 if fopro_row.taux is None else float(fopro_row.taux)
+    fopro_row.contribution_due = round(base_fopro * taux_fopro, 3)
 
     session.flush()
     return {
