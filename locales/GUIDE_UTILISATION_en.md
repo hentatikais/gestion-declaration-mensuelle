@@ -46,6 +46,11 @@ At each startup, `DatabaseManager.create_tables()` automatically checks the data
 | Official DGI PDF Templates | `<app_dir>\templates\` (`declaration_mensuelle_arabe.pdf`, `DEC_EMPL_2022.pdf`) |
 | Language Dictionaries & Guides | `<app_dir>\locales\` (`ar.json`, `en.json`, `GUIDE_UTILISATION_ar.md`, `GUIDE_UTILISATION_en.md`) |
 
+### 1.4 Network Mode, PostgreSQL Service & Remote Access (Tailscale)
+* **Server / Client Network Mode** (*Administration → 🗄️ Database Connection & PG Service…*): share a single PostgreSQL database over LAN or remotely.
+* **PostgreSQL Windows Service**: starts the database automatically at Windows boot without keeping the app open on the server PC.
+* **Secure Remote Access via Tailscale (IPv4 + IPv6)**: automatically authorizes Tailscale ranges (`100.64.0.0/10` and `fd7a:115c:a1e0::/48`) in `pg_hba.conf` using `scram-sha-256` authentication and a Fernet-encrypted network password.
+
 ---
 
 ## 2. Interface, Navigation, Themes & Multilingual (FR / AR / EN)
@@ -81,6 +86,10 @@ On first launch with an empty database, an `admin` account is created with a ran
 * **Anti brute-force lockout**: after several failed login attempts, the account is temporarily locked.
 * **Guest Mode**: a permanent orange banner indicates read-only mode; all write buttons are disabled.
 
+### 3.3 Granular Permissions & User Transaction Audit Log
+* **Fine-grained access per company, tab, and module** (*Administration → 👤 Users & Security*): pick a preset profile (*Full*, *Accountant*, *Invoicing only*, *Payroll & HR only*, *Read-only*) or set each tab/module to **Read/Write**, **Read-only**, or **No access**. In read-only mode, dialogs remain consultable while write actions are locked.
+* **User Transaction Audit Log** (*Administration → 📜 User Transaction Audit Log…*): tracks creations, modifications (**Before / After** diffs), deletions, logins, exports, and backups with user/module/company/date filters and **CSV, Excel (`.xlsx`), and PDF export**.
+
 ---
 
 ## 4. Company Management, Notes & Backup/Restore (`.gdbackup`)
@@ -102,6 +111,10 @@ On first launch with an empty database, an `admin` account is created with a ran
 * **Restore a company**: *File → Restore company*.
   * If the company does not exist yet: direct full restore.
   * If the Tax ID already exists: 3 safe options — **Replace** (clean cascade purge + re-import), **Create a copy** (new Tax ID and `(Copy)` suffix), or **Cancel**.
+
+### 4.4 Scheduled Auto-Backup (`.gdbackup` v2.1)
+* Open **File → ⏱️ Auto-Backup…** to automatically back up all companies on application close into a local, OneDrive, or network folder.
+* Configure how many archives to keep per company (e.g., `10 archives`): **automatic rotation** deletes older archives to control disk usage. Click **▶ Back up now** to run immediately.
 
 ---
 
@@ -168,6 +181,11 @@ Also includes **3 tabs** (*General*, *VAT Rates*, *💳 Payment*):
   `FODEC = Excl. VAT Base × 1%` ; `VAT = (Excl. VAT Base + FODEC) × VAT Rate`
 * **Special sales** (*Export*, *Dockside sale*, *Tax suspension*): base and theoretical VAT are isolated for supplementary schedules without being added to output VAT.
 * **Credit notes**: automatically subtracted from revenue, output VAT, and margin.
+
+### 6.4 Simple Excel Import, Grouped Payments & 1-Click Fixed Assets
+* **Simple Excel Import** (*File → 📥 Import from Excel…* or from the *Invoices* tab): complements PolySoft (`Classeur1.xlsx`) with a **1-row = 1-invoice** format (Purchases or Sales), downloadable **sample `.xlsx`**, full **1% FODEC** support, duplicate prevention, automatic Third-Party creation, and **VAT/TTC discrepancy checks**.
+* **Multi-Invoice Grouped Payments & Partial WHT**: select multiple supplier invoices (and credit notes) with automatic FIFO allocation. On **partial payments**, global WHT is automatically **prorated** to the net amount paid, and cumulative tracking computes the exact **residual WHT** on final settlement.
+* **1-Click Fixed Asset Creation**: when saving a purchase invoice typed as *Fixed Asset / Equipment*, the app prompts to create the corresponding record in **Taxation → 🏗️ Fixed Assets & Depreciation** (`HT + non-deductible VAT`, linked to the invoice) so account 681 depreciation is automatically reflected in Net Margin and Income Statement.
 
 ---
 
@@ -380,6 +398,11 @@ Accessible from the **Declaration** menu:
 6. **🔍 Global Invoice Search (`Ctrl+F`)**:
    * Instant search across all purchases and sales of the company (all months / all years) by invoice #, contact name, amount, or date; double-click to open the corresponding declaration.
 
+### 12.6 Collective Agreements, Paid Leave & Annual Closing Checklist
+* **Collective Agreements, Salary Grids & Raises** (*Payroll & HR → 📜 Collective Agreements…*): manage up to **3 grids** per agreement (*Monthly*, *Daily*, *Hourly*) + a dated allowance scale, apply collective or individual raises (**48h / 40h** regimes), and track **echelon advancements** directly inside the Payroll Journal.
+* **Paid Leave & Special Absences (Art. 115)** (*Payroll & HR → 🌴 Paid Leave…*): automatic seniority-based accrual (automatically stops at `date_sortie`), coupled *Paid / Deduct leave balance* logic, and direct integration with monthly attendance.
+* **Annual Closing Checklist** (*Dashboard → ✅ Annual Closing Checklist…*): single-screen overview of fiscal-year readiness (**12 monthly returns**, **TEJ filings**, **Payroll & 4 CNSS quarters**, **Fixed Assets / 681 depreciation + unregistered asset invoices**, **Income Statement**, and **IRPP/IS**) with **Open →** quick-jump buttons.
+
 ---
 
 ## 13. Accounting Exports (Sage 100, CSV, Excel) & Official PDF Printouts
@@ -422,6 +445,9 @@ Accessible from the **Declaration** menu:
 * **Employee CNSS** rate (default `9.68 %`) and **Employer CNSS excl. AT** (default `17.07 %`).
 * **IRPP scale** (brackets and rates) used by payroll and by the IRPP / IS module.
 * The **AT rate** stays specific to each company (company profile, §4.1).
+
+### 15.3 UI Studio & PDF Coordinates
+* Available under **Administration → 🎨 UI Studio & PDF Coordinates**: customize form fields, visually calibrate **PDF print coordinates** on official templates, and reorder sidebar tabs.
 
 ---
 

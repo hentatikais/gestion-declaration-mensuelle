@@ -46,6 +46,11 @@ L'application supporte deux moteurs de base de données de façon transparente :
 | Modèles PDF officiels DGI | `<dossier_app>\templates\` (`declaration_mensuelle_arabe.pdf`, `DEC_EMPL_2022.pdf`) |
 | Dictionnaires de langues | `<dossier_app>\locales\` (`ar.json`, `en.json`) |
 
+### 1.4 Connexion réseau, Service PostgreSQL & Accès distant (Tailscale)
+* **Mode Serveur / Client réseau** (*Administration → 🗄️ Connexion base de données & Service PG…*) : permet de partager la même base PostgreSQL sur le réseau local ou à distance.
+* **Service Windows PostgreSQL** : démarre automatiquement la base au démarrage de Windows sans garder l'application ouverte sur le poste serveur.
+* **Accès distant sécurisé via Tailscale (IPv4 + IPv6)** : le poste serveur autorise automatiquement les plages Tailscale (`100.64.0.0/10` et `fd7a:115c:a1e0::/48`) dans `pg_hba.conf` avec authentification `scram-sha-256` et mot de passe réseau chiffré (Fernet).
+
 ---
 
 ## 2. Interface, Navigation, Thèmes & Multilingue (FR / AR / EN)
@@ -81,6 +86,10 @@ Au premier lancement sur une base vierge, un compte `admin` est créé avec un m
 * **Verrouillage anti brute-force** : après plusieurs tentatives de connexion erronées, le compte est temporairement verrouillé.
 * **Mode Invité** : une bannière orange permanente rappelle le mode lecture seule ; tous les boutons d'écriture sont neutralisés.
 
+### 3.3 Permissions granulaires & Journal des Transactions Utilisateurs
+* **Droits fins par dossier, onglet et module** (*Administration → 👤 Utilisateurs & Sécurité*) : choisissez un profil prédéfini (*Complet*, *Comptable / Saisie*, *Facturation uniquement*, *Paie & RH uniquement*, *Consultation seule*) ou ajustez chaque onglet/module en **Lecture/Écriture**, **Lecture seule** ou **Pas d'accès**. En lecture seule, tous les dialogues restent consultables tout en verrouillant les actions d'écriture.
+* **Journal des Transactions Utilisateurs** (*Administration → 📜 Journal des transactions utilisateurs…*) : trace les créations, modifications (diffs **Avant / Après**), suppressions, connexions, exports et sauvegardes, avec filtres par utilisateur, module, société et période, et **export CSV, Excel (`.xlsx`) et PDF**.
+
 ---
 
 ## 4. Gestion des Sociétés, Notes & Sauvegarde/Restauration (`.gdbackup`)
@@ -103,6 +112,10 @@ Au premier lancement sur une base vierge, un compte `admin` est créé avec un m
 * **Restaurer une société** : *Fichier → Restaurer société*.
   * Si la société n'existe pas encore : restauration directe complète.
   * Si le matricule fiscal existe déjà : 3 choix sécurisés — **Remplacer** (purge propre en cascade + réimport), **Créer une copie** (nouveau MF et nom suffixé `(Copie)`), ou **Annuler**.
+
+### 4.4 Sauvegarde automatique planifiée (`.gdbackup` v2.1)
+* Ouvrez **Fichier → ⏱️ Sauvegarde automatique…** pour activer la sauvegarde automatique de tous vos dossiers à la fermeture de l'application vers un répertoire local, OneDrive ou réseau.
+* Définissez le nombre d'archives à conserver par société (ex. `10 archives`) : la **rotation automatique** supprime les fichiers les plus anciens afin de maîtriser l'espace disque. Le bouton **▶ Sauvegarder maintenant** permet un déclenchement immédiat.
 
 ---
 
@@ -169,6 +182,11 @@ Comporte également **3 onglets** (*Général*, *Taux TVA*, *💳 Règlement*) :
   $$\text{FODEC} = \text{Base HT} \times 1\% \quad;\quad \text{TVA} = (\text{Base HT} + \text{FODEC}) \times \text{Taux TVA}$$
 * **Ventes spéciales** (*Export*, *Vente à quai*, *En suspension*) : la base HT et la TVA théorique sont isolées pour les états complémentaires sans être ajoutées à la TVA collectée.
 * **Factures d'avoir** : automatiquement soustraites du CA, de la TVA collectée et de la marge.
+
+### 6.4 Import Excel Simple, Règlement groupé & Immobilisation en 1 clic
+* **Import Excel Simple** (*Fichier → 📥 Importer depuis Excel…* ou depuis l'onglet *Factures*) : en plus du format PolySoft (`Classeur1.xlsx`), importez un tableau simple **1 ligne = 1 facture** (Achats ou Ventes) avec téléchargement d'un **fichier exemple `.xlsx`**, support complet du **FODEC 1 %**, anti-doublon, création automatique des tiers et **contrôle des écarts TVA/TTC**.
+* **Règlement groupé multi-factures & RS partielle** : sélectionnez plusieurs factures (et avoirs) d'un fournisseur avec répartition FIFO automatique. En cas de **règlement partiel**, la retenue à la source globale est automatiquement **proratisée** au montant effectivement versé, et le suivi cumulé calcule la **RS résiduelle exacte** lors du paiement du solde.
+* **Immobilisation en 1 clic** : à l'enregistrement d'une facture d'achat classée en *Immobilisation / Équipement*, l'application propose de créer automatiquement la fiche dans **Fiscalité → 🏗️ Immobilisations & Amortissements** (`HT + TVA non déductible`, liée à la facture) pour que les dotations 681 soient déduites du Résultat et de la Marge nette.
 
 ---
 
@@ -412,6 +430,11 @@ Accessibles depuis le menu **Déclaration** :
 6. **🔍 Recherche globale factures (`Ctrl+F`)** :
    * Recherche instantanée dans tous les achats et ventes de la société (tous mois / toutes années) par N° facture, nom tiers, montant ou date ; double-clic pour ouvrir la déclaration correspondante.
 
+### 12.6 Conventions Collectives, Congés Payés & Check-list de Clôture Annuelle
+* **Conventions Collectives, Grilles & Augmentations** (*Paie & RH → 📜 Conventions Collectives…*) : gérez jusqu'à **3 grilles** par convention (*Mensuelle*, *Journalière*, *Horaire*) + un barème daté des primes, appliquez des revalorisations collectives ou individuelles (régimes **48h / 40h**) et suivez l'**avancement d'échelon** directement dans le Journal de Paie.
+* **Congés Payés & Absences Exceptionnelles (Art. 115)** (*Paie & RH → 🌴 Congés Payés…*) : calcul automatique des droits acquis selon l'ancienneté (arrêt automatique à la `date_sortie`), couplage *Payée / Déduit solde congés*, et report direct dans le pointage mensuel.
+* **Check-list de Clôture Annuelle** (*Pilotage → ✅ Check-list de clôture annuelle…*) : synthèse en un coup d'œil de l'avancement de l'exercice (**12 déclarations mensuelles**, **dépôts TEJ**, **Paie & 4 trimestres CNSS**, **Immobilisations / dotations 681 + factures immo non inscrites**, **État de résultat** et **IRPP/IS**) avec boutons d'accès rapide **Ouvrir →**.
+
 ---
 
 ## 13. Exports Comptables (Sage 100, CSV, Excel) & Impressions PDF Officielles
@@ -454,6 +477,9 @@ Accessibles depuis le menu **Déclaration** :
 * Taux **CNSS salariale** (défaut `9.68 %`) et **CNSS patronale hors AT** (défaut `17.07 %`).
 * **Barème IRPP** (tranches et taux) utilisé par la paie et par le module IRPP / IS.
 * Le **taux AT** reste propre à chaque dossier (fiche société, §4.1).
+
+### 15.3 Studio Interface & Coordonnées PDF
+* Accessible depuis **Administration → 🎨 Studio Interface & Coordonnées PDF** : permet de personnaliser les champs affichés dans les formulaires, d'ajuster visuellement les **coordonnées d'impression PDF** sur les templates officiels et de réorganiser la barre latérale.
 
 ---
 
