@@ -264,11 +264,9 @@ def calculer_solde_conges_salarie(
 
             if (ry, rm) < (annee, mois):
                 if d_ref is not None and hasattr(d_ref, "year"):
-                    # Si date_solde_conge_initial est posée, le solde initial inclut déjà les congés de ce mois
-                    if getattr(tiers_obj, "date_solde_conge_initial", None) is not None:
-                        if (ry, rm) <= (int(d_ref.year), int(d_ref.month)):
-                            continue
-                    elif (ry, rm) < (int(d_ref.year), int(d_ref.month)):
+                    # Continuité avec le mois initial : sur ce mois, solde_restant = solde_init - pris_mois,
+                    # donc les congés pris sur le mois de d_ref DOIVENT rester déduits les mois suivants.
+                    if (ry, rm) < (int(d_ref.year), int(d_ref.month)):
                         continue
                 elif ry != annee:
                     # Sans date d'entrée / date de solde, l'acquis ne couvre que l'année courante
@@ -672,8 +670,16 @@ class CongesAbsencesDialogQt(QDialog):
             self._dt_fin.setDate(q1)
             self._dt_fin.blockSignals(False)
             q2 = q1
-        nb = q1.daysTo(q2) + 1
-        self._sp_jours.setValue(float(max(1, nb)))
+        d1 = date(q1.year(), q1.month(), q1.day())
+        d2 = date(q2.year(), q2.month(), q2.day())
+        # Décompte en jours ouvrables (hors dimanches — semaine légale tunisienne 6j)
+        nb_ouvrables = 0
+        cur = d1
+        while cur <= d2:
+            if cur.weekday() != 6:
+                nb_ouvrables += 1
+            cur += timedelta(days=1)
+        self._sp_jours.setValue(float(max(1, nb_ouvrables)))
 
     def _load_saisies_table(self) -> None:
         with self._db_session() as s:

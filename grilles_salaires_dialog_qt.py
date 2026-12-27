@@ -1066,14 +1066,19 @@ def resoudre_remuneration_a_date(
                         ):
                             v_sb = round(max(0.0, float(item.get("salaire_base", 0.0) or 0.0)), 3)
                             if v_sb > 0.0:
-                                sal_base = convertir_salaire_grille_pour_salarie(
+                                sb_conv = convertir_salaire_grille_pour_salarie(
                                     v_sb,
                                     mode_grille=g_mode,
                                     mode_salarie=sal_mode,
                                     regime_horaire=g_reg,
                                 )
                                 d_e = getattr(ver, "date_effet", None)
-                                source_base = f"Grille ({d_e.strftime('%d/%m/%Y')})" if d_e else "Grille"
+                                if sal_base <= 0.0 or sb_conv >= sal_base:
+                                    sal_base = sb_conv
+                                    source_base = f"Grille ({d_e.strftime('%d/%m/%Y')})" if d_e else "Grille"
+                                else:
+                                    # Préserver le sursalaire individuel négocié supérieur au minimum conventionnel
+                                    source_base = f"Sursalaire > Grille ({d_e.strftime('%d/%m/%Y')})" if d_e else "Sursalaire > Grille"
                             break
         except Exception as e:
             logger.debug(f"resoudre_remuneration_a_date(grille): {e}")

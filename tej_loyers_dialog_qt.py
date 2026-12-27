@@ -269,7 +269,7 @@ class TejLoyersExportDialog(QDialog):
 
                 raw_t_val = getattr(rd_link, "taux_retenue", None) if rd_link else getattr(c, "taux_retenue", None)
                 t_raw = float(raw_t_val if raw_t_val is not None else 0.10)
-                taux_rs = (t_raw / 100.0) if t_raw > 0.5 else t_raw
+                taux_rs = (t_raw / 100.0) if t_raw >= 0.5 else t_raw
                 code_dgi = int((getattr(rd_link, "code_retenue", None) if rd_link else c.code_retenue) or (5 if tp_raw == "PM" else 4))
                 taux_tva = float(getattr(c, "taux_tva", 19.0) or 19.0) if getattr(c, "soumis_tva", False) else 0.0
                 tva_val = round(loyer_ht * taux_tva / 100.0, 3)
@@ -319,7 +319,7 @@ class TejLoyersExportDialog(QDialog):
                 tp_raw = str(getattr(t_obj, "type_personne", "") or ("PM" if (mf and not cin) else "PP")).upper()
                 loyer_ht = float(rd.base_retenue or 0.0)
                 t_raw = float(rd.taux_retenue or 0.10)
-                taux_rs = (t_raw / 100.0) if t_raw > 0.5 else t_raw
+                taux_rs = (t_raw / 100.0) if t_raw >= 0.5 else t_raw
                 code_dgi = int(rd.code_retenue or (5 if tp_raw == "PM" else 4))
                 rs_val = round(loyer_ht * taux_rs, 3)
                 dp_str = (rd.date_paiement or rd.date_creation or f"28/{mois:02d}/{annee}").strip()

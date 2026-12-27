@@ -679,8 +679,9 @@ def test_ameliorations_immo_auto_cloture_loyers_et_autobackup(mini_db, tmp_path)
         s.flush()
         echs = generer_echeances_loyers_mois(s, soc.id, 2026, 1)
         assert len(echs) == 1
-        assert abs(float(echs[0].montant_ttc or 0.0) - 1191.0) < 1e-3
-        assert abs(float(echs[0].montant_rs or 0.0) - 119.0) < 1e-3
+        ech0: Any = echs[0]
+        assert abs(float(ech0.montant_ttc or 0.0) - 1191.0) < 1e-3
+        assert abs(float(ech0.montant_rs or 0.0) - 119.0) < 1e-3
 
         # Augmentation manuelle au 2026-01-05 (±15 j de 2026-01-01) -> aucun doublon créé
         s.add(AugmentationLoyer(
@@ -699,5 +700,227 @@ def test_ameliorations_immo_auto_cloture_loyers_et_autobackup(mini_db, tmp_path)
         assert r_bk["exported"] == 1
         assert not r_bk["errors"]
         assert len(list(bk_dir.glob("*.gdbackup"))) == 1
+    finally:
+        s.close()
+
+
+def test_lot_a_taux_0_5_pdf_et_code33_xml(tmp_path):
+    """M5/M9 : taux 0.5 % (Code 30) ne doit jamais être multiplié par 100 ; M6/M7 : import XML Code 33 RSTVA25."""
+    from retenues_etat_pdf import RetenuesEtatPDF
+    from import_tej_qt import read_tej_xml_string
+    from export_tej import DGI_TO_TEJ_OPERATION
+
+    gen = RetenuesEtatPDF(None, output_dir=str(tmp_path))
+    # 0.5 % stocké en % (0.5) ou en décimal (0.005) -> toujours "0.5 %"
+    assert gen._taux_str(30, 0.5) == "0.5 %"
+    assert gen._taux_str(30, 0.005) == "0.5 %"
+    # 1.5 % stocké en % (1.5) ou en décimal (0.015) -> toujours "1.5 %"
+    assert gen._taux_str(32, 1.5) == "1.5 %"
+    assert gen._taux_str(32, 0.015) == "1.5 %"
+    # Code 34 (RS TVA 100 %) -> 1.0 reste 100.0 %
+    assert gen._taux_str(34, 1.0) == "100.0 %"
+
+    # M7 : alignement DGI_TO_TEJ_OPERATION avec constants.py
+    assert DGI_TO_TEJ_OPERATION[18] == "RS5_000001"  # Dividendes PP
+    assert DGI_TO_TEJ_OPERATION[20] == "RS8_000001"  # Jetons de présence
+    assert DGI_TO_TEJ_OPERATION[26] == "RS6_000002"  # Cession immeubles
+    assert DGI_TO_TEJ_OPERATION[48] == "RS11_000001" # Jeux & loteries
+
+    # M6 : import XML TEJ Code 33 avec TaxeAdditionnelle RSTVA25
+    xml_c33 = """<?xml version="1.0" encoding="utf-8"?>
+    <DeclarationsRS VersionSchema="1.0">
+      <Declarant><Identifiant>1234567A</Identifiant></Declarant>
+      <ReferenceDeclaration><AnneeDepot>2026</AnneeDepot><MoisDepot>03</MoisDepot></ReferenceDeclaration>
+      <AjouterCertificats>
+        <Certificat>
+          <Beneficiaire>
+            <IdTaxpayer><MatriculeFiscal><Identifiant>7654321B</Identifiant><CategorieContribuable>PM</CategorieContribuable></MatriculeFiscal></IdTaxpayer>
+            <NometprenonOuRaisonsociale>Fourn Public</NometprenonOuRaisonsociale>
+          </Beneficiaire>
+          <DatePayement>15/03/2026</DatePayement>
+          <Ref_certif_chez_declarant>C33-001</Ref_certif_chez_declarant>
+          <ListeOperations>
+            <Operation IdTypeOperation="RS7_000001">
+              <MontantHT>1000000</MontantHT><TauxTVA>19</TauxTVA><MontantTVA>190000</MontantTVA>
+              <MontantTTC>1190000</MontantTTC><MontantRS>47500</MontantRS>
+              <TaxeAdditionnelle Code="RSTVA25" Taux="25">47500</TaxeAdditionnelle>
+              <MontantNetServi>1142500</MontantNetServi>
+            </Operation>
+          </ListeOperations>
+          <TotalPayement>
+            <TotalMontantHT>1000000</TotalMontantHT><TotalMontantTVA>190000</TotalMontantTVA>
+            <TotalMontantTTC>1190000</TotalMontantTTC><TotalMontantRS>47500</TotalMontantRS>
+          </TotalPayement>
+        </Certificat>
+      </AjouterCertificats>
+    </DeclarationsRS>"""
+    certs = read_tej_xml_string(xml_c33)
+    assert len(certs) == 1
+    assert certs[0]["code_attribue"] == 33
+    assert abs(certs[0]["taux_attribue"] - 0.25) < 1e-4
+
+
+def test_lot_a_reglement_partiel_solde_final_sans_fantome(mini_db):
+    """M8 : après 2 règlements partiels (50 % + 50 %) avec 2 RetenueDetail, le solde résiduel est 0.000 D."""
+    from reglement_groupe_dialog_qt import creer_rs_globale_reglement_groupe, calculer_reste_a_payer_factures
+
+    s = mini_db.get_session()
+    try:
+        soc: Any = Societe(raison_sociale="Soc M8", identifiant_fiscal="8888888M")
+        s.add(soc)
+        s.flush()
+        fourn: Any = Tiers(
+            nom="Fourn M8", type_tiers=TypeTiers.FOURNISSEUR,
+            rs_applicable=True, rs_defaut_taux=0.5, rs_defaut_code=30,
+        )
+        s.add(fourn)
+        s.flush()
+        decl: Any = DeclarationMensuelle(societe_id=soc.id, annee=2026, mois=5)
+        s.add(decl)
+        s.flush()
+        # Facture 2000 DT TTC, taux 0.5 % (Code 30) -> RS totale = 10.000 DT, Net dû = 1990.000 DT
+        fa: Any = FactureAchat(
+            societe_id=soc.id, declaration_id=decl.id, fournisseur_tiers_id=fourn.id,
+            fournisseur="Fourn M8", facture_numero="FA-M8", date_facture=date(2026, 5, 2),
+            base_0=2000.0, total_ht=2000.0, total_tva=0.0, total_ttc=2000.0,
+        )
+        s.add(fa)
+        s.flush()
+
+        # 1er règlement partiel : 995 DT (50 % du net) -> RS partielle = 5.000 DT
+        r1 = creer_rs_globale_reglement_groupe(
+            s, [fa.id], date_paiement=date(2026, 5, 10),
+            reference_paiement="M8-P1", allocations_map={fa.id: 995.0},
+        )
+        assert r1 is not None
+        assert abs(r1["rs_globale"] - 5.0) < 1e-2
+        fa.montant_paye = 995.0
+        s.flush()
+
+        # 2e règlement final : 995 DT -> RS résiduelle = 5.000 DT et liaison retenue_detail_id
+        r2 = creer_rs_globale_reglement_groupe(
+            s, [fa.id], date_paiement=date(2026, 5, 20),
+            reference_paiement="M8-P2", allocations_map={fa.id: 995.0},
+        )
+        assert r2 is not None
+        fa.montant_paye = 1990.0
+        fa.retenue_detail_id = r2["retenue_detail_id"]
+        s.flush()
+
+        rows = calculer_reste_a_payer_factures(s, "achat", [fa.id])
+        row_fa = next(x for x in rows if x["id"] == fa.id)
+        # Les 2 RS (5 + 5 = 10 DT) sont bien déduites -> net_du = 1990, reste = 0.000 DT (aucun solde fantôme)
+        assert abs(row_fa["net_du"] - 1990.0) < 1e-2
+        assert abs(row_fa["reste"]) < 1e-2
+    finally:
+        s.close()
+
+
+def test_lot_a_loyer_produit_facture_sans_double_comptage(mini_db):
+    """M15 : un loyer PRODUIT dont l'échéance est déjà facturée en FactureVente n'est pas double-compté."""
+    from models import ContratLocation, EcheanceLoyer, FactureVente
+    from etat_resultat_dialog_qt import calculer_etat_resultat_annuel
+
+    s = mini_db.get_session()
+    try:
+        soc: Any = Societe(raison_sociale="Soc M15", identifiant_fiscal="9999999L")
+        s.add(soc)
+        s.flush()
+        decl: Any = DeclarationMensuelle(societe_id=soc.id, annee=2026, mois=1)
+        s.add(decl)
+        s.flush()
+        ct: Any = ContratLocation(
+            societe_id=soc.id, designation_local="Local Loué", bailleur_nom="Client Loc",
+            loyer_initial_ht=1000.0, loyer_mensuel_ht=1000.0,
+            date_debut="2026-01-01", date_fin="2026-02-28",
+            is_actif=True, sens_contrat="PRODUIT",
+        )
+        s.add(ct)
+        s.flush()
+        fv: Any = FactureVente(
+            societe_id=soc.id, declaration_id=decl.id, client="Client Loc",
+            facture_numero="FV-LOY-1", date_facture=date(2026, 1, 5),
+            base_19=1000.0, tva_19=190.0, total_ht=1000.0, total_tva=190.0, total_ttc=1190.0,
+        )
+        s.add(fv)
+        s.flush()
+        # Janvier est facturé en FactureVente ; Février ne l'est pas
+        ech1: Any = EcheanceLoyer(
+            contrat_id=ct.id, societe_id=soc.id, annee=2026, mois=1,
+            sens_contrat="PRODUIT", montant_ht=1000.0, facture_vente_id=fv.id,
+        )
+        s.add(ech1)
+        s.flush()
+
+        res = calculer_etat_resultat_annuel(s, soc.id, 2026)
+        # Ventes HT = 1000 (Janvier) ; Loyers produits non facturés = 1000 (Février seulement, pas 2000 !)
+        assert abs(res["ventes_ht"] - 1000.0) < 1e-2
+        assert abs(res["loyers_produits_annuels"] - 1000.0) < 1e-2
+    finally:
+        s.close()
+
+
+def test_lot_b_tcl_export_fodec_negatif_hsup_journalier_et_conges(mini_db):
+    """Lot B : TCL Export 0.1 % + FODEC négatif borné, H.Sup journalier invariant, continuité solde congés."""
+    from models import AutresTaxesCA, CongeAbsence, FactureVente
+    from paie_engine import calculer_brut_depuis_pointage
+    from conges_absences_dialog_qt import calculer_solde_conges_salarie
+
+    # 1. Paie JOURNALIER : taux horaire H.Sup (Art. 90) indépendant du nombre de jours ouvrables du mois (24 vs 27)
+    r24 = calculer_brut_depuis_pointage(
+        salaire_base_ref=80.0, primes_ref=0.0, jours_travailles=24.0,
+        heures_sup=10.0, base_jours=24.0, regime_horaire="48h", mode_remuneration="JOURNALIER",
+    )
+    r27 = calculer_brut_depuis_pointage(
+        salaire_base_ref=80.0, primes_ref=0.0, jours_travailles=27.0,
+        heures_sup=10.0, base_jours=27.0, regime_horaire="48h", mode_remuneration="JOURNALIER",
+    )
+    assert abs(r24["montant_heures_sup"] - r27["montant_heures_sup"]) < 1e-3
+
+    s = mini_db.get_session()
+    try:
+        soc: Any = Societe(raison_sociale="Soc LotB", identifiant_fiscal="5555555B")
+        s.add(soc)
+        s.flush()
+        decl: Any = DeclarationMensuelle(societe_id=soc.id, annee=2026, mois=2)
+        s.add(decl)
+        s.flush()
+
+        # 2. TCL Export = 0.1 % (et non 0.2 %) + FODEC négatif ne réduit pas montant_total
+        fv_exp: Any = FactureVente(
+            societe_id=soc.id, declaration_id=decl.id, client="Client Export",
+            facture_numero="EX-1", date_facture=date(2026, 2, 5),
+            type_facture="Normal", type_vente="export",
+            ventes_export=10000.0, total_ht=10000.0, total_tva=0.0, total_ttc=10000.0,
+        )
+        fodec_neg: Any = AutresTaxesCA(
+            declaration_id=decl.id, code=1, intitule="FODEC", base=-500.0, taux=0.01, montant=-5.0,
+        )
+        s.add_all([fv_exp, fodec_neg])
+        s.flush()
+        decl.calculate_total()
+        # 10 000 DT Export × 0.1 % = 10.000 DT (et FODEC -5.0 ignoré)
+        assert abs(float(decl.montant_total or 0.0) - 10.0) < 1e-3
+
+        # 3. Continuité solde de congés après le mois de date_solde_conge_initial
+        sal: Any = Tiers(
+            societe_id=soc.id, salarie_societe_id=soc.id, nom="Salarie Conge",
+            type_tiers=TypeTiers.SALARIE, is_salarie=True,
+            solde_conge_initial=10.0, date_solde_conge_initial=date(2026, 1, 1),
+        )
+        s.add(sal)
+        s.flush()
+        # 2 jours pris en janvier (mois du solde initial)
+        s.add(CongeAbsence(
+            societe_id=soc.id, tiers_id=sal.id, salarie_nom="Salarie Conge", annee_paie=2026, mois_paie=1,
+            type_absence="CONGE_ANNUEL", date_debut=date(2026, 1, 10), date_fin=date(2026, 1, 11),
+            nb_jours=2.0, est_payee=True, deduit_solde_conge=True, statut="VALIDE",
+        ))
+        s.flush()
+        jan = calculer_solde_conges_salarie(s, sal, 2026, 1)
+        fev = calculer_solde_conges_salarie(s, sal, 2026, 2)
+        assert abs(jan["solde_restant"] - 8.0) < 1e-2
+        # En février, solde_anterieur doit rester 8.0 (les 2j de janvier ne disparaissent plus !)
+        assert abs(fev["solde_anterieur"] - 8.0) < 1e-2
     finally:
         s.close()

@@ -174,12 +174,12 @@ def compute_annual_dashboard_data(db_manager, societe_id: Optional[int], annee: 
         res["societe_nom"] = soc.raison_sociale if soc else f"Société #{societe_id}"
 
         from utils_fiscal import active_declarations_for_year
+        from utils_math import ratio_exercice_n, is_achat_hors_marge_brute
         decls_map = active_declarations_for_year(session, societe_id, annee)
         decl_ids = list(decls_map.keys())
         declared_months = set(decls_map.values())
 
         if decl_ids:
-            from utils_math import ratio_exercice_n, is_achat_hors_marge_brute
             for fv in session.query(FactureVente).filter(FactureVente.declaration_id.in_(decl_ids)).all():
                 m = decls_map.get(fv.declaration_id)
                 if m and 1 <= m <= 12:
@@ -212,12 +212,14 @@ def compute_annual_dashboard_data(db_manager, societe_id: Optional[int], annee: 
             res["achats_total"] += row["achats"]
         res["marge_total"] = round(res["ca_total"] - res["achats_total"], 3)
 
-        # CA N-1 pour comparaison (1 seule déclaration active par mois)
+        # CA N-1 pour comparaison (1 seule déclaration active par mois, même périmètre ratio_exercice_n que N)
         n1_ids = list(active_declarations_for_year(session, societe_id, annee - 1).keys())
         if n1_ids:
             for fv in session.query(FactureVente).filter(FactureVente.declaration_id.in_(n1_ids)).all():
-                mult = -1.0 if getattr(fv, "type_facture", "Normal") == "Avoir" else 1.0
-                res["ca_n1_total"] += mult * abs(float(fv.total_ht or 0.0))
+                mult = -1.0 if (getattr(fv, "type_facture", "Normal") or "").strip().lower().startswith("avoir") else 1.0
+                r_n1 = ratio_exercice_n(fv)
+                if r_n1 > 0.0:
+                    res["ca_n1_total"] += mult * abs(float(fv.total_ht or 0.0)) * r_n1
 
         # Alertes métier
         today = date.today()

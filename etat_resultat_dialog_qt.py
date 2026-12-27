@@ -209,17 +209,37 @@ def calculer_etat_resultat_annuel(
     achats_consommes = round(achats_ht + var_stocks + tva_non_ded, 3)
     marge_brute = round(ventes_ht - achats_consommes, 3)
 
-    # 3. Loyers bruts annuels (Charges Cpt 613 vs Produits Cpt 732) + détection doublon Factures Achat
+    # 3. Loyers bruts annuels (Charges Cpt 613 vs Produits Cpt 732) + détection doublon Factures Achat/Vente
+    from models import EcheanceLoyer
+    invoiced_produit_pairs: set[tuple[int, int]] = set()
+    try:
+        for _ec in (
+            session.query(EcheanceLoyer.contrat_id, EcheanceLoyer.mois)
+            .filter(
+                EcheanceLoyer.societe_id == societe_id,
+                EcheanceLoyer.annee == annee,
+                EcheanceLoyer.facture_vente_id.isnot(None),
+            )
+            .all()
+        ):
+            invoiced_produit_pairs.add((int(_ec[0]), int(_ec[1])))
+    except Exception:
+        pass
+
     loyers_annuels = 0.0
     loyers_produits_annuels = 0.0
     active_bailleur_tids: set[int] = set()
     active_bailleur_noms: set[str] = set()
     for c in session.query(ContratLocation).filter_by(societe_id=societe_id).all():
+        is_prod = bool(getattr(c, "is_produit", False))
         c_tot = 0.0
         for m in range(1, 13):
+            if is_prod and (int(c.id), m) in invoiced_produit_pairs:
+                # Déjà comptabilisé dans les ventes HT via la facture de vente liée
+                continue
             c_tot += float(c.get_loyer_mois(annee, m) or 0.0)
         if c_tot > 0.0:
-            if getattr(c, "is_produit", False):
+            if is_prod:
                 loyers_produits_annuels += c_tot
             else:
                 loyers_annuels += c_tot
@@ -1245,17 +1265,12 @@ class EtatResultatDialogQt(QDialog):
             if rec.regime == "IS":
                 rec.benefice_fiscal = rf
                 prod_fin = round(float(self._last_res.get("produits_financiers", 0.0) or 0.0), 3)
-                if loy_prod > 0.0:
-                    rec.is_produits_fonciers = loy_prod
-                if prod_fin > 0.0:
-                    rec.is_produits_financiers = prod_fin
+                rec.is_produits_fonciers = loy_prod
+                rec.is_produits_financiers = prod_fin
                 rec.is_produits_inclus_benefice = True
             else:
-                if loy_prod > 0.0:
-                    rec.benefice_fiscal = max(0.0, round(rf - loy_prod, 3))
-                    rec.rev_fonciers_brut = loy_prod
-                else:
-                    rec.benefice_fiscal = rf
+                rec.rev_fonciers_brut = loy_prod
+                rec.benefice_fiscal = max(0.0, round(rf - loy_prod, 3)) if loy_prod > 0.0 else rf
             session.commit()
         except Exception as e:
             session.rollback()

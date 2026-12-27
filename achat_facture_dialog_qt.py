@@ -1178,7 +1178,7 @@ class AchatFactureDialogQt(BaseDialogQt):
         if hasattr(self, '_fourn_rs_lbl'):
             if getattr(tiers, 'rs_applicable', False) and getattr(tiers, 'rs_defaut_taux', None) is not None:
                 raw_rt = float(tiers.rs_defaut_taux)
-                taux_pct = raw_rt if raw_rt > 0.5 else (raw_rt * 100.0)
+                taux_pct = raw_rt if (raw_rt > 1.0 if getattr(tiers, 'rs_defaut_code', None) == 34 else raw_rt >= 0.5) else (raw_rt * 100.0)
                 code_txt = f" (Case {tiers.rs_defaut_code})" if getattr(tiers, 'rs_defaut_code', None) else ""
                 self._fourn_rs_lbl.setText(f"ℹ️ Fournisseur assujetti RS : {taux_pct:.1f}%{code_txt}")
                 self._fourn_rs_lbl.setVisible(True)
@@ -1714,11 +1714,11 @@ class AchatFactureDialogQt(BaseDialogQt):
             else:
                 self._rb_non_assujetti.setChecked(True)
 
-            self._timbre_spin.setValue(f.timbre or 0)
-            self._base_0_spin.setValue(getattr(f, 'base_0', 0) or 0)
-            self._base_7_spin.setValue(f.base_7 or 0)
-            self._base_13_spin.setValue(f.base_13 or 0)
-            self._base_19_spin.setValue(f.base_19 or 0)
+            self._timbre_spin.setValue(abs(float(f.timbre or 0)))
+            self._base_0_spin.setValue(abs(float(getattr(f, 'base_0', 0) or 0)))
+            self._base_7_spin.setValue(abs(float(f.base_7 or 0)))
+            self._base_13_spin.setValue(abs(float(f.base_13 or 0)))
+            self._base_19_spin.setValue(abs(float(f.base_19 or 0)))
             self._recalc()
             # Charger flag N-1 + pourcentage partiel
             if hasattr(self, '_chk_n1'):

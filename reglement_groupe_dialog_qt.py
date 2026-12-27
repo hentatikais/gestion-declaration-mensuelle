@@ -77,6 +77,7 @@ def calculer_reste_a_payer_factures(
     # Pré-calcul RS pour les achats (Priorité 1 : certificat lié, Priorité 2 : fiche fournisseur)
     rs_par_facture: dict[int, float] = {}
     rs_source_par_facture: dict[int, str] = {}
+    rs_deja_emise_map: dict[int, float] = {}
     tiers_map: dict[int, Any] = {}
     if is_achat:
         rd_ids = {
@@ -99,7 +100,8 @@ def calculer_reste_a_payer_factures(
             rd_obj = rd_map[rd_id]
             rs_total = float(rd_obj.montant_retenue or 0.0)
             taux_raw = float(getattr(rd_obj, "taux_retenue", 0.0) or 0.0)
-            taux_pct = taux_raw if taux_raw > 0.5 else taux_raw * 100.0
+            code_rd = getattr(rd_obj, "code_retenue", None)
+            taux_pct = taux_raw if (taux_raw > 1.0 if code_rd == 34 else taux_raw >= 0.5) else taux_raw * 100.0
             all_linked = (
                 session.query(FactureAchat)
                 .filter(FactureAchat.retenue_detail_id == rd_id)
@@ -111,28 +113,29 @@ def calculer_reste_a_payer_factures(
                     f"Certificat RS lié ({taux_pct:.2f}%)" if taux_pct > 0 else "Certificat RS lié"
                 )
             else:
-                bases = [
-                    max(0.0, float(x.total_ttc or 0.0) - float(x.timbre or 0.0))
-                    for x in all_linked
-                ]
-                tot_base = sum(bases)
+                def _signed_base(x):
+                    is_av_x = (getattr(x, "type_facture", "Normal") or "").strip().lower().startswith("avoir")
+                    b_x = max(0.0, abs(float(x.total_ttc or 0.0)) - abs(float(x.timbre or 0.0)))
+                    return -b_x if is_av_x else b_x
+
+                tot_base = sum(_signed_base(x) for x in all_linked)
                 for f in group_facs:
-                    if tot_base > 0.001:
-                        b = max(0.0, float(f.total_ttc or 0.0) - float(f.timbre or 0.0))
+                    if abs(tot_base) > 0.001:
+                        b = _signed_base(f)
                         rs_par_facture[f.id] = flt(rs_total * (b / tot_base))
                     else:
                         rs_par_facture[f.id] = flt(rs_total / max(1, len(all_linked)))
                     rs_source_par_facture[f.id] = f"Certificat RS groupé ({len(all_linked)} fact.)"
 
-        # Suivi cumulé des RS partielles déjà émises sur des factures non encore soldées
-        unlinked_fa_ids = [
-            f.id for f in rows if not getattr(f, "retenue_detail_id", None)
-        ]
+        # Suivi cumulé des RS partielles déjà émises (y compris après liaison finale de retenue_detail_id,
+        # en excluant uniquement le certificat principal déjà compté dans rs_par_facture)
+        all_fa_ids = [f.id for f in rows]
+        fa_main_rd_id = {f.id: getattr(f, "retenue_detail_id", None) for f in rows}
         rs_deja_emise_map: dict[int, float] = {}
-        if unlinked_fa_ids:
+        if all_fa_ids:
             partial_rds = (
                 session.query(RetenueDetail)
-                .filter(RetenueDetail.facture_achat_id.in_(unlinked_fa_ids))
+                .filter(RetenueDetail.facture_achat_id.in_(all_fa_ids))
                 .all()
             )
             for prd in partial_rds:
@@ -140,8 +143,11 @@ def calculer_reste_a_payer_factures(
                     continue
                 fa_ref = getattr(prd, "facture_achat_id", None)
                 if fa_ref is not None:
-                    rs_deja_emise_map[int(fa_ref)] = flt(
-                        rs_deja_emise_map.get(int(fa_ref), 0.0)
+                    fa_ref_int = int(fa_ref)
+                    if fa_main_rd_id.get(fa_ref_int) == getattr(prd, "id", None):
+                        continue
+                    rs_deja_emise_map[fa_ref_int] = flt(
+                        rs_deja_emise_map.get(fa_ref_int, 0.0)
                         + float(getattr(prd, "montant_retenue", 0.0) or 0.0)
                     )
 
@@ -154,6 +160,18 @@ def calculer_reste_a_payer_factures(
         if t_ids:
             for t_obj in session.query(Tiers).filter(Tiers.id.in_(t_ids)).all():
                 tiers_map[t_obj.id] = t_obj
+
+        # Cumul TTC par fournisseur pour évaluer le seuil légal de 1 000 DT sur le paiement global
+        sum_ttc_by_tiers: dict[Any, float] = {}
+        for f in rows:
+            if (getattr(f, "type_facture", "Normal") or "").strip().lower().startswith("avoir"):
+                continue
+            tk_f = getattr(f, "fournisseur_tiers_id", None) or (getattr(f, "fournisseur", "") or "").strip().upper()
+            sum_ttc_by_tiers[tk_f] = flt(
+                sum_ttc_by_tiers.get(tk_f, 0.0) + abs(float(f.total_ttc or 0.0))
+            )
+    else:
+        sum_ttc_by_tiers = {}
 
     result: list[dict] = []
     for f in rows:
@@ -175,7 +193,8 @@ def calculer_reste_a_payer_factures(
                 t_obj_av = tiers_map.get(tid_av) if tid_av else None
                 if t_obj_av is not None and getattr(t_obj_av, "rs_applicable", False):
                     taux_raw_av = float(getattr(t_obj_av, "rs_defaut_taux", 0.0) or 0.0)
-                    taux_defaut_dec_av = (taux_raw_av / 100.0) if taux_raw_av > 0.5 else taux_raw_av
+                    code_av = getattr(t_obj_av, "rs_defaut_code", None)
+                    taux_defaut_dec_av = (taux_raw_av / 100.0) if (taux_raw_av > 1.0 if code_av == 34 else taux_raw_av >= 0.5) else taux_raw_av
                     base_rs_av = flt(max(0.0, ttc_abs - timbre))
                     if taux_defaut_dec_av > 0.0 and base_rs_av > 0.0:
                         rs_av = -flt(base_rs_av * taux_defaut_dec_av)
@@ -216,10 +235,13 @@ def calculer_reste_a_payer_factures(
             t_obj = tiers_map.get(tid) if tid else None
             if t_obj is not None and getattr(t_obj, "rs_applicable", False):
                 taux_raw = float(getattr(t_obj, "rs_defaut_taux", 0.0) or 0.0)
-                taux_defaut_dec = (taux_raw / 100.0) if taux_raw > 0.5 else taux_raw
+                code_t = getattr(t_obj, "rs_defaut_code", None)
+                taux_defaut_dec = (taux_raw / 100.0) if (taux_raw > 1.0 if code_t == 34 else taux_raw >= 0.5) else taux_raw
                 if rs_val <= 0.0:
                     base_rs = flt(max(0.0, ttc - timbre))
-                    if taux_defaut_dec > 0.0 and base_rs > 0.0 and (ttc >= 1000.0 or taux_defaut_dec >= 0.05):
+                    tk_cur = tid or (getattr(f, "fournisseur", "") or "").strip().upper()
+                    ttc_seuil = max(ttc, sum_ttc_by_tiers.get(tk_cur, ttc))
+                    if taux_defaut_dec > 0.0 and base_rs > 0.0 and (ttc_seuil >= 1000.0 or taux_defaut_dec >= 0.05):
                         rs_tot_est = flt(base_rs * taux_defaut_dec)
                         if rs_deja_emise > 0.0005:
                             rs_val = flt(max(0.0, rs_tot_est - rs_deja_emise))
@@ -530,18 +552,30 @@ def creer_rs_globale_reglement_groupe(
                 break
 
     taux_dec = 0.0
-    code_rs = 9
+    code_rs = 32
+    has_explicit_code = False
     if tiers_obj is not None and getattr(tiers_obj, "rs_applicable", False):
+        if getattr(tiers_obj, "rs_defaut_code", None):
+            code_rs = int(getattr(tiers_obj, "rs_defaut_code"))
+            has_explicit_code = True
         taux_raw = float(getattr(tiers_obj, "rs_defaut_taux", 0.0) or 0.0)
-        taux_dec = (taux_raw / 100.0) if taux_raw > 0.5 else taux_raw
-        code_rs = int(getattr(tiers_obj, "rs_defaut_code", None) or 9)
+        taux_dec = (taux_raw / 100.0) if (taux_raw > 1.0 if code_rs == 34 else taux_raw >= 0.5) else taux_raw
     elif tiers_obj is not None and getattr(tiers_obj, "rs_defaut_code", None):
-        code_rs = int(getattr(tiers_obj, "rs_defaut_code", None) or 9)
+        code_rs = int(getattr(tiers_obj, "rs_defaut_code"))
+        has_explicit_code = True
 
     has_manual_rs = montant_rs_manuel is not None and float(montant_rs_manuel) > 0.0005
     if taux_rs_manuel is not None and float(taux_rs_manuel) > 0.0:
         t_man = float(taux_rs_manuel)
-        taux_dec = (t_man / 100.0) if t_man > 0.5 else t_man
+        taux_dec = (t_man / 100.0) if (t_man > 1.0 if code_rs == 34 else t_man >= 0.5) else t_man
+        has_explicit_code = False
+
+    if taux_dec > 0.0 and not has_explicit_code:
+        try:
+            from export_tej import _infer_purchase_code_for_taux
+            code_rs = _infer_purchase_code_for_taux(taux_dec, code_rs, allow_loyer=False)
+        except Exception:
+            pass
 
     # Inclure uniquement les avoirs non encore rattachés à une RS
     avoirs_eligibles = [

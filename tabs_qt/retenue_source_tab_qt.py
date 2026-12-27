@@ -1087,8 +1087,12 @@ class RetenueSourceTabQt(QWidget):
                 from sqlalchemy.orm import selectinload
                 r = session.query(RetenueSource).options(selectinload(RetenueSource.details)).filter_by(id=retenue_id).first()
                 if r:
-                    old_sum_a = sum(d.base_retenue or 0 for d in r.details)
-                    old_sum_m = sum(d.montant_retenue or 0 for d in r.details)
+                    active_dets = [
+                        d for d in r.details
+                        if (getattr(d, "statut_tej", "Actif") or "Actif") != "Annulé"
+                    ]
+                    old_sum_a = sum(d.base_retenue or 0 for d in active_dets)
+                    old_sum_m = sum(d.montant_retenue or 0 for d in active_dets)
             except Exception as e:
                 logger.debug(f"_edit_retenue old_sums: {e}")
 

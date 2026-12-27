@@ -375,15 +375,20 @@ def parser_excel_factures_simple(
             b13 = ht_13
             b7 = ht_7
             if abs(fodec) > 0.0:
-                if abs(ht_19) > 0.0:
-                    b19 = round(ht_19 + fodec, 3)
-                    fodec_target_rate = "19"
-                elif abs(ht_13) > 0.0:
-                    b13 = round(ht_13 + fodec, 3)
-                    fodec_target_rate = "13"
-                elif abs(ht_7) > 0.0:
-                    b7 = round(ht_7 + fodec, 3)
-                    fodec_target_rate = "7"
+                tot_ht_tax = abs(ht_19) + abs(ht_13) + abs(ht_7)
+                if tot_ht_tax > 0.0:
+                    f19 = round(fodec * (abs(ht_19) / tot_ht_tax), 3) if abs(ht_19) > 0.0 else 0.0
+                    f13 = round(fodec * (abs(ht_13) / tot_ht_tax), 3) if abs(ht_13) > 0.0 else 0.0
+                    f7 = round(fodec - f19 - f13, 3) if abs(ht_7) > 0.0 else 0.0
+                    if abs(ht_7) == 0.0:
+                        if abs(ht_13) > 0.0:
+                            f13 = round(fodec - f19, 3)
+                        else:
+                            f19 = fodec
+                    b19 = round(ht_19 + f19, 3)
+                    b13 = round(ht_13 + f13, 3)
+                    b7 = round(ht_7 + f7, 3)
+                    fodec_target_rate = "19" if abs(f19) > 0.0 else ("13" if abs(f13) > 0.0 else "7")
                 else:
                     b19 = fodec
                     fodec_target_rate = "19"
@@ -627,6 +632,7 @@ def importer_factures_simple_en_base(
                 else ("suspension" if r["type_facture"] == "Suspension"
                       else ("exoneree" if r["type_facture"] == "Exonéré" else "normale"))
             )
+            tf_clean = "Avoir" if r["type_facture"] == "Avoir" else "Normal"
             fv = FactureVente(
                 declaration_id=declaration_id,
                 societe_id=societe_id,
@@ -635,7 +641,7 @@ def importer_factures_simple_en_base(
                 facture_numero=r["facture_numero"],
                 client=r["tiers_nom"],
                 client_tiers_id=t_obj.id if t_obj is not None else None,
-                type_facture=r["type_facture"],
+                type_facture=tf_clean,
                 type_vente=tv_import,
                 base_19=r["ht_19"],
                 tva_19=r["tva_19"],
@@ -643,8 +649,8 @@ def importer_factures_simple_en_base(
                 tva_13=r["tva_13"],
                 base_7=r["ht_7"],
                 tva_7=r["tva_7"],
-                ventes_export=r["ht_0"] if r["type_facture"] == "Export" else 0.0,
-                ventes_suspens=r["ht_0"] if r["type_facture"] in ("Suspension", "Exonéré") else 0.0,
+                ventes_export=r["ht_0"] if tv_import in ("export", "normale", "exoneree") else 0.0,
+                ventes_suspens=r["ht_0"] if tv_import == "suspension" else 0.0,
                 base_fodec=b_fod,
                 fodec=r["fodec"],
                 timbre=r["timbre"],
@@ -681,7 +687,7 @@ def synchroniser_declaration_apres_import_factures(
         achats = session.query(FactureAchat).filter_by(declaration_id=declaration_id).all()
         immo_b = immo_t = eq_loc_b = eq_loc_t = eq_imp_b = eq_imp_t = 0.0
         aut_loc_b = aut_loc_t = aut_imp_b = aut_imp_t = 0.0
-        exo_b = susp_b = nd_b = nd_t = 0.0
+        exo_b = susp_b = non_ass_b = nd_b = nd_t = 0.0
         for fa in achats:
             sign = -1.0 if (getattr(fa, "type_facture", "Normal") or "").strip().lower().startswith("avoir") else 1.0
             b_ded = t_ded = 0.0
@@ -716,6 +722,8 @@ def synchroniser_declaration_apres_import_factures(
                 exo_b += sign * abs(float(fa.base_0 or 0.0))
             elif fa.is_suspension:
                 susp_b += sign * abs(float(fa.base_0 or 0.0))
+            elif getattr(fa, "is_non_assujetti", False):
+                non_ass_b += sign * abs(float(fa.base_0 or 0.0))
         tva_rec.achats_immobilisations_base = round(immo_b, 3)
         tva_rec.achats_immobilisations_tva = round(immo_t, 3)
         tva_rec.achats_equipements_locaux_base = round(eq_loc_b, 3)
@@ -728,6 +736,7 @@ def synchroniser_declaration_apres_import_factures(
         tva_rec.achats_autres_importes_tva = round(aut_imp_t, 3)
         tva_rec.achats_exoneres_base = round(exo_b, 3)
         tva_rec.achats_suspension_base = round(susp_b, 3)
+        tva_rec.achats_non_assujetti_base = round(non_ass_b, 3)
         tva_rec.base_non_deductible_total = round(nd_b, 3)
         tva_rec.tva_non_deductible_total = round(nd_t, 3)
         tva_rec.total_tva_deductible = round(
@@ -736,7 +745,7 @@ def synchroniser_declaration_apres_import_factures(
         )
     else:
         ventes = session.query(FactureVente).filter_by(declaration_id=declaration_id).all()
-        b7 = t7 = b13 = t13 = b19 = t19 = exp_b = susp_b = quai_b = tot_timbre = tot_fodec = tot_base_fodec = 0.0
+        b7 = t7 = b13 = t13 = b19 = t19 = baut = taut = exp_b = susp_b = quai_b = tot_timbre = tot_fodec = tot_base_fodec = 0.0
         for fv in ventes:
             sign = -1.0 if (getattr(fv, "type_facture", "Normal") or "").strip().lower().startswith("avoir") else 1.0
             b7 += sign * abs(float(fv.base_7 or 0.0))
@@ -745,9 +754,21 @@ def synchroniser_declaration_apres_import_factures(
             t13 += sign * abs(float(fv.tva_13 or 0.0))
             b19 += sign * abs(float(fv.base_19 or 0.0))
             t19 += sign * abs(float(fv.tva_19 or 0.0))
-            exp_b += sign * abs(float(fv.ventes_export or 0.0))
-            susp_b += sign * abs(float(fv.ventes_suspens or 0.0))
+            baut += sign * (
+                abs(float(getattr(fv, "base_7_5", 0.0) or 0.0))
+                + abs(float(getattr(fv, "base_15", 0.0) or 0.0))
+                + abs(float(getattr(fv, "base_22_5", 0.0) or 0.0))
+            )
+            taut += sign * (
+                abs(float(getattr(fv, "tva_7_5", 0.0) or 0.0))
+                + abs(float(getattr(fv, "tva_15", 0.0) or 0.0))
+                + abs(float(getattr(fv, "tva_22_5", 0.0) or 0.0))
+            )
             tv_sp = (getattr(fv, "type_vente", None) or "").strip().lower()
+            if tv_sp == "export":
+                exp_b += sign * abs(float(fv.ventes_export or 0.0))
+            if tv_sp == "suspension":
+                susp_b += sign * abs(float(fv.ventes_suspens or 0.0))
             b_sp = abs(float(getattr(fv, "base_vente_sp", 0.0) or 0.0))
             if b_sp > 0.0:
                 if "export" in tv_sp:
@@ -766,10 +787,12 @@ def synchroniser_declaration_apres_import_factures(
         tva_rec.ca_taux_13_tva = round(t13, 3)
         tva_rec.ca_taux_19_base = round(b19, 3)
         tva_rec.ca_taux_19_tva = round(t19, 3)
+        tva_rec.ca_taux_autre_base = round(baut, 3)
+        tva_rec.ca_taux_autre_tva = round(taut, 3)
         tva_rec.ventes_export_base = round(exp_b, 3)
         tva_rec.ventes_quai_base = round(quai_b, 3)
         tva_rec.ventes_suspension_base = round(susp_b, 3)
-        tva_rec.total_tva_collectee = round(t7 + t13 + t19 + float(tva_rec.ca_taux_autre_tva or 0.0), 3)
+        tva_rec.total_tva_collectee = round(t7 + t13 + t19 + taut, 3)
 
         # Synchroniser TimbreFiscal
         timb_rec = session.query(TimbreFiscal).filter_by(declaration_id=declaration_id).first()
@@ -778,17 +801,19 @@ def synchroniser_declaration_apres_import_factures(
         elif timb_rec is not None:
             timb_rec.taxe_due = round(tot_timbre, 3)
 
-        # Synchroniser FODEC (AutresTaxesCA code=1)
+        # Synchroniser FODEC (AutresTaxesCA code=1 — borné à >= 0)
+        tot_fodec_pos = max(0.0, round(tot_fodec, 3))
+        tot_base_fodec_pos = max(0.0, round(tot_base_fodec, 3)) if tot_fodec_pos > 0.0 else 0.0
         fod_rec = session.query(AutresTaxesCA).filter_by(declaration_id=declaration_id, code=1).first()
-        if abs(tot_fodec) > 0.0:
+        if tot_fodec_pos > 0.0:
             if fod_rec is None:
                 session.add(AutresTaxesCA(
                     declaration_id=declaration_id, code=1, intitule="FODEC",
-                    base=round(tot_base_fodec, 3), taux=0.01, unite="%", montant=round(tot_fodec, 3),
+                    base=tot_base_fodec_pos, taux=0.01, unite="%", montant=tot_fodec_pos,
                 ))
             else:
-                fod_rec.base = round(tot_base_fodec, 3)
-                fod_rec.montant = round(tot_fodec, 3)
+                fod_rec.base = tot_base_fodec_pos
+                fod_rec.montant = tot_fodec_pos
         elif fod_rec is not None:
             fod_rec.base = 0.0
             fod_rec.montant = 0.0

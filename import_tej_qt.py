@@ -470,18 +470,18 @@ def read_tej_xml_string(xml_str: str) -> List[Dict[str, Any]]:
         "RS2_000003": 10,
         "RS2_000004": 10,
         "RS3_000001": 14,
-        "RS3_000002": 15,
-        "RS4_000001": 16,
-        "RS5_000001": 17,
-        "RS6_000001": 18,
-        "RS6_000002": 19,
+        "RS3_000002": 25,
+        "RS4_000001": 41,
+        "RS5_000001": 18,
+        "RS6_000001": 26,
+        "RS6_000002": 26,
         "RS7_000001": 32,
         "RS7_000002": 29,
         "RS7_000003": 30,
-        "RS8_000001": 12,
+        "RS8_000001": 20,
         "RS9_000001": 35,
         "RS10_000004": 24,
-        "RS11_000001": 25,
+        "RS11_000001": 48,
     }
 
     row_idx = 0
@@ -523,16 +523,23 @@ def read_tej_xml_string(xml_str: str) -> List[Dict[str, Any]]:
 
             first_op = c_el.find("./ListeOperations/Operation")
             id_op = (first_op.attrib.get("IdTypeOperation") or "") if first_op is not None else ""
-            code_att, taux_att, base_corr = determine_code_retenue(ttc, rs)
-            taux_ratio = (rs / base_corr) if base_corr > 0 else 0.0
-            if id_op in op_to_dgi:
-                mapped_code = op_to_dgi[id_op]
-                # Garde-fou : si le XML porte un IdTypeOperation loyer (10%/5%) alors que le taux réel est <= 3% (ex. 1% achats),
-                # conserver le code déduit du taux (29/30/32/9) plutôt que de classer en loyer 10%.
-                if not (mapped_code in (4, 5, 11) and 0.0 < taux_ratio <= 0.03):
-                    code_att = mapped_code
-                    if code_att == 4 and type_id in ("PM", "1"):
-                        code_att = 5
+            has_rstva25 = any(
+                (ta.attrib.get("Code") or "").upper() == "RSTVA25"
+                for ta in c_el.findall("./ListeOperations/Operation/TaxeAdditionnelle")
+            )
+            if has_rstva25 and tva > 0:
+                code_att, taux_att, base_corr = (33, 0.250, tva)
+            else:
+                code_att, taux_att, base_corr = determine_code_retenue(ttc, rs)
+                taux_ratio = (rs / base_corr) if base_corr > 0 else 0.0
+                if id_op in op_to_dgi:
+                    mapped_code = op_to_dgi[id_op]
+                    # Garde-fou : si le XML porte un IdTypeOperation loyer (10%/5%) alors que le taux réel est <= 3% (ex. 1% achats),
+                    # conserver le code déduit du taux (29/30/32/9) plutôt que de classer en loyer 10%.
+                    if not (mapped_code in (4, 5, 11) and 0.0 < taux_ratio <= 0.03):
+                        code_att = mapped_code
+                        if code_att == 4 and type_id in ("PM", "1"):
+                            code_att = 5
 
             # Dans un XML TEJ (<DeclarationsRS>), AnneeDepot/MoisDepot fait foi pour la période de déclaration,
             # même si DatePayement d'une facture antérieure appartient à un mois précédent.

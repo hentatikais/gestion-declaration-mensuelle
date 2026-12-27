@@ -237,7 +237,13 @@ class ExportReportsWidget(QWidget):
                         if fodec  > 0: add("VTE", num, dt, lib, "436781",  "", 0, fodec)
                         if timbre > 0: add("VTE", num, dt, lib, "436782",  "", 0, timbre)
                         ttc_bal = round(ht + tva19 + tva13 + tva7 + tva7_5 + tva15 + tva22_5 + fodec + timbre, 3)
-                        if ttc_bal > 0: add("VTE", num, dt, lib, "411100", "0007", ttc_bal, 0)
+                        cod_cli = "0007"
+                        if getattr(fv, "client_tiers_id", None):
+                            from models import Tiers as _TiersCsv
+                            t_c = session.get(_TiersCsv, int(fv.client_tiers_id))
+                            if t_c and getattr(t_c, "compte_tiers", None):
+                                cod_cli = str(t_c.compte_tiers).strip() or "0007"
+                        if ttc_bal > 0: add("VTE", num, dt, lib, "411100", cod_cli, ttc_bal, 0)
                     else:
                         if ht  > 0: add("VTE", num, dt, lib, "701103",  "",     ht,   0)
                         if tva19 > 0: add("VTE", num, dt, lib, "4367119", "", tva19, 0)
@@ -249,7 +255,13 @@ class ExportReportsWidget(QWidget):
                         if fodec  > 0: add("VTE", num, dt, lib, "436781",  "", fodec,  0)
                         if timbre > 0: add("VTE", num, dt, lib, "436782",  "", timbre, 0)
                         ttc_bal = round(ht + tva19 + tva13 + tva7 + tva7_5 + tva15 + tva22_5 + fodec + timbre, 3)
-                        if ttc_bal > 0: add("VTE", num, dt, lib, "411100", "0007", 0, ttc_bal)
+                        cod_cli = "0007"
+                        if getattr(fv, "client_tiers_id", None):
+                            from models import Tiers as _TiersCsv
+                            t_c = session.get(_TiersCsv, int(fv.client_tiers_id))
+                            if t_c and getattr(t_c, "compte_tiers", None):
+                                cod_cli = str(t_c.compte_tiers).strip() or "0007"
+                        if ttc_bal > 0: add("VTE", num, dt, lib, "411100", cod_cli, 0, ttc_bal)
 
                 # Achats
                 for fa in achats:
@@ -277,21 +289,33 @@ class ExportReportsWidget(QWidget):
 
                     charge = ht + tva_non_ded
                     ttc_bal = round(charge + tva19 + tva13 + tva7 + timbre, 3)
+                    from utils_math import is_achat_immobilisation, is_achat_frais_generaux
+                    ta_csv = getattr(fa, "type_achat", None)
+                    cpt_ach = (
+                        "220000" if is_achat_immobilisation(ta_csv)
+                        else ("610000" if is_achat_frais_generaux(ta_csv) else "601100")
+                    )
+                    cod_frn = "0001"
+                    if getattr(fa, "fournisseur_tiers_id", None):
+                        from models import Tiers as _TiersCsvA
+                        t_f = session.get(_TiersCsvA, int(fa.fournisseur_tiers_id))
+                        if t_f and getattr(t_f, "compte_tiers", None):
+                            cod_frn = str(t_f.compte_tiers).strip() or "0001"
 
                     if not is_av:
-                        if charge > 0: add("ACH", num, dt, lib, "601100",  "",     charge,  0)
+                        if charge > 0: add("ACH", num, dt, lib, cpt_ach,  "",     charge,  0)
                         if tva19 > 0: add("ACH", num, dt, lib, "4366619", "", tva19, 0)
                         if tva13 > 0: add("ACH", num, dt, lib, "4366613", "", tva13, 0)
                         if tva7  > 0: add("ACH", num, dt, lib, "4366607", "", tva7,  0)
                         if timbre > 0: add("ACH", num, dt, lib, "665400",  "", timbre, 0)
-                        if ttc_bal > 0: add("ACH", num, dt, lib, "401100", "0001", 0, ttc_bal)
+                        if ttc_bal > 0: add("ACH", num, dt, lib, "401100", cod_frn, 0, ttc_bal)
                     else:
-                        if charge > 0: add("ACH", num, dt, lib, "601100",  "",     0,   charge)
+                        if charge > 0: add("ACH", num, dt, lib, cpt_ach,  "",     0,   charge)
                         if tva19 > 0: add("ACH", num, dt, lib, "4366619", "", 0,   tva19)
                         if tva13 > 0: add("ACH", num, dt, lib, "4366613", "", 0,   tva13)
                         if tva7  > 0: add("ACH", num, dt, lib, "4366607", "", 0,   tva7)
                         if timbre > 0: add("ACH", num, dt, lib, "665400",  "", 0,   timbre)
-                        if ttc_bal > 0: add("ACH", num, dt, lib, "401100", "0001", ttc_bal, 0)
+                        if ttc_bal > 0: add("ACH", num, dt, lib, "401100", cod_frn, ttc_bal, 0)
 
                 if not lignes:
                     styled_warning(self, "Attention", "Aucune facture à exporter.")

@@ -218,11 +218,13 @@ class RetenuesEtatPDF:
             return f"0,{'0'*decimals}"
 
     def _taux_str(self, code, taux) -> str:
-        """Affiche le taux en % (×100 car stocké en décimal dans la DB)."""
+        """Affiche le taux en % (gère les valeurs stockées en décimal ou déjà en pourcentage)."""
         if code == 1:
             return "Salaire"
         if taux and float(taux) > 0:
-            return f"{float(taux)*100:.1f} %"
+            val = float(taux)
+            pct = val if (val > 1.0 if code == 34 else val >= 0.5) else (val * 100.0)
+            return f"{pct:.1f} %"
         return "Variable"
 
     def _doc(self, filename: str, landscape_mode: bool = False) -> SimpleDocTemplate:
@@ -366,8 +368,12 @@ class RetenuesEtatPDF:
                     'retenues':    [],
                 }
                 for r in retenues:
+                    from sqlalchemy import or_
                     details = (session.query(RetenueDetail)
-                               .filter_by(retenue_id=r.id)
+                               .filter(
+                                   RetenueDetail.retenue_id == r.id,
+                                   or_(RetenueDetail.statut_tej.is_(None), RetenueDetail.statut_tej != 'Annulé'),
+                               )
                                .order_by(RetenueDetail.nom_beneficiaire).all())
                     base_tot = sum(d.base_retenue or 0 for d in details) if details else (r.assiette or 0)
                     mon_tot  = sum(d.montant_retenue or 0 for d in details) if details else (r.montant or 0)
@@ -623,13 +629,15 @@ class RetenuesEtatPDF:
             return None
 
         with self._db_session() as session:
+            from sqlalchemy import or_
             from models import RetenueDetail, RetenueSource
             details = (session.query(RetenueDetail)
                        .join(RetenueSource)
                        .filter(
                            RetenueDetail.declaration_id == declaration_id,
                            RetenueDetail.nom_beneficiaire.ilike(
-                               f"%{beneficiaire_nom}%")
+                               f"%{beneficiaire_nom}%"),
+                           or_(RetenueDetail.statut_tej.is_(None), RetenueDetail.statut_tej != 'Annulé'),
                        ).all())
             if not details:
                 return None
@@ -817,9 +825,13 @@ class RetenuesEtatPDF:
                     logger.warning(f"fiche_beneficiaire: aucune déclaration active pour {nom!r} en {annee}")
                     return None
 
+                from sqlalchemy import or_
                 details = (session.query(RetenueDetail)
-                           .filter(RetenueDetail.declaration_id.in_(ids),
-                                   RetenueDetail.nom_beneficiaire == nom)
+                           .filter(
+                               RetenueDetail.declaration_id.in_(ids),
+                               RetenueDetail.nom_beneficiaire == nom,
+                               or_(RetenueDetail.statut_tej.is_(None), RetenueDetail.statut_tej != 'Annulé'),
+                           )
                            .order_by(RetenueDetail.mois,
                                      RetenueDetail.code_retenue).all())
 

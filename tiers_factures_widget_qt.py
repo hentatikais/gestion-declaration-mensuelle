@@ -689,7 +689,7 @@ class TiersFacturesWidget(QWidget):
             grp_cnt = int(it.get("rs_grouped_count") or 1)
             tej_conf = it.get("tej_conf") or ""
             if rs_taux is not None and rs_montant is not None:
-                taux_pct = rs_taux if rs_taux > 0.5 else rs_taux * 100.0
+                taux_pct = rs_taux if rs_taux >= 0.5 else rs_taux * 100.0
                 grp_tag = f" · groupé ×{grp_cnt}" if grp_cnt > 1 else ""
                 if rs_confirmed:
                     rs_str = f"✅ {taux_pct:.2f}% → {rs_montant:,.3f} D ({tej_conf}{grp_tag})".replace(",", " ")

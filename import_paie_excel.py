@@ -538,7 +538,7 @@ def importer_journal_paie_excel(
             brut_raw = _to_float(_cell(row, i_brut), -1.0)
             brut_from_fallback = brut_raw < 0.0
             if brut_from_fallback:
-                brut_val = round(s_sans_pr + p_pres + p_trans + p_autres, 3)
+                brut_val = round(s_sans_pr + p_pres + p_trans + p_autres + m_hsup, 3)
             else:
                 brut_val = round(brut_raw, 3)
 

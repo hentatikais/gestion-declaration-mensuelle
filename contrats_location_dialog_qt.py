@@ -296,7 +296,7 @@ def generer_echeances_loyers_mois(
         base_rs_loyer = round(loyer_ht + mt_tva, 3) if soumis_tva else loyer_ht
         timbre_prod = 1.0 if sens == "PRODUIT" else 0.0
         mt_ttc = round(loyer_ht + mt_tva + timbre_prod, 3)
-        t_rs = float(c.taux_retenue or 0.0)
+        t_rs = float(c.taux_retenue) if c.taux_retenue is not None else 0.15
         mt_rs = round(base_rs_loyer * t_rs, 3)
         net_val = round(max(0.0, mt_ttc - mt_rs), 3)
 

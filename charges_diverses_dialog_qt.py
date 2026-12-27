@@ -33,7 +33,8 @@ CATEGORIES_CHARGES = [
     ("63 — Autres charges d'exploitation",      "CHARGE_EXPLOITATION", False),
     ("65 — Frais bancaires & Commissions",      "CHARGE_FINANCIERE",   False),
     ("65 — Intérêts d'emprunts & Agios",        "CHARGE_FINANCIERE",   False),
-    ("74/75 — Subventions & Autres produits",   "PRODUIT",             False),
+    ("74 — Subventions & Autres produits",      "PRODUIT",             False),
+    ("75 — Produits financiers (intérêts)",     "PRODUIT_FINANCIER",   False),
 ]
 
 
@@ -282,11 +283,31 @@ class ChargesDiversesDialogQt(QDialog):
                     if ratio_n <= 0.0:
                         continue
                     sign = -1.0 if (getattr(fa, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
-                    mt_ht = round(sign * float(fa.total_ht or 0.0) * ratio_n, 3)
+                    mt_ht = round(sign * abs(float(fa.total_ht or 0.0)) * ratio_n, 3)
                     d_str = fa.date_facture.strftime("%Y-%m-%d") if getattr(fa, "date_facture", None) else f"{self.annee}-{decls_map.get(fa.declaration_id, 1):02d}-01"
                     mois_num = decls_map.get(fa.declaration_id, 0)
                     fourn = (fa.fournisseur or "Fournisseur").strip()
                     lib = f"{fourn} (Décl. {mois_num:02d}/{self.annee})" if mois_num else fourn
+                    fg_factures.append((d_str, lib, fa.facture_numero or "—", mt_ht))
+
+            # Reprises N+1 : factures de frais généraux déclarées en N+1 mais rattachées à l'exercice N (is_facture_n1=True)
+            decls_next_map = active_declarations_for_year(session, self.societe_id, self.annee + 1)
+            if decls_next_map:
+                for fa in session.query(FactureAchat).filter(
+                    FactureAchat.declaration_id.in_(list(decls_next_map.keys())),
+                    FactureAchat.is_facture_n1 == True,
+                ).order_by(FactureAchat.date_facture).all():
+                    if not is_achat_frais_generaux(getattr(fa, "type_achat", None)):
+                        continue
+                    ratio_pour_n = round(1.0 - ratio_exercice_n(fa), 6)
+                    if ratio_pour_n <= 0.0:
+                        continue
+                    sign = -1.0 if (getattr(fa, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
+                    mt_ht = round(sign * abs(float(fa.total_ht or 0.0)) * ratio_pour_n, 3)
+                    d_str = fa.date_facture.strftime("%Y-%m-%d") if getattr(fa, "date_facture", None) else f"{self.annee}-12-31"
+                    mois_next = decls_next_map.get(fa.declaration_id, 0)
+                    fourn = (fa.fournisseur or "Fournisseur").strip()
+                    lib = f"{fourn} (Reprise N+1 : {mois_next:02d}/{self.annee + 1})" if mois_next else fourn
                     fg_factures.append((d_str, lib, fa.facture_numero or "—", mt_ht))
 
             t_exp = t_fin = t_prod = t_nd = 0.0
@@ -294,6 +315,7 @@ class ChargesDiversesDialogQt(QDialog):
                 "CHARGE_EXPLOITATION": "📉 Exploitation",
                 "CHARGE_FINANCIERE":   "🏦 Financière",
                 "PRODUIT":             "📈 Produit",
+                "PRODUIT_FINANCIER":   "💹 Produit fin.",
             }
             for c in rows:
                 r = self._table.rowCount()

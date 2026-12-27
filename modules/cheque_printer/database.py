@@ -859,6 +859,8 @@ def list_documents(type_filter: Optional[str] = None, tiers_id: Optional[int] = 
 
             existing_doc_keys = set()
             existing_doc_keys_no_ref = set()
+            existing_doc_refs = set()
+            existing_sum_by_type_tiers: dict[tuple, float] = {}
             for doc in docs:
                 d_type = str(doc.get("type") or "").strip().lower()
                 d_sid = doc.get("societe_id")
@@ -868,6 +870,12 @@ def list_documents(type_filter: Optional[str] = None, tiers_id: Optional[int] = 
                 d_mnt = round(float(doc.get("montant") or 0.0), 3)
                 existing_doc_keys.add((d_type, d_sid, d_tid, d_dt, d_num, d_mnt))
                 existing_doc_keys_no_ref.add((d_type, d_sid, d_tid, d_dt, d_mnt))
+                if d_num:
+                    existing_doc_refs.add((d_type, d_sid, d_tid, d_num))
+                t_key_sum = (d_type, d_sid, d_tid)
+                existing_sum_by_type_tiers[t_key_sum] = round(
+                    existing_sum_by_type_tiers.get(t_key_sum, 0.0) + d_mnt, 3
+                )
 
             grouped_pay: dict[tuple, dict[str, Any]] = {}
             for sens_lbl, model, tid_col, nom_col in (
@@ -944,7 +952,21 @@ def list_documents(type_filter: Optional[str] = None, tiers_id: Optional[int] = 
                     grp["date_emission"],
                     mnt,
                 )
-                if dedup_k in existing_doc_keys or dedup_k_noref in existing_doc_keys_no_ref:
+                dedup_k_ref_only = (
+                    grp["type"],
+                    grp["societe_id"],
+                    grp["tiers_id"],
+                    grp["numero"].strip().upper(),
+                )
+                covered_sum = existing_sum_by_type_tiers.get(
+                    (grp["type"], grp["societe_id"], grp["tiers_id"]), 0.0
+                )
+                if (
+                    dedup_k in existing_doc_keys
+                    or dedup_k_noref in existing_doc_keys_no_ref
+                    or dedup_k_ref_only in existing_doc_refs
+                    or (covered_sum > 0.0005 and abs(covered_sum - mnt) <= 0.05)
+                ):
                     continue
                 synth_idx += 1
                 facs_list = grp["factures"]

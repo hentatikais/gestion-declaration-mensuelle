@@ -672,15 +672,16 @@ class TVATabQt(QWidget):
                     a_payer  = 0.0
                     n_report = round(base_ded - total_c, 3)
 
-                # FODEC (Code 1) — avoirs soustraits (Uniquement pour activité Industrielle)
+                # FODEC (Code 1) — avoirs soustraits (activité industrielle ou factures comportant du FODEC)
                 is_industrie = False
                 if decl_obj and decl_obj.societe and decl_obj.societe.type_activite:
                     is_industrie = "industr" in decl_obj.societe.type_activite.strip().lower()
+                has_fodec_in_factures = any(abs(float(f.fodec or 0.0)) > 0.0 for f in factures_v)
 
                 fodec_base = 0.0
                 fodec_total = 0.0
 
-                if is_industrie:
+                if is_industrie or has_fodec_in_factures:
                     def _base_fodec_v(f):
                         bf = abs(f.base_fodec or 0.0)
                         if bf > 0.0:
@@ -759,11 +760,11 @@ class TVATabQt(QWidget):
                         if tv == type_v and (b_sp > 0.0 or t_sp > 0.0):
                             b_tot += s_v * b_sp
                             t_tot += s_v * t_sp
-                        elif type_v == 'export':
+                        if type_v == 'export' and tv == 'export':
                             b_exp = abs(float(getattr(fv, 'ventes_export', 0) or 0))
                             if b_exp > 0.0:
                                 b_tot += s_v * b_exp
-                        elif type_v == 'suspension':
+                        elif type_v == 'suspension' and tv == 'suspension':
                             b_susp = abs(float(getattr(fv, 'ventes_suspens', 0) or 0))
                             if b_susp > 0.0:
                                 b_tot += s_v * b_susp

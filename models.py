@@ -446,9 +446,9 @@ class DeclarationMensuelle(Base):
         if self.droit_consommation:
             total += (self.droit_consommation.dc_a_payer or 0.0)
             
-        # 6. Autres Taxes CA (inclut FODEC Code 1)
+        # 6. Autres Taxes CA (inclut FODEC Code 1 — jamais négatif en déduction d'autres taxes)
         if self.autres_taxes_ca:
-            total += sum(r.montant for r in self.autres_taxes_ca if r.montant)
+            total += sum(max(0.0, float(r.montant or 0.0)) for r in self.autres_taxes_ca if r.montant)
             
         # 7. Timbre fiscal (TimbreFiscal prioritaire s'il existe, sinon somme des timbres des factures de vente)
         if self.timbre_fiscal:
@@ -464,14 +464,22 @@ class DeclarationMensuelle(Base):
         tcl_export = (getattr(tmun, "tcl_ca_export", 0.0) or 0.0) if tmun else 0.0
 
         if tcl_restant == 0.0 and tcl_base == 0.0 and tcl_export == 0.0 and self.factures_vente:
-            ca_ventes = sum(
-                (-1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1)
-                * abs(float(f.total_ttc or 0.0))
-                for f in self.factures_vente
-            )
-            if ca_ventes > 0:
-                tcl_base = ca_ventes
-                tcl_restant = round(ca_ventes * 0.002, 3)
+            ca_local = 0.0
+            ca_export = 0.0
+            for f in self.factures_vente:
+                sign_f = -1.0 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1.0
+                ttc_f = sign_f * abs(float(f.total_ttc or 0.0))
+                tv_f = (getattr(f, 'type_vente', 'normale') or 'normale').strip().lower()
+                if tv_f == 'export':
+                    ca_export += ttc_f
+                else:
+                    ca_local += ttc_f
+            tcl_due_local = round(max(0.0, ca_local) * 0.002, 3)
+            tcl_due_export = round(max(0.0, ca_export) * 0.001, 3)
+            if tcl_due_local + tcl_due_export > 0.0:
+                tcl_base = round(max(0.0, ca_local), 3)
+                tcl_export = round(max(0.0, ca_export), 3)
+                tcl_restant = round(tcl_due_local + tcl_due_export, 3)
 
         if tcl_restant > 0.0:
             mun_total += tcl_restant
@@ -504,12 +512,8 @@ class DeclarationMensuelle(Base):
                 if retenue.assiette and retenue.assiette < 0:
                     errors.append(f"Retenue Code {retenue.code}: base négative")
         
-        if self.tva:
-            tva = self.tva
-            if tva.total_tva_collectee and tva.total_tva_collectee < 0:
-                errors.append("TVA collectée négative")
-            if tva.total_tva_deductible and tva.total_tva_deductible < 0:
-                errors.append("TVA déductible négative")
+        # Note : une TVA collectée ou déductible négative est fiscalement licite (mois avec avoirs majoritaires)
+        # et génère un crédit de TVA reportable — ne pas bloquer la validation sur ce cas.
         
         if self.montant_paye and self.montant_total:
             if self.montant_paye > self.montant_total:

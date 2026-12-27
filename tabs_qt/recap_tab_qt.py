@@ -650,9 +650,9 @@ class RecapTabQt(QWidget):
                             impots_taxes_annee += val_ax
                             if decl_id_to_mois.get(int(ax_row.declaration_id)) == decl.mois:
                                 impots_taxes_mois += val_ax
+                    from utils_math import ratio_exercice_n as _ratio_tb_recap
                     for fa_tb in session.query(FactureAchat).filter(FactureAchat.declaration_id.in_(decl_ids_ytd)).all():
-                        sign_tb = -1.0 if (getattr(fa_tb, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
-                        val_tb = round(sign_tb * float(getattr(fa_tb, "timbre", 0.0) or 0.0), 3)
+                        val_tb = round(abs(float(getattr(fa_tb, "timbre", 0.0) or 0.0)) * _ratio_tb_recap(fa_tb), 3)
                         impots_taxes_annee += val_tb
                         if decl_id_to_mois.get(int(fa_tb.declaration_id)) == decl.mois:
                             impots_taxes_mois += val_tb
@@ -769,13 +769,17 @@ class RecapTabQt(QWidget):
         # ── 4. Droit de consommation ─────────────────────────────────────────
         dc_obj = d.droit_consommation
         dc = (dc_obj.dc_a_payer or 0.0) if dc_obj else 0.0
+        _dc_loc = getattr(dc_obj, "achats_locaux_montant", None) if dc_obj else None
+        _dc_imp = getattr(dc_obj, "achats_importes_montant", None) if dc_obj else None
+        _dc_recup = float(getattr(dc_obj, "montants_recuperes", 0.0) or 0.0) if dc_obj else 0.0
         self._detail_data["dc"] = {
             "montant": dc,
             "kv": [
                 ("DC sur ventes", fmt(getattr(dc_obj, "total_ventes_dc", 0.0)), False),
-                ("DC achats locaux", fmt(getattr(dc_obj, "achats_locaux_montant", None) or getattr(dc_obj, "achats_locaux_base", 0.0)), False),
-                ("DC achats importés", fmt(getattr(dc_obj, "achats_importes_montant", None) or getattr(dc_obj, "achats_importes_base", 0.0)), False),
+                ("DC achats locaux", fmt(_dc_loc if _dc_loc is not None else 0.0), False),
+                ("DC achats importés", fmt(_dc_imp if _dc_imp is not None else 0.0), False),
                 ("DC déductible (achats)", fmt(getattr(dc_obj, "total_achats_dc", 0.0)), False),
+                ("Montants récupérés", fmt(_dc_recup), False),
                 ("Report mois précédent", fmt(getattr(dc_obj, "report_mois_precedent", 0.0)), False),
                 ("DC à payer", fmt(dc), True),
             ] if dc_obj else [],

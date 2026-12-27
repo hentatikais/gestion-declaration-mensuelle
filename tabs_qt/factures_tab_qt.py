@@ -5514,14 +5514,24 @@ class FacturesTabQt(QWidget):
                 factures = session.query(FactureVente).filter_by(declaration_id=decl.id).all()
                 def _sign_v(f):
                     return -1 if getattr(f, 'type_facture', 'Normal') == 'Avoir' else 1
-                total_fodec = sum(_sign_v(f) * abs(f.fodec or 0) for f in factures)
-                total_base = sum(
-                    _sign_v(f) * (
-                        abs(f.base_fodec or 0)
-                        if abs(f.base_fodec or 0) > 0
-                        else (abs(f.total_ht or 0) if abs(f.fodec or 0) > 0 else 0.0)
+                total_fodec = max(0.0, round(sum(_sign_v(f) * abs(f.fodec or 0) for f in factures), 3))
+                total_base = (
+                    max(
+                        0.0,
+                        round(
+                            sum(
+                                _sign_v(f) * (
+                                    abs(f.base_fodec or 0)
+                                    if abs(f.base_fodec or 0) > 0
+                                    else (abs(f.total_ht or 0) if abs(f.fodec or 0) > 0 else 0.0)
+                                )
+                                for f in factures
+                            ),
+                            3,
+                        ),
                     )
-                    for f in factures
+                    if total_fodec > 0.0
+                    else 0.0
                 )
                 
                 taxe = session.query(AutresTaxesCA).filter_by(declaration_id=decl.id, code=1).first()

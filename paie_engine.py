@@ -69,7 +69,8 @@ def calculer_brut_depuis_pointage(
         base_prorata = round(base_ref * total_jrs, 3)
         mt_conges = round(base_ref * j_c, 3) if j_c > 0.0 else 0.0
         mt_abs_p = round(base_ref * j_ap, 3) if j_ap > 0.0 else 0.0
-        base_hs_mensuel = round(base_ref * b_jrs, 3)
+        # Art. 90 : taux horaire réel = base_ref / h_par_j, indépendant de b_jrs (24..27 j)
+        base_hs_mensuel = round((base_ref / h_par_j) * h_mois, 3) if h_par_j > 0.0 else round(base_ref * b_jrs, 3)
     elif mode_r == "HORAIRE":
         if heures_travaillees is not None and float(heures_travaillees) >= 0.0:
             heures_trav_calc = round(float(heures_travaillees), 2)
@@ -370,7 +371,9 @@ def calculer_irpp_css_formule2(
     ded_enf = nb_enf_cap * 100.0
     ded_etud = nb_etud_cap * 1000.0
     ded_hand = max(0, nb_enfants_handicapes or 0) * 2000.0
-    ded_par = min(2, max(0, parents_charge or 0)) * min(450.0, round(rev_annuel * 0.05, 3))
+    # Art. 40-IV CIRPPIS : 5 % du revenu net après frais professionnels, plafonné à 450 DT par parent (max 2)
+    rev_apres_fp = max(0.0, round(rev_annuel - frais_pro, 3))
+    ded_par = min(2, max(0, parents_charge or 0)) * min(450.0, round(rev_apres_fp * 0.05, 3))
     ded_autres = max(0.0, float(autres_deductions_irpp or 0.0))
     tot_ded = round(frais_pro + ded_chef + ded_enf + ded_etud + ded_hand + ded_par + ded_autres, 3)
 

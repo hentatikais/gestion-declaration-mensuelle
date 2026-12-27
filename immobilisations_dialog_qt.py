@@ -445,8 +445,18 @@ class ImmobilisationsDialogQt(QDialog):
             ).order_by(Immobilisation.date_acquisition).all()
 
             t_vo = t_ant = t_dot = t_cum = t_vnc = t_nd = 0.0
+            d_deb_ex = date(self.annee, 1, 1)
+            d_fin_ex = date(self.annee, 12, 31)
             for im in immos:
                 am = calculer_amortissement_exercice(im, self.annee)
+                d_acq = _parse_iso_date(getattr(im, "date_acquisition", None))
+                d_cess = _parse_iso_date(getattr(im, "date_cession", None))
+                hors_ex = (
+                    (d_acq is not None and d_acq > d_fin_ex)
+                    or (d_cess is not None and d_cess < d_deb_ex)
+                )
+                cede_en_ex = d_cess is not None and d_deb_ex <= d_cess <= d_fin_ex
+                vnc_cloture = 0.0 if (hors_ex or cede_en_ex) else am["vnc_fin_exercice"]
                 r = self._table.rowCount()
                 self._table.insertRow(r)
                 self._row_ids[r] = im.id
@@ -459,7 +469,7 @@ class ImmobilisationsDialogQt(QDialog):
                     f"{am['amort_anterieurs']:,.3f}",
                     f"{am['dotation_exercice']:,.3f}",
                     f"{am['amort_cumules']:,.3f}",
-                    f"{am['vnc_fin_exercice']:,.3f}",
+                    f"{vnc_cloture:,.3f}",
                     "⚠️ >9CV ND" if im.est_voiture_sup_9cv else "✅ Déd.",
                 ]
                 for c, v in enumerate(vals):
@@ -469,11 +479,12 @@ class ImmobilisationsDialogQt(QDialog):
                     elif c in (1, 2, 9):
                         it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                     self._table.setItem(r, c, it)
-                t_vo += float(im.valeur_origine or 0.0)
+                if not hors_ex:
+                    t_vo += float(im.valeur_origine or 0.0)
                 t_ant += am["amort_anterieurs"]
                 t_dot += am["dotation_exercice"]
                 t_cum += am["amort_cumules"]
-                t_vnc += am["vnc_fin_exercice"]
+                t_vnc += vnc_cloture
                 t_nd += am["dotation_non_deductible"]
 
             self._lbl_tot.setText(

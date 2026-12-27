@@ -64,28 +64,43 @@ DGI_TO_TEJ_OPERATION: Dict[int, str] = {
     8:  "RS2_000001",  # Honoraires BNC forfait d'assiette (10%)
     9:  "RS2_000002",  # Honoraires BNC régime réel résidents établis (3%)
     10: "RS2_000004",  # Rémunérations artistes / créateurs (5%)
+    12: "RS2_000001",  # Rémunérations efficacité prestation de services au profit de tiers (10%)
     # Revenus de capitaux mobiliers
-    14: "RS3_000001",  # Revenus capitaux mobiliers soumis (20%)
-    15: "RS3_000002",  # Revenus capitaux mobiliers non soumis (25%)
-    # Cessions valeurs mobilières
-    16: "RS4_000001",  # Plus-value cession actions / parts (15%)
-    # Dividendes
-    17: "RS5_000001",  # Dividendes personnes physiques résidentes (10%)
-    # Cessions fonds de commerce / immeubles
-    18: "RS6_000001",  # Cession fonds de commerce (2.5%)
-    19: "RS6_000002",  # Cession immeubles personnes résidentes (2.5%)
+    13: "RS3_000001",  # Intérêts dépôts épargne spéciaux (20%)
+    14: "RS3_000001",  # Revenus capitaux mobiliers résidents PP (20%)
+    15: "RS3_000001",  # Revenus capitaux mobiliers résidents PM (20%)
+    16: "RS3_000001",  # Revenus capitaux mobiliers non-résidents PP (20%)
+    17: "RS3_000001",  # Revenus capitaux mobiliers non-résidents PM (20%)
+    # Dividendes (Codes DGI 18-19)
+    18: "RS5_000001",  # Dividendes personnes physiques résidentes (10%)
+    19: "RS5_000001",  # Dividendes personnes morales résidentes et non-résidents (10%)
+    # Jetons de présence (Codes DGI 20-23)
+    20: "RS8_000001",  # Jetons de présence / tantièmes résidents PP (20%)
+    21: "RS8_000001",  # Jetons de présence / tantièmes résidents PM (20%)
+    22: "RS8_000001",  # Jetons de présence / tantièmes non-résidents PP (20%)
+    23: "RS8_000001",  # Jetons de présence / tantièmes non-résidents PM (20%)
+    # Traitements, salaires, travail occasionnel
+    24: "RS10_000004", # Rémunérations travail occasionnel / accidentel (15%)
+    25: "RS3_000002",  # Intérêts des prêts payés aux banques non établies (10%)
+    # Cessions d'immeubles et droits y relatifs (Codes DGI 26-28)
+    26: "RS6_000002",  # Cession immeubles personnes résidentes ou établies (2.5%)
+    27: "RS6_000002",  # Cession immeubles non-résidents PP (2.5%)
+    28: "RS6_000002",  # Cession immeubles non-résidents PM non établies (10%)
     # Acquisitions de marchandises, matériel, équipements et services (>= 1000 DT TTC)
     29: "RS7_000002",  # Achats >= 1000 D auprès de sociétés à l'IS au taux de 15% (taux 1.0%)
     30: "RS7_000003",  # Achats >= 1000 D auprès de sociétés à l'IS au taux de 10% (taux 0.5%)
+    31: "RS7_000003",  # Achats >= 1000 D auprès d'entreprises individuelles abattement 2/3 (taux 0.5%)
     32: "RS7_000001",  # Achats >= 1000 D auprès des personnes au taux autre que 15% et 10% (taux 1.5%)
-    # Jetons de présence
-    12: "RS8_000001",  # Jetons de présence / tantièmes résidents (20%)
-    # Rémunérations non-résidents
-    35: "RS9_000001",  # Rémunérations servies à des non-résidents non établis (15%)
-    # Traitements, salaires, travail occasionnel
-    24: "RS10_000004", # Rémunérations travail occasionnel / accidentel (15%)
-    # Jeux de pari et loterie
-    25: "RS11_000001", # Jeux et loteries (25%)
+    # RS TVA (Codes DGI 33-34)
+    33: "RS7_000001",  # RS TVA 25% établissements publics (complété par TaxeAdditionnelle RSTVA25)
+    # Rémunérations non-résidents & plus-values cessions valeurs mobilières
+    35: "RS9_000001",  # Rémunérations non-résidents chantiers/services < 6 mois (10%)
+    40: "RS4_000001",  # Plus-value cession actions / parts non-résidents PP (10%)
+    41: "RS4_000001",  # Plus-value cession actions / parts non-résidents PM (15%)
+    42: "RS9_000001",  # Autres rémunérations non-résidents non établis PP (15%)
+    43: "RS9_000001",  # Autres rémunérations non-résidents non établis PM (15%)
+    # Jeux de pari et loterie (Code DGI 48)
+    48: "RS11_000001", # Jeux et loteries (25%)
 }
 
 # Fallback basé sur le taux appliqué si le code DGI n'est pas direct
@@ -171,7 +186,7 @@ def _infer_purchase_code_for_taux(
     conservé lorsqu'une facture d'achat porte un autre taux (ex. 1% -> Case 29).
     """
     t_norm = float(taux_dec or 0.0)
-    if t_norm > 0.5:
+    if t_norm >= 0.5 and current_code != 34:
         t_norm = t_norm / 100.0
     code_cur: Optional[int] = current_code
 
@@ -201,9 +216,9 @@ def _infer_purchase_code_for_taux(
     if abs(t_norm - 0.030) <= 0.0050:
         return 9
     if abs(t_norm - 0.050) <= 0.0080:
-        return 10 if (allow_loyer is False or code_cur != 11) else 11
+        return 11 if allow_loyer else 10
     if abs(t_norm - 0.100) <= 0.0150:
-        return code_cur if (allow_loyer and code_cur in (4, 5)) else 8
+        return (code_cur if code_cur in (4, 5) else 4) if allow_loyer else 8
     if abs(t_norm - 0.150) <= 0.0150:
         return 24
     if abs(t_norm - 0.200) <= 0.0200:
@@ -570,7 +585,8 @@ class TejXmlExporter:
                 if rd_cur is not None:
                     # Retenue déjà saisie / injectée depuis un règlement sur cette déclaration : reprendre ses paramètres
                     t_rd = float(getattr(rd_cur, "taux_retenue", 0.0) or 0.0)
-                    taux = (t_rd / 100.0) if t_rd > 0.5 else t_rd
+                    raw_code_rd = getattr(rd_cur, "code_retenue", None)
+                    taux = (t_rd / 100.0) if (t_rd > 1.0 if raw_code_rd == 34 else t_rd >= 0.5) else t_rd
                     rd_base = float(getattr(rd_cur, "base_retenue", 0.0) or 0.0)
                     rd_mnt = float(getattr(rd_cur, "montant_retenue", 0.0) or 0.0)
                     if rd_base > 0.0 and rd_mnt > 0.0:
@@ -580,7 +596,7 @@ class TejXmlExporter:
                     if taux <= 0.0 and tiers and getattr(tiers, 'rs_defaut_taux', None) is not None:
                         t_rd_any: Any = tiers
                         raw_t = float(t_rd_any.rs_defaut_taux)
-                        taux = raw_t / 100.0 if raw_t > 0.5 else raw_t
+                        taux = (raw_t / 100.0) if (raw_t > 1.0 if raw_code_rd == 34 else raw_t >= 0.5) else raw_t
                     if taux <= 0.0:
                         taux = 0.015
                     raw_code = getattr(rd_cur, "code_retenue", None)
@@ -588,7 +604,7 @@ class TejXmlExporter:
                         taux, int(raw_code) if raw_code is not None else 32, allow_loyer=False
                     )
                     is_assujettie_rs = True
-                    base_rs = base_rs_hors_timbre
+                    base_rs = tva if code_dgi == 33 else base_rs_hors_timbre
                     montant_rs = round(base_rs * taux, 3)
                 elif is_supplier_rs:
                     t_any: Any = tiers
@@ -597,7 +613,7 @@ class TejXmlExporter:
                     raw_code_tiers = getattr(t_any, 'rs_defaut_code', None)
                     if getattr(t_any, 'rs_defaut_taux', None) is not None:
                         raw_t = float(t_any.rs_defaut_taux)
-                        taux = raw_t / 100.0 if raw_t > 0.5 else raw_t
+                        taux = (raw_t / 100.0) if (raw_t > 1.0 if raw_code_tiers == 34 else raw_t >= 0.5) else raw_t
                     # Si le tiers cumule le rôle Bailleur (Code 4/5/11 à 10%/5%), ne pas appliquer ce taux loyer aux factures d'achat
                     if raw_code_tiers is not None and int(raw_code_tiers) in (1, 4, 5, 11):
                         if taux >= 0.045:
@@ -610,7 +626,7 @@ class TejXmlExporter:
                             allow_loyer=False,
                         )
                     is_assujettie_rs = is_ge_1000
-                    base_rs = base_rs_hors_timbre
+                    base_rs = tva if code_dgi == 33 else base_rs_hors_timbre
                     montant_rs = round(base_rs * taux, 3)
                 else:
                     # Fournisseur non assujetti à la retenue à la source
@@ -953,7 +969,7 @@ class TejXmlExporter:
 
                 raw_t_val = getattr(rd_link, "taux_retenue", None) if rd_link else getattr(c, "taux_retenue", None)
                 t_raw = float(raw_t_val if raw_t_val is not None else 0.10)
-                taux_rs = (t_raw / 100.0) if t_raw > 0.5 else t_raw
+                taux_rs = (t_raw / 100.0) if t_raw >= 0.5 else t_raw
                 code_dgi = int((getattr(rd_link, "code_retenue", None) if rd_link else c.code_retenue) or (5 if tp_raw == "PM" else 4))
                 taux_tva = float(getattr(c, "taux_tva", 19.0) or 19.0) if getattr(c, "soumis_tva", False) else 0.0
                 tva_val = round(loyer_ht * taux_tva / 100.0, 3)
@@ -1011,7 +1027,7 @@ class TejXmlExporter:
                 if loyer_ht <= 0.0:
                     continue
                 t_raw = float(rd.taux_retenue or 0.10)
-                taux_rs = (t_raw / 100.0) if t_raw > 0.5 else t_raw
+                taux_rs = (t_raw / 100.0) if t_raw >= 0.5 else t_raw
                 code_dgi = int(rd.code_retenue or (5 if tp_raw == "PM" else 4))
                 rs_val = round(loyer_ht * taux_rs, 3)
                 dp_str = (rd.date_paiement or rd.date_creation or f"28/{mois:02d}/{annee}").strip()
@@ -1066,7 +1082,7 @@ class TejXmlExporter:
         invoices: List[Dict[str, Any]]
     ) -> int:
         """Enregistre ou synchronise les retenues des factures sélectionnées dans la déclaration (RetenueDetail)."""
-        from models import DeclarationMensuelle, RetenueSource, RetenueDetail, FactureAchat
+        from models import DeclarationMensuelle, RetenueSource, RetenueDetail, FactureAchat, StatutDeclaration
         session = self.db_manager.get_session() if self.db_manager is not None else None
         if not session:
             return 0
@@ -1076,22 +1092,24 @@ class TejXmlExporter:
             decl = session.query(DeclarationMensuelle).filter_by(id=declaration_id).first()
             if not decl:
                 return 0
+            if decl.statut in (StatutDeclaration.VALIDEE, StatutDeclaration.PAYEE, StatutDeclaration.ANNULEE):
+                logger.warning(f"sync_invoices_to_retenue_details: déclaration {declaration_id} verrouillée ({decl.statut.value})")
+                return 0
 
             for item in invoices:
                 if not item.get("selected") or float(item.get("montant_rs", 0.0)) <= 0:
                     continue
-                if item.get("is_loyer"):
-                    continue
-                fac_id = item.get("facture_id")
+                is_loyer_item = bool(item.get("is_loyer"))
+                fac_id = None if is_loyer_item else item.get("facture_id")
                 taux_raw = item.get("taux_rs_custom") if item.get("taux_rs_custom") is not None else item.get("taux_rs", 0.015)
                 taux = float(taux_raw or 0.015)
                 base = float(item.get("base_rs", 0.0))
-                taux_dec = taux / 100.0 if taux > 1.0 else taux
+                taux_dec = taux / 100.0 if (taux > 1.0 if int(item.get("code_dgi", 32) or 32) == 34 else taux >= 0.5) else taux
                 taux_pct = round(taux_dec * 100.0, 2)
                 code_dgi = _infer_purchase_code_for_taux(
                     taux_dec,
                     int(item.get("code_dgi", 32)),
-                    allow_loyer=bool(item.get("is_loyer")),
+                    allow_loyer=is_loyer_item,
                 )
                 montant = round(float(item.get("montant_rs", 0.0)), 3)
 
@@ -1805,9 +1823,9 @@ class TejXmlExporter:
                     for det in details_list:
                         d_any: Any = det
                         base = float(d_any.base_retenue or 0.0)
-                        raw_t_b = float(d_any.taux_retenue or 0.0)
-                        taux = (raw_t_b / 100.0) if raw_t_b > 0.5 else raw_t_b
                         code_dgi = int(d_any.code_retenue or 29)
+                        raw_t_b = float(d_any.taux_retenue or 0.0)
+                        taux = (raw_t_b / 100.0) if (raw_t_b > 1.0 if code_dgi == 34 else raw_t_b >= 0.5) else raw_t_b
 
                         id_type_op = DGI_TO_TEJ_OPERATION.get(code_dgi)
                         if not id_type_op:
@@ -1834,8 +1852,19 @@ class TejXmlExporter:
                             tranches_tva = []
 
                         if tranches_tva:
+                            # Si ce RetenueDetail correspond à un règlement partiel (base < somme des tranches TTC),
+                            # proratiser chaque tranche TVA afin d'éviter un double comptage (200%) sur 2 règlements partiels.
+                            sum_tr_ttc = sum(
+                                float(tr.get("ttc", 0.0) or (float(tr.get("ht", 0.0)) + float(tr.get("tva", 0.0))))
+                                for tr in tranches_tva
+                            )
+                            ratio_det = (
+                                (base / sum_tr_ttc)
+                                if (sum_tr_ttc > 0.05 and 0.0 < base < sum_tr_ttc - 0.05)
+                                else 1.0
+                            )
                             for tr in tranches_tva:
-                                tr_ht = float(tr["ht"])
+                                tr_ht = float(tr["ht"]) * ratio_det
                                 tr_taux_tva = float(tr["taux"])
                                 (
                                     tr_ht_mm,
@@ -1887,12 +1916,14 @@ class TejXmlExporter:
                                 taux_tva = 19.0 if fa_any.tva_19 else (13.0 if fa_any.tva_13 else (7.0 if fa_any.tva_7 else 0.0))
 
                         if near_zero(montant_tva) and montant_ttc == base and base > 0 and not d_any.facture_achat_id:
-                            if code_dgi in (4, 5, 11) or getattr(d_any, "contrat_location_id", None):
-                                montant_ht = round(float(base), 3)
-                                taux_tva = 0.0
-                            else:
+                            if code_dgi in (29, 30, 31, 32, 33) and not getattr(d_any, "contrat_location_id", None):
                                 montant_ht = round(float(base) / 1.19, 3)
                                 taux_tva = 19.0
+                            else:
+                                # Loyers, honoraires sans facture, dividendes, capitaux mobiliers, jetons, cessions :
+                                # ne pas inventer une TVA 19 % inexistante
+                                montant_ht = round(float(base), 3)
+                                taux_tva = 0.0
 
                         (
                             m_ht_mm,
@@ -2050,12 +2081,12 @@ class TejXmlExporter:
                         changed_fields.append("RS applicable=Oui")
 
                     # Mettre à jour le taux si l'utilisateur l'a corrigé dans le dialog (stocké en décimal ex: 0.015)
-                    taux_dec = (taux_custom / 100.0) if taux_custom > 0.5 else taux_custom
+                    taux_dec = (taux_custom / 100.0) if (taux_custom > 1.0 if code_dgi == 34 else taux_custom >= 0.5) else taux_custom
                     taux_en_pct = taux_dec * 100.0
                     taux_base_actuel = float(tiers.rs_defaut_taux or 0.0)
-                    taux_base_norm = taux_base_actuel if taux_base_actuel > 0.5 else (taux_base_actuel * 100.0)
+                    taux_base_norm = taux_base_actuel if (taux_base_actuel > 1.0 if code_dgi == 34 else taux_base_actuel >= 0.5) else (taux_base_actuel * 100.0)
 
-                    if abs(taux_en_pct - taux_base_norm) > 0.001 or taux_base_actuel > 0.5:
+                    if abs(taux_en_pct - taux_base_norm) > 0.001 or (taux_base_actuel > 1.0 if code_dgi == 34 else taux_base_actuel >= 0.5):
                         tiers.rs_defaut_taux = round(taux_dec, 6)
                         changed_fields.append(f"Taux RS={taux_en_pct:.2f}%")
 
@@ -4352,7 +4383,7 @@ class TejExportDialog(QDialog):
                     ident = det.identifiant_fiscal_beneficiaire or det.cin_beneficiaire or "—"
                     base_val = det.base_retenue or 0.0
                     raw_t_det = float(det.taux_retenue or 0.0)
-                    taux_val = raw_t_det if raw_t_det > 0.5 else (raw_t_det * 100.0)
+                    taux_val = raw_t_det if (raw_t_det > 1.0 if rs.code == 34 else raw_t_det >= 0.5) else (raw_t_det * 100.0)
                     rs_val = det.montant_retenue or 0.0
 
                     source_tag = "🏢 Loyer" if getattr(det, 'contrat_location_id', None) else "📑 Onglet RS"

@@ -1468,7 +1468,7 @@ class TiersSearchDialogQt(QDialog):
                 if getattr(tiers, 'rs_applicable', False) and getattr(tiers, 'rs_defaut_taux', None) is not None:
                     code_str = f" (C{tiers.rs_defaut_code})" if getattr(tiers, 'rs_defaut_code', None) else ""
                     rs_raw = float(tiers.rs_defaut_taux)
-                    rs_dec = (rs_raw / 100.0) if rs_raw > 0.5 else rs_raw
+                    rs_dec = (rs_raw / 100.0) if rs_raw >= 0.5 else rs_raw
                     rs_str = f"{rs_dec * 100:.1f}%{code_str}"
                     rs_sort = rs_dec
                 elif getattr(tiers, 'rs_applicable', False):
@@ -1644,11 +1644,10 @@ class TiersSearchDialogQt(QDialog):
                 k_id = int(c["keep"]["id"])
                 for dup in c["duplicates"]:
                     d_id = int(dup["id"])
-                    with self._db_session() as s_paie:
-                        p_res = transferer_paies_avant_fusion_tiers(s_paie, k_id, d_id)
-                    m_res = self.db_manager.merge_tiers(k_id, d_id)
-                    with self._db_session() as s_post:
-                        restaurer_champs_apres_fusion_tiers(s_post, k_id, p_res.get("preserved", {}))
+                    with self._db_session() as s_merge:
+                        p_res = transferer_paies_avant_fusion_tiers(s_merge, k_id, d_id)
+                        m_res = self.db_manager.merge_tiers(k_id, d_id, session=s_merge)
+                        restaurer_champs_apres_fusion_tiers(s_merge, k_id, p_res.get("preserved", {}))
                     tot_deleted += 1
                     tot_fa += int(m_res.get("factures_achat", 0))
                     tot_fv += int(m_res.get("factures_vente", 0))
@@ -2128,11 +2127,10 @@ class TiersSearchDialogQt(QDialog):
         keep_id_int = int(keep_id)
         delete_id_int = int(delete_id)
         try:
-            with self._db_session() as s_paie:
-                p_res = transferer_paies_avant_fusion_tiers(s_paie, keep_id_int, delete_id_int)
-            result = self.db_manager.merge_tiers(keep_id_int, delete_id_int)
-            with self._db_session() as s_post:
-                restaurer_champs_apres_fusion_tiers(s_post, keep_id_int, p_res.get("preserved", {}))
+            with self._db_session() as s_merge:
+                p_res = transferer_paies_avant_fusion_tiers(s_merge, keep_id_int, delete_id_int)
+                result = self.db_manager.merge_tiers(keep_id_int, delete_id_int, session=s_merge)
+                restaurer_champs_apres_fusion_tiers(s_merge, keep_id_int, p_res.get("preserved", {}))
             QMessageBox.information(
                 self, "Fusion réussie",
                 f"✔ Fusion effectuée avec succès !\n\n"
@@ -4321,7 +4319,7 @@ class TiersCreateDialogQt(QDialog):
                     rs_code = getattr(t, 'rs_defaut_code', None)
                     self._rs_taux_combo.setCurrentIndex(0)
                     if rs_taux is not None:
-                        rs_taux_dec = (float(rs_taux) / 100.0) if float(rs_taux) > 0.5 else float(rs_taux)
+                        rs_taux_dec = (float(rs_taux) / 100.0) if float(rs_taux) >= 0.5 else float(rs_taux)
                         for i in range(self._rs_taux_combo.count()):
                             d = self._rs_taux_combo.itemData(i)
                             if d and isinstance(d, dict) and abs(d.get("taux", 0) - rs_taux_dec) < 0.0001:

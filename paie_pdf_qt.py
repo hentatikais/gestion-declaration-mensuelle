@@ -286,6 +286,7 @@ def generer_journal_paie_pdf(
             float(getattr(lg, "jours_travailles", 0.0) or 0.0)
             + float(getattr(lg, "jours_feries", 0.0) or 0.0)
             + float(getattr(lg, "jours_conges", 0.0) or 0.0)
+            + float(getattr(lg, "jours_absences_payees", 0.0) or 0.0)
         )
         h_sup = float(getattr(lg, "heures_sup", 0.0) or 0.0)
         ptg_txt = f"{_fmt_j(j_tot)}j" + (f" +{h_sup:g}h" if h_sup > 0 else "")
@@ -553,13 +554,13 @@ def generer_fiches_paie_pdf(
         p_aut = float(getattr(lg, "autres_primes", 0.0) or 0.0)
         m_hsup = float(getattr(lg, "montant_heures_sup", 0.0) or 0.0)
         brut = float(getattr(lg, "salaire_brut", 0.0) or 0.0)
-        t_cnss_s = float(getattr(lg, "taux_cnss", 9.18) or 0.0)
+        t_cnss_s = float(getattr(lg, "taux_cnss", 9.68) or 0.0)
         cnss_s = float(getattr(lg, "retenue_cnss", 0.0) or 0.0)
         imp = float(getattr(lg, "salaire_imposable", 0.0) or 0.0)
         irpp = float(getattr(lg, "rs_irpp", 0.0) or 0.0)
         css = float(getattr(lg, "css_salarie", 0.0) or 0.0)
         net = float(getattr(lg, "net_a_payer", 0.0) or 0.0)
-        t_cnss_p = float(getattr(lg, "taux_cnss_patronale", 16.57) or 0.0)
+        t_cnss_p = float(getattr(lg, "taux_cnss_patronale", 17.07) or 0.0)
         cnss_p = float(getattr(lg, "cnss_patronale", 0.0) or 0.0)
         tfp_v = round(brut * taux_tfp, 3) if bool(getattr(lg, "soumis_tfp", True)) else 0.0
         fop_v = round(brut * taux_fopro, 3) if bool(getattr(lg, "soumis_foprolos", True)) else 0.0

@@ -338,7 +338,11 @@ class TFPFoprolosTabQt(QWidget):
         if self._tfp_exonere.isChecked():
             return
         due = round(self._tfp_base_spin.value() * self._get_tfp_taux(), 3)
-        tfp_annuelle = self._annuel_tfp_total + due
+        tfp_annuelle = (
+            self._annuel_tfp_total
+            if getattr(self, "_tfp_has_n1_ref", False)
+            else (self._annuel_tfp_total + due)
+        )
         max_annuel = round(tfp_annuelle * 0.60, 3) if tfp_annuelle >= 1000 else 0
         disponible = round(max(max_annuel - self._annuel_avance_autres_mois, 0), 3)
         avance = min(self._tfp_avance_spin.value(), disponible, due)
@@ -375,26 +379,43 @@ class TFPFoprolosTabQt(QWidget):
             self._recalc_tfp()
 
     def _compute_annual_tfp(self, session, decl):
-        """TFP annuelle et avance déjà consommée (autres mois actifs — sans double comptage rectificatives)."""
+        """TFP de référence (N-1 selon Décret 2009-292, ou fallback N si aucune déclaration N-1)
+        et avance déjà consommée sur l'exercice N (autres mois actifs)."""
         from models import DeclarationMensuelle
         from sqlalchemy.orm import joinedload
         from utils_fiscal import active_declarations_for_year
-        active_map = active_declarations_for_year(session, decl.societe_id, decl.annee)
-        other_ids = [did for did, m in active_map.items() if did != decl.id and m != decl.mois]
-        if not other_ids:
-            return 0.0, 0.0
-        autres = (
-            session.query(DeclarationMensuelle)
-            .options(joinedload(DeclarationMensuelle.tfp))
-            .filter(DeclarationMensuelle.id.in_(other_ids))
-            .all()
-        )
-        tfp_total = sum(d.tfp.taxe_due or 0 for d in autres if d.tfp)
-        avance_total = sum(
-            getattr(d.tfp, 'avance_formation', 0) or 0
-            for d in autres if d.tfp
-        )
-        return tfp_total, avance_total
+
+        active_map_n = active_declarations_for_year(session, decl.societe_id, decl.annee)
+        other_ids = [did for did, m in active_map_n.items() if did != decl.id and m != decl.mois]
+        tfp_n_autres = 0.0
+        avance_total = 0.0
+        if other_ids:
+            autres = (
+                session.query(DeclarationMensuelle)
+                .options(joinedload(DeclarationMensuelle.tfp))
+                .filter(DeclarationMensuelle.id.in_(other_ids))
+                .all()
+            )
+            tfp_n_autres = sum(d.tfp.taxe_due or 0 for d in autres if d.tfp)
+            avance_total = sum(
+                getattr(d.tfp, 'avance_formation', 0) or 0
+                for d in autres if d.tfp
+            )
+
+        # Base légale d'avance TFP : TFP due au titre de l'année précédente N-1 (Décret n°2009-292)
+        tfp_n1 = 0.0
+        active_map_n1 = active_declarations_for_year(session, decl.societe_id, decl.annee - 1)
+        if active_map_n1:
+            decls_n1 = (
+                session.query(DeclarationMensuelle)
+                .options(joinedload(DeclarationMensuelle.tfp))
+                .filter(DeclarationMensuelle.id.in_(list(active_map_n1.keys())))
+                .all()
+            )
+            tfp_n1 = sum(d.tfp.taxe_due or 0 for d in decls_n1 if d.tfp)
+
+        self._tfp_has_n1_ref = tfp_n1 > 0.0
+        return (tfp_n1 if tfp_n1 > 0.0 else tfp_n_autres), avance_total
 
     def load_data(self, declaration=None):
         if declaration is None:
@@ -578,7 +599,7 @@ class TFPFoprolosTabQt(QWidget):
                     tfp.base_imposition * tfp.taux, 3)
 
                 tfp_autres, avance_autres = self._compute_annual_tfp(session, decl_obj)
-                tfp_annuelle = tfp_autres + tfp.taxe_due
+                tfp_annuelle = tfp_autres if getattr(self, "_tfp_has_n1_ref", False) else (tfp_autres + tfp.taxe_due)
                 max_annuel = round(tfp_annuelle * 0.60, 3) if tfp_annuelle >= 1000 else 0
                 disponible = max(max_annuel - avance_autres, 0)
                 avance_saisie = self._tfp_avance_spin.value() if not exo else 0

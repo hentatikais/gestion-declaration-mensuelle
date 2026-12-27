@@ -285,7 +285,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-rc.4"
+            APP_VERSION = "1.0.0-rc.5"
         try:
             import PySide6
             qt_ver = PySide6.__version__
@@ -360,7 +360,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-rc.4"
+            APP_VERSION = "1.0.0-rc.5"
 
         vl = QVBoxLayout(self)
         vl.setSpacing(12)
@@ -462,14 +462,14 @@ class AboutDialog(QDialog):
         pl.addWidget(pres_view)
         tabs.addTab(tab_pres, tr("📌 Présentation"))
 
-        # Onglet 2 : Nouveautés v1.0.0-rc.4
+        # Onglet 2 : Nouveautés v1.0.0-rc.5
         tab_news = QWidget()
         nl = QVBoxLayout(tab_news)
         nl.setContentsMargins(12, 12, 12, 12)
         news_view = QTextBrowser()
         news_view.setStyleSheet(pres_view.styleSheet())
         news_view.setHtml(
-            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-rc.4 :')}</b></p>"
+            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-rc.5 :')}</b></p>"
             "<ul>"
             f"<li><b>{tr('Audit complet & Durcissement Fiscal, Paie et TEJ')}</b> — {tr('Correction de 34 points d’audit (avoirs TVA sans double comptage, rectificatives en chaîne, anti-collision TEJ par fournisseur, préservation TVA FODEC, taux RS fournisseur, liquidation Paie 13/14 mois, CSS manuelle Formule 2, ANXEMP_1 aligné sur RECAP).')}</li>"
             f"<li><b>{tr('Clôture Annuelle, Immobilisations Auto & Auto-Backup')}</b> — {tr('Check-list de clôture annuelle (Pilotage), création en 1 clic d’une fiche Immobilisation depuis une facture d’achat, suivi cumulé des RS partielles, cohérence timbre 1 DT sur loyers produits, et sauvegarde automatique .gdbackup v2.1 avec rotation.')}</li>"

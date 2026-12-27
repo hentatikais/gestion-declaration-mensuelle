@@ -822,6 +822,11 @@ class ExcelImporter:
             
             if total_imported > 0:
                 self.session.flush()
+                try:
+                    from import_factures_simple_qt import synchroniser_declaration_apres_import_factures
+                    synchroniser_declaration_apres_import_factures(self.session, declaration_id, mode="vente")
+                except Exception as e_sync:
+                    logger.warning(f"Synchronisation déclaration après import Classeur1 ignorée : {e_sync}")
                 decl.calculate_total()
                 self.session.commit()
                 logger.info(f"🎯 Import terminé avec succès : {total_imported} factures ajoutées.")
@@ -967,6 +972,12 @@ class ExcelImporter:
                     tva_13=tva_13_val,
                     base_19=base_19,
                     tva_19=tva_19_val,
+                    base_7_5=base_7_5,
+                    tva_7_5=tva_7_5_val,
+                    base_15=base_15,
+                    tva_15=tva_15_val,
+                    base_22_5=base_22_5,
+                    tva_22_5=tva_22_5_val,
                     total_ht=total_ht,
                     total_tva=total_tva,
                     total_ttc=total_ttc,
@@ -1005,23 +1016,29 @@ class ExcelImporter:
                 total_ht = 0.0
                 total_tva = 0.0
                 
+                type_facture_f1 = "Normal"
                 for r in rows:
-                    taux = int(r.get('tauxtva', 0) or 0)
-                    assiette = float(r.get('assiette', 0) or 0)
-                    montant = float(r.get('montant', 0) or 0)
-                    fodec = float(r.get('mntfodec', 0) or 0)
+                    tf_raw = str(r.get('typfac', '') or '').strip().lower()
+                    sign_r = -1.0 if ('avoir' in tf_raw or tf_raw == 'a') else 1.0
+                    if sign_r < 0:
+                        type_facture_f1 = "Avoir"
+                    taux_raw = float(r.get('tauxtva', 0) or 0)
+                    taux = round(taux_raw * 100.0, 2) if 0.0 < taux_raw < 1.0 else round(taux_raw, 2)
+                    assiette = sign_r * abs(float(r.get('assiette', 0) or 0))
+                    montant = sign_r * abs(float(r.get('montant', 0) or 0))
+                    fodec = sign_r * abs(float(r.get('mntfodec', 0) or 0))
                     
                     total_ht += assiette
                     total_tva += montant
                     total_fodec += fodec
                     
-                    if taux == 7:
+                    if abs(taux - 7.0) < 0.05:
                         base_7 += assiette; tva_7_val += montant
-                    elif taux == 13:
+                    elif abs(taux - 13.0) < 0.05:
                         base_13 += assiette; tva_13_val += montant
-                    elif taux == 19:
+                    elif abs(taux - 19.0) < 0.05:
                         base_19 += assiette; tva_19_val += montant
-                    elif taux == 0:
+                    elif abs(taux) < 0.05:
                         ventes_suspens += assiette
                 
                 total_ttc = total_ht + total_tva + total_fodec
@@ -1032,6 +1049,7 @@ class ExcelImporter:
                     ordre=ordre,
                     client='',
                     facture_numero=numfac,
+                    type_facture=type_facture_f1,
                     timbre=0,
                     fodec=total_fodec,
                     base_fodec=total_ht if total_fodec > 0 else 0,
@@ -1142,8 +1160,37 @@ class ExcelImporter:
                 self.session.add(fopro)
 
             # Importer TVA
-            tva = self.extract_tva(df, declaration.id)
+            tva: Any = self.extract_tva(df, declaration.id)
             if tva:
+                if not float(tva.total_tva_collectee or 0.0):
+                    tva.total_tva_collectee = round(
+                        float(tva.ca_taux_7_tva or 0.0)
+                        + float(tva.ca_taux_13_tva or 0.0)
+                        + float(tva.ca_taux_19_tva or 0.0)
+                        + float(tva.ca_taux_autre_tva or 0.0),
+                        3,
+                    )
+                if not float(tva.total_tva_deductible or 0.0):
+                    tva.total_tva_deductible = round(
+                        float(tva.achats_immobilisations_tva or 0.0)
+                        + float(tva.achats_equipements_locaux_tva or 0.0)
+                        + float(tva.achats_equipements_importes_tva or 0.0)
+                        + float(tva.achats_autres_locaux_tva or 0.0)
+                        + float(tva.achats_autres_importes_tva or 0.0),
+                        3,
+                    )
+                if not float(tva.tva_a_payer or 0.0) and not float(tva.montant_restituable or 0.0):
+                    tot_c_imp = float(tva.total_tva_collectee or 0.0)
+                    tot_d_imp = float(tva.total_tva_deductible or 0.0)
+                    rep_imp = float(tva.report_mois_precedent or 0.0)
+                    if tot_c_imp > (tot_d_imp + rep_imp):
+                        tva.tva_a_payer = round(tot_c_imp - (tot_d_imp + rep_imp), 3)
+                        tva.reste_a_payer = tva.tva_a_payer
+                        tva.montant_restituable = 0.0
+                    else:
+                        tva.tva_a_payer = 0.0
+                        tva.reste_a_payer = 0.0
+                        tva.montant_restituable = round((tot_d_imp + rep_imp) - tot_c_imp, 3)
                 self.session.add(tva)
 
             # Importer TCL

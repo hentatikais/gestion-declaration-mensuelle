@@ -1152,10 +1152,18 @@ class VenteFactureDialogQt(BaseDialogQt):
                 if self._type_vente_combo.itemData(i) == tv:
                     self._type_vente_combo.setCurrentIndex(i)
                     break
-            self._base_vente_sp_spin.setValue(abs(float(getattr(f, 'base_vente_sp', 0) or 0)))
+            b_sp_val = abs(float(getattr(f, 'base_vente_sp', 0) or 0))
+            v_susp_val = abs(float(getattr(f, 'ventes_suspens', 0) or 0))
+            v_exp_val = abs(float(getattr(f, 'ventes_export', 0) or 0))
+            if b_sp_val <= 0.0 and v_susp_val > 0.0:
+                if tv == 'suspension':
+                    b_sp_val = v_susp_val
+                else:
+                    v_exp_val = round(v_exp_val + v_susp_val, 3)
+            self._base_vente_sp_spin.setValue(b_sp_val)
             self._on_type_vente_changed()
             self._timbre_spin.setValue(abs(float(getattr(f, 'timbre', 0) or 0)))
-            self._export_spin.setValue(abs(float(getattr(f, 'ventes_export', 0) or 0)))
+            self._export_spin.setValue(v_exp_val)
             for _, base_attr, _, _ in TVA_RATES:
                 self._base_spins[base_attr].setValue(abs(float(getattr(f, base_attr, 0) or 0)))
             self._recalc()
@@ -1388,6 +1396,19 @@ class VenteFactureDialogQt(BaseDialogQt):
                         continue
                     if hasattr(f, key):
                         setattr(f, key, val)
+                if hasattr(f, 'ventes_suspens'):
+                    f.ventes_suspens = 0.0
+                # Resynchroniser TimbreFiscal si déjà présent pour éviter un timbre figé
+                session.flush()
+                from models import TimbreFiscal
+                timb_rec = session.query(TimbreFiscal).filter_by(declaration_id=self.declaration_id).first()
+                if timb_rec is not None:
+                    all_fvs = session.query(FactureVente).filter_by(declaration_id=self.declaration_id).all()
+                    timb_rec.taxe_due = round(sum(abs(float(fv_x.timbre or 0.0)) for fv_x in all_fvs), 3)
+                    session.flush()
+                    if dm_chk is not None:
+                        session.expire(dm_chk, ["timbre_fiscal"])
+                        dm_chk.calculate_total()
 
             result = {**data, 'action': action}
             self.saved.emit(result)

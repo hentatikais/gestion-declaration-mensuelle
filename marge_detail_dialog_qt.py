@@ -433,11 +433,18 @@ class DetailMargeDialogQt(BaseDialogQt):
                         m_ax = decls_dict.get(ax_row.declaration_id)
                         if m_ax in monthly_data:
                             monthly_data[m_ax]["impots_taxes"] += float(ax_row.montant or 0.0)
+                from utils_math import ratio_exercice_n as _ratio_n_tb
                 for fa_tb in a_list:
                     m_tb = decls_dict.get(fa_tb.declaration_id)
                     if m_tb in monthly_data:
-                        sign_tb = -1.0 if (getattr(fa_tb, "type_facture", "Normal") or "").lower().startswith("avoir") else 1.0
-                        monthly_data[m_tb]["impots_taxes"] += round(sign_tb * float(getattr(fa_tb, "timbre", 0.0) or 0.0), 3)
+                        f_dt_tb = getattr(fa_tb, "date_facture", None)
+                        date_n1_tb = bool(f_dt_tb and f_dt_tb.year < decl.annee)
+                        is_n1_tb = date_n1_tb or bool(getattr(fa_tb, "is_facture_n1", False))
+                        ratio_tb = _ratio_n_tb(fa_tb, force_n1=date_n1_tb) if (is_n1_tb and self._mode_n_minus_1 == "date") else 1.0
+                        if ratio_tb > 0.0:
+                            monthly_data[m_tb]["impots_taxes"] += round(
+                                abs(float(getattr(fa_tb, "timbre", 0.0) or 0.0)) * ratio_tb, 3
+                            )
 
             # Remplir les charges de personnel (Paie : Salaires bruts + CNSS patronale — sans double comptage rectificatives)
             q_paies_m = session.query(PaieMensuelle).filter(
@@ -462,11 +469,31 @@ class DetailMargeDialogQt(BaseDialogQt):
                         monthly_data[p.mois]["paie"] + b + float(pat or 0.0), 3
                     )
 
-            # Remplir les loyers contractuels par mois (Charges - Produits locatifs)
+            # Remplir les loyers contractuels par mois (Charges - Produits locatifs non déjà facturés en vente)
+            from models import EcheanceLoyer
+            invoiced_produit_pairs: set[tuple[int, int]] = set()
+            if contrats:
+                try:
+                    for _ec in (
+                        session.query(EcheanceLoyer.contrat_id, EcheanceLoyer.mois)
+                        .filter(
+                            EcheanceLoyer.societe_id == decl.societe_id,
+                            EcheanceLoyer.annee == decl.annee,
+                            EcheanceLoyer.facture_vente_id.isnot(None),
+                        )
+                        .all()
+                    ):
+                        invoiced_produit_pairs.add((int(_ec[0]), int(_ec[1])))
+                except Exception:
+                    pass
             for m in range(1, decl.mois + 1):
                 if contrats:
                     l_ch = sum(c.get_loyer_mois(decl.annee, m) for c in contrats if not getattr(c, "is_produit", False))
-                    l_pr = sum(c.get_loyer_mois(decl.annee, m) for c in contrats if getattr(c, "is_produit", False))
+                    l_pr = sum(
+                        c.get_loyer_mois(decl.annee, m)
+                        for c in contrats
+                        if getattr(c, "is_produit", False) and (int(c.id), m) not in invoiced_produit_pairs
+                    )
                     l_val = round(l_ch - l_pr, 3)
                 else:
                     # Fallback retenues à la source (uniquement sur les déclarations actives)
@@ -774,19 +801,28 @@ class DetailMargeDialogQt(BaseDialogQt):
         n1_ids = list(decls_n1_map.keys())
 
         data_n1 = {m: {"ventes": 0.0, "achats": 0.0} for m in range(1, 13)}
+        use_date_mode = (self._mode_n_minus_1 == "date")
         if n1_ids:
             for fv in session.query(FactureVente).filter(FactureVente.declaration_id.in_(n1_ids)).all():
                 m = decls_n1_map.get(fv.declaration_id)
                 if m in data_n1:
-                    mult = -1.0 if getattr(fv, 'type_facture', 'Normal') == 'Avoir' else 1.0
-                    data_n1[m]["ventes"] += mult * abs(float(fv.total_ht or 0.0)) * ratio_exercice_n(fv)
+                    mult = -1.0 if (getattr(fv, 'type_facture', 'Normal') or '').strip().lower().startswith('avoir') else 1.0
+                    f_d = getattr(fv, 'date_facture', None)
+                    d_n2 = bool(f_d and f_d.year < annee_n1)
+                    is_n2 = d_n2 or bool(getattr(fv, 'is_facture_n1', False))
+                    r_n1 = ratio_exercice_n(fv, force_n1=d_n2) if (is_n2 and use_date_mode) else 1.0
+                    data_n1[m]["ventes"] += mult * abs(float(fv.total_ht or 0.0)) * r_n1
             for fa in session.query(FactureAchat).filter(FactureAchat.declaration_id.in_(n1_ids)).all():
                 if is_achat_hors_marge_brute(getattr(fa, 'type_achat', None)):
                     continue
                 m = decls_n1_map.get(fa.declaration_id)
                 if m in data_n1:
-                    mult = -1.0 if getattr(fa, 'type_facture', 'Normal') == 'Avoir' else 1.0
-                    data_n1[m]["achats"] += mult * abs(float(fa.total_ht or 0.0)) * ratio_exercice_n(fa)
+                    mult = -1.0 if (getattr(fa, 'type_facture', 'Normal') or '').strip().lower().startswith('avoir') else 1.0
+                    f_d = getattr(fa, 'date_facture', None)
+                    d_n2 = bool(f_d and f_d.year < annee_n1)
+                    is_n2 = d_n2 or bool(getattr(fa, 'is_facture_n1', False))
+                    r_n1 = ratio_exercice_n(fa, force_n1=d_n2) if (is_n2 and use_date_mode) else 1.0
+                    data_n1[m]["achats"] += mult * abs(float(fa.total_ht or 0.0)) * r_n1
 
         def _pct_evo(cur: float, prev: float) -> str:
             if abs(prev) < 0.001:

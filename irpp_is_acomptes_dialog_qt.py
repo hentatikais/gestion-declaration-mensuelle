@@ -86,7 +86,8 @@ def calculer_irpp_annuel(
     ded_etud = nb_etud_cap * 1_000.0
     ded_hand = max(0, nb_enfants_handicapes or 0) * 2_000.0
     nb_par = min(max(0, parents_charge or 0), 2)
-    ded_parents = nb_par * min(rev * 0.05, 450.0)
+    rev_apres_fp = max(0.0, round(rev - frais_pro, 3))
+    ded_parents = nb_par * min(round(rev_apres_fp * 0.05, 3), 450.0)
     ded_fam = ded_chef + ded_enf + ded_etud + ded_hand + ded_parents
     autres = max(0.0, float(autres_deductions or 0.0))
 
@@ -952,18 +953,15 @@ class IrppIsAcomptesDialogQt(QDialog):
             if reg == "IS":
                 self._sp_ben_is.setValue(res_av_imp)
                 prod_fin_er = round(float(er.get("produits_financiers", 0.0) or 0.0), 3)
-                if loyers_prod_er > 0.0:
-                    self._sp_is_fonciers.setValue(loyers_prod_er)
-                if prod_fin_er > 0.0:
-                    self._sp_is_financiers.setValue(prod_fin_er)
+                self._sp_is_fonciers.setValue(loyers_prod_er)
+                self._sp_is_financiers.setValue(prod_fin_er)
                 self._chk_is_ff_inclus.setChecked(True)
             else:
                 # En IRPP, les loyers perçus (contrats PRODUIT) relèvent des revenus fonciers (abatt. 20%)
-                if loyers_prod_er > 0.0:
-                    self._sp_rev_irpp.setValue(max(0.0, round(res_av_imp - loyers_prod_er, 3)))
-                    self._sp_rev_fon.setValue(loyers_prod_er)
-                else:
-                    self._sp_rev_irpp.setValue(res_av_imp)
+                self._sp_rev_fon.setValue(loyers_prod_er)
+                self._sp_rev_irpp.setValue(
+                    max(0.0, round(res_av_imp - loyers_prod_er, 3)) if loyers_prod_er > 0.0 else res_av_imp
+                )
             self._recalc()
             styled_info(
                 self, "Import Résultat Comptable",
