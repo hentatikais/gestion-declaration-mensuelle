@@ -2319,3 +2319,111 @@ class CongeAbsence(Base):
 
     tiers = relationship("Tiers")
     societe = relationship("Societe")
+
+
+class DossierRecouvrement(Base):
+    """Dossier de recouvrement amiable ou contentieux (Société ↔ Débiteur ↔ Société de recouvrement / Huissier / Maître)."""
+    __tablename__ = 'dossiers_recouvrement'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    reference = Column(String(60), nullable=False, index=True)
+    date_ouverture = Column(String(20), nullable=False)  # YYYY-MM-DD
+
+    # Débiteur
+    debiteur_tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='SET NULL'), nullable=True, index=True)
+    debiteur_nom = Column(String(200), nullable=False)
+    debiteur_mf = Column(String(50), nullable=True)
+    debiteur_adresse = Column(String(300), nullable=True)
+    debiteur_telephone = Column(String(50), nullable=True)
+    debiteur_email = Column(String(120), nullable=True)
+
+    # Intervenant externe principal : 'INTERNE' | 'SOCIETE_RECOUVREMENT' | 'HUISSIER' | 'AVOCAT'
+    type_intervenant = Column(String(30), nullable=False, default='INTERNE')
+    intervenant_tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='SET NULL'), nullable=True)
+    intervenant_nom = Column(String(200), nullable=True)
+    intervenant_qualite = Column(String(120), nullable=True)
+    intervenant_adresse = Column(String(300), nullable=True)
+    intervenant_telephone = Column(String(50), nullable=True)
+    intervenant_email = Column(String(120), nullable=True)
+    commission_pct = Column(Float, default=0.0, nullable=True)
+
+    # Créance & montants
+    facture_vente_ids_json = Column(Text, nullable=True)  # Liste JSON des IDs FactureVente liées
+    traites_impayees_json = Column(Text, nullable=True)   # Liste JSON des traites impayées (N°, échéance, banque, motif rejet…)
+    cheques_impayes_json = Column(Text, nullable=True)    # Liste JSON des chèques impayés (N° 7 chiffres, présentation, CNP/Papillon, ARP…)
+    paiements_json = Column(Text, nullable=True)          # Liste JSON des paiements partiels/totaux, remises et annulations titre par titre
+    echeancier_json = Column(Text, nullable=True)         # Liste JSON des échéances convenues (détection rupture d'accord)
+    suivi_physique_json = Column(Text, nullable=True)     # JSON suivi physique : boîte, emplacement, mouvements sortie/retour signature
+    remises_caisse_json = Column(Text, nullable=True)     # Liste JSON des remises en caisse (validation par agent + bordereau PDF)
+    audit_log_json = Column(Text, nullable=True)          # Journal d'audit dédié des actions & corrections sur le dossier
+    montant_principal = Column(Float, default=0.0, nullable=False)
+    interets_retard = Column(Float, default=0.0, nullable=False)
+    frais_recouvrement = Column(Float, default=0.0, nullable=False)
+    remises_accordees = Column(Float, default=0.0, nullable=False)
+    montant_recouvre = Column(Float, default=0.0, nullable=False)
+
+    # Statut : 'AMIABLE' | 'MISE_EN_DEMEURE' | 'HUISSIER' | 'RECOUVREMENT_EXTERNE'
+    #        | 'CONTENTIEUX' | 'PROTOCOLE' | 'RECOUVRE' | 'IRRECOUVRABLE'
+    statut = Column(String(30), nullable=False, default='AMIABLE', index=True)
+    date_derniere_action = Column(String(20), nullable=True)
+    date_prochaine_echeance = Column(String(20), nullable=True)
+    notes = Column(Text, nullable=True)
+
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    societe = relationship("Societe")
+    documents = relationship(
+        "DocumentRecouvrement",
+        back_populates="dossier",
+        cascade="all, delete-orphan",
+        order_by="DocumentRecouvrement.date_document, DocumentRecouvrement.id",
+    )
+
+    @property
+    def montant_total_du(self) -> float:
+        return round(
+            float(getattr(self, "montant_principal", 0.0) or 0.0)
+            + float(getattr(self, "interets_retard", 0.0) or 0.0)
+            + float(getattr(self, "frais_recouvrement", 0.0) or 0.0),
+            3,
+        )
+
+    @property
+    def reste_a_recouvrer(self) -> float:
+        return round(
+            max(
+                0.0,
+                self.montant_total_du
+                - float(getattr(self, "montant_recouvre", 0.0) or 0.0)
+                - float(getattr(self, "remises_accordees", 0.0) or 0.0),
+            ),
+            3,
+        )
+
+
+class DocumentRecouvrement(Base):
+    """Document ou échange officiel dans un dossier de recouvrement (relance, mise en demeure, exploit huissier, mandat Maître, bordereau…)."""
+    __tablename__ = 'documents_recouvrement'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    dossier_id = Column(Integer, ForeignKey('dossiers_recouvrement.id', ondelete='CASCADE'), nullable=False, index=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    date_document = Column(String(20), nullable=False)  # YYYY-MM-DD
+    # 'RELANCE_AMIABLE' | 'MISE_EN_DEMEURE' | 'SOMMATION_HUISSIER' | 'CONSTAT_HUISSIER'
+    # | 'BORDEREAU_RECOUVREMENT' | 'MANDAT_AVOCAT' | 'PROTOCOLE_ACCORD'
+    # | 'REQUETE_INJONCTION' | 'JUGEMENT' | 'QUITTANCE_SOLDE' | 'AUTRE'
+    type_document = Column(String(40), nullable=False, default='RELANCE_AMIABLE')
+    # 'SOCIETE' | 'DEBITEUR' | 'SOCIETE_RECOUVREMENT' | 'HUISSIER' | 'AVOCAT' | 'TRIBUNAL'
+    emetteur = Column(String(30), nullable=False, default='SOCIETE')
+    destinataire = Column(String(30), nullable=False, default='DEBITEUR')
+    reference_piece = Column(String(120), nullable=True)
+    objet = Column(String(300), nullable=False)
+    montant_concerne = Column(Float, default=0.0, nullable=True)
+    frais_acte = Column(Float, default=0.0, nullable=True)
+    fichier_path = Column(Text, nullable=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+    dossier = relationship("DossierRecouvrement", back_populates="documents")

@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-rc.5 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-rc.6 (Édition Qt)
 
 > **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
 > **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
@@ -23,7 +23,7 @@
 14. [Workflow Mensuel Type (Check-list Comptable)](#14-workflow-mensuel-type-check-list-comptable)
 15. [Raccourcis Clavier & Paramètres](#15-raccourcis-clavier--paramètres)
 16. [FAQ & Dépannage Avancé](#16-faq--dépannage-avancé)
-17. [Notes de Version (v1.0.0-rc.5 & Historique)](#17-notes-de-version-v100-rc5--historique)
+17. [Notes de Version (v1.0.0-rc.6 & Historique)](#17-notes-de-version-v100-rc6--historique)
 
 ---
 
@@ -504,7 +504,14 @@ Accessibles depuis le menu **Déclaration** :
 
 ---
 
-## 17. Notes de Version (v1.0.0-rc.5 & Historique)
+## 17. Notes de Version (v1.0.0-rc.6 & Historique)
+
+### 17.0 Version 1.0.0-rc.6 (Release Candidate 6 — Module Recouvrement & Contentieux Complet, Palette Ctrl+K & UX)
+* **Module Recouvrement & Contentieux (Trésorerie → ⚖️ Recouvrement & Contentieux…)** :
+  * **Conformité juridique tunisienne (Loi n° 2024-41 / BCT / Code de Commerce)** : gestion dédiée des **Chèques impayés** (N° normalisé 7 chiffres, classification automatique `CNP / ANR` Art. 410 ter vs `Papillon de rejet` Art. 410 bis, seuil pénal > 5 000 DT & plafond 30 000 DT post-02/02/2025, suivi préavis BCT 7 jours ouvrables, prescriptions 6 mois / 3 ans / 15 ans) et des **Traites impayées** (Avis, Protêt Huissier, Injonction de payer, prescriptions 1 an / 3 ans).
+  * **Workflow guidé cliquable (6 étapes)** (`Impayé → Relance → MDM → Amiable / SRC → Judiciaire → Réglé`), **intérêts légaux BCT (8 %/an)** titre par titre avec décompte complet, **multi-paiements & remises** avec annulation titre par titre, synchronisation automatique avec les factures de vente et `CpDocument`, **échéanciers structurés** avec détection automatique de **rupture d'accord**, **relances WhatsApp / SMS / E-mail (FR / AR / Bilingue)** et **15 modèles PDF A4 officiels** (dont Quittance et **Attestations de paiement FR / AR `شهادة خلاص` / Bilingue** multi-sociétés avec aperçu A4 natif).
+  * **Pilotage, Inventaire physique & Qualité** : Tableau de bord KPI cliquable (Interne vs SRC vs Judiciaire + graphique encaissements 6 mois), **inventaire physique par boîte** (pointage 7 chiffres, correction 1 clic, **PV d'inventaire A4**), sorties/retours pour signature certificat (alerte ≥ 3 j), **remises en caisse** avec validation agent & bordereau PDF, **export Excel Balance âgée** (4 feuilles), paramètres configurables par société, anti-doublon strict `(N° titre + Banque + Débiteur)` et **audit de cohérence en 1 clic** avec journal dédié.
+* **Productivité globale & Ergonomie** : **Palette globale rapide `Ctrl+K`** (Factures, Tiers, Salariés, Loyers, Recouvrement), badge proactif d'alertes Recouvrement dans la barre d'état principale, effacement automatique de `0,000` à la saisie dans les champs numériques (`MoneySpinBox`), compatibilité `pypdf 7.0.0` et **380+ tests automatisés verts**.
 
 ### 17.1 Version 1.0.0-rc.5 (Release Candidate 5 — Audit intégral des logiques métier : 47 correctifs)
 * **Fiscalité mensuelle & Facturation** : conservation des bases d'avoirs achat importés en négatif, séparation `ventes_suspens`/`ventes_export` et synchronisation automatique du Timbre Fiscal et du Classeur1, TCL Export à `0,1 %` dans `calculate_total()`, plafond d'avance TFP basé sur **N-1** (Décret 2009-292), proratisation FODEC multi-taux et bornage `>= 0`, validation autorisant la TVA négative en cas d'avoirs majoritaires.

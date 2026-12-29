@@ -285,7 +285,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-rc.5"
+            APP_VERSION = "1.0.0-rc.6"
         try:
             import PySide6
             qt_ver = PySide6.__version__
@@ -360,7 +360,7 @@ class AboutDialog(QDialog):
         try:
             from constants import APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-rc.5"
+            APP_VERSION = "1.0.0-rc.6"
 
         vl = QVBoxLayout(self)
         vl.setSpacing(12)
@@ -462,18 +462,18 @@ class AboutDialog(QDialog):
         pl.addWidget(pres_view)
         tabs.addTab(tab_pres, tr("📌 Présentation"))
 
-        # Onglet 2 : Nouveautés v1.0.0-rc.5
+        # Onglet 2 : Nouveautés v1.0.0-rc.6
         tab_news = QWidget()
         nl = QVBoxLayout(tab_news)
         nl.setContentsMargins(12, 12, 12, 12)
         news_view = QTextBrowser()
         news_view.setStyleSheet(pres_view.styleSheet())
         news_view.setHtml(
-            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-rc.5 :')}</b></p>"
+            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-rc.6 :')}</b></p>"
             "<ul>"
-            f"<li><b>{tr('Audit complet & Durcissement Fiscal, Paie et TEJ')}</b> — {tr('Correction de 34 points d’audit (avoirs TVA sans double comptage, rectificatives en chaîne, anti-collision TEJ par fournisseur, préservation TVA FODEC, taux RS fournisseur, liquidation Paie 13/14 mois, CSS manuelle Formule 2, ANXEMP_1 aligné sur RECAP).')}</li>"
-            f"<li><b>{tr('Clôture Annuelle, Immobilisations Auto & Auto-Backup')}</b> — {tr('Check-list de clôture annuelle (Pilotage), création en 1 clic d’une fiche Immobilisation depuis une facture d’achat, suivi cumulé des RS partielles, cohérence timbre 1 DT sur loyers produits, et sauvegarde automatique .gdbackup v2.1 avec rotation.')}</li>"
-            f"<li><b>{tr('Sécurité, Consultation & Qualité Continue')}</b> — {tr('Chiffrement Fernet du mot de passe réseau PG, réinitialisation SMTP réparée, mode consultation étendu à tous les dialogues, export Excel (.xlsx) du journal d’audit, CI GitHub Actions et 369 tests verts.')}</li>"
+            f"<li><b>{tr('Module Recouvrement & Contentieux Complet (Tunisie)')}</b> — {tr('Gestion complète des créances, chèques impayés (Loi n° 2024-41, CNP/ANR vs Papillon de rejet, préavis BCT 7 j, prescriptions), traites impayées (Protêt, Injonction), workflow guidé 6 étapes cliquables, intérêts légaux BCT (8 %/an), multi-paiements, annulation titre par titre, échéanciers & rupture d’accord, relances WhatsApp/SMS/E-mail FR/AR, attestations FR/AR/Bilingue, inventaire physique 7 chiffres, remises en caisse, export Excel Balance âgée et audit 1 clic.')}</li>"
+            f"<li><b>{tr('Palette globale Ctrl+K, Alertes Accueil & Ergonomie Saisie')}</b> — {tr('Recherche globale rapide Ctrl+K sur toute l’application (Factures, Tiers, Salariés, Loyers, Recouvrement), badge proactif d’alertes Recouvrement dans la barre d’état, et effacement automatique du 0,000 à la saisie des montants (MoneySpinBox).')}</li>"
+            f"<li><b>{tr('Fiabilité, CI & Qualité Continue')}</b> — {tr('Compatibilité pypdf 7.0.0, contre-audit complet (17 points corrigés), permissions granulaires et plus de 380 tests automatisés verts.')}</li>"
             "</ul>"
         )
         nl.addWidget(news_view)

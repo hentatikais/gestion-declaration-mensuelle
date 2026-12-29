@@ -937,9 +937,9 @@ class _GlobalFormOptimizer:
     def install(cls, app: QApplication) -> None:
         if app is None or cls._instance is not None:
             return
-        from PySide6.QtCore import QEvent, QObject, Qt
+        from PySide6.QtCore import QEvent, QObject, Qt, QTimer
         from PySide6.QtGui import QKeyEvent
-        from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QDialog, QDoubleSpinBox, QMainWindow
+        from PySide6.QtWidgets import QAbstractSpinBox, QComboBox, QDialog, QDoubleSpinBox, QLineEdit, QMainWindow, QSpinBox
 
         class _Filter(QObject):
             def eventFilter(self, watched, event):
@@ -949,7 +949,24 @@ class _GlobalFormOptimizer:
                         if not watched.hasFocus():
                             event.ignore()
                             return True
+                elif et == QEvent.Type.FocusIn:
+                    if isinstance(watched, (QDoubleSpinBox, QSpinBox)):
+                        if event.reason() == Qt.FocusReason.MouseFocusReason:
+                            watched.setProperty("_select_on_mouse_release", True)
+                        QTimer.singleShot(0, watched, lambda w=watched: w.selectAll() if w.hasFocus() else None)
+                elif et == QEvent.Type.MouseButtonRelease:
+                    parent_sb = watched.parent() if isinstance(watched, QLineEdit) else watched
+                    if isinstance(parent_sb, (QDoubleSpinBox, QSpinBox)) and parent_sb.property("_select_on_mouse_release"):
+                        parent_sb.setProperty("_select_on_mouse_release", False)
+                        QTimer.singleShot(0, parent_sb, lambda w=parent_sb: w.selectAll() if w.hasFocus() else None)
                 elif et == QEvent.Type.KeyPress:
+                    if isinstance(watched, (QDoubleSpinBox, QSpinBox)):
+                        txt = event.text()
+                        if txt and (txt.isdigit() or txt == "-"):
+                            le = watched.lineEdit()
+                            if le is not None and not le.hasSelectedText() and watched.value() == 0:
+                                if watched.cleanText().strip() == watched.textFromValue(0).strip():
+                                    watched.selectAll()
                     if isinstance(watched, QDoubleSpinBox) and event.text() == ".":
                         dec_sep = watched.locale().decimalPoint()
                         if dec_sep and dec_sep != ".":

@@ -1411,6 +1411,14 @@ class DatabaseManager:  # noqa: SIM115
             ("contrats_location", "sens_contrat", "VARCHAR(20) DEFAULT 'CHARGE'"),
             ("contrats_location", "soumis_tva", "BOOLEAN DEFAULT FALSE"),
             ("contrats_location", "taux_tva", "FLOAT DEFAULT 19.0"),
+            ("dossiers_recouvrement", "traites_impayees_json", "TEXT"),
+            ("dossiers_recouvrement", "cheques_impayes_json", "TEXT"),
+            ("dossiers_recouvrement", "paiements_json", "TEXT"),
+            ("dossiers_recouvrement", "echeancier_json", "TEXT"),
+            ("dossiers_recouvrement", "remises_accordees", "FLOAT DEFAULT 0.0"),
+            ("dossiers_recouvrement", "suivi_physique_json", "TEXT"),
+            ("dossiers_recouvrement", "remises_caisse_json", "TEXT"),
+            ("dossiers_recouvrement", "audit_log_json", "TEXT"),
         ]
         # Cache des colonnes existantes par table pour ne migrer et ne logger en INFO
         # que les colonnes réellement ajoutées (supprime le bruit DDL à chaque démarrage)

@@ -80,8 +80,36 @@ class MoneySpinBox(QDoubleSpinBox):
         self.setGroupSeparatorShown(True)
         self.setAlignment(Qt.AlignmentFlag.AlignRight)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._select_on_mouse_release: bool = False
+        if self.lineEdit() is not None:
+            self.lineEdit().installEventFilter(self)
         if suffix:
             self.setSuffix(suffix)
+
+    def _select_all_text(self) -> None:
+        if self.hasFocus():
+            self.selectAll()
+
+    def eventFilter(self, watched, event) -> bool:
+        from PySide6.QtCore import QEvent
+        if watched is self.lineEdit() and event.type() == QEvent.Type.MouseButtonRelease:
+            if self._select_on_mouse_release:
+                self._select_on_mouse_release = False
+                self.selectAll()
+        return super().eventFilter(watched, event)
+
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        from PySide6.QtCore import QTimer
+        if event.reason() == Qt.FocusReason.MouseFocusReason:
+            self._select_on_mouse_release = True
+        QTimer.singleShot(0, self._select_all_text)
+
+    def mouseReleaseEvent(self, event) -> None:
+        super().mouseReleaseEvent(event)
+        if self._select_on_mouse_release:
+            self._select_on_mouse_release = False
+            self.selectAll()
 
     def decimal_value(self) -> Decimal:
         """Retourne la valeur courante en Decimal exactement quantifié."""
@@ -92,8 +120,16 @@ class MoneySpinBox(QDoubleSpinBox):
         self.setValue(float(to_decimal(value, decimals=self.decimals())))
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
+        txt = event.text()
+        # Si le champ affiche encore le zéro formaté par défaut (ex. "0,000") sans sélection,
+        # le remplacer automatiquement dès la frappe d'un chiffre ou du signe '-'.
+        if txt and (txt.isdigit() or txt == "-"):
+            le = self.lineEdit()
+            if le is not None and not le.hasSelectedText() and self.value() == 0.0:
+                if self.cleanText().strip() == self.textFromValue(0.0).strip():
+                    self.selectAll()
         # Permettre la saisie du point '.' au pavé numérique même avec QLocale français
-        if event.text() == ".":
+        if txt == ".":
             dec_sep = self.locale().decimalPoint()
             if dec_sep and dec_sep != ".":
                 mapped = QKeyEvent(

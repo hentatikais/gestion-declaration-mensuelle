@@ -1,4 +1,4 @@
-# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-rc.5 (Qt Edition)
+# 📖 Complete User Guide & Reference Manual — GestionDéclarations v1.0.0-rc.6 (Qt Edition)
 
 > **Target Audience:** Accountants, financial managers, accounting firms, and business owners in Tunisia.  
 > **Scope:** Monthly DGI tax declarations (VAT, Withholding Tax, TFP, FOPROLOS, TCL, Excise Duty, Other Turnover Taxes, Stamp Duty), Purchase/Sales Invoicing, Payments, Lease Contracts, TEJ Platform (XML / Import / Reconciliation), Multi-role Third-Party Directory, Payroll (CNSS · IRPP · CSS), IRPP / Corporate Tax & Provisional Installments, Annual Dashboard, and Accounting Exports.
@@ -23,7 +23,7 @@
 14. [Standard Monthly Workflow (Accounting Checklist)](#14-standard-monthly-workflow-accounting-checklist)
 15. [Keyboard Shortcuts & Settings](#15-keyboard-shortcuts--settings)
 16. [FAQ & Advanced Troubleshooting](#16-faq--advanced-troubleshooting)
-17. [Release Notes (v1.0.0-rc.5 & History)](#17-release-notes-v100-rc5--history)
+17. [Release Notes (v1.0.0-rc.6 & History)](#17-release-notes-v100-rc6--history)
 
 ---
 
@@ -472,7 +472,14 @@ Accessible from the **Declaration** menu:
 
 ---
 
-## 17. Release Notes (v1.0.0-rc.5 & History)
+## 17. Release Notes (v1.0.0-rc.6 & History)
+
+### 17.0 Version 1.0.0-rc.6 (Complete Debt Collection & Litigation Module, Global Ctrl+K Palette & UX)
+* **Debt Collection & Litigation Module (Treasury → ⚖️ Debt Collection & Litigation…)**:
+  * **Tunisian Legal Compliance (Law No. 2024-41 / BCT / Commercial Code)**: dedicated **Bounced Cheques** tracking (7-digit normalized number, automatic `CNP / ANR` Art. 410 ter vs `Rejection Slip` Art. 410 bis classification, 5,000 DT penal threshold & 30,000 DT post-02/02/2025 cap, 7-business-day BCT notice tracking, 6m / 3y / 15y statutes of limitation) and **Unpaid Bills of Exchange** (Notice, Bailiff Protest, Payment Injunction, 1y / 3y statutes).
+  * **6-Step Clickable Guided Workflow**, automatic **8%/year BCT legal interest** per title with complete breakdown, **multi-payments & discounts** with title-by-title cancellation and automatic sync to linked Sales Invoices & `CpDocument`, **structured payment schedules** with automatic **agreement default detection**, **WhatsApp / SMS / Email reminders (FR / AR / Bilingual)**, and **15 official A4 PDF templates** (including Payment Receipts and multi-company **FR / AR / Bilingual Payment Certificates** with native A4 Print Preview).
+  * **Analytics, Physical Inventory & Data Quality**: clickable KPI Dashboard (Internal vs SRC vs Judicial + 6-month collections bar chart), **7-digit box physical inventory** with 1-click location fix and **A4 Inventory PV**, certificate signature checkout tracking (≥ 3-day overdue alert), **cash deposit slips** with agent validation & PDF reprint, **4-sheet Aged Balance Excel export**, per-company configurable parameters, strict duplicate check `(Title # + Bank + Debtor)`, and **1-click consistency audit** with dedicated audit log.
+* **Global Productivity & UX**: **Global `Ctrl+K` Command Palette** across Invoices, Third Parties, Employees, Leases, and Debt Collection, proactive Collection alert badge in the main status bar, automatic `0.000` clear on numeric amount input (`MoneySpinBox`), `pypdf 7.0.0` compatibility, and **380+ passing automated tests**.
 
 ### 17.1 Version 1.0.0-rc.5 (Release Candidate 5 — Full Business Logic Audit: 47 Fixes)
 * **Monthly Tax & Invoicing**: preserved negative purchase credit-note bases on reload, `ventes_suspens`/`ventes_export` separation + automatic stamp duty & Classeur1 sync, Export TCL at `0.1%` in `calculate_total()`, TFP training advance ceiling based on **N-1** (Decree 2009-292), multi-rate FODEC proration and non-negative guard, and valid negative VAT when credit notes exceed invoices.

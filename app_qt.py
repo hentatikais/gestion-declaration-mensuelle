@@ -536,12 +536,14 @@ class MainWindowQt(QMainWindow):
         m_emp_docs.addAction(act("🧾 Attestation des Salaires Déclarés (CNSS P 02)…", lambda: self._open_documents_salaries(3), icon="🧾"))
         m_emp_docs.addAction(act("✍️ Attestation de Travail (FR / شهادة عمل)…", lambda: self._open_documents_salaries(4), icon="✍️"))
 
-        # ── 4. Trésorerie (Moyens de paiement & Loyers) ───────────────────
+        # ── 4. Trésorerie (Moyens de paiement, Loyers & Recouvrement) ────
         m_treso = mb.addMenu(tr("Trésorerie"))
         m_treso.addAction(act("Moyens de paiement (Chèques · Espèces · Traites · Virements)…", self._open_cheque_printer, icon="💳"))
         m_treso.addSeparator()
         m_treso.addAction(act("🏠 Contrats de Location (Charges & Produits)…", self._open_contrats_location, icon="🏠"))
         m_treso.addAction(act("📅 Échéancier & Règlements des Loyers…", self._open_echeancier_loyers, icon="📅"))
+        m_treso.addSeparator()
+        m_treso.addAction(act("Recouvrement & Contentieux (Débiteurs · Huissiers · Maîtres)…", self._open_recouvrement, icon="⚖️"))
 
         # ── 5. Tiers (Fichier Tiers & États Retenues) ─────────────────────
         m_tiers = mb.addMenu(tr("Tiers"))
@@ -565,6 +567,7 @@ class MainWindowQt(QMainWindow):
         m_pil.addAction(act("✅ Check-list de clôture annuelle…", self._open_cloture_annuelle, icon="✅"))
         m_pil.addAction(act("📅 Calendrier des échéances fiscales…", self._open_echeances_fiscales, icon="📅"))
         m_pil.addAction(act("🔍 Recherche globale factures (Ctrl+F)", self._open_global_search, "Ctrl+F", "🔍"))
+        m_pil.addAction(act("⚡ Palette globale rapide (Ctrl+K)", self._open_command_palette, "Ctrl+K", "⚡"))
 
         # ── 7. Administration (Paramètres, Utilisateurs & Outils) ─────────
         m_admin = mb.addMenu(tr("Administration"))
@@ -1962,6 +1965,24 @@ class MainWindowQt(QMainWindow):
             logger.error(f"_open_echeancier_loyers: {e}", exc_info=True)
             styled_critical(self, "Erreur", str(e))
 
+    def _open_recouvrement(self):
+        """Ouvre le module Recouvrement & Contentieux (Société ↔ Débiteur ↔ Recouvrement / Huissier / Maître)."""
+        from compat_bridge import require_feature
+        if not require_feature("reglements", self):
+            return
+        try:
+            soc_id = self._get_active_societe_id()
+            if not soc_id:
+                styled_warning(self, "Société requise", "Veuillez d'abord sélectionner une société.")
+                return
+            from recouvrement_dialog_qt import RecouvrementDialogQt
+            dlg = RecouvrementDialogQt(self, self.db_manager, societe_id=soc_id)
+            dlg.exec()
+            self._refresh_recouvrement_alertes_badge()
+        except Exception as e:
+            logger.error(f"_open_recouvrement: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
+
     def _open_irpp_is_acomptes(self):
         """Ouvre la gestion de l'IRPP, de l'IS et des 3 Acomptes Provisionnels."""
         from compat_bridge import require_feature
@@ -2731,6 +2752,16 @@ class MainWindowQt(QMainWindow):
         self._status_msg = QLabel("Prêt")
         self._status_msg.setStyleSheet("color:white;background:transparent;")
         sb.addWidget(self._status_msg)
+        self._btn_rec_alertes = QPushButton("")
+        self._btn_rec_alertes.setVisible(False)
+        self._btn_rec_alertes.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._btn_rec_alertes.setStyleSheet(
+            "QPushButton { background:#F59E0B; color:#1E293B; font-weight:700; "
+            "border-radius:10px; padding:2px 10px; font-size:8.5pt; border:none; }"
+            "QPushButton:hover { background:#FBBF24; }"
+        )
+        self._btn_rec_alertes.clicked.connect(self._open_recouvrement)
+        sb.addPermanentWidget(self._btn_rec_alertes)
         sb.addPermanentWidget(QLabel(""), 1)
         self._status_societe = StatusChip("🏢 ", "—")
         sb.addPermanentWidget(self._status_societe)
@@ -2818,6 +2849,7 @@ class MainWindowQt(QMainWindow):
         shortcuts = [
             ("Ctrl+S", self.save_current_declaration),
             ("Ctrl+P", self._menu_print_pdf),
+            ("Ctrl+K", self._open_command_palette),
             ("F5",     lambda: self.bridge.data_refreshed.emit()),
             ("F1",     self._show_help),
             ("Escape", self._on_escape),
@@ -2825,6 +2857,51 @@ class MainWindowQt(QMainWindow):
         for key, slot in shortcuts:
             sc = QShortcut(QKeySequence(key), self)
             sc.activated.connect(slot)
+
+    def _refresh_recouvrement_alertes_badge(self):
+        """Met à jour le badge proactif d'alertes Recouvrement dans la barre de statut."""
+        if not hasattr(self, "_btn_rec_alertes"):
+            return
+        soc_id = self._get_active_societe_id()
+        if not soc_id or not getattr(self, "db_manager", None):
+            self._btn_rec_alertes.setVisible(False)
+            return
+        try:
+            from models import DossierRecouvrement
+            from recouvrement_juridique import calculer_dashboard_recouvrement
+            with self._db_session() as session:
+                dossiers = session.query(DossierRecouvrement).filter_by(societe_id=soc_id).all()
+                dash = calculer_dashboard_recouvrement(dossiers)
+            nb_al = len(dash.get("alertes_globales") or [])
+            if nb_al > 0:
+                self._btn_rec_alertes.setText(f"⚖️ {nb_al} alerte(s) Recouvrement")
+                self._btn_rec_alertes.setToolTip("\n".join(dash["alertes_globales"][:8]))
+                self._btn_rec_alertes.setVisible(True)
+            else:
+                self._btn_rec_alertes.setVisible(False)
+        except Exception:
+            self._btn_rec_alertes.setVisible(False)
+
+    @Slot()
+    def _open_command_palette(self):
+        """Ouvre la palette globale rapide (Ctrl+K) sur Factures, Tiers, Salariés, Loyers & Recouvrement."""
+        try:
+            from recouvrement_p3_dialogs_qt import _GlobalCommandPaletteDialog
+            dlg = _GlobalCommandPaletteDialog(self, self.db_manager, societe_id=self._get_active_societe_id())
+            if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_action:
+                mod, _target_id = dlg.selected_action
+                if mod == "RECOUVREMENT":
+                    self._open_recouvrement()
+                elif mod == "TIERS":
+                    self._open_tiers_file()
+                elif mod == "PAIE":
+                    self._open_paie_dialog()
+                elif mod == "LOYERS":
+                    self._open_contrats_location()
+                elif mod == "FACTURES":
+                    self._nav_to("factures")
+        except Exception as e:
+            logger.error(f"_open_command_palette: {e}", exc_info=True)
 
     @Slot()
     def _on_escape(self):
@@ -3145,6 +3222,7 @@ class MainWindowQt(QMainWindow):
         mois = MOIS_NOMS.get(decl.mois, str(decl.mois))
         total = decl.calculate_total() if hasattr(decl, 'calculate_total') else (decl.montant_total or 0)
         self._status_societe.set_value(soc[:28])
+        self._refresh_recouvrement_alertes_badge()
         self._status_periode.set_value(f"{mois} {decl.annee}")
         self._status_total.set_value(f"{total:.3f} D")
         self._header_soc_lbl.setText(soc)

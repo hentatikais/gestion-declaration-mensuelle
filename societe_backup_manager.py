@@ -376,6 +376,30 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             for ch in session.query(ChargeDiverse).filter_by(societe_id=societe_id).all()
         ]
 
+        # 6b. Recouvrement & Contentieux (Dossiers + Documents)
+        from models import DocumentRecouvrement, DossierRecouvrement
+        recouvrement_list = []
+        for dos in session.query(DossierRecouvrement).filter_by(societe_id=societe_id).all():
+            dos_d = _model_to_dict(
+                dos,
+                exclude_cols=("id", "societe_id", "debiteur_tiers_id", "intervenant_tiers_id", "facture_vente_ids_json"),
+            )
+            if dos.debiteur_tiers_id in tier_to_bkid:
+                dos_d["_backup_debiteur_tiers_id"] = tier_to_bkid[dos.debiteur_tiers_id]
+            if dos.intervenant_tiers_id in tier_to_bkid:
+                dos_d["_backup_intervenant_tiers_id"] = tier_to_bkid[dos.intervenant_tiers_id]
+            try:
+                raw_fv_ids = json.loads(dos.facture_vente_ids_json or "[]")
+                if isinstance(raw_fv_ids, list):
+                    dos_d["_backup_fv_ids"] = [fv_to_bkid[int(fid)] for fid in raw_fv_ids if int(fid) in fv_to_bkid]
+            except Exception:
+                pass
+            dos_d["documents"] = [
+                _model_to_dict(doc, exclude_cols=("id", "dossier_id", "societe_id"))
+                for doc in session.query(DocumentRecouvrement).filter_by(dossier_id=dos.id).all()
+            ]
+            recouvrement_list.append(dos_d)
+
         # 7. RH : Grilles de salaires (lignes + versions), Barèmes primes, Augmentations, Congés
         all_grilles = session.query(GrilleSalaire).filter_by(societe_id=societe_id).all()
         grille_to_bkid: Dict[int, int] = {g.id: idx for idx, g in enumerate(all_grilles, start=1)}
@@ -481,6 +505,7 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             "etats_resultat_annuels": etats_res_list,
             "immobilisations": immos_list,
             "charges_diverses": charges_div_list,
+            "dossiers_recouvrement": recouvrement_list,
             "grilles_salaires": grilles_list,
             "baremes_primes": baremes_primes_list,
             "augmentations_salariales": augs_sal_list,
@@ -730,6 +755,10 @@ def restore_societe_complete(
                 session.query(_IM).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
             if "charges_diverses" in backup_data:
                 session.query(_CD).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "dossiers_recouvrement" in backup_data:
+                from models import DocumentRecouvrement as _DR, DossierRecouvrement as _DOS
+                session.query(_DR).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_DOS).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
             if "baremes_primes" in backup_data:
                 session.query(_BP).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
             if "grilles_salaires" in backup_data:
@@ -1115,6 +1144,36 @@ def restore_societe_complete(
             _coerce_dates(ChargeDiverse, ch_kw)
             ch_kw["societe_id"] = target_soc_id
             session.add(ChargeDiverse(**ch_kw))
+
+        # Recouvrement & Contentieux (Dossiers + Documents)
+        from models import DocumentRecouvrement, DossierRecouvrement
+        for dos_d in backup_data.get("dossiers_recouvrement", []):
+            dos_kw = _cols_only_top(
+                DossierRecouvrement,
+                dos_d,
+                extra_skip=("societe_id", "debiteur_tiers_id", "intervenant_tiers_id", "facture_vente_ids_json"),
+            )
+            _coerce_dates(DossierRecouvrement, dos_kw)
+            dos_kw["societe_id"] = target_soc_id
+            bk_deb = dos_d.get("_backup_debiteur_tiers_id")
+            if bk_deb and int(bk_deb) in tier_id_map:
+                dos_kw["debiteur_tiers_id"] = tier_id_map[int(bk_deb)]
+            bk_int = dos_d.get("_backup_intervenant_tiers_id")
+            if bk_int and int(bk_int) in tier_id_map:
+                dos_kw["intervenant_tiers_id"] = tier_id_map[int(bk_int)]
+            bk_fvs = dos_d.get("_backup_fv_ids")
+            if isinstance(bk_fvs, list):
+                remapped_fvs = [fv_id_map[int(bk)] for bk in bk_fvs if int(bk) in fv_id_map]
+                dos_kw["facture_vente_ids_json"] = json.dumps(remapped_fvs) if remapped_fvs else None
+            new_dos = DossierRecouvrement(**dos_kw)
+            session.add(new_dos)
+            session.flush()
+            for doc_d in dos_d.get("documents", []):
+                doc_kw = _cols_only_top(DocumentRecouvrement, doc_d, extra_skip=("dossier_id", "societe_id"))
+                _coerce_dates(DocumentRecouvrement, doc_kw)
+                doc_kw["dossier_id"] = new_dos.id
+                doc_kw["societe_id"] = target_soc_id
+                session.add(DocumentRecouvrement(**doc_kw))
 
         # RH : Grilles, Barèmes primes, Augmentations, Congés
         grille_id_map: Dict[int, int] = {}
