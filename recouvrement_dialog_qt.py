@@ -1488,6 +1488,8 @@ class _PaiementsEcheancierDialog(QDialog):
             # Synchroniser l'objet en mémoire
             self.dossier.paiements_json = d.paiements_json
             self.dossier.echeancier_json = d.echeancier_json
+            self.dossier.cheques_impayes_json = d.cheques_impayes_json
+            self.dossier.traites_impayees_json = d.traites_impayees_json
             self.dossier.montant_recouvre = d.montant_recouvre
             self.dossier.remises_accordees = d.remises_accordees
             self.dossier.statut = d.statut
@@ -1585,7 +1587,11 @@ class _PaiementsEcheancierDialog(QDialog):
             "remise_interets": ri,
             "annule": False,
         })
-        self._persist_to_db(sync_principal=mp if self._chk_sync_fact.isChecked() else 0.0, sync_titre=str(self._cb_titre.currentData() or ""))
+        do_sync = self._chk_sync_fact.isChecked()
+        self._persist_to_db(
+            sync_principal=mp if do_sync else 0.0,
+            sync_titre=str(self._cb_titre.currentData() or "") if do_sync else "",
+        )
         self._refresh_paiements_table()
         for sp in (self._sp_p_pr, self._sp_p_int, self._sp_p_fr, self._sp_rem_pr, self._sp_rem_int):
             sp.setValue(0.0)
@@ -2069,10 +2075,11 @@ class RecouvrementDialogQt(QDialog):
                 except Exception:
                     ech_l = []
 
-                from recouvrement_juridique import load_recouvrement_params
+                from recouvrement_juridique import DEFAULT_WORKFLOW_DELAYS, load_recouvrement_params
                 rec_params = load_recouvrement_params(self.societe_id)
+                delays_only: dict[str, int] = {k: int(rec_params[k]) for k in DEFAULT_WORKFLOW_DELAYS if k in rec_params}
                 reco = get_workflow_recommendation(
-                    dos_sel, cheques=ch_l, traites=tr_l, echeancier=ech_l, documents=docs, delays=rec_params
+                    dos_sel, cheques=ch_l, traites=tr_l, echeancier=ech_l, documents=docs, delays=delays_only
                 )
                 self._refresh_workflow_bar(reco)
 
@@ -2275,6 +2282,9 @@ class RecouvrementDialogQt(QDialog):
 
     @Slot()
     def _open_parametres(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         from recouvrement_p3_dialogs_qt import _ParametresRecouvrementDialog
         dlg = _ParametresRecouvrementDialog(self, societe_id=self.societe_id)
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.saved:
@@ -2322,7 +2332,7 @@ class RecouvrementDialogQt(QDialog):
                     date_document=date.today().isoformat(),
                     type_document="RELANCE_AMIABLE",
                     emetteur="SOCIETE",
-                    destinataire="DEBITEUR",
+                    destinataire=dlg.final_dest_role,
                     reference_piece=f"EMAIL:{dlg.final_to[:80]}",
                     objet=dlg.final_subject or f"E-mail envoyé ({dos_u.reference})",
                     montant_concerne=dos_u.reste_a_recouvrer,

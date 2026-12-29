@@ -173,7 +173,9 @@ class _DashboardRecouvrementDialog(QDialog):
             finally:
                 session.close()
 
-        stats = calculer_dashboard_recouvrement(dossiers)
+        from recouvrement_juridique import load_recouvrement_params
+        seuil_s = int(load_recouvrement_params(self.societe_id).get("seuil_sortie_j", 3))
+        stats = calculer_dashboard_recouvrement(dossiers, seuil_sortie_j=seuil_s)
 
         # KPI cliquables
         kpi_row = QHBoxLayout()
@@ -587,10 +589,12 @@ class _InventairePhysiqueDialog(QDialog):
                     st_txt,
                 ]):
                     self._tbl_mvt.setItem(r, c, QTableWidgetItem(v))
-            retards = detecter_sorties_en_retard(suivi, seuil_jours=3)
+            from recouvrement_juridique import load_recouvrement_params
+            seuil_s = int(load_recouvrement_params(self.societe_id).get("seuil_sortie_j", 3))
+            retards = detecter_sorties_en_retard(suivi, seuil_jours=seuil_s)
             if retards:
                 self._lbl_retard_mvt.setText(
-                    "🚨 RETARD SORTIE SIGNATURE (≥ 3 j) : "
+                    f"🚨 RETARD SORTIE SIGNATURE (≥ {seuil_s} j) : "
                     + " · ".join(f"{x['titre_ref']} chez {x['porteur']} ({x['jours_dehors']} j)" for x in retards)
                 )
                 self._lbl_retard_mvt.setVisible(True)
@@ -1118,7 +1122,9 @@ class _AuditCoherenceDialog(QDialog):
         try:
             from models import DossierRecouvrement
             dossiers = session.query(DossierRecouvrement).filter_by(societe_id=self.societe_id).all()
-            res = auditer_coherence_recouvrement(dossiers)
+            from recouvrement_juridique import load_recouvrement_params
+            seuil_s = int(load_recouvrement_params(self.societe_id).get("seuil_sortie_j", 3))
+            res = auditer_coherence_recouvrement(dossiers, seuil_sortie_j=seuil_s)
             self._lbl_score.setText(
                 f"Score de cohérence : {res['score_sante_pct']} %  ·  "
                 f"{res['nb_dossiers_audites']} dossier(s) audité(s)  ·  {res['nb_anomalies']} anomalie(s)"
@@ -1270,21 +1276,27 @@ class _ParametresRecouvrementDialog(QDialog):
         vl.addLayout(row)
 
     def _on_save(self):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
         from recouvrement_juridique import save_recouvrement_params
-        save_recouvrement_params(
-            {
-                "relance": self._sp_rel.value(),
-                "mdm": self._sp_mdm.value(),
-                "amiable_src": self._sp_src.value(),
-                "judiciaire": self._sp_jud.value(),
-                "contentieux_long": self._sp_long.value(),
-                "taux_bct_pct": self._sp_bct.value(),
-                "seuil_sortie_j": self._sp_sortie.value(),
-            },
-            societe_id=self.societe_id,
-        )
-        self.saved = True
-        self.accept()
+        try:
+            save_recouvrement_params(
+                {
+                    "relance": self._sp_rel.value(),
+                    "mdm": self._sp_mdm.value(),
+                    "amiable_src": self._sp_src.value(),
+                    "judiciaire": self._sp_jud.value(),
+                    "contentieux_long": self._sp_long.value(),
+                    "taux_bct_pct": self._sp_bct.value(),
+                    "seuil_sortie_j": self._sp_sortie.value(),
+                },
+                societe_id=self.societe_id,
+            )
+            self.saved = True
+            self.accept()
+        except Exception as e:
+            styled_critical(self, "Erreur sauvegarde paramètres", str(e))
 
 
 class _EmailRecouvrementDialog(QDialog):
@@ -1296,6 +1308,7 @@ class _EmailRecouvrementDialog(QDialog):
         self.dossier = dossier
         self.log_requested = False
         self.final_to = ""
+        self.final_dest_role = "DEBITEUR"
         self.final_subject = ""
         self.final_body = ""
         self.final_pdf = pdf_path
@@ -1397,6 +1410,11 @@ class _EmailRecouvrementDialog(QDialog):
     def _on_log(self):
         self.log_requested = True
         self.final_to = self._ed_to.text().strip()
+        if self._cb_dest.currentIndex() == 1:
+            t_int = str(getattr(self.dossier, "type_intervenant", None) or "SOCIETE_RECOUVREMENT")
+            self.final_dest_role = t_int if t_int in ("HUISSIER", "AVOCAT", "SOCIETE_RECOUVREMENT") else "SOCIETE_RECOUVREMENT"
+        else:
+            self.final_dest_role = "DEBITEUR"
         self.final_subject = self._ed_subj.text().strip()
         self.final_body = self._ed_body.toPlainText().strip()
         self.final_pdf = self._ed_pdf.text().strip()
@@ -1467,11 +1485,13 @@ class _GlobalCommandPaletteDialog(QDialog):
             q_rec = session.query(DossierRecouvrement)
             if self.societe_id:
                 q_rec = q_rec.filter_by(societe_id=self.societe_id)
-            for d in q_rec.order_by(DossierRecouvrement.id.desc()).limit(200).all():
+            rec_rows: list[Any] = q_rec.order_by(DossierRecouvrement.id.desc()).limit(200).all()
+            for d in rec_rows:
+                st_code = str(d.statut or "AMIABLE")
                 self._entries.append({
                     "module": "⚖️ Recouvrement",
                     "label": f"{d.reference} — {d.debiteur_nom}",
-                    "detail": f"Statut : {STATUT_LABELS.get(d.statut or 'AMIABLE', d.statut or '')}",
+                    "detail": f"Statut : {STATUT_LABELS.get(st_code, st_code)}",
                     "meta": _fmt_dt(d.reste_a_recouvrer),
                     "hay": f"recouvrement {d.reference} {d.debiteur_nom} {d.intervenant_nom or ''} {d.cheques_impayes_json or ''} {d.traites_impayees_json or ''}".lower(),
                     "action": ("RECOUVREMENT", int(d.id)),
@@ -1481,15 +1501,20 @@ class _GlobalCommandPaletteDialog(QDialog):
             q_t = session.query(Tiers)
             if self.societe_id:
                 q_t = q_t.filter((Tiers.societe_id == self.societe_id) | (Tiers.societe_id.is_(None)))
-            for t in q_t.order_by(Tiers.nom).limit(300).all():
-                is_sal = str(getattr(t, "type_tiers", "") or "").upper() in ("SALARIE", "EMPLOYE")
+            tiers_rows: list[Any] = q_t.order_by(Tiers.nom).limit(300).all()
+            for t in tiers_rows:
+                tt = getattr(t, "type_tiers", None)
+                tt_name = tt.name if hasattr(tt, "name") else str(tt or "")
+                tt_lbl = tt.value if hasattr(tt, "value") else tt_name
+                is_sal = bool(getattr(t, "is_salarie", False)) or tt_name.upper() in ("SALARIE", "EMPLOYE")
                 mod = "💼 Salarié" if is_sal else "👥 Tiers"
+                mf_cin = getattr(t, "identifiant_fiscal", None) or getattr(t, "cin", None) or "—"
                 self._entries.append({
                     "module": mod,
                     "label": str(t.nom or ""),
-                    "detail": f"MF/CIN : {getattr(t, 'identifiant', None) or getattr(t, 'matricule_fiscal', None) or '—'} · {getattr(t, 'type_tiers', '') or ''}",
+                    "detail": f"MF/CIN : {mf_cin} · {tt_lbl}",
                     "meta": str(getattr(t, "telephone", None) or "—"),
-                    "hay": f"{mod} {t.nom or ''} {getattr(t, 'identifiant', None) or ''} {getattr(t, 'telephone', None) or ''}".lower(),
+                    "hay": f"{mod} {t.nom or ''} {mf_cin} {tt_lbl} {getattr(t, 'telephone', None) or ''}".lower(),
                     "action": ("PAIE" if is_sal else "TIERS", int(t.id)),
                 })
 
@@ -1497,7 +1522,8 @@ class _GlobalCommandPaletteDialog(QDialog):
             q_fv = session.query(FactureVente)
             if self.societe_id:
                 q_fv = q_fv.filter_by(societe_id=self.societe_id)
-            for fv in q_fv.order_by(FactureVente.id.desc()).limit(250).all():
+            fv_rows: list[Any] = q_fv.order_by(FactureVente.id.desc()).limit(250).all()
+            for fv in fv_rows:
                 self._entries.append({
                     "module": "🧾 Facture Vente",
                     "label": str(fv.facture_numero or f"#{fv.id}"),
@@ -1510,7 +1536,8 @@ class _GlobalCommandPaletteDialog(QDialog):
             q_fa = session.query(FactureAchat)
             if self.societe_id:
                 q_fa = q_fa.filter_by(societe_id=self.societe_id)
-            for fa in q_fa.order_by(FactureAchat.id.desc()).limit(250).all():
+            fa_rows: list[Any] = q_fa.order_by(FactureAchat.id.desc()).limit(250).all()
+            for fa in fa_rows:
                 self._entries.append({
                     "module": "🛒 Facture Achat",
                     "label": str(fa.facture_numero or f"#{fa.id}"),
@@ -1524,17 +1551,23 @@ class _GlobalCommandPaletteDialog(QDialog):
             q_cl = session.query(ContratLocation)
             if self.societe_id:
                 q_cl = q_cl.filter_by(societe_id=self.societe_id)
-            for cl in q_cl.order_by(ContratLocation.id.desc()).limit(150).all():
+            cl_rows: list[Any] = q_cl.order_by(ContratLocation.id.desc()).limit(150).all()
+            for cl in cl_rows:
+                desig = str(getattr(cl, "designation_local", None) or f"Contrat #{cl.id}")
+                bailleur = str(getattr(cl, "bailleur_nom", None) or "")
+                adr_loc = str(getattr(cl, "adresse_local", None) or "")
+                det = " · ".join(x for x in (bailleur, adr_loc) if x) or "—"
                 self._entries.append({
                     "module": "🏠 Contrat Location",
-                    "label": str(getattr(cl, "reference", None) or getattr(cl, "designation_bien", None) or f"#{cl.id}"),
-                    "detail": str(getattr(cl, "designation_bien", None) or getattr(cl, "adresse_bien", None) or "—"),
-                    "meta": _fmt_dt(getattr(cl, "montant_mensuel", 0.0)),
-                    "hay": f"location loyer {getattr(cl, 'reference', '') or ''} {getattr(cl, 'designation_bien', '') or ''}".lower(),
+                    "label": desig,
+                    "detail": det,
+                    "meta": _fmt_dt(getattr(cl, "loyer_mensuel_ht", 0.0)),
+                    "hay": f"location loyer {desig} {bailleur} {adr_loc}".lower(),
                     "action": ("LOYERS", int(cl.id)),
                 })
-        except Exception:
-            pass
+        except Exception as e:
+            import logging
+            logging.getLogger(__name__).warning(f"_GlobalCommandPaletteDialog._load_index: {e}")
         finally:
             session.close()
 

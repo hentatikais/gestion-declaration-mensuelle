@@ -1227,6 +1227,7 @@ def effectuer_inventaire_boite(
 def calculer_dashboard_recouvrement(
     dossiers: list[Any],
     today: Optional[date] = None,
+    seuil_sortie_j: int = 3,
 ) -> dict[str, Any]:
     """Calcule les KPI globaux, l'encours Interne vs SRC, les encaissements des 6 derniers mois et les alertes proactives."""
     ref_today = today or date.today()
@@ -1308,8 +1309,8 @@ def calculer_dashboard_recouvrement(
                     f"[{ref}] 🏛️ Chèque n° {normaliser_numero_cheque(ch.get('numero'))} : ARP ({arp}) enregistrée mais non encore encaissée."
                 )
 
-        # Sorties signature en retard ≥ 3 j
-        for ret in detecter_sorties_en_retard(suivi, seuil_jours=3, today=ref_today):
+        # Sorties signature en retard ≥ seuil_sortie_j
+        for ret in detecter_sorties_en_retard(suivi, seuil_jours=seuil_sortie_j, today=ref_today):
             alertes_globales.append(
                 f"[{ref}] 📤 Sortie signature en retard ({ret['jours_dehors']} j) : {ret['titre_ref']} chez {ret['porteur']}."
             )
@@ -1338,6 +1339,7 @@ def calculer_dashboard_recouvrement(
 def auditer_coherence_recouvrement(
     dossiers: list[Any],
     today: Optional[date] = None,
+    seuil_sortie_j: int = 3,
 ) -> dict[str, Any]:
     """Audit de cohérence en 1 clic : statuts ↔ soldes, écarts paiements, doublons stricts, sorties retard, ruptures."""
     ref_today = today or date.today()
@@ -1412,9 +1414,9 @@ def auditer_coherence_recouvrement(
                 else:
                     seen_titres[sig] = ref
 
-        # 4. Sorties signature en retard ≥ 3 jours
+        # 4. Sorties signature en retard ≥ seuil_sortie_j
         suivi = _safe_json_loads(getattr(d, "suivi_physique_json", None), {})
-        for ret in detecter_sorties_en_retard(suivi, seuil_jours=3, today=ref_today):
+        for ret in detecter_sorties_en_retard(suivi, seuil_jours=seuil_sortie_j, today=ref_today):
             anomalies.append({
                 "severity": "MEDIUM",
                 "code": "SORTIE_SIGNATURE_RETARD",
@@ -1481,48 +1483,33 @@ DEFAULT_RECOUVREMENT_PARAMS: dict[str, Any] = {
 
 
 def load_recouvrement_params(societe_id: Optional[int] = None) -> dict[str, Any]:
-    """Charge les paramètres Recouvrement (délais workflow, taux BCT %, seuil sortie signature) depuis `app_state.json`."""
-    import json
-    import os
+    """Charge les paramètres Recouvrement (délais workflow, taux BCT %, seuil sortie signature) depuis `config_manager`."""
+    from config_manager import get_app_config
     params = dict(DEFAULT_RECOUVREMENT_PARAMS)
-    state_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_state.json")
     try:
-        if os.path.exists(state_path):
-            with open(state_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            key = f"recouvrement_params_{societe_id}" if societe_id else "recouvrement_params"
-            saved = data.get(key) or data.get("recouvrement_params") or {}
-            if isinstance(saved, dict):
-                for k in DEFAULT_RECOUVREMENT_PARAMS:
-                    if k in saved and saved[k] is not None:
-                        params[k] = float(saved[k]) if k == "taux_bct_pct" else int(saved[k])
+        data = get_app_config()
+        key = f"recouvrement_params_{societe_id}" if societe_id else "recouvrement_params"
+        saved = data.get(key) or data.get("recouvrement_params") or {}
+        if isinstance(saved, dict):
+            for k in DEFAULT_RECOUVREMENT_PARAMS:
+                if k in saved and saved[k] is not None:
+                    params[k] = float(saved[k]) if k == "taux_bct_pct" else int(saved[k])
     except Exception:
         pass
     return params
 
 
 def save_recouvrement_params(params: dict[str, Any], societe_id: Optional[int] = None) -> None:
-    """Enregistre les paramètres Recouvrement dans `app_state.json`."""
-    import json
-    import os
-    state_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app_state.json")
-    data: dict[str, Any] = {}
-    try:
-        if os.path.exists(state_path):
-            with open(state_path, "r", encoding="utf-8") as f:
-                loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    data = loaded
-    except Exception:
-        data = {}
+    """Enregistre les paramètres Recouvrement via `config_manager` (`%APPDATA%/GestionDeclarations/app_state.json`)."""
+    from config_manager import get_app_config, save_app_config
+    data = get_app_config()
     clean = dict(DEFAULT_RECOUVREMENT_PARAMS)
     for k in DEFAULT_RECOUVREMENT_PARAMS:
         if k in params and params[k] is not None:
             clean[k] = round(float(params[k]), 3) if k == "taux_bct_pct" else max(1, int(params[k]))
     key = f"recouvrement_params_{societe_id}" if societe_id else "recouvrement_params"
     data[key] = clean
-    with open(state_path, "w", encoding="utf-8") as f:
-        json.dump(data, f, ensure_ascii=False, indent=2)
+    save_app_config(data)
 
 
 def synchroniser_paiement_factures_et_titres(
@@ -1533,8 +1520,9 @@ def synchroniser_paiement_factures_et_titres(
     titre_ref: str = "",
 ) -> dict[str, Any]:
     """Synchronise un paiement Recouvrement vers :
-      1. Les factures de vente liées (`FactureVente.montant_paye` / `statut`), du plus ancien au plus récent.
-      2. Les chèques / traites liés dans `CpDocument` si `titre_ref` correspond à un titre impayé du dossier.
+      1. Les factures de vente liées (`FactureVente.montant_paye` / `date_paiement`), du plus ancien au plus récent.
+      2. Les chèques / traites liés dans `CpDocument` si `titre_ref` correspond exactement à un titre impayé du dossier
+         et que le cumul réglé sur ce titre couvre son montant.
     """
     from models import CpDocument, FactureVente
 
@@ -1562,40 +1550,44 @@ def synchroniser_paiement_factures_et_titres(
                 continue
             imput = round(min(du_fv, restant), 3)
             fv.montant_paye = round(paye + imput, 3)
-            if (ttc - float(fv.montant_paye)) <= 0.005:
-                if hasattr(fv, "statut_paiement"):
-                    fv.statut_paiement = "Payée"
-                elif hasattr(fv, "statut"):
-                    fv.statut = "Payée"
-            else:
-                if hasattr(fv, "statut_paiement"):
-                    fv.statut_paiement = "Partiellement payée"
-                elif hasattr(fv, "statut"):
-                    fv.statut = "Partiellement payée"
+            fv.date_paiement = date.today()
             restant = round(restant - imput, 3)
             montant_impute = round(montant_impute + imput, 3)
             factures_maj += 1
 
-    # 2. Mise à jour du statut dans CpDocument si un chèque ou une traite précis est visé
+    # 2. Mise à jour du statut dans CpDocument uniquement si correspondance exacte du numéro ET titre intégralement réglé
     t_ref = (titre_ref or "").strip()
     if t_ref:
+        paiements_all = _safe_json_loads(getattr(dossier, "paiements_json", None), [])
+        cumul_par_titre = synthetiser_paiements(paiements_all).get("par_titre", {})
+        cumul_tref = round(float(cumul_par_titre.get(t_ref, montant_principal_paye) or 0.0), 3)
         for field, t_type in (("cheques_impayes_json", "cheque"), ("traites_impayees_json", "traite")):
             items = _safe_json_loads(getattr(dossier, field, None), [])
             changed_items = False
             for it in items:
                 num = str(it.get("numero") or "").strip()
-                if num and num in t_ref:
-                    cp_id = it.get("cp_doc_id")
-                    if cp_id:
-                        cp_doc: Any = session.get(CpDocument, int(cp_id))
-                        if cp_doc is not None and hasattr(cp_doc, "statut"):
-                            cp_doc.statut = "encaisse" if t_type == "cheque" else "paye"
-                            titres_maj += 1
-                    if t_type == "cheque":
-                        it["statut_cheque"] = "PAYE"
-                    else:
-                        it["statut"] = "PAYE"
-                    changed_items = True
+                if not num:
+                    continue
+                # Correspondance délimitée exacte (ex. "Chèque n° 0001234 (...)" ou "Traite n° TR-1 (...)")
+                pat = rf"(?:^|\s|n°\s*){re.escape(num)}(?:\s|\(|$)"
+                if re.search(pat, t_ref):
+                    mnt_titre = round(float(it.get("montant") or 0.0), 3)
+                    if mnt_titre <= 0.005 or cumul_tref + 0.005 >= mnt_titre:
+                        cp_id = it.get("cp_doc_id")
+                        if cp_id:
+                            cp_doc: Any = session.get(CpDocument, int(cp_id))
+                            if (
+                                cp_doc is not None
+                                and getattr(cp_doc, "societe_id", None) in (societe_id, None)
+                                and hasattr(cp_doc, "statut")
+                            ):
+                                cp_doc.statut = "encaisse" if t_type == "cheque" else "paye"
+                                titres_maj += 1
+                        if t_type == "cheque":
+                            it["statut_cheque"] = "PAYE"
+                        else:
+                            it["statut"] = "PAYE"
+                        changed_items = True
             if changed_items:
                 import json
                 setattr(dossier, field, json.dumps(items, ensure_ascii=False))
@@ -1760,17 +1752,18 @@ def exporter_portefeuille_recouvrement_excel(
         if c_i >= 5:
             cell.number_format = num_fmt
 
+    from openpyxl.utils import get_column_letter
     for ws in (ws1, ws2, ws3, ws4):
-        for col in ws.columns:
+        for col_idx, col in enumerate(ws.columns, 1):
             max_len = max((len(str(c.value or "")) for c in col), default=10)
-            ws.column_dimensions[col[0].column_letter].width = min(42, max(12, max_len + 3))
+            ws.column_dimensions[get_column_letter(col_idx)].width = min(42, max(12, max_len + 3))
 
     wb.save(output_path)
     return output_path
 
 
 def build_mailto_url(destinataire_email: str, objet: str, corps: str) -> str:
-    """Construit une URL `mailto:` encodée proprement pour le client de messagerie par défaut."""
+    """Construit une URL `mailto:` encodée proprement (conserve `@` pour Outlook/Windows)."""
     from urllib.parse import quote
     to_addr = (destinataire_email or "").strip()
-    return f"mailto:{quote(to_addr)}?subject={quote(objet or '')}&body={quote(corps or '')}"
+    return f"mailto:{quote(to_addr, safe='@.,;+')}?subject={quote(objet or '')}&body={quote(corps or '')}"

@@ -665,6 +665,6 @@ def test_ameliorations_sync_excel_params_et_mailto(rec_db, tmp_path):
         assert ws_bal.max_row >= 3  # header + 1 dossier + total
 
         url = build_mailto_url("client@test.tn", "Relance REC-SYNC-01", "Bonjour")
-        assert url.startswith("mailto:client%40test.tn?subject=")
+        assert url.startswith("mailto:client@test.tn?subject=")
     finally:
         s.close()

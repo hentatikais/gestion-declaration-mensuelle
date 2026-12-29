@@ -2849,7 +2849,6 @@ class MainWindowQt(QMainWindow):
         shortcuts = [
             ("Ctrl+S", self.save_current_declaration),
             ("Ctrl+P", self._menu_print_pdf),
-            ("Ctrl+K", self._open_command_palette),
             ("F5",     lambda: self.bridge.data_refreshed.emit()),
             ("F1",     self._show_help),
             ("Escape", self._on_escape),
@@ -2868,10 +2867,11 @@ class MainWindowQt(QMainWindow):
             return
         try:
             from models import DossierRecouvrement
-            from recouvrement_juridique import calculer_dashboard_recouvrement
+            from recouvrement_juridique import calculer_dashboard_recouvrement, load_recouvrement_params
+            seuil_s = int(load_recouvrement_params(soc_id).get("seuil_sortie_j", 3))
             with self._db_session() as session:
                 dossiers = session.query(DossierRecouvrement).filter_by(societe_id=soc_id).all()
-                dash = calculer_dashboard_recouvrement(dossiers)
+                dash = calculer_dashboard_recouvrement(dossiers, seuil_sortie_j=seuil_s)
             nb_al = len(dash.get("alertes_globales") or [])
             if nb_al > 0:
                 self._btn_rec_alertes.setText(f"⚖️ {nb_al} alerte(s) Recouvrement")
@@ -2895,7 +2895,7 @@ class MainWindowQt(QMainWindow):
                 elif mod == "TIERS":
                     self._open_tiers_file()
                 elif mod == "PAIE":
-                    self._open_paie_dialog()
+                    self._open_paie_mensuelle()
                 elif mod == "LOYERS":
                     self._open_contrats_location()
                 elif mod == "FACTURES":
