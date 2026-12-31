@@ -61,5 +61,5 @@ Nous recherchons des partenaires pour accompagner le passage en **v1.0 stable** 
 
 ## 📬 Contact & Dépôt
 
-- **Dépôt GitHub & Releases** : https://github.com/hentatikais/gestion-declaration-mensuelle
+- **Dépôt GitHub & Releases** : https://github.com/hentatikais/gestion-erp-tunisie
 - **Documentation complète** : [GUIDE_UTILISATION.md](GUIDE_UTILISATION.md) · [ARCHITECTURE.md](ARCHITECTURE.md) · [CONTRIBUTING.md](CONTRIBUTING.md)

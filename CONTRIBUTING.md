@@ -13,8 +13,8 @@ Que vous soyez **développeur Python/Qt**, **expert-comptable / comptable** (ret
 - **Outils optionnels (build release)** : `nuitka`, `.NET SDK 8` + `vpk` (Velopack), `Inno Setup 6`
 
 ```powershell
-git clone https://github.com/hentatikais/gestion-declaration-mensuelle.git
-cd gestion-declaration-mensuelle
+git clone https://github.com/hentatikais/gestion-erp-tunisie.git
+cd gestion-erp-tunisie
 pip install -r requirements_qt.txt
 python startup_fix_qt.py
 ```

@@ -247,7 +247,7 @@ APP_VERSION    = "1.9.0-beta.1"
 APP_NAME       = "GestionERP Tunisie"
 APP_ID         = "GestionDeclarations"
 APP_ORG        = "CinqEtoiles"
-GITHUB_REPO_URL = "https://github.com/hentatikais/gestion-declaration-mensuelle"
+GITHUB_REPO_URL = "https://github.com/hentatikais/gestion-erp-tunisie"
 
 # ── Réception des remarques / propositions utilisateurs (par mail) ────────────
 # Renseignez votre email destinataire (et optionnellement une clé Web3Forms ou
