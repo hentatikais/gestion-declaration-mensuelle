@@ -1,4 +1,4 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionERP Tunisie v1.9.0-beta.2 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionERP Tunisie v1.9.0-beta.3 (Édition Qt)
 
 > **Public cible :** Directions générales, commerciaux, responsables production, directions financières, comptables et cabinets d'expertise comptable en Tunisie.  
 > **Périmètre :** Suite ERP complète — **Gestion Commerciale, Stock & Production** (Devis, BC, BL/BR, Retours, Factures, Avoirs, CMUP/FIFO/LIFO, BOM/OF, Tarifs, Commissions, Remises en Banque), **Caisse Tactile (POS) Hors-Ligne & Liquidité Multi-Magasins**, **Comptabilité Générale (SCE Tunisie)**, **Déclarations Mensuelles DGI & TEJ**, **Paie & RH (CNSS · IRPP · CSS)**, **Moyens de paiement**, **Contrats de location** et **Recouvrement & Contentieux (Loi n° 2024-41)**. *(Anciennement GestionDéclarations.)*
@@ -23,8 +23,8 @@
 14. [Workflow Mensuel Type (Check-list Comptable)](#14-workflow-mensuel-type-check-list-comptable)
 15. [Raccourcis Clavier & Paramètres](#15-raccourcis-clavier--paramètres)
 16. [FAQ & Dépannage Avancé](#16-faq--dépannage-avancé)
-17. [Notes de Version (v1.9.0-beta.2 & Historique)](#17-notes-de-version-v190-beta1--historique)
-18. [Gestion Commerciale, Stock, Production, POS Tactile & Comptabilité SCE (Nouveautés v1.9.0-beta.2)](#18-gestion-commerciale-stock-production-pos-tactile--comptabilité-sce-nouveautés-v190-beta1)
+17. [Notes de Version (v1.9.0-beta.3 & Historique)](#17-notes-de-version-v190-beta1--historique)
+18. [Gestion Commerciale, Stock, Production, POS Tactile & Comptabilité SCE (Nouveautés v1.9.0-beta.3)](#18-gestion-commerciale-stock-production-pos-tactile--comptabilité-sce-nouveautés-v190-beta1)
 
 ---
 

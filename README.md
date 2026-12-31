@@ -1,4 +1,4 @@
-# 🏢 GestionERP Tunisie v1.9.0-beta.2 (Édition Qt)
+# 🏢 GestionERP Tunisie v1.9.0-beta.3 (Édition Qt)
 
 > **Suite ERP complète conforme à la réglementation tunisienne : Fiscalité DGI, Comptabilité Générale (SCE), Gestion Commerciale, Stock & Production, Caisse Tactile (POS) hors-ligne, Paie & RH, Moyens de paiement et Recouvrement.** *(Anciennement GestionDéclarations — identifiant technique `GestionDeclarations` conservé pour la compatibilité des bases et mises à jour Velopack.)*
 

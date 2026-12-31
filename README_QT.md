@@ -1,4 +1,4 @@
-# GestionERP Tunisie — Guide Technique Qt & Build (v1.9.0-beta.2)
+# GestionERP Tunisie — Guide Technique Qt & Build (v1.9.0-beta.3)
 
 > *Identifiant technique Velopack / AppData conservé : `GestionDeclarations` (rétrocompatibilité totale des bases `pgdata` et mises à jour).*
 
