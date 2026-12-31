@@ -14,6 +14,7 @@ from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Slot
 from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
     QDialog,
     QFrame,
     QGridLayout,
@@ -83,6 +84,8 @@ class PosCaisseDialogQt(QDialog):
         self._client_id: Optional[int] = None
         self._client_nom: str = "Client Comptoir"
         self._client_mf: str = ""
+        self._active_resto_cmd_id: Optional[int] = None
+        self._active_resto_table_nom: str = ""
         bind = get_pos_binding(self.societe_id, local_db_path=self.local_db_path)
         self._depot_id: Optional[int] = bind.get("depot_id")
         self._depot_nom: str = str(bind.get("depot_nom") or "Dépôt Principal")
@@ -147,6 +150,13 @@ class PosCaisseDialogQt(QDialog):
         btn_fac.setStyleSheet(btn_style("#059669"))
         btn_fac.clicked.connect(self._facturer_dernier_ticket)
         top.addWidget(btn_fac)
+
+        btn_tables = QPushButton("🍽️ Tables & Serveurs")
+        btn_tables.setMinimumHeight(44)
+        btn_tables.setToolTip("Encaisser une table ouverte ou valider les remises encaissées par les serveurs")
+        btn_tables.setStyleSheet(btn_style("#EA580C"))
+        btn_tables.clicked.connect(self._open_tables_remises_pos)
+        top.addWidget(btn_tables)
 
         self._btn_bind = QPushButton(f"🏢 {self._depot_nom} · {self._caisse_code}")
         self._btn_bind.setMinimumHeight(44)
@@ -517,6 +527,8 @@ class PosCaisseDialogQt(QDialog):
     def _clear_panier(self):
         self._panier.clear()
         self._montant_recu_str = ""
+        self._active_resto_cmd_id = None
+        self._active_resto_table_nom = ""
         self._refresh_panier_ui()
 
     def _current_total_ttc(self) -> float:
@@ -573,6 +585,22 @@ class PosCaisseDialogQt(QDialog):
                 "Décochez « Facture nominative A4 immédiate » pour encaisser en Ticket de Caisse (BL local).",
             )
             return
+        if self._active_resto_cmd_id is not None:
+            s_chk = self.db_manager.get_session()
+            if s_chk:
+                try:
+                    from models import CommandeTable
+                    cmd_chk: Any = s_chk.get(CommandeTable, self._active_resto_cmd_id)
+                    if cmd_chk is None or cmd_chk.statut not in ("OUVERTE", "ADDITION"):
+                        styled_warning(
+                            self,
+                            "Table déjà clôturée",
+                            f"La table « {self._active_resto_table_nom} » a déjà été encaissée ou clôturée par un autre poste.",
+                        )
+                        self._clear_panier()
+                        return
+                finally:
+                    s_chk.close()
         try:
             tck = enregistrer_ticket_caisse(
                 self.db_manager,
@@ -589,6 +617,35 @@ class PosCaisseDialogQt(QDialog):
             )
             tck["client_mf"] = self._client_mf
             self._last_ticket = tck
+            # Si le panier provenait d'une table ouverte Restauration, clôturer et libérer la table !
+            if self._active_resto_cmd_id is not None:
+                s_rt = self.db_manager.get_session()
+                if s_rt:
+                    try:
+                        from datetime import datetime as _dt
+                        from models import CommandeTable, LigneCommandeTable, TableRestaurant
+                        cmd_r: Any = s_rt.get(CommandeTable, self._active_resto_cmd_id)
+                        if cmd_r is not None:
+                            for l_r in s_rt.query(LigneCommandeTable).filter_by(commande_id=cmd_r.id).all():
+                                if l_r.statut_preparation != "ANNULE":
+                                    l_r.est_payee = True
+                                    l_r.statut_preparation = "SERVI"
+                            cmd_r.montant_paye = round(float(cmd_r.montant_paye or 0.0) + float(tck["total_ttc"]), 3)
+                            cmd_r.ticket_uuid = str(tck["ticket_uuid"])
+                            if self._caisse_id is not None:
+                                cmd_r.caisse_id = self._caisse_id
+                            cmd_r.statut = "PAYEE"
+                            cmd_r.closed_at = _dt.now()
+                            tbl_r: Any = s_rt.get(TableRestaurant, cmd_r.table_id)
+                            if tbl_r is not None:
+                                tbl_r.statut = "LIBRE"
+                            s_rt.commit()
+                    except Exception:
+                        s_rt.rollback()
+                    finally:
+                        s_rt.close()
+                self._active_resto_cmd_id = None
+                self._active_resto_table_nom = ""
             self._clear_panier()
             self._reload_tiles()
             self._refresh_network_status()
@@ -819,6 +876,292 @@ class PosCaisseDialogQt(QDialog):
             styled_warning(self, "Création client impossible", str(e))
         finally:
             session.close()
+
+    @Slot()
+    def _open_tables_remises_pos(self):
+        """Ouvre la gestion des tables ouvertes (à encaisser dans le POS) et des remises serveurs à encaisser en caisse."""
+        from PySide6.QtWidgets import QTabWidget
+        if not is_server_reachable(self.db_manager):
+            styled_warning(self, "Serveur requis", "Connectez-vous au serveur pour consulter les tables et remises serveurs.")
+            return
+        s = self.db_manager.get_session()
+        if not s:
+            return
+        try:
+            from restauration_engine import lister_tables_en_attente_caisse
+            data = lister_tables_en_attente_caisse(s, self.societe_id)
+        finally:
+            s.close()
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("🍽️ Tables Ouvertes & Remises Serveurs à encaisser en Caisse")
+        dlg.resize(860, 520)
+        vl = QVBoxLayout(dlg)
+        tabs = QTabWidget()
+
+        # Onglet 1 : Tables ouvertes à encaisser au POS
+        w1 = QWidget()
+        v1 = QVBoxLayout(w1)
+        tbl_open = QTableWidget(len(data["tables_ouvertes"]), 5)
+        tbl_open.setHorizontalHeaderLabels(["Table", "Serveur", "Couverts", "Statut", "Reste à payer (DT)"])
+        tbl_open.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        tbl_open.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        tbl_open.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        apply_table_theme(tbl_open)
+        for i, r in enumerate(data["tables_ouvertes"]):
+            it0 = QTableWidgetItem(f"{r['table_nom']} ({r['numero_note']})")
+            it0.setData(Qt.ItemDataRole.UserRole, r)
+            tbl_open.setItem(i, 0, it0)
+            tbl_open.setItem(i, 1, QTableWidgetItem(r["serveur_nom"]))
+            tbl_open.setItem(i, 2, QTableWidgetItem(str(r["nb_couverts"])))
+            tbl_open.setItem(i, 3, QTableWidgetItem(r["statut"]))
+            tbl_open.setItem(i, 4, QTableWidgetItem(_fmt_dt(r["reste_a_payer"])))
+        v1.addWidget(tbl_open, 1)
+        b_load = QPushButton("📥 Charger cette table dans la Caisse POS pour encaissement")
+        b_load.setMinimumHeight(42)
+        b_load.setStyleSheet(btn_style("#059669"))
+
+        def _load_selected_table():
+            row = tbl_open.currentRow()
+            if row < 0:
+                return
+            it = tbl_open.item(row, 0)
+            if not it:
+                return
+            info = it.data(Qt.ItemDataRole.UserRole)
+            s_l = self.db_manager.get_session()
+            if not s_l:
+                return
+            try:
+                from models import LigneCommandeTable
+                lgs: list[Any] = (
+                    s_l.query(LigneCommandeTable)
+                    .filter(
+                        LigneCommandeTable.commande_id == info["commande_id"],
+                        LigneCommandeTable.statut_preparation != "ANNULE",
+                        LigneCommandeTable.est_payee.is_(False),
+                    )
+                    .all()
+                )
+                self._panier.clear()
+                for lg in lgs:
+                    pu_ttc = round(float(lg.total_ttc or 0.0) / max(0.01, float(lg.quantite or 1.0)), 3)
+                    self._panier.append({
+                        "article_id": lg.article_id,
+                        "reference": str(lg.reference or ""),
+                        "designation": str(lg.designation),
+                        "unite": "PCE",
+                        "quantite": float(lg.quantite),
+                        "prix_vente_ht": float(lg.prix_unitaire_ht),
+                        "taux_tva": float(lg.taux_tva),
+                        "soumis_fodec": bool(lg.soumis_fodec),
+                        "prix_vente_ttc": pu_ttc,
+                    })
+                self._active_resto_cmd_id = int(info["commande_id"])
+                self._active_resto_table_nom = str(info["table_nom"])
+                self._refresh_panier_ui()
+                dlg.accept()
+                styled_info(self, "Table chargée en caisse ✅", f"Table « {info['table_nom']} » chargée. Choisissez le mode de paiement pour encaisser.")
+            finally:
+                s_l.close()
+
+        b_load.clicked.connect(_load_selected_table)
+        v1.addWidget(b_load)
+        tabs.addTab(w1, f"🍽️ Tables ouvertes ({len(data['tables_ouvertes'])})")
+
+        # Onglet 2 : Remises Serveurs à encaisser en caisse (unitaire, partielle X-Y cochées, ou totale)
+        w2 = QWidget()
+        v2 = QVBoxLayout(w2)
+
+        # Filtre par serveur + boutons tout cocher/décocher + total dynamique
+        bar_rem = QHBoxLayout()
+        bar_rem.addWidget(QLabel("Serveur :"))
+        cmb_srv_rem = QComboBox()
+        cmb_srv_rem.addItem("Tous les serveurs", None)
+        serveurs_vus: dict[str, Any] = {}
+        for r in data["remises_serveurs"]:
+            snom = str(r["serveur_nom"])
+            if snom not in serveurs_vus:
+                serveurs_vus[snom] = r.get("serveur_id")
+                cmb_srv_rem.addItem(snom, (r.get("serveur_id"), snom))
+        bar_rem.addWidget(cmb_srv_rem)
+
+        b_chk_all = QPushButton("☑️ Tout cocher")
+        b_chk_none = QPushButton("⬜ Tout décocher")
+        bar_rem.addWidget(b_chk_all)
+        bar_rem.addWidget(b_chk_none)
+        bar_rem.addStretch()
+        lbl_tot_rem = QLabel("")
+        lbl_tot_rem.setStyleSheet("font-weight:700; color:#EA580C; font-size:13px;")
+        bar_rem.addWidget(lbl_tot_rem)
+        v2.addLayout(bar_rem)
+
+        tbl_rem = QTableWidget(0, 5)
+        tbl_rem.setHorizontalHeaderLabels(["☑ Table", "Serveur", "Mode encaissé", "Note", "Montant à remettre (DT)"])
+        tbl_rem.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        tbl_rem.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        tbl_rem.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        apply_table_theme(tbl_rem)
+
+        def _update_checked_summary():
+            nb_tot = tbl_rem.rowCount()
+            nb_chk = 0
+            tot_chk = 0.0
+            tot_all = 0.0
+            for i in range(nb_tot):
+                it0 = tbl_rem.item(i, 0)
+                if not it0:
+                    continue
+                info = it0.data(Qt.ItemDataRole.UserRole)
+                mnt = float(info["reste_a_payer"])
+                tot_all += mnt
+                if it0.checkState() == Qt.CheckState.Checked:
+                    nb_chk += 1
+                    tot_chk += mnt
+            lbl_tot_rem.setText(
+                f"Cochées : {nb_chk}/{nb_tot} table(s) = {_fmt_dt(tot_chk)} DT  |  Reste serveur : {_fmt_dt(tot_all - tot_chk)} DT"
+            )
+
+        def _populate_remises():
+            sel_srv = cmb_srv_rem.currentData()
+            filtered = [
+                r for r in data["remises_serveurs"]
+                if sel_srv is None or str(r["serveur_nom"]) == sel_srv[1]
+            ]
+            tbl_rem.blockSignals(True)
+            tbl_rem.setRowCount(len(filtered))
+            for i, r in enumerate(filtered):
+                it0 = QTableWidgetItem(r["table_nom"])
+                it0.setData(Qt.ItemDataRole.UserRole, r)
+                it0.setFlags(it0.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                it0.setCheckState(Qt.CheckState.Checked)
+                tbl_rem.setItem(i, 0, it0)
+                tbl_rem.setItem(i, 1, QTableWidgetItem(r["serveur_nom"]))
+                tbl_rem.setItem(i, 2, QTableWidgetItem(r["mode_paiement_serveur"]))
+                tbl_rem.setItem(i, 3, QTableWidgetItem(r["numero_note"]))
+                tbl_rem.setItem(i, 4, QTableWidgetItem(_fmt_dt(r["reste_a_payer"])))
+            tbl_rem.blockSignals(False)
+            _update_checked_summary()
+
+        def _set_all_checks(state: Qt.CheckState):
+            tbl_rem.blockSignals(True)
+            for i in range(tbl_rem.rowCount()):
+                it0 = tbl_rem.item(i, 0)
+                if it0:
+                    it0.setCheckState(state)
+            tbl_rem.blockSignals(False)
+            _update_checked_summary()
+
+        tbl_rem.itemChanged.connect(lambda _it: _update_checked_summary())
+        b_chk_all.clicked.connect(lambda: _set_all_checks(Qt.CheckState.Checked))
+        b_chk_none.clicked.connect(lambda: _set_all_checks(Qt.CheckState.Unchecked))
+        cmb_srv_rem.currentIndexChanged.connect(_populate_remises)
+        _populate_remises()
+        v2.addWidget(tbl_rem, 1)
+
+        btns_rem = QHBoxLayout()
+        b_val_sel = QPushButton("✅ Encaisser les tables cochées (Créer Tickets)")
+        b_val_sel.setMinimumHeight(42)
+        b_val_sel.setStyleSheet(btn_style("#7C3AED"))
+        b_val_grp = QPushButton("📦 Tout encaisser (Fin de service)")
+        b_val_grp.setMinimumHeight(42)
+        b_val_grp.setStyleSheet(btn_style("#EA580C"))
+
+        def _valider_remises_cochees():
+            checked_ids: list[int] = []
+            for i in range(tbl_rem.rowCount()):
+                it0 = tbl_rem.item(i, 0)
+                if it0 and it0.checkState() == Qt.CheckState.Checked:
+                    checked_ids.append(int(it0.data(Qt.ItemDataRole.UserRole)["commande_id"]))
+            if not checked_ids:
+                row = tbl_rem.currentRow()
+                if row >= 0:
+                    it_cur = tbl_rem.item(row, 0)
+                    if it_cur:
+                        checked_ids.append(int(it_cur.data(Qt.ItemDataRole.UserRole)["commande_id"]))
+            if not checked_ids:
+                styled_warning(self, "Aucune table cochée", "Cochez au moins une table à encaisser.")
+                return
+            s_v = self.db_manager.get_session()
+            if not s_v:
+                return
+            try:
+                from restauration_engine import valider_remise_groupee_serveur_en_caisse
+                res = valider_remise_groupee_serveur_en_caisse(
+                    self.db_manager, s_v, self.societe_id,
+                    commande_ids=checked_ids,
+                    caisse_id=self._caisse_id, depot_id=self._depot_id,
+                    caisse_code=self._caisse_code, caissier_nom=self.caissier,
+                    local_db_path=self.local_db_path,
+                )
+                s_v.commit()
+                if res["commandes"]:
+                    tck = res["commandes"][-1]["ticket"]
+                    self._last_ticket = tck
+                    if res["nb_commandes"] == 1:
+                        out_p = os.path.join(tempfile.gettempdir(), f"{tck['numero_ticket']}.pdf")
+                        generer_ticket_thermique_pdf(out_p, self.societe_nom, self.societe_mf, tck)
+                        QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(out_p)))
+                nb_restantes = tbl_rem.rowCount() - res["nb_commandes"]
+                dlg.accept()
+                styled_info(
+                    self,
+                    "Remise serveur encaissée en caisse ✅",
+                    f"{res['nb_commandes']} table(s) encaissée(s) sur {self._caisse_code}\n"
+                    f"Total TTC encaissé : {_fmt_dt(res['total_ttc'])} DT\n"
+                    f"Tables restant chez le serveur : {max(0, nb_restantes)}",
+                )
+            except Exception as e:
+                s_v.rollback()
+                styled_warning(self, "Erreur remise serveur", str(e))
+            finally:
+                s_v.close()
+
+        def _valider_remise_groupee():
+            sel_srv = cmb_srv_rem.currentData()
+            srv_id_arg = sel_srv[0] if sel_srv is not None else None
+            srv_nom_arg = sel_srv[1] if sel_srv is not None else None
+            cible_lbl = srv_nom_arg or "TOUS les serveurs"
+            s_v = self.db_manager.get_session()
+            if not s_v:
+                return
+            try:
+                from restauration_engine import valider_remise_groupee_serveur_en_caisse
+                res = valider_remise_groupee_serveur_en_caisse(
+                    self.db_manager, s_v, self.societe_id,
+                    serveur_id=srv_id_arg, serveur_nom=srv_nom_arg,
+                    caisse_id=self._caisse_id, depot_id=self._depot_id,
+                    caisse_code=self._caisse_code, caissier_nom=self.caissier,
+                    local_db_path=self.local_db_path,
+                )
+                s_v.commit()
+                if res["commandes"]:
+                    self._last_ticket = res["commandes"][-1]["ticket"]
+                dlg.accept()
+                styled_info(
+                    self,
+                    "Remise complète encaissée en caisse ✅",
+                    f"Serveur : {cible_lbl}\n"
+                    f"{res['nb_commandes']} table(s) encaissée(s) sur {self._caisse_code}\n"
+                    f"Total TTC encaissé : {_fmt_dt(res['total_ttc'])} DT.",
+                )
+            except Exception as e:
+                s_v.rollback()
+                styled_warning(self, "Erreur remise groupée", str(e))
+            finally:
+                s_v.close()
+
+        b_val_sel.clicked.connect(_valider_remises_cochees)
+        b_val_grp.clicked.connect(_valider_remise_groupee)
+        btns_rem.addWidget(b_val_sel)
+        btns_rem.addWidget(b_val_grp)
+        v2.addLayout(btns_rem)
+        tabs.addTab(w2, f"📥 Remises Serveurs à encaisser ({len(data['remises_serveurs'])})")
+
+        if data["remises_serveurs"] and not data["tables_ouvertes"]:
+            tabs.setCurrentIndex(1)
+        vl.addWidget(tabs, 1)
+        dlg.exec()
 
     @Slot()
     def _facturer_dernier_ticket(self):

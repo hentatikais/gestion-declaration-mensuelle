@@ -3656,6 +3656,8 @@ class CommandeTable(Base):
     total_tva = Column(Float, nullable=False, default=0.0)
     total_ttc = Column(Float, nullable=False, default=0.0)
     montant_paye = Column(Float, nullable=False, default=0.0)
+    mode_paiement_serveur = Column(String(30), nullable=True)  # Mode encaissé par le serveur en attente remise caisse
+    caisse_id = Column(Integer, ForeignKey('caisses_postes.id', ondelete='SET NULL'), nullable=True)
     ticket_uuid = Column(String(64), nullable=True)
     notes = Column(Text, nullable=True)
     opened_at = Column(DateTime, default=datetime.now)

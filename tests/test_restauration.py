@@ -176,3 +176,288 @@ def test_multi_cuisines_multi_bars_et_bons_80mm_separes(tmp_path):
             assert b["poste_nom"].upper() in txt
     finally:
         s.close()
+
+
+def test_remise_serveur_et_encaissement_caisse_pos(tmp_path):
+    """Vérifie le flux bidirectionnel POS <-> Restauration :
+    1) Encaissement par un serveur -> table libérée, statut ENCAISSE_SERVEUR, aucun ticket/BL créé avant passage en caisse.
+    2) Listage des tables ouvertes & remises serveurs depuis la caisse tactile POS.
+    3) Validation de la remise serveur sur une caisse POS -> création du ticket POS (BL validé), statut PAYEE, caisse_id renseigné.
+    """
+    from models import CaissePoste, DepotStock
+    from restauration_engine import (
+        lister_tables_en_attente_caisse,
+        marquer_encaisse_par_serveur,
+        valider_encaissement_serveur_en_caisse,
+    )
+
+    eng = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(eng)
+    Session = sessionmaker(bind=eng)
+    s = Session()
+
+    try:
+        soc: Any = Societe(raison_sociale="BISTROT POS", identifiant_fiscal="8888888/R/M/000")
+        s.add(soc)
+        s.flush()
+        sid = int(soc.id)
+
+        depot: Any = DepotStock(societe_id=sid, code="MAG-1", nom="Restaurant Principal")
+        s.add(depot)
+        s.flush()
+
+        caisse: Any = CaissePoste(
+            societe_id=sid, depot_id=int(depot.id),
+            code="CAISSE-POS-1", nom="Caisse Principale Salle",
+        )
+        s.add(caisse)
+        s.flush()
+
+        ensure_default_salle_et_tables(s, sid)
+        tbls: list[Any] = s.query(TableRestaurant).filter_by(societe_id=sid).order_by(TableRestaurant.id).all()
+        srv = creer_serveur_restaurant(s, sid, "SRV2", "Sami", pin_code="1111")
+
+        art: Any = Article(
+            societe_id=sid, reference="PLT-1", designation="Couscous Agneau",
+            categorie="Plats", prix_vente_ht=22.0, taux_tva=19.0,
+        )
+        s.add(art)
+        s.flush()
+
+        # Table 1 ouverte (restera ouverte pour vérifier tables_ouvertes)
+        cmd_open = ouvrir_table(s, sid, tbls[0].id, serveur_id=srv.id, nb_couverts=2)
+        ajouter_article_commande_table(s, sid, cmd_open.id, art.id, 1.0)
+
+        # Table 2 ouverte puis encaissée par le serveur
+        cmd_srv = ouvrir_table(s, sid, tbls[1].id, serveur_id=srv.id, nb_couverts=3)
+        ajouter_article_commande_table(s, sid, cmd_srv.id, art.id, 2.0)
+
+        marquer_encaisse_par_serveur(s, sid, cmd_srv.id, mode_paiement="Espèces")
+        s.commit()
+
+        # Table 2 libérée immédiatement, mais commande en attente de remise caisse (0 BL créé)
+        s.refresh(tbls[1])
+        s.refresh(cmd_srv)
+        assert tbls[1].statut == "LIBRE"
+        assert cmd_srv.statut == "ENCAISSE_SERVEUR"
+        assert cmd_srv.mode_paiement_serveur == "Espèces"
+        assert s.query(DocumentCommercial).filter_by(societe_id=sid, type_doc="BL").count() == 0
+
+        # Vue Caisse Tactile : 1 table ouverte + 1 remise serveur en attente
+        attente = lister_tables_en_attente_caisse(s, sid)
+        assert len(attente["tables_ouvertes"]) == 1
+        assert attente["tables_ouvertes"][0]["commande_id"] == cmd_open.id
+        assert len(attente["remises_serveurs"]) == 1
+        assert attente["remises_serveurs"][0]["commande_id"] == cmd_srv.id
+        assert attente["remises_serveurs"][0]["serveur_nom"] == "Sami"
+
+        class _DM:
+            def get_session(self):
+                return Session()
+
+        # Validation de la remise serveur sur la caisse POS
+        res = valider_encaissement_serveur_en_caisse(
+            _DM(), s, sid, cmd_srv.id,
+            caisse_id=int(caisse.id),
+            caisse_code=str(caisse.code),
+            caissier_nom="Caissier POS",
+            local_db_path=str(tmp_path / "pos_remise.db"),
+        )
+        s.commit()
+
+        assert res["statut"] == "PAYEE"
+        assert res["commande_id"] == cmd_srv.id
+        assert res["ticket"]["total_ttc"] > 0.0
+        s.refresh(cmd_srv)
+        assert cmd_srv.statut == "PAYEE"
+        assert cmd_srv.caisse_id == caisse.id
+
+        # Ticket officiel (BL validé) créé sur le serveur et file des remises vidée
+        s2 = Session()
+        try:
+            assert s2.query(DocumentCommercial).filter_by(societe_id=sid, type_doc="BL", statut="VALIDE").count() == 1
+            attente_apres = lister_tables_en_attente_caisse(s2, sid)
+            assert len(attente_apres["remises_serveurs"]) == 0
+            assert len(attente_apres["tables_ouvertes"]) == 1
+        finally:
+            s2.close()
+
+        # 4) Suivi par serveur + Remise partielle X-Y (2 tables sur 3) puis solde
+        from restauration_engine import (
+            lister_suivi_remises_serveurs,
+            valider_remise_groupee_serveur_en_caisse,
+        )
+
+        cmd_g1 = ouvrir_table(s, sid, tbls[2].id, serveur_id=srv.id, nb_couverts=2)
+        ajouter_article_commande_table(s, sid, cmd_g1.id, art.id, 1.0)
+        marquer_encaisse_par_serveur(s, sid, cmd_g1.id, mode_paiement="Espèces")
+
+        cmd_g2 = ouvrir_table(s, sid, tbls[3].id, serveur_id=srv.id, nb_couverts=1)
+        ajouter_article_commande_table(s, sid, cmd_g2.id, art.id, 2.0)
+        marquer_encaisse_par_serveur(s, sid, cmd_g2.id, mode_paiement="Carte bancaire")
+
+        cmd_g3 = ouvrir_table(s, sid, tbls[4].id, serveur_id=srv.id, nb_couverts=1)
+        ajouter_article_commande_table(s, sid, cmd_g3.id, art.id, 1.0)
+        marquer_encaisse_par_serveur(s, sid, cmd_g3.id, mode_paiement="Espèces")
+        s.commit()
+
+        stats_srv = calculer_statistiques_serveurs(s, sid)
+        assert len(stats_srv) == 1
+        assert stats_srv[0]["nb_tables_en_attente"] == 3
+        assert stats_srv[0]["montant_a_remettre"] > 0.0
+
+        suivi_att = lister_suivi_remises_serveurs(s, sid, serveur_id=int(srv.id), statut_filtre="ENCAISSE_SERVEUR")
+        assert len(suivi_att) == 3
+
+        # Le serveur présente seulement 2 tables sur 3 (X - Y)
+        res_xy = valider_remise_groupee_serveur_en_caisse(
+            _DM(), s, sid,
+            commande_ids=[int(cmd_g1.id), int(cmd_g2.id)],
+            caisse_id=int(caisse.id),
+            caisse_code=str(caisse.code),
+            caissier_nom="Caissier POS",
+            local_db_path=str(tmp_path / "pos_remise_grp.db"),
+        )
+        assert res_xy["nb_commandes"] == 2
+        assert res_xy["total_ttc"] > 0.0
+
+        # La 3e table reste bien en attente chez le serveur
+        s3 = Session()
+        try:
+            assert s3.query(DocumentCommercial).filter_by(societe_id=sid, type_doc="BL", statut="VALIDE").count() == 3
+            restantes = lister_suivi_remises_serveurs(s3, sid, serveur_id=int(srv.id), statut_filtre="ENCAISSE_SERVEUR")
+            assert len(restantes) == 1
+            assert restantes[0]["commande_id"] == int(cmd_g3.id)
+        finally:
+            s3.close()
+
+        # Fin de service : encaissement du solde restant du serveur
+        res_solde = valider_remise_groupee_serveur_en_caisse(
+            _DM(), s, sid,
+            serveur_id=int(srv.id),
+            caisse_id=int(caisse.id),
+            caisse_code=str(caisse.code),
+            caissier_nom="Caissier POS",
+            local_db_path=str(tmp_path / "pos_remise_grp.db"),
+        )
+        assert res_solde["nb_commandes"] == 1
+
+        s4 = Session()
+        try:
+            assert s4.query(DocumentCommercial).filter_by(societe_id=sid, type_doc="BL", statut="VALIDE").count() == 4
+            assert len(lister_suivi_remises_serveurs(s4, sid, serveur_id=int(srv.id), statut_filtre="ENCAISSE_SERVEUR")) == 0
+            suivi_payees = lister_suivi_remises_serveurs(s4, sid, serveur_id=int(srv.id), statut_filtre="PAYEE")
+            assert len(suivi_payees) == 4
+            assert all(r["caisse_code"] == "CAISSE-POS-1" for r in suivi_payees)
+        finally:
+            s4.close()
+    finally:
+        s.close()
+
+
+def test_backup_et_mobile_encaisse_serveur(tmp_path):
+    """Vérifie la sauvegarde/restauration dossier (6 tables Restauration) et l'endpoint mobile /api/table/encaisse-serveur."""
+    import http.client
+    import json
+    from models import CaissePoste, CommandeTable, DepotStock, LigneCommandeTable, PostePreparation, ServeurRestaurant, ZoneSalle
+    from restauration_engine import creer_poste_preparation
+    from restauration_mobile_server import RestaurationMobileServer
+    from societe_backup_manager import export_societe_complete, restore_societe_complete
+
+    db_path = tmp_path / "resto_mob_bk.db"
+    eng = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(eng)
+    Session = sessionmaker(bind=eng)
+    s = Session()
+    try:
+        soc: Any = Societe(raison_sociale="RESTO MOBILE BK", identifiant_fiscal="6666666/R/M/000")
+        s.add(soc)
+        s.flush()
+        sid = int(soc.id)
+
+        dep: Any = DepotStock(societe_id=sid, code="MAG-R", nom="Salle Principale")
+        s.add(dep)
+        s.flush()
+        cai: Any = CaissePoste(societe_id=sid, depot_id=int(dep.id), code="POS-R1", nom="Caisse Resto")
+        s.add(cai)
+        s.flush()
+        orig_cai_id = int(cai.id)
+
+        zones = ensure_default_salle_et_tables(s, sid)
+        srv = creer_serveur_restaurant(s, sid, "SRVM", "Nabil", pin_code="4321")
+        creer_poste_preparation(s, sid, "BAR_MOB", "Bar Mobile", "BAR", zone_id=int(zones[0].id))
+        art: Any = Article(societe_id=sid, reference="BRK-1", designation="Brik Thon", prix_vente_ht=4.0, taux_tva=19.0)
+        s.add(art)
+        s.flush()
+
+        tbl: Any = s.query(TableRestaurant).filter_by(societe_id=sid).first()
+        tid = int(tbl.id)
+        cmd = ouvrir_table(s, sid, tid, serveur_id=int(srv.id), nb_couverts=2)
+        cid = int(cmd.id)
+        ajouter_article_commande_table(s, sid, cid, int(art.id), 3.0)
+        cmd.caisse_id = orig_cai_id
+        s.commit()
+        s.close()
+
+        class _DM:
+            db_type = "sqlite"
+
+            def get_session(self):
+                return Session()
+
+        # 1) Endpoint mobile /api/table/encaisse-serveur
+        mob = RestaurationMobileServer(_DM(), sid, host="127.0.0.1", port=0)
+        mob.start()
+        try:
+            port = mob._httpd.server_address[1]
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request(
+                "POST",
+                "/api/table/encaisse-serveur",
+                body=json.dumps({"commande_id": cid, "mode_paiement": "Carte bancaire"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="replace")
+            conn.close()
+            assert resp.status == 200, f"HTTP {resp.status}: {raw}"
+            payload = json.loads(raw)
+        finally:
+            mob.stop()
+
+        assert payload["ok"] is True
+        assert payload["statut"] == "ENCAISSE_SERVEUR"
+        assert payload["total_ttc"] > 0.0
+
+        s_chk = Session()
+        try:
+            assert s_chk.get(TableRestaurant, tid).statut == "LIBRE"
+            assert s_chk.get(CommandeTable, cid).mode_paiement_serveur == "Carte bancaire"
+        finally:
+            s_chk.close()
+
+        # 2) Export + Restore copy (remapping complet des FK)
+        bk_file = str(tmp_path / "resto_backup.json")
+        export_societe_complete(_DM(), sid, bk_file)
+        with open(bk_file, encoding="utf-8") as fh:
+            bk_data = json.load(fh)
+        res = restore_societe_complete(_DM(), bk_data, mode="copy", copy_mf="6666667/R/M/000", copy_nom="RESTO COPY")
+        nsid = int(res["societe_id"])
+
+        s_bk = Session()
+        try:
+            assert s_bk.query(ZoneSalle).filter_by(societe_id=nsid).count() == 2
+            assert s_bk.query(ServeurRestaurant).filter_by(societe_id=nsid).count() == 1
+            assert s_bk.query(TableRestaurant).filter_by(societe_id=nsid).count() == 12
+            assert s_bk.query(PostePreparation).filter_by(societe_id=nsid).count() == 1
+            cmd_copy: Any = s_bk.query(CommandeTable).filter_by(societe_id=nsid).first()
+            assert cmd_copy is not None
+            assert cmd_copy.statut == "ENCAISSE_SERVEUR"
+            assert cmd_copy.mode_paiement_serveur == "Carte bancaire"
+            assert cmd_copy.caisse_id is not None and int(cmd_copy.caisse_id) != orig_cai_id
+            lg_copy: Any = s_bk.query(LigneCommandeTable).filter_by(societe_id=nsid).first()
+            assert lg_copy is not None and lg_copy.article_id is not None
+        finally:
+            s_bk.close()
+    finally:
+        eng.dispose()

@@ -177,14 +177,24 @@ class RestaurationDialogQt(QDialog):
         vl_r.addLayout(act1)
 
         act2 = QHBoxLayout()
-        b_pay_esp = QPushButton("💵 Encaisser Espèces (Ticket)")
+        b_pay_esp = QPushButton("💵 Espèces")
         b_pay_esp.setStyleSheet(btn_style("#16A34A"))
         b_pay_esp.clicked.connect(lambda: self._pay_table("Espèces"))
-        b_pay_cb = QPushButton("💳 Encaisser Carte (Ticket)")
+        b_pay_cb = QPushButton("💳 Carte")
         b_pay_cb.setStyleSheet(btn_style("#2563EB"))
         b_pay_cb.clicked.connect(lambda: self._pay_table("Carte bancaire"))
+        b_pay_part = QPushButton("✂️ Paiement partiel")
+        b_pay_part.setToolTip("Split Bill : encaisser une partie des articles de la table (la table reste ouverte jusqu'au solde)")
+        b_pay_part.setStyleSheet(btn_style("#7C3AED"))
+        b_pay_part.clicked.connect(self._pay_table_partial)
+        b_srv_enc = QPushButton("🧑‍🍽️ Encaissé Serveur")
+        b_srv_enc.setToolTip("Le serveur a encaissé à table : libère la table et met la somme en attente d'encaissement sur la Caisse Tactile POS")
+        b_srv_enc.setStyleSheet(btn_style("#EA580C"))
+        b_srv_enc.clicked.connect(self._mark_paid_by_serveur)
         act2.addWidget(b_pay_esp)
         act2.addWidget(b_pay_cb)
+        act2.addWidget(b_pay_part)
+        act2.addWidget(b_srv_enc)
         vl_r.addLayout(act2)
 
         sp.addWidget(w_r)
@@ -230,14 +240,48 @@ class RestaurationDialogQt(QDialog):
         b_add.clicked.connect(self._new_serveur)
         bar.addWidget(b_add)
         bar.addStretch()
+        self._lbl_suivi_total = QLabel("⏳ Total à remettre en caisse : 0,000 DT")
+        self._lbl_suivi_total.setStyleSheet("font-weight:700; color:#EA580C; font-size:13px;")
+        bar.addWidget(self._lbl_suivi_total)
         vl.addLayout(bar)
 
-        self._tbl_srv = QTableWidget(0, 6)
-        self._tbl_srv.setHorizontalHeaderLabels(["Serveur", "PIN", "Tables servies", "Couverts", "CA TTC (DT)", "Commission (DT)"])
+        self._tbl_srv = QTableWidget(0, 8)
+        self._tbl_srv.setHorizontalHeaderLabels([
+            "Serveur", "PIN", "Tables servies", "Couverts",
+            "CA TTC (DT)", "Commission (DT)", "Tables en attente", "À remettre en caisse (DT)",
+        ])
         self._tbl_srv.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self._tbl_srv.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         apply_table_theme(self._tbl_srv)
         vl.addWidget(self._tbl_srv, 1)
+
+        # Suivi détaillé des tables encaissées chez les serveurs
+        bar_suivi = QHBoxLayout()
+        lbl_s = QLabel("📥 Suivi des tables payées chez les serveurs :")
+        lbl_s.setStyleSheet("font-weight:700; font-size:13px;")
+        bar_suivi.addWidget(lbl_s)
+        self._cmb_suivi_srv = QComboBox()
+        self._cmb_suivi_srv.addItem("Tous les serveurs", None)
+        self._cmb_suivi_srv.currentIndexChanged.connect(self._refresh_suivi_remises)
+        bar_suivi.addWidget(self._cmb_suivi_srv)
+        self._cmb_suivi_statut = QComboBox()
+        self._cmb_suivi_statut.addItem("⏳ En attente caisse", "ENCAISSE_SERVEUR")
+        self._cmb_suivi_statut.addItem("✅ Encaissées en caisse", "PAYEE")
+        self._cmb_suivi_statut.addItem("📋 Toutes", "TOUS")
+        self._cmb_suivi_statut.currentIndexChanged.connect(self._refresh_suivi_remises)
+        bar_suivi.addWidget(self._cmb_suivi_statut)
+        bar_suivi.addStretch()
+        vl.addLayout(bar_suivi)
+
+        self._tbl_remises_srv = QTableWidget(0, 7)
+        self._tbl_remises_srv.setHorizontalHeaderLabels([
+            "Table", "Note", "Serveur", "Date / Heure", "Mode", "Montant TTC (DT)", "Statut / Caisse",
+        ])
+        self._tbl_remises_srv.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        self._tbl_remises_srv.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
+        self._tbl_remises_srv.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        apply_table_theme(self._tbl_remises_srv)
+        vl.addWidget(self._tbl_remises_srv, 1)
         return w
 
     # ── Onglet 4 : Postes Cuisine / Bar & Imprimantes dédiées ────────────────
@@ -484,9 +528,15 @@ class RestaurationDialogQt(QDialog):
         if not s:
             return
         try:
-            from pos_offline_manager import generer_ticket_thermique_pdf
+            from pos_offline_manager import generer_ticket_thermique_pdf, get_pos_binding
             from restauration_engine import encaisser_commande_table
-            res = encaisser_commande_table(self.db_manager, s, self.societe_id, self._selected_cmd_id, mode_paiement=mode_paiement)
+            bind = get_pos_binding(self.societe_id)
+            res = encaisser_commande_table(
+                self.db_manager, s, self.societe_id, self._selected_cmd_id,
+                mode_paiement=mode_paiement,
+                caisse_id=bind.get("caisse_id"),
+                caisse_code=str(bind.get("caisse_code") or "POS-1"),
+            )
             s.commit()
             tck = res["ticket"]
             out_p = os.path.join(tempfile.gettempdir(), f"{tck['numero_ticket']}.pdf")
@@ -501,6 +551,172 @@ class RestaurationDialogQt(QDialog):
         except Exception as e:
             s.rollback()
             styled_warning(self, "Encaissement impossible", str(e))
+        finally:
+            s.close()
+        self._refresh_all()
+
+    @Slot()
+    def _pay_table_partial(self):
+        """Split Bill : sélection d'un sous-ensemble d'articles impayés à encaisser séparément."""
+        if self._selected_cmd_id is None:
+            return
+        s = self.db_manager.get_session()
+        if not s:
+            return
+        try:
+            from models import LigneCommandeTable
+            lgs: list[Any] = (
+                s.query(LigneCommandeTable)
+                .filter(
+                    LigneCommandeTable.commande_id == self._selected_cmd_id,
+                    LigneCommandeTable.statut_preparation != "ANNULE",
+                    LigneCommandeTable.est_payee.is_(False),
+                )
+                .order_by(LigneCommandeTable.id)
+                .all()
+            )
+            items = [
+                {
+                    "id": int(lg.id),
+                    "designation": str(lg.designation),
+                    "quantite": float(lg.quantite),
+                    "total_ttc": float(lg.total_ttc or 0.0),
+                }
+                for lg in lgs
+            ]
+        finally:
+            s.close()
+
+        if not items:
+            styled_info(self, "Aucune ligne impayée", "Toutes les lignes de cette table sont déjà réglées.")
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("✂️ Paiement partiel / Addition partagée (Split Bill)")
+        dlg.resize(560, 440)
+        vl = QVBoxLayout(dlg)
+
+        lbl_info = QLabel("Cochez les articles réglés par ce client :")
+        lbl_info.setStyleSheet("font-weight:700;")
+        vl.addWidget(lbl_info)
+
+        tbl = QTableWidget(len(items), 3)
+        tbl.setHorizontalHeaderLabels(["☑ Article", "Qté", "Total TTC (DT)"])
+        tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        tbl.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
+        apply_table_theme(tbl)
+        for i, it_d in enumerate(items):
+            c0 = QTableWidgetItem(it_d["designation"])
+            c0.setData(Qt.ItemDataRole.UserRole, it_d)
+            c0.setFlags(c0.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            c0.setCheckState(Qt.CheckState.Unchecked)
+            tbl.setItem(i, 0, c0)
+            tbl.setItem(i, 1, QTableWidgetItem(f"{it_d['quantite']:g}"))
+            tbl.setItem(i, 2, QTableWidgetItem(_fmt(it_d["total_ttc"])))
+        vl.addWidget(tbl, 1)
+
+        lbl_tot = QLabel("Sélection : 0 article(s) — 0,000 DT")
+        lbl_tot.setStyleSheet("font-weight:700; font-size:14px; color:#7C3AED;")
+        vl.addWidget(lbl_tot)
+
+        def _upd_tot():
+            cnt = 0
+            tot_sel = 0.0
+            for i in range(tbl.rowCount()):
+                c0 = tbl.item(i, 0)
+                if c0 and c0.checkState() == Qt.CheckState.Checked:
+                    cnt += 1
+                    tot_sel += float(c0.data(Qt.ItemDataRole.UserRole)["total_ttc"])
+            lbl_tot.setText(f"Sélection : {cnt}/{tbl.rowCount()} article(s) — {_fmt(tot_sel)} DT")
+
+        tbl.itemChanged.connect(lambda _it: _upd_tot())
+
+        hb = QHBoxLayout()
+        hb.addWidget(QLabel("Mode de paiement :"))
+        cmb_mode = QComboBox()
+        cmb_mode.addItems(["Espèces", "Carte bancaire", "Tickets Restaurant", "Chèque"])
+        hb.addWidget(cmb_mode)
+        b_ok = QPushButton("💵 Encaisser la sélection")
+        b_ok.setStyleSheet(btn_style("#16A34A"))
+        b_ok.clicked.connect(dlg.accept)
+        hb.addWidget(b_ok)
+        vl.addLayout(hb)
+
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        sel_ids = [
+            int(c0.data(Qt.ItemDataRole.UserRole)["id"])
+            for i in range(tbl.rowCount())
+            if (c0 := tbl.item(i, 0)) is not None and c0.checkState() == Qt.CheckState.Checked
+        ]
+        if not sel_ids:
+            styled_warning(self, "Aucune sélection", "Cochez au moins un article à encaisser.")
+            return
+
+        s2 = self.db_manager.get_session()
+        if not s2:
+            return
+        try:
+            from pos_offline_manager import get_pos_binding
+            from restauration_engine import encaisser_commande_table
+            bind = get_pos_binding(self.societe_id)
+            res = encaisser_commande_table(
+                self.db_manager, s2, self.societe_id, self._selected_cmd_id,
+                mode_paiement=cmb_mode.currentText(),
+                ligne_ids_partiel=sel_ids,
+                caisse_id=bind.get("caisse_id"),
+                depot_id=bind.get("depot_id"),
+                caisse_code=str(bind.get("caisse_code") or "POS-RESTO"),
+            )
+            s2.commit()
+            tck = res["ticket"]
+            etat_msg = (
+                "Table soldée et libérée 🟢"
+                if res["table_liberee"]
+                else f"Table ouverte — {res['lignes_restantes']} ligne(s) restante(s)."
+            )
+            styled_info(
+                self,
+                "Paiement partiel encaissé ✅",
+                f"Ticket {tck['numero_ticket']} ({cmb_mode.currentText()}) — {_fmt(tck['total_ttc'])} DT\n"
+                f"{etat_msg}",
+            )
+        except Exception as e:
+            s2.rollback()
+            styled_warning(self, "Encaissement partiel impossible", str(e))
+        finally:
+            s2.close()
+        self._refresh_all()
+
+    @Slot()
+    def _mark_paid_by_serveur(self):
+        if self._selected_cmd_id is None:
+            return
+        mode, ok = QInputDialog.getItem(
+            self,
+            "🧑‍🍽️ Encaissé par le Serveur",
+            "Mode encaissé à table (à remettre à la Caisse POS) :",
+            ["Espèces", "Carte bancaire", "Chèque", "Tickets Restaurant"], 0, False,
+        )
+        if not ok:
+            return
+        s = self.db_manager.get_session()
+        if not s:
+            return
+        try:
+            from restauration_engine import marquer_encaisse_par_serveur
+            cmd = marquer_encaisse_par_serveur(s, self.societe_id, self._selected_cmd_id, mode_paiement=mode)
+            s.commit()
+            styled_info(
+                self,
+                "Remise serveur enregistrée 📥",
+                f"Table libérée 🟢.\nMontant {_fmt(cmd.total_ttc)} DT ({mode}) en attente d'encaissement "
+                "sur la Caisse Tactile POS (bouton « 🍽️ Tables & Serveurs »).",
+            )
+        except Exception as e:
+            s.rollback()
+            styled_warning(self, "Opération impossible", str(e))
         finally:
             s.close()
         self._refresh_all()
@@ -563,17 +779,75 @@ class RestaurationDialogQt(QDialog):
         try:
             from models import ServeurRestaurant
             from restauration_engine import calculer_statistiques_serveurs
-            stats_map = {st["serveur_id"]: st for st in calculer_statistiques_serveurs(s, self.societe_id)}
+            stats_list = calculer_statistiques_serveurs(s, self.societe_id)
+            stats_map = {st["serveur_id"]: st for st in stats_list}
             srvs: list[Any] = s.query(ServeurRestaurant).filter_by(societe_id=self.societe_id, actif=True).order_by(ServeurRestaurant.nom).all()
             self._tbl_srv.setRowCount(len(srvs))
+            total_a_remettre = 0.0
             for i, srv in enumerate(srvs):
                 st = stats_map.get(int(srv.id), {})
+                nb_att = int(st.get("nb_tables_en_attente", 0))
+                mnt_att = float(st.get("montant_a_remettre", 0.0))
+                total_a_remettre += mnt_att
                 self._tbl_srv.setItem(i, 0, QTableWidgetItem(f"{srv.code} — {srv.nom}"))
                 self._tbl_srv.setItem(i, 1, QTableWidgetItem("••••" if srv.pin_code else "—"))
                 self._tbl_srv.setItem(i, 2, QTableWidgetItem(str(st.get("nb_tables", 0))))
                 self._tbl_srv.setItem(i, 3, QTableWidgetItem(str(st.get("nb_couverts", 0))))
                 self._tbl_srv.setItem(i, 4, QTableWidgetItem(_fmt(st.get("ca_ttc", 0.0))))
                 self._tbl_srv.setItem(i, 5, QTableWidgetItem(_fmt(st.get("commission", 0.0))))
+                it_att_nb = QTableWidgetItem(str(nb_att))
+                it_att_m = QTableWidgetItem(_fmt(mnt_att))
+                if mnt_att > 0.005:
+                    it_att_nb.setForeground(QColor("#EA580C"))
+                    it_att_m.setForeground(QColor("#DC2626"))
+                self._tbl_srv.setItem(i, 6, it_att_nb)
+                self._tbl_srv.setItem(i, 7, it_att_m)
+
+            self._lbl_suivi_total.setText(f"⏳ Total à remettre en caisse : {_fmt(total_a_remettre)} DT")
+
+            cur_srv_id = self._cmb_suivi_srv.currentData()
+            self._cmb_suivi_srv.blockSignals(True)
+            self._cmb_suivi_srv.clear()
+            self._cmb_suivi_srv.addItem("Tous les serveurs", None)
+            for srv in srvs:
+                self._cmb_suivi_srv.addItem(f"{srv.code} — {srv.nom}", int(srv.id))
+            if cur_srv_id is not None:
+                idx = self._cmb_suivi_srv.findData(cur_srv_id)
+                if idx >= 0:
+                    self._cmb_suivi_srv.setCurrentIndex(idx)
+            self._cmb_suivi_srv.blockSignals(False)
+        finally:
+            s.close()
+        self._refresh_suivi_remises()
+
+    @Slot()
+    def _refresh_suivi_remises(self):
+        s = self.db_manager.get_session()
+        if not s:
+            return
+        try:
+            from restauration_engine import lister_suivi_remises_serveurs
+            srv_id = self._cmb_suivi_srv.currentData()
+            st_filtre = str(self._cmb_suivi_statut.currentData() or "ENCAISSE_SERVEUR")
+            rows = lister_suivi_remises_serveurs(s, self.societe_id, serveur_id=srv_id, statut_filtre=st_filtre)
+            self._tbl_remises_srv.setRowCount(len(rows))
+            for i, r in enumerate(rows):
+                dt_obj = r["closed_at"] or r["opened_at"]
+                dt_str = dt_obj.strftime("%d/%m %H:%M") if dt_obj else "—"
+                self._tbl_remises_srv.setItem(i, 0, QTableWidgetItem(r["table_nom"]))
+                self._tbl_remises_srv.setItem(i, 1, QTableWidgetItem(r["numero_note"]))
+                self._tbl_remises_srv.setItem(i, 2, QTableWidgetItem(r["serveur_nom"]))
+                self._tbl_remises_srv.setItem(i, 3, QTableWidgetItem(dt_str))
+                self._tbl_remises_srv.setItem(i, 4, QTableWidgetItem(r["mode_paiement"]))
+                self._tbl_remises_srv.setItem(i, 5, QTableWidgetItem(_fmt(r["total_ttc"])))
+                if r["statut"] == "ENCAISSE_SERVEUR":
+                    it_st = QTableWidgetItem("⏳ En attente caisse")
+                    it_st.setForeground(QColor("#EA580C"))
+                else:
+                    caisse_lbl = f" ({r['caisse_code']})" if r["caisse_code"] else ""
+                    it_st = QTableWidgetItem(f"✅ Encaissée{caisse_lbl}")
+                    it_st.setForeground(QColor("#16A34A"))
+                self._tbl_remises_srv.setItem(i, 6, it_st)
         finally:
             s.close()
 

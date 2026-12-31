@@ -51,6 +51,15 @@ input,select{width:100%;padding:10px;border-radius:8px;border:1px solid #334155;
       <button onclick="addArt()" style="width:100%">➕ Ajouter à la table</button>
       <div id="lines" style="margin-top:10px"></div>
       <button class="send" onclick="sendKitchen()">🔥 Envoyer en Cuisine / Bar</button>
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <select id="payMode" style="margin:0;flex:1">
+          <option value="Espèces">💵 Espèces</option>
+          <option value="Carte bancaire">💳 Carte bancaire</option>
+          <option value="Tickets Restaurant">🎟️ Tickets Restaurant</option>
+          <option value="Chèque">🧾 Chèque</option>
+        </select>
+        <button onclick="markPaidSrv()" style="background:#EA580C;flex:1">🧑‍🍽️ Encaissé Serveur</button>
+      </div>
     </div>
   </div>
 </div>
@@ -97,6 +106,14 @@ async function addArt(){
 async function sendKitchen(){
   const res=await api('/api/table/send',{commande_id:curCmd});
   if(res.ok){alert('Envoyé en Cuisine/Bar ✅');renderLines(res.lignes||[]);}
+}
+async function markPaidSrv(){
+  const mode=document.getElementById('payMode').value;
+  if(!confirm('Confirmer encaissement par serveur ('+mode+') ? La table sera libérée et la somme mise en attente en Caisse POS.'))return;
+  const res=await api('/api/table/encaisse-serveur',{commande_id:curCmd,mode_paiement:mode});
+  if(!res.ok)return alert(res.error||'Erreur');
+  alert('Table libérée 🟢 — Remise '+res.total_ttc.toFixed(3)+' DT ('+mode+') en attente Caisse POS.');
+  curCmd=null; document.getElementById('orderBox').style.display='none'; loadTables();
 }
 </script></body></html>"""
 
@@ -257,6 +274,13 @@ class RestaurationMobileServer:
                         bons = envoyer_en_preparation(s, soc_id, cid)
                         s.commit()
                         self._send_json({"ok": True, "bons": bons, "lignes": _dump_lgs(cid)})
+                    elif self.path == "/api/table/encaisse-serveur":
+                        from restauration_engine import marquer_encaisse_par_serveur
+                        cid = int(body["commande_id"])
+                        mode = str(body.get("mode_paiement") or "Espèces")
+                        cmd_p = marquer_encaisse_par_serveur(s, soc_id, cid, mode_paiement=mode)
+                        s.commit()
+                        self._send_json({"ok": True, "commande_id": int(cmd_p.id), "total_ttc": float(cmd_p.total_ttc or 0.0), "statut": str(cmd_p.statut)})
                     else:
                         self._send_json({"ok": False, "error": "Not found"}, 404)
                 except Exception as e:

@@ -405,6 +405,8 @@ def encaisser_commande_table(
 
     cmd.montant_paye = round(float(cmd.montant_paye or 0.0) + float(tck["total_ttc"]), 3)
     cmd.ticket_uuid = str(tck["ticket_uuid"])
+    if caisse_id is not None:
+        cmd.caisse_id = caisse_id
     session.flush()
 
     # Vérifier s'il reste des lignes impayées
@@ -435,12 +437,251 @@ def encaisser_commande_table(
     }
 
 
+def marquer_encaisse_par_serveur(
+    session: Any,
+    societe_id: int,
+    commande_id: int,
+    mode_paiement: str = "Espèces",
+) -> Any:
+    """Le serveur encaisse le client à table et libère la table, MAIS la note passe en
+    `ENCAISSE_SERVEUR` (en attente obligatoire d'encaissement / remise sur la Caisse Tactile POS)."""
+    from models import CommandeTable, TableRestaurant
+
+    cmd: Any = session.query(CommandeTable).filter_by(id=commande_id, societe_id=societe_id).first()
+    if cmd is None or cmd.statut not in ("OUVERTE", "ADDITION"):
+        raise ValueError("Commande de table introuvable ou déjà traitée.")
+    if float(cmd.total_ttc or 0.0) <= 0.005:
+        raise ValueError("La commande de table est vide (0 DT).")
+
+    cmd.statut = "ENCAISSE_SERVEUR"
+    cmd.mode_paiement_serveur = (mode_paiement or "Espèces").strip()[:30]
+    tbl: Any = session.get(TableRestaurant, cmd.table_id)
+    if tbl is not None:
+        tbl.statut = "LIBRE"
+    session.flush()
+    return cmd
+
+
+def lister_tables_en_attente_caisse(session: Any, societe_id: int) -> dict[str, list[dict[str, Any]]]:
+    """Retourne les tables ouvertes (`OUVERTE`/`ADDITION`) et les remises serveurs (`ENCAISSE_SERVEUR`)
+    à encaisser sur la Caisse Tactile POS."""
+    from models import CommandeTable, TableRestaurant
+
+    tmap = {int(t.id): str(t.nom) for t in session.query(TableRestaurant).filter_by(societe_id=societe_id).all()}
+    cmds: list[Any] = (
+        session.query(CommandeTable)
+        .filter(
+            CommandeTable.societe_id == societe_id,
+            CommandeTable.statut.in_(["OUVERTE", "ADDITION", "ENCAISSE_SERVEUR"]),
+        )
+        .order_by(CommandeTable.opened_at.asc())
+        .all()
+    )
+    ouvertes: list[dict[str, Any]] = []
+    remises_serveurs: list[dict[str, Any]] = []
+    for c in cmds:
+        reste = round(max(0.0, float(c.total_ttc or 0.0) - float(c.montant_paye or 0.0)), 3)
+        row = {
+            "commande_id": int(c.id),
+            "table_id": int(c.table_id),
+            "table_nom": tmap.get(int(c.table_id), f"Table #{c.table_id}"),
+            "numero_note": str(c.numero_note),
+            "serveur_id": int(c.serveur_id) if c.serveur_id is not None else None,
+            "serveur_nom": str(c.serveur_nom or "Serveur"),
+            "nb_couverts": int(c.nb_couverts or 1),
+            "statut": str(c.statut),
+            "total_ttc": round(float(c.total_ttc or 0.0), 3),
+            "reste_a_payer": reste,
+            "mode_paiement_serveur": str(getattr(c, "mode_paiement_serveur", None) or "Espèces"),
+        }
+        if c.statut == "ENCAISSE_SERVEUR":
+            remises_serveurs.append(row)
+        else:
+            ouvertes.append(row)
+    return {"tables_ouvertes": ouvertes, "remises_serveurs": remises_serveurs}
+
+
+def valider_encaissement_serveur_en_caisse(
+    db_manager: Any,
+    session: Any,
+    societe_id: int,
+    commande_id: int,
+    caisse_id: Optional[int] = None,
+    depot_id: Optional[int] = None,
+    caisse_code: str = "POS",
+    caissier_nom: str = "Caissier",
+    mode_paiement: Optional[str] = None,
+    client_nom: str = "Client Comptoir",
+    local_db_path: Optional[str] = None,
+) -> dict[str, Any]:
+    """Valide et encaisse sur la Caisse Tactile POS une table pré-encaissée par un serveur (`ENCAISSE_SERVEUR`).
+    Génère le Ticket POS (= BL validé + Règlement) rattaché à la caisse POS active."""
+    from models import CommandeTable, LigneCommandeTable
+    from pos_offline_manager import enregistrer_ticket_caisse
+
+    cmd: Any = session.query(CommandeTable).filter_by(id=commande_id, societe_id=societe_id).first()
+    if cmd is None or cmd.statut != "ENCAISSE_SERVEUR":
+        raise ValueError("Commande en attente de remise serveur introuvable.")
+
+    lgs: list[Any] = (
+        session.query(LigneCommandeTable)
+        .filter(
+            LigneCommandeTable.commande_id == cmd.id,
+            LigneCommandeTable.statut_preparation != "ANNULE",
+            LigneCommandeTable.est_payee.is_(False),
+        )
+        .order_by(LigneCommandeTable.id)
+        .all()
+    )
+    if not lgs:
+        raise ValueError("Aucune ligne impayée sur cette remise serveur.")
+
+    panier = [
+        {
+            "article_id": lg.article_id,
+            "reference": str(lg.reference or ""),
+            "designation": str(lg.designation),
+            "quantite": float(lg.quantite),
+            "prix_vente_ht": float(lg.prix_unitaire_ht),
+            "taux_tva": float(lg.taux_tva),
+            "soumis_fodec": bool(lg.soumis_fodec),
+        }
+        for lg in lgs
+    ]
+    mode_use = mode_paiement or str(getattr(cmd, "mode_paiement_serveur", None) or "Espèces")
+    tck = enregistrer_ticket_caisse(
+        db_manager,
+        societe_id,
+        panier,
+        mode_paiement=mode_use,
+        montant_recu=None,
+        caissier=f"{caissier_nom} (Srv: {cmd.serveur_nom})",
+        client_nom=client_nom,
+        local_db_path=local_db_path,
+        depot_id=depot_id if depot_id is not None else cmd.depot_id,
+        caisse_id=caisse_id,
+        caisse_code=caisse_code,
+    )
+    for lg in lgs:
+        lg.est_payee = True
+        lg.statut_preparation = "SERVI"
+    cmd.montant_paye = round(float(cmd.montant_paye or 0.0) + float(tck["total_ttc"]), 3)
+    cmd.ticket_uuid = str(tck["ticket_uuid"])
+    if caisse_id is not None:
+        cmd.caisse_id = caisse_id
+    cmd.statut = "PAYEE"
+    cmd.closed_at = datetime.now()
+    session.flush()
+    return {"ticket": tck, "commande_id": int(cmd.id), "statut": "PAYEE"}
+
+
+def valider_remise_groupee_serveur_en_caisse(
+    db_manager: Any,
+    session: Any,
+    societe_id: int,
+    serveur_id: Optional[int] = None,
+    serveur_nom: Optional[str] = None,
+    commande_ids: Optional[list[int]] = None,
+    caisse_id: Optional[int] = None,
+    depot_id: Optional[int] = None,
+    caisse_code: str = "POS",
+    caissier_nom: str = "Caissier",
+    local_db_path: Optional[str] = None,
+) -> dict[str, Any]:
+    """Encaisse en une seule opération tout ou partie (commande_ids) des tables ENCAISSE_SERVEUR d'un serveur."""
+    from models import CommandeTable
+
+    q = session.query(CommandeTable).filter_by(societe_id=societe_id, statut="ENCAISSE_SERVEUR")
+    if serveur_id is not None:
+        q = q.filter(CommandeTable.serveur_id == serveur_id)
+    elif serveur_nom:
+        q = q.filter(CommandeTable.serveur_nom == serveur_nom)
+    if commande_ids is not None:
+        ids_clean = [int(cid) for cid in commande_ids]
+        if not ids_clean:
+            raise ValueError("Aucune table sélectionnée pour la remise serveur.")
+        q = q.filter(CommandeTable.id.in_(ids_clean))
+    cmds: list[Any] = q.order_by(CommandeTable.opened_at).all()
+    if not cmds:
+        raise ValueError("Aucune remise serveur en attente d'encaissement.")
+
+    cmd_ids = [int(c.id) for c in cmds]
+    resultats: list[dict[str, Any]] = []
+    total_enc = 0.0
+    for cid in cmd_ids:
+        res = valider_encaissement_serveur_en_caisse(
+            db_manager, session, societe_id, cid,
+            caisse_id=caisse_id, depot_id=depot_id,
+            caisse_code=caisse_code, caissier_nom=caissier_nom,
+            local_db_path=local_db_path,
+        )
+        session.commit()
+        resultats.append(res)
+        total_enc = round(total_enc + float(res["ticket"]["total_ttc"]), 3)
+    return {"nb_commandes": len(resultats), "total_ttc": total_enc, "commandes": resultats}
+
+
+def lister_suivi_remises_serveurs(
+    session: Any,
+    societe_id: int,
+    serveur_id: Optional[int] = None,
+    statut_filtre: str = "TOUS",
+) -> list[dict[str, Any]]:
+    """Retourne l'historique et le suivi en temps réel des tables payées chez les serveurs.
+
+    statut_filtre: 'ENCAISSE_SERVEUR' | 'PAYEE' | 'TOUS'
+    """
+    from models import CaissePoste, CommandeTable, TableRestaurant
+
+    tbls = {int(t.id): str(t.nom) for t in session.query(TableRestaurant).filter_by(societe_id=societe_id).all()}
+    caisses = {int(c.id): str(c.code) for c in session.query(CaissePoste).filter_by(societe_id=societe_id).all()}
+
+    q = session.query(CommandeTable).filter(CommandeTable.societe_id == societe_id)
+    if serveur_id is not None:
+        q = q.filter(CommandeTable.serveur_id == serveur_id)
+    if statut_filtre == "ENCAISSE_SERVEUR":
+        q = q.filter(CommandeTable.statut == "ENCAISSE_SERVEUR")
+    elif statut_filtre == "PAYEE":
+        q = q.filter(CommandeTable.statut == "PAYEE", CommandeTable.mode_paiement_serveur.isnot(None))
+    else:
+        q = q.filter(
+            (CommandeTable.statut == "ENCAISSE_SERVEUR")
+            | ((CommandeTable.statut == "PAYEE") & (CommandeTable.mode_paiement_serveur.isnot(None)))
+        )
+
+    cmds: list[Any] = q.order_by(CommandeTable.opened_at.desc()).all()
+    out: list[dict[str, Any]] = []
+    for c in cmds:
+        out.append({
+            "commande_id": int(c.id),
+            "numero_note": str(c.numero_note),
+            "table_nom": tbls.get(int(c.table_id), f"Table #{c.table_id}"),
+            "serveur_id": int(c.serveur_id) if c.serveur_id is not None else None,
+            "serveur_nom": str(c.serveur_nom or "Serveur"),
+            "mode_paiement": str(c.mode_paiement_serveur or "Espèces"),
+            "total_ttc": round(float(c.total_ttc or 0.0), 3),
+            "statut": str(c.statut),
+            "opened_at": c.opened_at,
+            "closed_at": c.closed_at,
+            "caisse_code": caisses.get(int(c.caisse_id), "") if c.caisse_id is not None else "",
+            "ticket_uuid": str(c.ticket_uuid or ""),
+        })
+    return out
+
+
 def calculer_statistiques_serveurs(session: Any, societe_id: int) -> list[dict[str, Any]]:
-    """Calcule le chiffre d'affaires, nombre de tables, couverts et commissions par serveur."""
+    """Calcule le CA, tables servies, couverts, commissions ET le solde en main (ENCAISSE_SERVEUR) par serveur."""
     from models import CommandeTable, ServeurRestaurant
 
     srvs = {int(s.id): s for s in session.query(ServeurRestaurant).filter_by(societe_id=societe_id).all()}
-    cmds: list[Any] = session.query(CommandeTable).filter_by(societe_id=societe_id, statut="PAYEE").all()
+    cmds: list[Any] = (
+        session.query(CommandeTable)
+        .filter(
+            CommandeTable.societe_id == societe_id,
+            CommandeTable.statut.in_(["PAYEE", "ENCAISSE_SERVEUR"]),
+        )
+        .all()
+    )
     agg: dict[str, dict[str, Any]] = {}
     for c in cmds:
         key = str(c.serveur_id or c.serveur_nom or "Serveur")
@@ -454,13 +695,19 @@ def calculer_statistiques_serveurs(session: Any, societe_id: int) -> list[dict[s
                 "nb_couverts": 0,
                 "ca_ttc": 0.0,
                 "commission": 0.0,
+                "nb_tables_en_attente": 0,
+                "montant_a_remettre": 0.0,
             }
         a = agg[key]
-        a["nb_tables"] += 1
-        a["nb_couverts"] += int(c.nb_couverts or 0)
-        a["ca_ttc"] = round(a["ca_ttc"] + float(c.total_ttc or 0.0), 3)
-        a["commission"] = round(a["ca_ttc"] * a["taux_commission_pct"] / 100.0, 3)
-    return sorted(agg.values(), key=lambda x: x["ca_ttc"], reverse=True)
+        if str(c.statut) == "ENCAISSE_SERVEUR":
+            a["nb_tables_en_attente"] += 1
+            a["montant_a_remettre"] = round(a["montant_a_remettre"] + float(c.total_ttc or 0.0), 3)
+        else:
+            a["nb_tables"] += 1
+            a["nb_couverts"] += int(c.nb_couverts or 0)
+            a["ca_ttc"] = round(a["ca_ttc"] + float(c.total_ttc or 0.0), 3)
+            a["commission"] = round(a["ca_ttc"] * a["taux_commission_pct"] / 100.0, 3)
+    return sorted(agg.values(), key=lambda x: (x["montant_a_remettre"], x["ca_ttc"]), reverse=True)
 
 
 # ══════════════════════════════════════════════════════════════════════════════

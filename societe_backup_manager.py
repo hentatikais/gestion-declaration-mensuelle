@@ -712,6 +712,43 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             for mc in session.query(MouvementCaisse).filter_by(societe_id=societe_id).order_by(MouvementCaisse.id).all()
         ]
 
+        # Pack Restauration (Zones, Serveurs, Tables, Postes préparation, Commandes & Lignes)
+        from models import (
+            CommandeTable,
+            LigneCommandeTable,
+            PostePreparation,
+            ServeurRestaurant,
+            TableRestaurant,
+            ZoneSalle,
+        )
+        zones_salle_list = []
+        for zs in session.query(ZoneSalle).filter_by(societe_id=societe_id).order_by(ZoneSalle.id).all():
+            zsd = _model_to_dict(zs, exclude_cols=("id", "societe_id"))
+            zsd["_orig_id"] = int(zs.id)
+            zones_salle_list.append(zsd)
+        serveurs_resto_list = []
+        for sr in session.query(ServeurRestaurant).filter_by(societe_id=societe_id).order_by(ServeurRestaurant.id).all():
+            srd = _model_to_dict(sr, exclude_cols=("id", "societe_id"))
+            srd["_orig_id"] = int(sr.id)
+            serveurs_resto_list.append(srd)
+        tables_resto_list = []
+        for tr in session.query(TableRestaurant).filter_by(societe_id=societe_id).order_by(TableRestaurant.id).all():
+            trd = _model_to_dict(tr, exclude_cols=("id", "societe_id"))
+            trd["_orig_id"] = int(tr.id)
+            tables_resto_list.append(trd)
+        postes_prep_list = [
+            _model_to_dict(pp, exclude_cols=("id", "societe_id"))
+            for pp in session.query(PostePreparation).filter_by(societe_id=societe_id).order_by(PostePreparation.id).all()
+        ]
+        commandes_tables_list = []
+        for ct in session.query(CommandeTable).filter_by(societe_id=societe_id).order_by(CommandeTable.id).all():
+            ctd = _model_to_dict(ct, exclude_cols=("id", "societe_id"))
+            ctd["lignes"] = [
+                _model_to_dict(lg, exclude_cols=("id", "commande_id", "societe_id"))
+                for lg in session.query(LigneCommandeTable).filter_by(commande_id=ct.id).order_by(LigneCommandeTable.id).all()
+            ]
+            commandes_tables_list.append(ctd)
+
         full_backup = {
             "backup_version": BACKUP_SCHEMA_VERSION,
             "backup_type": "complete_company",
@@ -761,6 +798,11 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             "caisses_postes": caisses_postes_list,
             "sessions_caisse": sessions_caisse_list,
             "mouvements_caisse": mouvements_caisse_list,
+            "zones_salle": zones_salle_list,
+            "serveurs_restaurant": serveurs_resto_list,
+            "tables_restaurant": tables_resto_list,
+            "postes_preparation": postes_prep_list,
+            "commandes_tables": commandes_tables_list,
             "grilles_salaires": grilles_list,
             "baremes_primes": baremes_primes_list,
             "augmentations_salariales": augs_sal_list,
@@ -1112,6 +1154,21 @@ def restore_societe_complete(
                 from models import BonTransfert as _BT_C, LigneBonTransfert as _LBT_C
                 session.query(_LBT_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
                 session.query(_BT_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if any(k in backup_data for k in ("zones_salle", "serveurs_restaurant", "tables_restaurant", "postes_preparation", "commandes_tables")):
+                from models import (
+                    CommandeTable as _CT_R,
+                    LigneCommandeTable as _LCT_R,
+                    PostePreparation as _PP_R,
+                    ServeurRestaurant as _SR_R,
+                    TableRestaurant as _TR_R,
+                    ZoneSalle as _ZS_R,
+                )
+                session.query(_LCT_R).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_CT_R).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_PP_R).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_TR_R).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_SR_R).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_ZS_R).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
             if any(k in backup_data for k in ("caisses_postes", "sessions_caisse", "mouvements_caisse")):
                 from models import (
                     CaissePoste as _CP_L,
@@ -1893,6 +1950,92 @@ def restore_societe_complete(
             if mc_d.get("session_caisse_id") is not None and int(mc_d["session_caisse_id"]) in session_caisse_id_map:
                 mc_kw["session_caisse_id"] = session_caisse_id_map[int(mc_d["session_caisse_id"])]
             session.add(MouvementCaisse(**mc_kw))
+
+        # Pack Restauration
+        from models import (
+            CommandeTable,
+            LigneCommandeTable,
+            PostePreparation,
+            ServeurRestaurant,
+            TableRestaurant,
+            ZoneSalle,
+        )
+        zone_salle_id_map: Dict[int, int] = {}
+        for zs_d in backup_data.get("zones_salle", []):
+            orig_id = zs_d.get("_orig_id")
+            zs_kw = _cols_only_top(ZoneSalle, zs_d, extra_skip=("societe_id",))
+            _coerce_dates(ZoneSalle, zs_kw)
+            zs_kw["societe_id"] = target_soc_id
+            nzs: Any = ZoneSalle(**zs_kw)
+            session.add(nzs)
+            session.flush()
+            if orig_id is not None:
+                zone_salle_id_map[int(orig_id)] = int(nzs.id)
+
+        serveur_resto_id_map: Dict[int, int] = {}
+        for sr_d in backup_data.get("serveurs_restaurant", []):
+            orig_id = sr_d.get("_orig_id")
+            sr_kw = _cols_only_top(ServeurRestaurant, sr_d, extra_skip=("societe_id",))
+            _coerce_dates(ServeurRestaurant, sr_kw)
+            sr_kw["societe_id"] = target_soc_id
+            nsr: Any = ServeurRestaurant(**sr_kw)
+            session.add(nsr)
+            session.flush()
+            if orig_id is not None:
+                serveur_resto_id_map[int(orig_id)] = int(nsr.id)
+
+        table_resto_id_map: Dict[int, int] = {}
+        for tr_d in backup_data.get("tables_restaurant", []):
+            orig_id = tr_d.get("_orig_id")
+            zid = tr_d.get("zone_id")
+            if zid is None or int(zid) not in zone_salle_id_map:
+                continue
+            tr_kw = _cols_only_top(TableRestaurant, tr_d, extra_skip=("societe_id", "zone_id"))
+            _coerce_dates(TableRestaurant, tr_kw)
+            tr_kw["societe_id"] = target_soc_id
+            tr_kw["zone_id"] = zone_salle_id_map[int(zid)]
+            ntr: Any = TableRestaurant(**tr_kw)
+            session.add(ntr)
+            session.flush()
+            if orig_id is not None:
+                table_resto_id_map[int(orig_id)] = int(ntr.id)
+
+        for pp_d in backup_data.get("postes_preparation", []):
+            pp_kw = _cols_only_top(PostePreparation, pp_d, extra_skip=("societe_id", "zone_id"))
+            _coerce_dates(PostePreparation, pp_kw)
+            pp_kw["societe_id"] = target_soc_id
+            if pp_d.get("zone_id") is not None and int(pp_d["zone_id"]) in zone_salle_id_map:
+                pp_kw["zone_id"] = zone_salle_id_map[int(pp_d["zone_id"])]
+            session.add(PostePreparation(**pp_kw))
+
+        for ct_d in backup_data.get("commandes_tables", []):
+            tid = ct_d.get("table_id")
+            if tid is None or int(tid) not in table_resto_id_map:
+                continue
+            ct_kw = _cols_only_top(
+                CommandeTable, ct_d,
+                extra_skip=("societe_id", "table_id", "serveur_id", "depot_id", "caisse_id"),
+            )
+            _coerce_dates(CommandeTable, ct_kw)
+            ct_kw["societe_id"] = target_soc_id
+            ct_kw["table_id"] = table_resto_id_map[int(tid)]
+            if ct_d.get("serveur_id") is not None and int(ct_d["serveur_id"]) in serveur_resto_id_map:
+                ct_kw["serveur_id"] = serveur_resto_id_map[int(ct_d["serveur_id"])]
+            if ct_d.get("depot_id") is not None and int(ct_d["depot_id"]) in depot_id_map:
+                ct_kw["depot_id"] = depot_id_map[int(ct_d["depot_id"])]
+            if ct_d.get("caisse_id") is not None and int(ct_d["caisse_id"]) in caisse_id_map:
+                ct_kw["caisse_id"] = caisse_id_map[int(ct_d["caisse_id"])]
+            nct: Any = CommandeTable(**ct_kw)
+            session.add(nct)
+            session.flush()
+            for lg_d in ct_d.get("lignes", []):
+                lg_kw = _cols_only_top(LigneCommandeTable, lg_d, extra_skip=("societe_id", "commande_id", "article_id"))
+                _coerce_dates(LigneCommandeTable, lg_kw)
+                lg_kw["societe_id"] = target_soc_id
+                lg_kw["commande_id"] = int(nct.id)
+                if lg_d.get("article_id") is not None and int(lg_d["article_id"]) in article_id_map:
+                    lg_kw["article_id"] = article_id_map[int(lg_d["article_id"])]
+                session.add(LigneCommandeTable(**lg_kw))
 
         from models import SoucheNumerotation
         for sn_d in backup_data.get("souches_numerotation", []):
