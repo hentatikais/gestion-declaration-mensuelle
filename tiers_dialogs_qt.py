@@ -1167,6 +1167,11 @@ class TiersSearchDialogQt(QDialog):
         self._btn_doc_comm.clicked.connect(self._create_doc_comm_for_selected_tiers)
         self._btn_doc_comm.setEnabled(False)
 
+        self._btn_releve_pdf = QPushButton(tr("📑 Relevé de compte PDF"))
+        self._btn_releve_pdf.setToolTip("Générer le Relevé de compte chronologique Client / Fournisseur en PDF A4 (Sage 100)")
+        self._btn_releve_pdf.clicked.connect(self._export_selected_tiers_releve_pdf)
+        self._btn_releve_pdf.setEnabled(False)
+
         self._btn_sans_tiers = QPushButton(tr("⚠️ Factures sans tiers"))
         self._btn_sans_tiers.setToolTip("Afficher la liste des factures dont le tiers n'est pas encore enregistré (Remarque 11)")
         self._btn_sans_tiers.clicked.connect(self._open_factures_sans_tiers)
@@ -1194,6 +1199,7 @@ class TiersSearchDialogQt(QDialog):
         btn_bar_tools.addWidget(self._btn_factures)
         btn_bar_tools.addWidget(self._btn_suspensions)
         btn_bar_tools.addWidget(self._btn_doc_comm)
+        btn_bar_tools.addWidget(self._btn_releve_pdf)
         btn_bar_tools.addWidget(self._btn_merge)
         btn_bar_tools.addWidget(self._btn_auto_merge)
         btn_bar_tools.addWidget(self._btn_repair_cin)
@@ -1376,7 +1382,7 @@ class TiersSearchDialogQt(QDialog):
             }}
         """
         for tb in (
-            "_btn_factures", "_btn_suspensions", "_btn_doc_comm", "_btn_merge", "_btn_auto_merge", "_btn_repair_cin",
+            "_btn_factures", "_btn_suspensions", "_btn_doc_comm", "_btn_releve_pdf", "_btn_merge", "_btn_auto_merge", "_btn_repair_cin",
             "_btn_sans_tiers", "_btn_export", "_btn_import_tej", "_btn_reindex",
         ):
             btn_w = getattr(self, tb, None)
@@ -1770,6 +1776,8 @@ class TiersSearchDialogQt(QDialog):
             self._btn_suspensions.setEnabled(n == 1)
         if hasattr(self, '_btn_doc_comm'):
             self._btn_doc_comm.setEnabled(n == 1)
+        if hasattr(self, '_btn_releve_pdf'):
+            self._btn_releve_pdf.setEnabled(n == 1)
         if hasattr(self, '_btn_merge'):
             self._btn_merge.setEnabled(n == 2)
         if hasattr(self, '_btn_sel'):
@@ -1844,6 +1852,41 @@ class TiersSearchDialogQt(QDialog):
             return
         from commercial_dialog_qt import ouvrir_nouveau_document_commercial_pour_tiers
         ouvrir_nouveau_document_commercial_pour_tiers(self, self.db_manager, soc_id, int(tiers_id))
+
+    @Slot()
+    def _export_selected_tiers_releve_pdf(self):
+        import os
+        import tempfile
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        row = self._table.currentRow()
+        if row < 0:
+            return
+        it0 = self._table.item(row, 0)
+        tiers_id = it0.data(Qt.ItemDataRole.UserRole) if it0 is not None else None
+        soc_id = self._resolve_active_societe_id_for_tiers()
+        if not tiers_id or not soc_id:
+            styled_warning(self, "Société requise", "Sélectionnez d'abord une société/dossier et un tiers.")
+            return
+        s = self.db_manager.get_session() if self.db_manager else None
+        if not s:
+            return
+        try:
+            from models import Societe
+            from releve_compte_tiers import calculer_releve_compte_tiers, generer_releve_compte_tiers_pdf
+            soc_obj = s.get(Societe, soc_id)
+            soc_nom = str(soc_obj.raison_sociale or "") if soc_obj is not None else f"Société #{soc_id}"
+            soc_mf = str(soc_obj.identifiant_fiscal or "") if soc_obj is not None else ""
+            data = calculer_releve_compte_tiers(s, soc_id, int(tiers_id), inclure_bl_br=True)
+            safe_name = "".join(c if c.isalnum() or c in ("_", "-") else "_" for c in data["tiers_nom"])[:30]
+            out_p = os.path.join(tempfile.gettempdir(), f"releve_{safe_name}_{tiers_id}.pdf")
+            generer_releve_compte_tiers_pdf(out_p, soc_nom, soc_mf, data)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(out_p)))
+        except Exception as e:
+            styled_warning(self, "Relevé de compte impossible", str(e))
+        finally:
+            s.close()
 
     @Slot()
     def _export_tiers(self):

@@ -599,6 +599,90 @@ def calculer_balance_analytique(
     }
 
 
+def definir_budget_analytique(
+    session: Any,
+    societe_id: int,
+    section_id: int,
+    exercice: int,
+    budget_charges: float = 0.0,
+    budget_produits: float = 0.0,
+    notes: str = "",
+) -> Any:
+    """Crée ou met à jour le budget annuel d'une section analytique pour un exercice donné."""
+    from models import BudgetAnalytique
+
+    row: Any = (
+        session.query(BudgetAnalytique)
+        .filter_by(societe_id=societe_id, section_id=section_id, exercice=exercice)
+        .first()
+    )
+    if row is None:
+        row = BudgetAnalytique(
+            societe_id=societe_id,
+            section_id=section_id,
+            exercice=exercice,
+        )
+        session.add(row)
+    row.budget_charges = round(max(0.0, float(budget_charges or 0.0)), 3)
+    row.budget_produits = round(max(0.0, float(budget_produits or 0.0)), 3)
+    row.notes = (notes or "").strip()[:250] or None
+    session.flush()
+    return row
+
+
+def calculer_suivi_budgetaire_analytique(
+    session: Any,
+    societe_id: int,
+    exercice: int,
+) -> dict[str, Any]:
+    """Compare le budget annuel prévu (Charges 6xx / Produits 7xx) au réalisé analytique de l'exercice."""
+    from models import BudgetAnalytique
+
+    bal = calculer_balance_analytique(session, societe_id, exercice)
+    b_map = {
+        int(b.section_id): b
+        for b in session.query(BudgetAnalytique).filter_by(societe_id=societe_id, exercice=exercice).all()
+    }
+    lignes_out: list[dict[str, Any]] = []
+    tot_bc = tot_bp = tot_rc = tot_rp = 0.0
+    for row in bal["lignes"]:
+        sid = int(row["section_id"])
+        b_obj: Any = b_map.get(sid)
+        prev_ch = float(b_obj.budget_charges or 0.0) if b_obj is not None else float(row["budget_annuel"] or 0.0)
+        prev_pr = float(b_obj.budget_produits or 0.0) if b_obj is not None else 0.0
+        real_ch = float(row["charges"])
+        real_pr = float(row["produits"])
+        ecart_ch = round(prev_ch - real_ch, 3)  # positif = économie, négatif = dépassement
+        ecart_pr = round(real_pr - prev_pr, 3)  # positif = objectif dépassé
+        pct_ch = round((real_ch / prev_ch) * 100.0, 1) if prev_ch > 0.005 else 0.0
+        pct_pr = round((real_pr / prev_pr) * 100.0, 1) if prev_pr > 0.005 else 0.0
+        lignes_out.append({
+            **row,
+            "budget_charges": round(prev_ch, 3),
+            "budget_produits": round(prev_pr, 3),
+            "ecart_charges": ecart_ch,
+            "ecart_produits": ecart_pr,
+            "taux_conso_charges_pct": pct_ch,
+            "taux_real_produits_pct": pct_pr,
+            "depassement": bool(prev_ch > 0.005 and real_ch > prev_ch),
+        })
+        tot_bc = round(tot_bc + prev_ch, 3)
+        tot_bp = round(tot_bp + prev_pr, 3)
+        tot_rc = round(tot_rc + real_ch, 3)
+        tot_rp = round(tot_rp + real_pr, 3)
+
+    return {
+        "exercice": exercice,
+        "lignes": lignes_out,
+        "total_budget_charges": tot_bc,
+        "total_budget_produits": tot_bp,
+        "total_realise_charges": tot_rc,
+        "total_realise_produits": tot_rp,
+        "ecart_charges_global": round(tot_bc - tot_rc, 3),
+        "ecart_produits_global": round(tot_rp - tot_bp, 3),
+    }
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # 3. MODÈLES D'ÉCRITURES & ABONNEMENTS COMPTABLES
 # ══════════════════════════════════════════════════════════════════════════════

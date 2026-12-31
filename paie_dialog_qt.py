@@ -1212,6 +1212,38 @@ class PaieDialogQt(QDialog):
         vl.setContentsMargins(14, 14, 14, 14)
         vl.setSpacing(10)
 
+        # Barre de menu normalisée façon Sage 100 Paie & RH
+        if type(self.parent()).__name__ != "ModuleShellWindowQt":
+            from PySide6.QtWidgets import QMenuBar
+            mb_paie = QMenuBar(self)
+            m_str = mb_paie.addMenu("Structure")
+            m_str.addAction("📜 Conventions && Grilles de Salaires…", lambda: self._open_grilles_salaires_dialog(0))
+            m_str.addAction("📑 Contrats RH (CDI/CDD/SIVP/Karama) && Alertes…", lambda: self._open_paie_rh_avance(3))
+            m_str.addAction("🌴 Congés Payés && Absences…", self._open_conges_absences_dialog)
+
+            m_trt = mb_paie.addMenu("Traitement")
+            m_trt.addAction("➕ Nouvelle ligne salarié", self._add_blank_row)
+            m_trt.addAction("👥 Charger tous les salariés actifs", lambda: self._load_salaries_tiers(silent=False))
+            m_trt.addAction("📋 Reprendre le mois précédent", self._copy_previous_month)
+            m_trt.addAction("📥 Importer Journal Paie Excel…", self._import_paie_excel_dialog)
+            m_trt.addAction("⏱️ Importer Pointeuse Biométrique (CSV / ZK)…", self._import_pointeuse_dialog)
+            m_trt.addAction("📐 Calculateur Rappel de salaire rétroactif…", self._open_rappel_salaire_dialog)
+            m_trt.addSeparator()
+            m_trt.addAction("💳 Avances && Prêts au Personnel (Échéancier)…", lambda: self._open_paie_rh_avance(0))
+            m_trt.addAction("🏦 Virement Masse Salaires && OD Paie SCE…", lambda: self._open_paie_rh_avance(2))
+            m_trt.addAction("🔄 Recalculer toute la paie", self._recalculer_toute_paie)
+            m_trt.addAction("💾 Enregistrer la grille", lambda: self._save_grid(show_feedback=True))
+
+            m_et = mb_paie.addMenu("État")
+            m_et.addAction("📄 Journal de Paie (PDF)…", self._print_journal_paie)
+            m_et.addAction("🧾 Bulletin salarié sélectionné (PDF)…", self._print_fiche_paie_courante)
+            m_et.addAction("📑 Tous les bulletins du mois (PDF)…", self._print_toutes_fiches_paie)
+            m_et.addSeparator()
+            m_et.addAction("💿 Déclaration Trimestrielle CNSS (DS / CD)…", self._open_cnss_trimestrielle)
+            m_et.addAction("⚖️ Solde de Tout Compte (STC) && Attestations FR/AR…", lambda: self._open_paie_rh_avance(1))
+            m_et.addAction("📋 Imprimés Salariés && CNSS (N45, AT18, P02)…", self._open_documents_salaries)
+            vl.setMenuBar(mb_paie)
+
         self._est_cloturee: bool = False
         self._date_cloture: Any = None
         hdr_row = QHBoxLayout()
@@ -4484,3 +4516,112 @@ class PaieDialogQt(QDialog):
         except Exception as e:
             logger.error(f"_open_documents_salaries: {e}", exc_info=True)
             styled_critical(self, "Erreur", f"Impossible d'ouvrir les documents salariés :\n{e}")
+
+    def _open_paie_rh_avance(self, tab_idx: int = 0) -> None:
+        """Ouvre le module Paie & RH Avancée (Avances/Prêts, STC FR/AR, Virement masse/OD SCE, Contrats RH)."""
+        if not self._societe_id:
+            styled_warning(self, "Société requise", "Aucune société active associée à cette paie.")
+            return
+        try:
+            from paie_avance_dialogs_qt import PaieRHAvanceDialogQt
+            dlg = PaieRHAvanceDialogQt(self, self.db_manager, self._societe_id, initial_tab=tab_idx)
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_paie_rh_avance: {e}", exc_info=True)
+            styled_critical(self, "Erreur Paie & RH Avancée", str(e))
+
+    def _import_pointeuse_dialog(self) -> None:
+        """Importe un export de pointeuse biométrique (CSV ou ZKTeco) et affiche la synthèse par badge/matricule."""
+        from PySide6.QtWidgets import QFileDialog
+        fp, _ = QFileDialog.getOpenFileName(
+            self,
+            "Importer Pointeuse Biométrique (CSV / ZKTeco)",
+            "",
+            "Fichiers pointage (*.csv *.dat *.txt);;Tous (*.*)",
+        )
+        if not fp:
+            return
+        try:
+            from paie_pointeuse_engine import importer_pointage_pointeuse
+            rows = importer_pointage_pointeuse(fp)
+            if not rows:
+                styled_warning(self, "Fichier vide", "Aucun pointage exploitable n'a été détecté dans ce fichier.")
+                return
+            dlg = QDialog(self)
+            dlg.setWindowTitle(f"⏱️ Synthèse Pointeuse ({len(rows)} salarié(s))")
+            dlg.resize(680, 420)
+            vl = QVBoxLayout(dlg)
+            tbl = QTableWidget(len(rows), 5)
+            tbl.setHorizontalHeaderLabels(["Matricule / Badge", "Jours trav.", "Heures total", "Heures sup.", "Retards (min)"])
+            tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+            tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            apply_table_theme(tbl)
+            for i, r in enumerate(rows):
+                tbl.setItem(i, 0, QTableWidgetItem(str(r["matricule"])))
+                tbl.setItem(i, 1, QTableWidgetItem(str(r["jours_travailles"])))
+                tbl.setItem(i, 2, QTableWidgetItem(f"{r['heures_total']:.2f}"))
+                tbl.setItem(i, 3, QTableWidgetItem(f"{r['heures_sup']:.2f}"))
+                tbl.setItem(i, 4, QTableWidgetItem(str(r["retards_min"])))
+            vl.addWidget(tbl, 1)
+            b_ok = QPushButton("Fermer")
+            b_ok.clicked.connect(dlg.accept)
+            vl.addWidget(b_ok)
+            dlg.exec()
+        except Exception as e:
+            styled_critical(self, "Erreur Import Pointeuse", str(e))
+
+    def _open_rappel_salaire_dialog(self) -> None:
+        """Calculateur de rappel de salaire rétroactif (Tunisie : CNSS, Imposable, IRPP, CSS, Net)."""
+        dlg = QDialog(self)
+        dlg.setWindowTitle("📐 Calculateur Rappel de salaire rétroactif (Tunisie)")
+        fl = QFormLayout(dlg)
+        sp_old = QDoubleSpinBox()
+        sp_old.setRange(0.0, 999_999.0)
+        sp_old.setDecimals(3)
+        sp_old.setValue(1500.0)
+        sp_new = QDoubleSpinBox()
+        sp_new.setRange(0.0, 999_999.0)
+        sp_new.setDecimals(3)
+        sp_new.setValue(1700.0)
+        sp_nb = QSpinBox()
+        sp_nb.setRange(1, 36)
+        sp_nb.setValue(3)
+        sp_irpp = QDoubleSpinBox()
+        sp_irpp.setRange(0.0, 40.0)
+        sp_irpp.setDecimals(2)
+        sp_irpp.setSuffix(" %")
+        sp_irpp.setValue(26.0)
+        lbl_res = QLabel("")
+        lbl_res.setStyleSheet("font-weight: 700; padding: 8px; background: #F1F5F9; border-radius: 6px;")
+
+        def _recalc_rap():
+            from paie_pointeuse_engine import calculer_rappel_salaire
+            r = calculer_rappel_salaire(
+                sp_old.value(), sp_new.value(), sp_nb.value(),
+                taux_cnss_salarie=self._taux_cnss_sal,
+                taux_cnss_patronale=self._taux_cnss_pat,
+                taux_irpp_marginal=sp_irpp.value(),
+                taux_css=self._taux_css,
+            )
+            lbl_res.setText(
+                f"Écart brut / mois : {r['ecart_brut_mensuel']:,.3f} DT\n"
+                f"Rappel brut total : {r['rappel_brut_total']:,.3f} DT\n"
+                f"CNSS Salarié ({self._taux_cnss_sal:g}%) : -{r['cnss_salarie']:,.3f} DT  ·  "
+                f"CNSS Pat. ({self._taux_cnss_pat:g}%) : {r['cnss_patronale']:,.3f} DT\n"
+                f"Base imposable : {r['base_imposable']:,.3f} DT  ·  IRPP : -{r['irpp_estime']:,.3f} DT  ·  CSS : -{r['css']:,.3f} DT\n"
+                f"NET À PAYER : {r['net_a_payer']:,.3f} DT  |  Coût employeur : {r['cout_total_employeur']:,.3f} DT"
+            )
+
+        for w in (sp_old, sp_new, sp_nb, sp_irpp):
+            w.valueChanged.connect(_recalc_rap)
+        _recalc_rap()
+
+        fl.addRow("Ancien brut mensuel (DT) :", sp_old)
+        fl.addRow("Nouveau brut mensuel (DT) :", sp_new)
+        fl.addRow("Nombre de mois rétroactifs :", sp_nb)
+        fl.addRow("Taux IRPP marginal estimé :", sp_irpp)
+        fl.addRow(lbl_res)
+        b_cl = QPushButton("Fermer")
+        b_cl.clicked.connect(dlg.accept)
+        fl.addRow(b_cl)
+        dlg.exec()

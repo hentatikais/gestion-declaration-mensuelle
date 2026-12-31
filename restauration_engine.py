@@ -103,12 +103,24 @@ def _recalculer_commande_table(session: Any, cmd: Any) -> None:
         )
         .all()
     )
-    tot_ht = sum((_d(l.total_ht) for l in lgs), Decimal("0"))
-    tot_tva = sum((_d(l.total_tva) for l in lgs), Decimal("0"))
-    tot_ttc = sum((_d(l.total_ttc) for l in lgs), Decimal("0"))
+    # Somme en Decimal non arrondis puis arrondi global (cohérent avec pos_offline_manager._calculer_totaux_panier)
+    tot_ht = Decimal("0")
+    tot_fod = Decimal("0")
+    tot_tva = Decimal("0")
+    for l in lgs:
+        q_d = _d(l.quantite)
+        pu_d = _d(l.prix_unitaire_ht)
+        tva_p = _d(l.taux_tva)
+        fod_p = Decimal("1") if bool(l.soumis_fodec) else Decimal("0")
+        ht = q_d * pu_d
+        fod = ht * fod_p / Decimal("100")
+        tva = (ht + fod) * tva_p / Decimal("100")
+        tot_ht += ht
+        tot_fod += fod
+        tot_tva += tva
     cmd.total_ht = _r3(tot_ht)
     cmd.total_tva = _r3(tot_tva)
-    cmd.total_ttc = _r3(tot_ttc)
+    cmd.total_ttc = _r3(tot_ht + tot_fod + tot_tva)
     session.flush()
 
 
@@ -147,8 +159,9 @@ def ouvrir_table(
             srv_nom = str(srv.nom or "")
             tbl.serveur_id = srv.id
 
+    import uuid as _uuid
     now = datetime.now()
-    num = f"NOTE-{tbl.code}-{now.strftime('%Y%m%d-%H%M%S')}"
+    num = f"NOTE-{tbl.code}-{now.strftime('%Y%m%d-%H%M%S')}-{_uuid.uuid4().hex[:4].upper()}"
     cmd: Any = CommandeTable(
         societe_id=societe_id,
         depot_id=depot_id,
@@ -176,7 +189,7 @@ def ajouter_article_commande_table(
     prix_unitaire_ht: Optional[float] = None,
     taux_tva: Optional[float] = None,
     soumis_fodec: Optional[bool] = None,
-    poste_preparation: str = "CUISINE",
+    poste_preparation: str = "AUTO",
     note_cuisson: str = "",
 ) -> Any:
     """Ajoute un plat ou une boisson à la note ouverte d'une table."""
@@ -202,11 +215,13 @@ def ajouter_article_commande_table(
                 tva = float(art.taux_tva or 19.0)
             if fod is None:
                 fod = bool(art.soumis_fodec)
-            if not poste_preparation or poste_preparation == "AUTO" or poste_preparation == "CUISINE":
+            if not poste_preparation or poste_preparation.strip().upper() == "AUTO":
                 from models import TableRestaurant
                 tbl_c: Any = session.get(TableRestaurant, cmd.table_id)
                 z_id = int(tbl_c.zone_id) if (tbl_c is not None and tbl_c.zone_id is not None) else None
                 poste_preparation = resoudre_poste_preparation(session, societe_id, art, zone_id=z_id)
+    if not poste_preparation or poste_preparation.strip().upper() == "AUTO":
+        poste_preparation = "CUISINE"
 
     q_d = _d(max(0.01, float(quantite or 1.0)))
     pu_d = _d(pu or 0.0)
@@ -274,6 +289,12 @@ def changer_statut_preparation_ligne(session: Any, societe_id: int, ligne_id: in
     lg: Any = session.query(LigneCommandeTable).filter_by(id=ligne_id, societe_id=societe_id).first()
     if lg is None:
         raise ValueError("Ligne de commande introuvable.")
+    if st == "ANNULE":
+        if bool(lg.est_payee):
+            raise ValueError("Impossible d'annuler une ligne déjà payée.")
+        cmd_chk: Any = session.get(CommandeTable, lg.commande_id)
+        if cmd_chk is not None and cmd_chk.statut not in ("OUVERTE", "ADDITION"):
+            raise ValueError("Impossible d'annuler une ligne sur une commande déjà encaissée ou clôturée.")
     lg.statut_preparation = st
     session.flush()
     if st == "ANNULE":
@@ -311,9 +332,14 @@ def fusionner_tables(session: Any, societe_id: int, commande_source_id: int, com
     dst: Any = session.query(CommandeTable).filter_by(id=commande_dest_id, societe_id=societe_id).first()
     if src is None or dst is None or src.id == dst.id:
         raise ValueError("Commandes source et destination invalides.")
+    if src.statut not in ("OUVERTE", "ADDITION") or dst.statut not in ("OUVERTE", "ADDITION"):
+        raise ValueError("Seules deux tables ouvertes ou en addition peuvent être fusionnées.")
     for lg in session.query(LigneCommandeTable).filter_by(commande_id=src.id).all():
         lg.commande_id = dst.id
     dst.nb_couverts = int(dst.nb_couverts or 0) + int(src.nb_couverts or 0)
+    dst.montant_paye = round(float(dst.montant_paye or 0.0) + float(src.montant_paye or 0.0), 3)
+    if not dst.ticket_uuid and src.ticket_uuid:
+        dst.ticket_uuid = src.ticket_uuid
     src.statut = "ANNULEE"
     src.closed_at = datetime.now()
     t_src: Any = session.get(TableRestaurant, src.table_id)
@@ -328,8 +354,8 @@ def demander_addition_table(session: Any, societe_id: int, commande_id: int) -> 
     from models import CommandeTable, TableRestaurant
 
     cmd: Any = session.query(CommandeTable).filter_by(id=commande_id, societe_id=societe_id).first()
-    if cmd is None:
-        raise ValueError("Commande introuvable.")
+    if cmd is None or cmd.statut not in ("OUVERTE", "ADDITION"):
+        raise ValueError("Commande ouverte introuvable ou déjà encaissée.")
     cmd.statut = "ADDITION"
     tbl: Any = session.get(TableRestaurant, cmd.table_id)
     if tbl is not None:
@@ -446,13 +472,23 @@ def marquer_encaisse_par_serveur(
 ) -> Any:
     """Le serveur encaisse le client à table et libère la table, MAIS la note passe en
     `ENCAISSE_SERVEUR` (en attente obligatoire d'encaissement / remise sur la Caisse Tactile POS)."""
-    from models import CommandeTable, TableRestaurant
+    from models import CommandeTable, LigneCommandeTable, TableRestaurant
 
     cmd: Any = session.query(CommandeTable).filter_by(id=commande_id, societe_id=societe_id).first()
     if cmd is None or cmd.statut not in ("OUVERTE", "ADDITION"):
         raise ValueError("Commande de table introuvable ou déjà traitée.")
-    if float(cmd.total_ttc or 0.0) <= 0.005:
-        raise ValueError("La commande de table est vide (0 DT).")
+    nb_impayees = (
+        session.query(LigneCommandeTable)
+        .filter(
+            LigneCommandeTable.commande_id == cmd.id,
+            LigneCommandeTable.statut_preparation != "ANNULE",
+            LigneCommandeTable.est_payee.is_(False),
+        )
+        .count()
+    )
+    reste = round(max(0.0, float(cmd.total_ttc or 0.0) - float(cmd.montant_paye or 0.0)), 3)
+    if nb_impayees == 0 or reste <= 0.005:
+        raise ValueError("Aucun montant impayé restant sur cette table.")
 
     cmd.statut = "ENCAISSE_SERVEUR"
     cmd.mode_paiement_serveur = (mode_paiement or "Espèces").strip()[:30]
@@ -653,6 +689,8 @@ def lister_suivi_remises_serveurs(
     cmds: list[Any] = q.order_by(CommandeTable.opened_at.desc()).all()
     out: list[dict[str, Any]] = []
     for c in cmds:
+        reste = round(max(0.0, float(c.total_ttc or 0.0) - float(c.montant_paye or 0.0)), 3)
+        montant_remise = reste if str(c.statut) == "ENCAISSE_SERVEUR" else round(float(c.total_ttc or 0.0), 3)
         out.append({
             "commande_id": int(c.id),
             "numero_note": str(c.numero_note),
@@ -660,7 +698,9 @@ def lister_suivi_remises_serveurs(
             "serveur_id": int(c.serveur_id) if c.serveur_id is not None else None,
             "serveur_nom": str(c.serveur_nom or "Serveur"),
             "mode_paiement": str(c.mode_paiement_serveur or "Espèces"),
-            "total_ttc": round(float(c.total_ttc or 0.0), 3),
+            "total_ttc": montant_remise,
+            "total_note_ttc": round(float(c.total_ttc or 0.0), 3),
+            "montant_deja_paye": round(float(c.montant_paye or 0.0), 3),
             "statut": str(c.statut),
             "opened_at": c.opened_at,
             "closed_at": c.closed_at,
@@ -701,8 +741,9 @@ def calculer_statistiques_serveurs(session: Any, societe_id: int) -> list[dict[s
             }
         a = agg[key]
         if str(c.statut) == "ENCAISSE_SERVEUR":
+            reste = round(max(0.0, float(c.total_ttc or 0.0) - float(c.montant_paye or 0.0)), 3)
             a["nb_tables_en_attente"] += 1
-            a["montant_a_remettre"] = round(a["montant_a_remettre"] + float(c.total_ttc or 0.0), 3)
+            a["montant_a_remettre"] = round(a["montant_a_remettre"] + reste, 3)
         else:
             a["nb_tables"] += 1
             a["nb_couverts"] += int(c.nb_couverts or 0)

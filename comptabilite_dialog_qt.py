@@ -16,7 +16,7 @@ from datetime import date
 from typing import Any, Optional
 
 from PySide6.QtCore import QDate, Qt, QUrl, Slot
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QDateEdit,
     QDialog,
     QFileDialog,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -411,6 +412,47 @@ class ComptabiliteDialogQt(QDialog):
         vl.setSpacing(10)
         vl.setContentsMargins(14, 14, 14, 14)
 
+        # Barre de menu normalisée façon Sage 100 Comptabilité (mode autonome)
+        if type(self.parent()).__name__ != "ModuleShellWindowQt":
+            from PySide6.QtWidgets import QMenuBar
+            mb_loc = QMenuBar(self)
+            m_str = mb_loc.addMenu("Structure")
+            m_str.addAction("🗂️ Plan Comptable SCE", lambda: self._tabs.setCurrentIndex(4))
+            m_str.addAction("➕ Nouveau compte SCE…", self._add_compte)
+            m_str.addSeparator()
+            m_str.addAction("📊 Comptabilité Analytique && Budgets…", self._open_analytique)
+            m_str.addAction("🔁 Modèles d'Écritures && Abonnements…", self._open_modeles_ecritures)
+
+            m_trt = mb_loc.addMenu("Traitement")
+            m_trt.addAction("📒 Journaux && Écritures", lambda: self._tabs.setCurrentIndex(0))
+            m_trt.addAction("➕ Saisie OD / Écriture…\tCtrl+N", self._add_od)
+            m_trt.addAction("✏️ Modifier Brouillard sélectionné…", self._edit_ecriture_brouillon)
+            m_trt.addAction("✅ Valider écriture sélectionnée", self._valider_ecriture)
+            m_trt.addAction("↩️ Extourner écriture sélectionnée", self._extourner_ecriture)
+            m_trt.addSeparator()
+            m_trt.addAction("🏦 Rapprochement Bancaire (532xxx)…", self._open_rapprochement_bancaire)
+            m_trt.addAction("🔄 Resynchroniser l'exercice", lambda: self._sync_exercice(force_rebuild=True))
+            m_trt.addAction("🔒 Clôturer Exercice && À-Nouveaux N+1", self._cloturer_exercice)
+
+            m_et = mb_loc.addMenu("État")
+            m_et.addAction("📖 Grand Livre && Lettrage", lambda: self._tabs.setCurrentIndex(1))
+            m_et.addAction("⚖️ Balance Générale (6 col.)", lambda: self._tabs.setCurrentIndex(2))
+            m_et.addAction("⏳ Balance Âgée Comptable (411 / 401)…", self._open_balance_agee)
+            m_et.addAction("🏛️ Bilan SCE (Actif / Passif NCT 01)", lambda: self._tabs.setCurrentIndex(3))
+            m_et.addAction("💧 Tableau des Flux de Trésorerie (NCT 01)…", self._open_flux_tresorerie)
+            m_et.addSeparator()
+            m_et.addAction("📄 Journal Général PDF…", self._export_journal_pdf)
+            m_et.addAction("📄 Grand Livre PDF…", self._export_gl_pdf)
+            m_et.addAction("📄 Balance 6 col. PDF…", self._export_balance_pdf)
+            m_et.addAction("📄 Bilan SCE PDF…", self._export_bilan_pdf)
+            m_et.addSeparator()
+            m_et.addAction("📊 Export Excel SCE (4 feuilles)…", self._export_excel)
+            vl.setMenuBar(mb_loc)
+
+        # Raccourcis clavier productivité Sage 100
+        QShortcut(QKeySequence("Ctrl+N"), self, self._add_od)
+        QShortcut(QKeySequence("F5"), self, self._refresh_all)
+
         # ── En-tête : Exercice + Synchronisation auto + Exports ──
         hdr = QHBoxLayout()
         hdr.addWidget(QLabel("<b>Exercice :</b>"))
@@ -493,6 +535,11 @@ class ComptabiliteDialogQt(QDialog):
 
         r1.addWidget(QLabel("Journal :"))
         r1.addWidget(self._cb_flt_jnl)
+        self._ed_flt_jnl = QLineEdit()
+        self._ed_flt_jnl.setPlaceholderText("🔍 Filtrer pièce, libellé, source…")
+        self._ed_flt_jnl.setMaximumWidth(250)
+        self._ed_flt_jnl.textChanged.connect(self._filter_journaux_rows)
+        r1.addWidget(self._ed_flt_jnl)
         r1.addStretch()
         r1.addWidget(btn_edit_ecr)
         r1.addWidget(btn_val_ecr)
@@ -646,10 +693,77 @@ class ComptabiliteDialogQt(QDialog):
         self._tbl_plan.verticalHeader().setVisible(False)
         self._tbl_plan.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         apply_table_theme(self._tbl_plan)
+        self._ed_flt_plan = QLineEdit()
+        self._ed_flt_plan.setPlaceholderText("🔍 Rechercher un compte SCE (numéro ou intitulé)…")
+        self._ed_flt_plan.textChanged.connect(self._filter_plan_rows)
+        v5.addWidget(self._ed_flt_plan)
         v5.addWidget(self._tbl_plan, 1)
         self._tabs.addTab(t5, "🗂️ Plan Comptable SCE")
 
-        vl.addWidget(self._tabs, 1)
+        # ── Disposition façon Sage 100 : Sidebar sombre à gauche + Onglets à droite ──
+        body = QHBoxLayout()
+        body.setSpacing(12)
+        self._sidebar = QFrame()
+        self._sidebar.setFixedWidth(225)
+        self._sidebar.setStyleSheet(
+            f"QFrame {{ background: {COLORS.get('sidebar_bg', '#1E293B')}; border-radius: 10px; }}"
+        )
+        sb_l = QVBoxLayout(self._sidebar)
+        sb_l.setContentsMargins(10, 12, 10, 12)
+        sb_l.setSpacing(4)
+
+        def _sb_sec(title: str) -> None:
+            ls = QLabel(title)
+            ls.setStyleSheet(
+                "color: #94A3B8; font-size: 7.5pt; font-weight: 800; "
+                "letter-spacing: 1px; padding: 8px 6px 2px 6px; border: none;"
+            )
+            sb_l.addWidget(ls)
+
+        self._sb_btns: list[tuple[int, QPushButton]] = []
+
+        def _sb_tab(label: str, tab_idx: int) -> None:
+            b = QPushButton(label)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.clicked.connect(lambda _=False, idx=tab_idx: self._tabs.setCurrentIndex(idx))
+            sb_l.addWidget(b)
+            self._sb_btns.append((tab_idx, b))
+
+        def _sb_act(label: str, cb: Any) -> None:
+            b = QPushButton(label)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setStyleSheet(
+                "QPushButton { background: transparent; color: #CBD5E1; text-align: left; "
+                "padding: 7px 10px; border-radius: 6px; font-weight: 600; font-size: 9pt; border: none; }"
+                "QPushButton:hover { background: rgba(255,255,255,0.12); color: white; }"
+            )
+            b.clicked.connect(cb)
+            sb_l.addWidget(b)
+
+        _sb_sec("SAISIE & TRAITEMENTS")
+        _sb_tab("📒 Journaux & Écritures", 0)
+        _sb_act("➕ Saisie OD (Ctrl+N)", self._add_od)
+        _sb_act("🏦 Rapprochement Bancaire", self._open_rapprochement_bancaire)
+        _sb_act("🔁 Modèles & Abonnements", self._open_modeles_ecritures)
+
+        _sb_sec("ÉTATS & LIVRES SCE")
+        _sb_tab("📖 Grand Livre & Lettrage", 1)
+        _sb_tab("⚖️ Balance 6 colonnes", 2)
+        _sb_act("⏳ Balance Âgée (411/401)", self._open_balance_agee)
+        _sb_tab("🏛️ Bilan SCE (NCT 01)", 3)
+        _sb_act("💧 Flux Trésorerie NCT 01", self._open_flux_tresorerie)
+
+        _sb_sec("STRUCTURE & ANALYTIQUE")
+        _sb_tab("🗂️ Plan Comptable SCE", 4)
+        _sb_act("📊 Compta Analytique", self._open_analytique)
+        sb_l.addStretch()
+
+        self._tabs.currentChanged.connect(self._sync_sidebar_active)
+        self._sync_sidebar_active(0)
+
+        body.addWidget(self._sidebar)
+        body.addWidget(self._tabs, 1)
+        vl.addLayout(body, 1)
 
         foot = QHBoxLayout()
         foot.addStretch()
@@ -658,6 +772,48 @@ class ComptabiliteDialogQt(QDialog):
         btn_close.clicked.connect(self.accept)
         foot.addWidget(btn_close)
         vl.addLayout(foot)
+
+    def _sync_sidebar_active(self, current_idx: int):
+        active_col = COLORS.get("sidebar_active", "#4F46E5")
+        for idx, b in getattr(self, "_sb_btns", []):
+            if idx == current_idx:
+                b.setStyleSheet(
+                    f"QPushButton {{ background: {active_col}; color: white; text-align: left; "
+                    "padding: 7px 10px; border-radius: 6px; font-weight: 700; font-size: 9pt; border: none; }"
+                )
+            else:
+                b.setStyleSheet(
+                    "QPushButton { background: transparent; color: #E2E8F0; text-align: left; "
+                    "padding: 7px 10px; border-radius: 6px; font-weight: 600; font-size: 9pt; border: none; }"
+                    "QPushButton:hover { background: rgba(255,255,255,0.12); color: white; }"
+                )
+
+    @Slot(str)
+    def _filter_journaux_rows(self, query: str):
+        q = (query or "").strip().lower()
+        for r in range(self._tbl_jnl.rowCount()):
+            if not q:
+                self._tbl_jnl.setRowHidden(r, False)
+                continue
+            hit = False
+            for c in (1, 2, 3, 4, 5):
+                it = self._tbl_jnl.item(r, c)
+                if it is not None and q in it.text().lower():
+                    hit = True
+                    break
+            self._tbl_jnl.setRowHidden(r, not hit)
+
+    @Slot(str)
+    def _filter_plan_rows(self, query: str):
+        q = (query or "").strip().lower()
+        for r in range(self._tbl_plan.rowCount()):
+            if not q:
+                self._tbl_plan.setRowHidden(r, False)
+                continue
+            c0 = self._tbl_plan.item(r, 0)
+            c1 = self._tbl_plan.item(r, 1)
+            hit = (c0 is not None and q in c0.text().lower()) or (c1 is not None and q in c1.text().lower())
+            self._tbl_plan.setRowHidden(r, not hit)
 
     def _on_exercice_changed(self, val: int):
         self.exercice = val

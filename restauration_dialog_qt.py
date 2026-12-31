@@ -333,7 +333,8 @@ class RestaurationDialogQt(QDialog):
 
             self._cb_art.clear()
             for a in s.query(Article).filter_by(societe_id=self.societe_id, actif=True).order_by(Article.designation).limit(300).all():
-                ttc = float(a.prix_vente_ht or 0.0) * (1.0 + float(a.taux_tva or 19.0) / 100.0)
+                fod_mult = 1.01 if bool(getattr(a, "soumis_fodec", False)) else 1.0
+                ttc = float(a.prix_vente_ht or 0.0) * fod_mult * (1.0 + float(a.taux_tva or 19.0) / 100.0)
                 self._cb_art.addItem(f"{a.designation} ({ttc:.3f} DT)", int(a.id))
         finally:
             s.close()
@@ -534,6 +535,7 @@ class RestaurationDialogQt(QDialog):
             res = encaisser_commande_table(
                 self.db_manager, s, self.societe_id, self._selected_cmd_id,
                 mode_paiement=mode_paiement,
+                depot_id=bind.get("depot_id"),
                 caisse_id=bind.get("caisse_id"),
                 caisse_code=str(bind.get("caisse_code") or "POS-1"),
             )
@@ -658,7 +660,7 @@ class RestaurationDialogQt(QDialog):
         if not s2:
             return
         try:
-            from pos_offline_manager import get_pos_binding
+            from pos_offline_manager import generer_ticket_thermique_pdf, get_pos_binding
             from restauration_engine import encaisser_commande_table
             bind = get_pos_binding(self.societe_id)
             res = encaisser_commande_table(
@@ -671,6 +673,9 @@ class RestaurationDialogQt(QDialog):
             )
             s2.commit()
             tck = res["ticket"]
+            out_p = os.path.join(tempfile.gettempdir(), f"{tck['numero_ticket']}.pdf")
+            generer_ticket_thermique_pdf(out_p, self.societe_nom, self.societe_mf, tck)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(out_p)))
             etat_msg = (
                 "Table soldée et libérée 🟢"
                 if res["table_liberee"]
@@ -708,10 +713,11 @@ class RestaurationDialogQt(QDialog):
             from restauration_engine import marquer_encaisse_par_serveur
             cmd = marquer_encaisse_par_serveur(s, self.societe_id, self._selected_cmd_id, mode_paiement=mode)
             s.commit()
+            reste_srv = max(0.0, float(cmd.total_ttc or 0.0) - float(cmd.montant_paye or 0.0))
             styled_info(
                 self,
                 "Remise serveur enregistrée 📥",
-                f"Table libérée 🟢.\nMontant {_fmt(cmd.total_ttc)} DT ({mode}) en attente d'encaissement "
+                f"Table libérée 🟢.\nMontant {_fmt(reste_srv)} DT ({mode}) en attente d'encaissement "
                 "sur la Caisse Tactile POS (bouton « 🍽️ Tables & Serveurs »).",
             )
         except Exception as e:
@@ -781,7 +787,11 @@ class RestaurationDialogQt(QDialog):
             from restauration_engine import calculer_statistiques_serveurs
             stats_list = calculer_statistiques_serveurs(s, self.societe_id)
             stats_map = {st["serveur_id"]: st for st in stats_list}
-            srvs: list[Any] = s.query(ServeurRestaurant).filter_by(societe_id=self.societe_id, actif=True).order_by(ServeurRestaurant.nom).all()
+            srvs_all: list[Any] = s.query(ServeurRestaurant).filter_by(societe_id=self.societe_id).order_by(ServeurRestaurant.nom).all()
+            srvs = [
+                srv for srv in srvs_all
+                if bool(srv.actif) or int(stats_map.get(int(srv.id), {}).get("nb_tables_en_attente", 0)) > 0
+            ]
             self._tbl_srv.setRowCount(len(srvs))
             total_a_remettre = 0.0
             for i, srv in enumerate(srvs):
@@ -789,7 +799,8 @@ class RestaurationDialogQt(QDialog):
                 nb_att = int(st.get("nb_tables_en_attente", 0))
                 mnt_att = float(st.get("montant_a_remettre", 0.0))
                 total_a_remettre += mnt_att
-                self._tbl_srv.setItem(i, 0, QTableWidgetItem(f"{srv.code} — {srv.nom}"))
+                tag_inactif = "" if bool(srv.actif) else " [inactif]"
+                self._tbl_srv.setItem(i, 0, QTableWidgetItem(f"{srv.code} — {srv.nom}{tag_inactif}"))
                 self._tbl_srv.setItem(i, 1, QTableWidgetItem("••••" if srv.pin_code else "—"))
                 self._tbl_srv.setItem(i, 2, QTableWidgetItem(str(st.get("nb_tables", 0))))
                 self._tbl_srv.setItem(i, 3, QTableWidgetItem(str(st.get("nb_couverts", 0))))

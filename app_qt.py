@@ -577,6 +577,8 @@ class MainWindowQt(QMainWindow):
                 m_treso.addSeparator()
                 m_treso.addAction(act("🏠 Contrats de Location (Charges & Produits)…", self._open_contrats_location, icon="🏠"))
                 m_treso.addAction(act("📅 Échéancier & Règlements des Loyers…", self._open_echeancier_loyers, icon="📅"))
+                m_treso.addSeparator()
+                m_treso.addAction(act("🎯 Prévisionnel de Trésorerie (Cash-Flow 30/60/90 j)…", self._open_tresorerie_previsionnelle, icon="🎯"))
             if pk_treso and pk_recov:
                 m_treso.addSeparator()
             if pk_recov:
@@ -2018,6 +2020,30 @@ class MainWindowQt(QMainWindow):
             dlg.exec()
         except Exception as e:
             logger.error(f"_open_echeancier_loyers: {e}", exc_info=True)
+            styled_critical(self, "Erreur", str(e))
+
+    def _open_tresorerie_previsionnelle(self):
+        """Ouvre le tableau de bord Prévisionnel de Trésorerie (Cash-Flow 30 / 60 / 90 j)."""
+        try:
+            soc_id = self._get_active_societe_id()
+            if not soc_id:
+                styled_warning(self, "Société requise", "Veuillez d'abord sélectionner une société.")
+                return
+            soc_nom = ""
+            s = self.db_manager.get_session() if self.db_manager else None
+            if s is not None:
+                try:
+                    from models import Societe
+                    soc_obj = s.get(Societe, soc_id)
+                    if soc_obj is not None:
+                        soc_nom = str(soc_obj.raison_sociale or "")
+                finally:
+                    s.close()
+            from tresorerie_previsionnelle_dialog_qt import TresoreriePrevisionnelleDialogQt
+            dlg = TresoreriePrevisionnelleDialogQt(self, self.db_manager, soc_id, soc_nom)
+            dlg.exec()
+        except Exception as e:
+            logger.error(f"_open_tresorerie_previsionnelle: {e}", exc_info=True)
             styled_critical(self, "Erreur", str(e))
 
     def _open_comptabilite_generale(self):

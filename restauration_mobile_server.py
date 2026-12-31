@@ -14,6 +14,7 @@ Endpoints :
 from __future__ import annotations
 
 import json
+import secrets
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -64,12 +65,18 @@ input,select{width:100%;padding:10px;border-radius:8px;border:1px solid #334155;
   </div>
 </div>
 <script>
-let srv=null, curCmd=null, arts=[];
-async function api(u,b){const r=await fetch(u,b?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)}:{});return r.json();}
+let srv=null, srvToken='', curCmd=null, arts=[];
+async function api(u,b){
+  const h={};
+  if(srvToken)h['X-Serveur-Token']=srvToken;
+  if(b)h['Content-Type']='application/json';
+  const r=await fetch(u,b?{method:'POST',headers:h,body:JSON.stringify(b)}:{headers:h});
+  return r.json();
+}
 async function doLogin(){
   const res=await api('/api/login',{pin:document.getElementById('pin').value});
   if(!res.ok){document.getElementById('err').textContent=res.error||'PIN invalide';return;}
-  srv=res.serveur; document.getElementById('srvName').textContent='👤 '+srv.nom;
+  srv=res.serveur; srvToken=res.token||''; document.getElementById('srvName').textContent='👤 '+srv.nom;
   document.getElementById('loginBox').style.display='none'; document.getElementById('mainBox').style.display='block';
   const aRes=await api('/api/articles'); arts=aRes.articles||[];
   const sel=document.getElementById('artSel'); sel.innerHTML='';
@@ -99,15 +106,20 @@ function renderLines(lgs){
   document.getElementById('lines').innerHTML=lgs.map(l=>'<div>• '+l.quantite+'× '+l.designation+' ('+l.statut+')</div>').join('')||'<div class="small">Aucun article</div>';
 }
 async function addArt(){
+  if(!curCmd)return alert('Sélectionnez d\'abord une table.');
   const aid=parseInt(document.getElementById('artSel').value);
   const res=await api('/api/table/add',{commande_id:curCmd,article_id:aid,quantite:1,note_cuisson:document.getElementById('note').value});
   if(res.ok){document.getElementById('note').value='';renderLines(res.lignes||[]);loadTables();}
+  else alert(res.error||'Erreur');
 }
 async function sendKitchen(){
+  if(!curCmd)return alert('Sélectionnez d\'abord une table.');
   const res=await api('/api/table/send',{commande_id:curCmd});
   if(res.ok){alert('Envoyé en Cuisine/Bar ✅');renderLines(res.lignes||[]);}
+  else alert(res.error||'Erreur');
 }
 async function markPaidSrv(){
+  if(!curCmd)return alert('Sélectionnez d\'abord une table.');
   const mode=document.getElementById('payMode').value;
   if(!confirm('Confirmer encaissement par serveur ('+mode+') ? La table sera libérée et la somme mise en attente en Caisse POS.'))return;
   const res=await api('/api/table/encaisse-serveur',{commande_id:curCmd,mode_paiement:mode});
@@ -139,6 +151,8 @@ class RestaurationMobileServer:
         self.port = port
         self._httpd: Optional[ThreadingHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
+        self._tokens: dict[str, dict[str, Any]] = {}
+        self._tokens_lock = threading.Lock()
 
     @property
     def is_running(self) -> bool:
@@ -153,6 +167,8 @@ class RestaurationMobileServer:
             return self.url
         dbm = self.db_manager
         soc_id = self.societe_id
+        tokens = self._tokens
+        tokens_lock = self._tokens_lock
 
         class _Handler(BaseHTTPRequestHandler):
             def log_message(self, format: str, *args: Any) -> None:
@@ -172,6 +188,19 @@ class RestaurationMobileServer:
                     return {}
                 return json.loads(self.rfile.read(ln).decode("utf-8"))
 
+            def _require_auth(self) -> Optional[dict[str, Any]]:
+                tok = (self.headers.get("X-Serveur-Token") or "").strip()
+                if not tok:
+                    auth = (self.headers.get("Authorization") or "").strip()
+                    if auth.lower().startswith("bearer "):
+                        tok = auth[7:].strip()
+                with tokens_lock:
+                    srv_info = tokens.get(tok) if tok else None
+                if srv_info is None:
+                    self._send_json({"ok": False, "error": "Authentification serveur requise"}, 401)
+                    return None
+                return srv_info
+
             def do_GET(self) -> None:
                 if self.path == "/" or self.path.startswith("/?"):
                     raw = _MOBILE_HTML.encode("utf-8")
@@ -180,6 +209,9 @@ class RestaurationMobileServer:
                     self.send_header("Content-Length", str(len(raw)))
                     self.end_headers()
                     self.wfile.write(raw)
+                    return
+
+                if self._require_auth() is None:
                     return
 
                 s = dbm.get_session()
@@ -199,12 +231,13 @@ class RestaurationMobileServer:
                         out = []
                         for t in tbls:
                             c = cmds_open.get(int(t.id))
+                            reste = max(0.0, float(c.total_ttc or 0.0) - float(c.montant_paye or 0.0)) if c else 0.0
                             out.append({
                                 "id": int(t.id),
                                 "code": str(t.code),
                                 "nom": str(t.nom),
                                 "statut": str(t.statut),
-                                "total_ttc": float(c.total_ttc or 0.0) if c else 0.0,
+                                "total_ttc": round(reste, 3),
                             })
                         self._send_json({"ok": True, "tables": out})
                     elif self.path == "/api/articles":
@@ -214,7 +247,12 @@ class RestaurationMobileServer:
                             {
                                 "id": int(a.id),
                                 "designation": str(a.designation),
-                                "prix_ttc": round(float(a.prix_vente_ht or 0.0) * (1.0 + float(a.taux_tva or 19.0) / 100.0), 3),
+                                "prix_ttc": round(
+                                    float(a.prix_vente_ht or 0.0)
+                                    * (1.01 if bool(getattr(a, "soumis_fodec", False)) else 1.0)
+                                    * (1.0 + float(a.taux_tva or 19.0) / 100.0),
+                                    3,
+                                ),
                             }
                             for a in arts
                         ]
@@ -251,11 +289,21 @@ class RestaurationMobileServer:
                         if srv is None:
                             self._send_json({"ok": False, "error": "Code PIN serveur inconnu"}, 401)
                             return
-                        self._send_json({"ok": True, "serveur": {"id": int(srv.id), "nom": str(srv.nom)}})
-                    elif self.path == "/api/table/open":
+                        tok = secrets.token_hex(16)
+                        srv_info = {"id": int(srv.id), "nom": str(srv.nom)}
+                        with tokens_lock:
+                            tokens[tok] = srv_info
+                        self._send_json({"ok": True, "token": tok, "serveur": srv_info})
+                        return
+
+                    auth_srv = self._require_auth()
+                    if auth_srv is None:
+                        return
+
+                    if self.path == "/api/table/open":
                         cmd = ouvrir_table(
                             s, soc_id, int(body["table_id"]),
-                            serveur_id=int(body["serveur_id"]) if body.get("serveur_id") else None,
+                            serveur_id=int(auth_srv["id"]),
                             nb_couverts=int(body.get("nb_couverts") or 2),
                         )
                         s.commit()
@@ -280,7 +328,14 @@ class RestaurationMobileServer:
                         mode = str(body.get("mode_paiement") or "Espèces")
                         cmd_p = marquer_encaisse_par_serveur(s, soc_id, cid, mode_paiement=mode)
                         s.commit()
-                        self._send_json({"ok": True, "commande_id": int(cmd_p.id), "total_ttc": float(cmd_p.total_ttc or 0.0), "statut": str(cmd_p.statut)})
+                        reste = round(max(0.0, float(cmd_p.total_ttc or 0.0) - float(cmd_p.montant_paye or 0.0)), 3)
+                        self._send_json({
+                            "ok": True,
+                            "commande_id": int(cmd_p.id),
+                            "total_ttc": reste,
+                            "total_note_ttc": round(float(cmd_p.total_ttc or 0.0), 3),
+                            "statut": str(cmd_p.statut),
+                        })
                     else:
                         self._send_json({"ok": False, "error": "Not found"}, 404)
                 except Exception as e:

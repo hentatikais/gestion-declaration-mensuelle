@@ -623,11 +623,18 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
         axes_analytiques_list = []
         for ax in session.query(AxeAnalytique).filter_by(societe_id=societe_id).order_by(AxeAnalytique.id).all():
             ax_d = _model_to_dict(ax, exclude_cols=("id", "societe_id"))
-            ax_d["sections"] = [
-                _model_to_dict(sec, exclude_cols=("id", "axe_id", "societe_id"))
-                for sec in (ax.sections or [])
-            ]
+            secs_out = []
+            for sec in (ax.sections or []):
+                sd = _model_to_dict(sec, exclude_cols=("id", "axe_id", "societe_id"))
+                sd["_orig_id"] = int(sec.id)
+                secs_out.append(sd)
+            ax_d["sections"] = secs_out
             axes_analytiques_list.append(ax_d)
+        from models import BudgetAnalytique
+        budgets_analytiques_list = [
+            _model_to_dict(ba, exclude_cols=("id", "societe_id"))
+            for ba in session.query(BudgetAnalytique).filter_by(societe_id=societe_id).order_by(BudgetAnalytique.id).all()
+        ]
         modeles_ecritures_list = [
             _model_to_dict(me, exclude_cols=("id", "societe_id", "derniere_ecriture_id"))
             for me in session.query(ModeleEcritureComptable).filter_by(societe_id=societe_id).order_by(ModeleEcritureComptable.id).all()
@@ -791,6 +798,7 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             "abonnements_commerciaux": abonnements_comm_list,
             "releves_bancaires": releves_banque_list,
             "axes_analytiques": axes_analytiques_list,
+            "budgets_analytiques": budgets_analytiques_list,
             "modeles_ecritures_comptables": modeles_ecritures_list,
             "avances_prets_salaries": avances_prets_list,
             "contrats_travail_rh": contrats_rh_list,
@@ -1112,11 +1120,13 @@ def restore_societe_complete(
                 from models import LigneReleveBancaire as _LRB_C, ReleveBancaire as _RB_C
                 session.query(_LRB_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
                 session.query(_RB_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
-            if "axes_analytiques" in backup_data:
-                from models import AxeAnalytique as _AX_C, SectionAnalytique as _SEC_C, VentilationAnalytique as _VA_C
-                session.query(_VA_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
-                session.query(_SEC_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
-                session.query(_AX_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "axes_analytiques" in backup_data or "budgets_analytiques" in backup_data:
+                from models import AxeAnalytique as _AX_C, BudgetAnalytique as _BA_C, SectionAnalytique as _SEC_C, VentilationAnalytique as _VA_C
+                session.query(_BA_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                if "axes_analytiques" in backup_data:
+                    session.query(_VA_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                    session.query(_SEC_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                    session.query(_AX_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
             if "modeles_ecritures_comptables" in backup_data:
                 from models import ModeleEcritureComptable as _MEC_C
                 session.query(_MEC_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
@@ -2149,6 +2159,7 @@ def restore_societe_complete(
                 lg_kw["societe_id"] = target_soc_id
                 session.add(LigneReleveBancaire(**lg_kw))
 
+        section_id_map: Dict[int, int] = {}
         for ax_d in backup_data.get("axes_analytiques", []):
             ax_kw = _cols_only_top(AxeAnalytique, ax_d, extra_skip=("societe_id",))
             _coerce_dates(AxeAnalytique, ax_kw)
@@ -2157,11 +2168,27 @@ def restore_societe_complete(
             session.add(new_ax)
             session.flush()
             for sec_d in ax_d.get("sections", []):
+                orig_sid = sec_d.get("_orig_id")
                 sec_kw = _cols_only_top(SectionAnalytique, sec_d, extra_skip=("axe_id", "societe_id"))
                 _coerce_dates(SectionAnalytique, sec_kw)
                 sec_kw["axe_id"] = new_ax.id
                 sec_kw["societe_id"] = target_soc_id
-                session.add(SectionAnalytique(**sec_kw))
+                new_sec: Any = SectionAnalytique(**sec_kw)
+                session.add(new_sec)
+                session.flush()
+                if orig_sid is not None:
+                    section_id_map[int(orig_sid)] = int(new_sec.id)
+
+        from models import BudgetAnalytique
+        for ba_d in backup_data.get("budgets_analytiques", []):
+            orig_sid = ba_d.get("section_id")
+            if orig_sid is None or int(orig_sid) not in section_id_map:
+                continue
+            ba_kw = _cols_only_top(BudgetAnalytique, ba_d, extra_skip=("societe_id", "section_id"))
+            _coerce_dates(BudgetAnalytique, ba_kw)
+            ba_kw["societe_id"] = target_soc_id
+            ba_kw["section_id"] = section_id_map[int(orig_sid)]
+            session.add(BudgetAnalytique(**ba_kw))
 
         for me_d in backup_data.get("modeles_ecritures_comptables", []):
             me_kw = _cols_only_top(ModeleEcritureComptable, me_d, extra_skip=("societe_id", "derniere_ecriture_id"))

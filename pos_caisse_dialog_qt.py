@@ -614,11 +614,19 @@ class PosCaisseDialogQt(QDialog):
                 depot_id=self._depot_id,
                 caisse_id=self._caisse_id,
                 caisse_code=self._caisse_code,
+                tiers_id=self._client_id,
             )
             tck["client_mf"] = self._client_mf
             self._last_ticket = tck
-            # Si le panier provenait d'une table ouverte Restauration, clôturer et libérer la table !
+            # Si le panier provenait d'une table ouverte Restauration, ne marquer payées QUE les lignes encaissées
+            resto_warn = ""
             if self._active_resto_cmd_id is not None:
+                paid_resto_ids = [
+                    int(it["resto_ligne_id"])
+                    for it in self._panier
+                    if it.get("resto_ligne_id") is not None
+                ]
+                tbl_label = self._active_resto_table_nom
                 s_rt = self.db_manager.get_session()
                 if s_rt:
                     try:
@@ -626,24 +634,45 @@ class PosCaisseDialogQt(QDialog):
                         from models import CommandeTable, LigneCommandeTable, TableRestaurant
                         cmd_r: Any = s_rt.get(CommandeTable, self._active_resto_cmd_id)
                         if cmd_r is not None:
-                            for l_r in s_rt.query(LigneCommandeTable).filter_by(commande_id=cmd_r.id).all():
-                                if l_r.statut_preparation != "ANNULE":
-                                    l_r.est_payee = True
-                                    l_r.statut_preparation = "SERVI"
+                            q_upd = s_rt.query(LigneCommandeTable).filter(
+                                LigneCommandeTable.commande_id == cmd_r.id,
+                                LigneCommandeTable.statut_preparation != "ANNULE",
+                                LigneCommandeTable.est_payee.is_(False),
+                            )
+                            if paid_resto_ids:
+                                q_upd = q_upd.filter(LigneCommandeTable.id.in_(paid_resto_ids))
+                            for l_r in q_upd.all():
+                                l_r.est_payee = True
+                                l_r.statut_preparation = "SERVI"
                             cmd_r.montant_paye = round(float(cmd_r.montant_paye or 0.0) + float(tck["total_ttc"]), 3)
                             cmd_r.ticket_uuid = str(tck["ticket_uuid"])
                             if self._caisse_id is not None:
                                 cmd_r.caisse_id = self._caisse_id
-                            cmd_r.statut = "PAYEE"
-                            cmd_r.closed_at = _dt.now()
-                            tbl_r: Any = s_rt.get(TableRestaurant, cmd_r.table_id)
-                            if tbl_r is not None:
-                                tbl_r.statut = "LIBRE"
+                            restantes_r = (
+                                s_rt.query(LigneCommandeTable)
+                                .filter(
+                                    LigneCommandeTable.commande_id == cmd_r.id,
+                                    LigneCommandeTable.statut_preparation != "ANNULE",
+                                    LigneCommandeTable.est_payee.is_(False),
+                                )
+                                .count()
+                            )
+                            if restantes_r == 0:
+                                cmd_r.statut = "PAYEE"
+                                cmd_r.closed_at = _dt.now()
+                                tbl_r: Any = s_rt.get(TableRestaurant, cmd_r.table_id)
+                                if tbl_r is not None:
+                                    tbl_r.statut = "LIBRE"
+                            else:
+                                resto_warn = f"\n⚠️ Table « {tbl_label} » laissée OUVERTE ({restantes_r} ligne(s) restante(s) non encaissée(s))."
                             s_rt.commit()
-                    except Exception:
+                    except Exception as exc_rt:
                         s_rt.rollback()
+                        resto_warn = f"\n⚠️ Attention : mise à jour de la table « {tbl_label} » échouée ({exc_rt}). Vérifiez le plan de salle."
                     finally:
                         s_rt.close()
+                else:
+                    resto_warn = f"\n⚠️ Attention : serveur injoignable, la table « {tbl_label} » n'a pas pu être clôturée automatiquement."
                 self._active_resto_cmd_id = None
                 self._active_resto_table_nom = ""
             self._clear_panier()
@@ -698,10 +727,10 @@ class PosCaisseDialogQt(QDialog):
                 f"Total TTC : {_fmt_dt(tck['total_ttc'])} DT\n"
                 f"Reçu ({mode_paiement}) : {_fmt_dt(tck['montant_recu'])} DT\n"
                 f"Monnaie à rendre : {_fmt_dt(tck['monnaie_rendue'])} DT\n\n"
-                f"Statut : {etat_txt}{fac_resume}",
+                f"Statut : {etat_txt}{resto_warn}{fac_resume}",
             )
             if mode_paiement == "Espèces" and self._plafond_especes > 0.005:
-                z_chk = get_rapport_z_jour(self.societe_id, local_db_path=self.local_db_path)
+                z_chk = get_rapport_z_jour(self.societe_id, local_db_path=self.local_db_path, caisse_id=self._caisse_id)
                 esp_jour = float(z_chk["par_mode"].get("Espèces", 0.0))
                 if esp_jour >= self._plafond_especes:
                     styled_warning(
@@ -948,6 +977,7 @@ class PosCaisseDialogQt(QDialog):
                     pu_ttc = round(float(lg.total_ttc or 0.0) / max(0.01, float(lg.quantite or 1.0)), 3)
                     self._panier.append({
                         "article_id": lg.article_id,
+                        "resto_ligne_id": int(lg.id),
                         "reference": str(lg.reference or ""),
                         "designation": str(lg.designation),
                         "unite": "PCE",
@@ -1074,18 +1104,14 @@ class PosCaisseDialogQt(QDialog):
                 if it0 and it0.checkState() == Qt.CheckState.Checked:
                     checked_ids.append(int(it0.data(Qt.ItemDataRole.UserRole)["commande_id"]))
             if not checked_ids:
-                row = tbl_rem.currentRow()
-                if row >= 0:
-                    it_cur = tbl_rem.item(row, 0)
-                    if it_cur:
-                        checked_ids.append(int(it_cur.data(Qt.ItemDataRole.UserRole)["commande_id"]))
-            if not checked_ids:
                 styled_warning(self, "Aucune table cochée", "Cochez au moins une table à encaisser.")
                 return
+            sel_srv = cmb_srv_rem.currentData()
             s_v = self.db_manager.get_session()
             if not s_v:
                 return
             try:
+                from models import CommandeTable
                 from restauration_engine import valider_remise_groupee_serveur_en_caisse
                 res = valider_remise_groupee_serveur_en_caisse(
                     self.db_manager, s_v, self.societe_id,
@@ -1095,21 +1121,26 @@ class PosCaisseDialogQt(QDialog):
                     local_db_path=self.local_db_path,
                 )
                 s_v.commit()
-                if res["commandes"]:
-                    tck = res["commandes"][-1]["ticket"]
-                    self._last_ticket = tck
-                    if res["nb_commandes"] == 1:
-                        out_p = os.path.join(tempfile.gettempdir(), f"{tck['numero_ticket']}.pdf")
-                        generer_ticket_thermique_pdf(out_p, self.societe_nom, self.societe_mf, tck)
-                        QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(out_p)))
-                nb_restantes = tbl_rem.rowCount() - res["nb_commandes"]
+                for c_res in res["commandes"][:5]:
+                    tck_i = c_res["ticket"]
+                    self._last_ticket = tck_i
+                    out_p = os.path.join(tempfile.gettempdir(), f"{tck_i['numero_ticket']}.pdf")
+                    generer_ticket_thermique_pdf(out_p, self.societe_nom, self.societe_mf, tck_i)
+                    QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(out_p)))
+                q_rest = s_v.query(CommandeTable).filter_by(societe_id=self.societe_id, statut="ENCAISSE_SERVEUR")
+                if sel_srv is not None:
+                    if sel_srv[0] is not None:
+                        q_rest = q_rest.filter(CommandeTable.serveur_id == sel_srv[0])
+                    else:
+                        q_rest = q_rest.filter(CommandeTable.serveur_nom == sel_srv[1])
+                nb_restantes = q_rest.count()
                 dlg.accept()
                 styled_info(
                     self,
                     "Remise serveur encaissée en caisse ✅",
                     f"{res['nb_commandes']} table(s) encaissée(s) sur {self._caisse_code}\n"
                     f"Total TTC encaissé : {_fmt_dt(res['total_ttc'])} DT\n"
-                    f"Tables restant chez le serveur : {max(0, nb_restantes)}",
+                    f"Tables encore en attente ({'ce serveur' if sel_srv is not None else 'tous serveurs'}) : {nb_restantes}",
                 )
             except Exception as e:
                 s_v.rollback()
@@ -1119,9 +1150,15 @@ class PosCaisseDialogQt(QDialog):
 
         def _valider_remise_groupee():
             sel_srv = cmb_srv_rem.currentData()
-            srv_id_arg = sel_srv[0] if sel_srv is not None else None
-            srv_nom_arg = sel_srv[1] if sel_srv is not None else None
-            cible_lbl = srv_nom_arg or "TOUS les serveurs"
+            cible_lbl = sel_srv[1] if sel_srv is not None else "TOUS les serveurs"
+            displayed_ids: list[int] = []
+            for i in range(tbl_rem.rowCount()):
+                it0 = tbl_rem.item(i, 0)
+                if it0:
+                    displayed_ids.append(int(it0.data(Qt.ItemDataRole.UserRole)["commande_id"]))
+            if not displayed_ids:
+                styled_warning(self, "Aucune table", "Aucune remise serveur affichée à encaisser.")
+                return
             s_v = self.db_manager.get_session()
             if not s_v:
                 return
@@ -1129,7 +1166,7 @@ class PosCaisseDialogQt(QDialog):
                 from restauration_engine import valider_remise_groupee_serveur_en_caisse
                 res = valider_remise_groupee_serveur_en_caisse(
                     self.db_manager, s_v, self.societe_id,
-                    serveur_id=srv_id_arg, serveur_nom=srv_nom_arg,
+                    commande_ids=displayed_ids,
                     caisse_id=self._caisse_id, depot_id=self._depot_id,
                     caisse_code=self._caisse_code, caissier_nom=self.caissier,
                     local_db_path=self.local_db_path,
@@ -1257,7 +1294,7 @@ class PosCaisseDialogQt(QDialog):
         if not is_server_reachable(self.db_manager):
             styled_warning(self, "Serveur requis pour clôture", "Synchronisez d'abord les tickets dès le retour réseau avant d'envoyer la clôture à la Direction Financière.")
             return
-        z = get_rapport_z_jour(self.societe_id, local_db_path=self.local_db_path)
+        z = get_rapport_z_jour(self.societe_id, local_db_path=self.local_db_path, caisse_id=self._caisse_id)
         esp_z = float(z["par_mode"].get("Espèces", 0.0))
         compte, ok1 = QInputDialog.getDouble(self, "Clôture Recette Caisse", f"Espèces comptées en tiroir (Théorique jour : {_fmt_dt(esp_z)} DT) :", esp_z, 0.0, 99_999_999.0, 3)
         if not ok1:
@@ -1330,7 +1367,7 @@ class PosCaisseDialogQt(QDialog):
 
     @Slot()
     def _show_rapport_z(self):
-        z = get_rapport_z_jour(self.societe_id, local_db_path=self.local_db_path)
+        z = get_rapport_z_jour(self.societe_id, local_db_path=self.local_db_path, caisse_id=self._caisse_id)
         lignes_m = "\n".join(f"  • {m} : {_fmt_dt(v)} DT" for m, v in z["par_mode"].items()) or "  • Aucune vente aujourd'hui"
         styled_info(
             self,

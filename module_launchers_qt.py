@@ -484,7 +484,8 @@ class ModuleShellWindowQt(QMainWindow):
             m_trt.addSeparator()
             m_trt.addAction(_act("🔁 Abonnements & Facturation récurrente…", lambda: self._call_embedded("_open_abonnements")))
             m_trt.addAction(_act("📧 Envoyer document PDF par E-mail (SMTP)…", lambda: self._call_embedded("_send_doc_email")))
-            m_trt.addAction(_act("🍽️ Restauration (Tables, Serveurs, Cuisine & Wi-Fi)…", lambda: self._call_embedded("_open_restauration")))
+            m_trt.addAction(_act("🍽️ Restauration (Tables, Serveurs, Cuisine & Wi-Fi)…", lambda: self._switch_to("restauration")))
+            m_trt.addAction(_act("🔀 Articles Intermédiaires Multi-Sociétés (POS)…", lambda: self._call_embedded("_open_packs_multi_societes")))
             m_trt.addAction(_act("🖥️ Ouvrir la Caisse Tactile (POS)…", lambda: self._switch_to("pos")))
 
             m_et = mb.addMenu("État")
@@ -532,6 +533,7 @@ class ModuleShellWindowQt(QMainWindow):
             m_et.addAction(_act("⏳ Balance Âgée Comptable (411 / 401)…", lambda: self._call_embedded("_open_balance_agee")))
             m_et.addAction(_act("🏛️ Bilan SCE (Actif / Passif NCT 01)", lambda: self._set_embedded_tab(3)))
             m_et.addAction(_act("💧 Tableau des Flux de Trésorerie (NCT 01)…", lambda: self._call_embedded("_open_flux_tresorerie")))
+            m_et.addAction(_act("🎯 Prévisionnel de Trésorerie (30/60/90 j)…", self._open_tresorerie_previsionnelle))
             m_et.addAction(_act("📊 Comptabilité Analytique & Budgets…", lambda: self._call_embedded("_open_analytique")))
             m_et.addAction(_act("🗂️ Plan Comptable SCE", lambda: self._set_embedded_tab(4)))
             m_et.addSeparator()
@@ -568,6 +570,8 @@ class ModuleShellWindowQt(QMainWindow):
             m_tr = mb.addMenu("Paiements")
             m_tr.addAction(_act("💳 Moyens de paiement (Chèques · Traites · Virements)…", self._open_cheques))
             m_tr.addAction(_act("⚖️ Règlement Groupé Fournisseurs (RS/TEJ)…", self._open_reglement_groupe))
+            m_tr.addSeparator()
+            m_tr.addAction(_act("🎯 Prévisionnel de Trésorerie (Cash-Flow 30/60/90 j)…", self._open_tresorerie_previsionnelle))
             m_lo = mb.addMenu("Locations & Loyers")
             m_lo.addAction(_act("🏠 Contrats de Location…", self._open_contrats_loyer))
             m_lo.addAction(_act("📅 Échéancier & Règlements des Loyers…", self._open_echeancier_loyer))
@@ -596,6 +600,7 @@ class ModuleShellWindowQt(QMainWindow):
         m_o.addAction(_act("⚙️ Paramètres généraux…", self._open_settings))
         m_o.addSeparator()
         m_o.addAction(_act("🔄 Rafraîchir la vue", self._mount_module_view, "F5"))
+        m_o.addAction(_act("⚡ Sélecteur rapide de module…", self._open_hub, "Ctrl+K"))
 
         m_h = mb.addMenu("Aide")
         m_h.addAction(_act("ℹ️ À propos de cette interface", self._show_about_module))
@@ -841,10 +846,42 @@ class ModuleShellWindowQt(QMainWindow):
             if it is not None and (w := it.widget()) is not None:
                 w.deleteLater()
         ctx_map: dict[str, list[tuple[str, Callable[[], None]]]] = {
-            "commercial": [("🖥️ Caisse Tactile", lambda: self._switch_to("pos"))],
-            "pos": [("🛒 Gestion Commerciale", lambda: self._switch_to("commercial"))],
-            "comptabilite": [("📑 État Résultat & Immos", self._open_etat_resultat)],
-            "recouvrement": [("💳 Moyens de paiement", self._open_cheques)],
+            "commercial": [
+                ("🖥️ Caisse Tactile", lambda: self._switch_to("pos")),
+                ("🍽️ Restauration", lambda: self._switch_to("restauration")),
+                ("🏆 Palmarès", lambda: self._call_embedded("_open_stats_commerciales")),
+                ("📚 Compta SCE", lambda: self._switch_to("comptabilite")),
+            ],
+            "pos": [
+                ("🛒 Commercial", lambda: self._switch_to("commercial")),
+                ("🍽️ Restauration", lambda: self._switch_to("restauration")),
+                ("🧾 Rapport Z", lambda: self._call_embedded("_show_rapport_z")),
+            ],
+            "restauration": [
+                ("🖥️ Caisse Tactile POS", lambda: self._switch_to("pos")),
+                ("🛒 Gestion Commerciale", lambda: self._switch_to("commercial")),
+            ],
+            "comptabilite": [
+                ("➕ Saisie OD", lambda: self._call_embedded("_add_od")),
+                ("🏦 Rapprochement", lambda: self._call_embedded("_open_rapprochement_bancaire")),
+                ("⏳ Balance Âgée", lambda: self._call_embedded("_open_balance_agee")),
+                ("📑 Résultat & Immos", self._open_etat_resultat),
+            ],
+            "paie": [
+                ("💼 Paie Mensuelle", self._open_paie_mensuelle),
+                ("💳 Avances & Prêts", lambda: self._open_paie_rh_avance(0)),
+                ("📄 STC & Attestations", lambda: self._open_paie_rh_avance(1)),
+                ("📋 CNSS Trimestrielle", self._open_cnss_trim),
+            ],
+            "recouvrement": [
+                ("💳 Moyens de paiement", self._open_cheques),
+                ("🛒 Commercial", lambda: self._switch_to("commercial")),
+            ],
+            "tresorerie": [
+                ("💳 Moyens de paiement", self._open_cheques),
+                ("🎯 Cash-Flow 30/60/90 j", self._open_tresorerie_previsionnelle),
+                ("📅 Échéancier Loyers", self._open_echeancier_loyer),
+            ],
         }
         for lbl_c, cb_c in ctx_map.get(self.module_id, []):
             b = QPushButton(lbl_c)
@@ -899,7 +936,11 @@ class ModuleShellWindowQt(QMainWindow):
 
     def _mount_module_view(self):
         self._clear_host()
-        self._header_bar.setStyleSheet(f"background: {self._spec['couleur']}; padding: 6px 12px;")
+        self._header_bar.setStyleSheet(
+            f"background: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
+            f"stop:0 #0F172A, stop:0.55 {self._spec['couleur']}, stop:1 #1E3A5F); "
+            "padding: 6px 12px;"
+        )
         self._lbl_title.setText(f"{self._spec['icone']}  <b>{self._spec['titre']}</b>")
         self._rebuild_context_actions()
         self._update_status_bar()
@@ -1216,6 +1257,18 @@ class ModuleShellWindowQt(QMainWindow):
             self._mount_module_view()
         except Exception as e:
             styled_critical(self, "Erreur Échéancier", str(e))
+
+    def _open_tresorerie_previsionnelle(self):
+        soc_id, soc_nom, _mf = self._current_soc_info()
+        if soc_id is None:
+            styled_warning(self, "Société requise", "Sélectionnez une société.")
+            return
+        try:
+            from tresorerie_previsionnelle_dialog_qt import TresoreriePrevisionnelleDialogQt
+            dlg = TresoreriePrevisionnelleDialogQt(self, self.db_manager, soc_id, soc_nom)
+            dlg.exec()
+        except Exception as e:
+            styled_critical(self, "Erreur Prévisionnel Trésorerie", str(e))
 
     def _open_hub(self):
         dlg = ModuleHubDialogQt(self, current_user=self.current_user)

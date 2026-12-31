@@ -431,9 +431,13 @@ class ComptabiliteAnalytiqueDialogQt(QDialog):
         btn_vent = QPushButton("🔀 Ventiler une écriture (6xx/7xx)…")
         btn_vent.setStyleSheet(btn_style("#7C3AED"))
         btn_vent.clicked.connect(self._ventiler_ecriture)
+        btn_bud = QPushButton("🎯 Budget Annuel (Prévu / Réalisé)…")
+        btn_bud.setStyleSheet(btn_style("#EA580C"))
+        btn_bud.clicked.connect(self._open_budgets_dialog)
         top.addWidget(btn_axe)
         top.addWidget(btn_sec)
         top.addWidget(btn_vent)
+        top.addWidget(btn_bud)
         top.addStretch()
         vl.addLayout(top)
 
@@ -464,8 +468,8 @@ class ComptabiliteAnalytiqueDialogQt(QDialog):
         if not s:
             return
         try:
-            from compta_avance_engine import calculer_balance_analytique
-            res = calculer_balance_analytique(s, self.societe_id, self._sp_ex.value())
+            from compta_avance_engine import calculer_suivi_budgetaire_analytique
+            res = calculer_suivi_budgetaire_analytique(s, self.societe_id, self._sp_ex.value())
             rows = res["lignes"]
             self._tbl.setRowCount(len(rows))
             for i, r in enumerate(rows):
@@ -478,14 +482,82 @@ class ComptabiliteAnalytiqueDialogQt(QDialog):
                 it_res = QTableWidgetItem(_fmt(r["resultat"]))
                 it_res.setForeground(QColor("#16A34A" if r["resultat"] >= 0 else "#DC2626"))
                 self._tbl.setItem(i, 6, it_res)
-                bud_txt = f"{_fmt(r['budget_annuel'])} / {_fmt(r['ecart_budget'])}" if r["budget_annuel"] > 0 else "—"
-                self._tbl.setItem(i, 7, QTableWidgetItem(bud_txt))
+                if r["budget_charges"] > 0 or r["budget_produits"] > 0:
+                    bud_txt = f"{_fmt(r['budget_charges'])} / {_fmt(r['ecart_charges'])} ({r['taux_conso_charges_pct']:g}%)"
+                else:
+                    bud_txt = "—"
+                it_bud = QTableWidgetItem(bud_txt)
+                if r.get("depassement"):
+                    it_bud.setForeground(QColor("#DC2626"))
+                self._tbl.setItem(i, 7, it_bud)
             self._lbl_tot.setText(
-                f"Totaux {res['exercice']} — Charges : {_fmt(res['total_charges'])} DT  ·  "
-                f"Produits : {_fmt(res['total_produits'])} DT  ·  Résultat : {_fmt(res['resultat_global'])} DT"
+                f"Totaux {res['exercice']} — Charges : {_fmt(res['total_realise_charges'])} / Budget {_fmt(res['total_budget_charges'])} DT  ·  "
+                f"Produits : {_fmt(res['total_realise_produits'])} / Obj. {_fmt(res['total_budget_produits'])} DT"
             )
         finally:
             s.close()
+
+    @Slot()
+    def _open_budgets_dialog(self):
+        """Saisie des budgets annuels (Charges / Produits) par section analytique et exercice."""
+        s = self.db_manager.get_session()
+        if not s:
+            return
+        try:
+            from models import SectionAnalytique
+            secs: list[Any] = (
+                s.query(SectionAnalytique)
+                .filter_by(societe_id=self.societe_id, actif=True)
+                .order_by(SectionAnalytique.code)
+                .all()
+            )
+            choices = [(int(sc.id), f"{sc.code} — {sc.libelle}") for sc in secs]
+        finally:
+            s.close()
+        if not choices:
+            styled_warning(self, "Aucune section", "Créez d'abord un axe et une section analytique.")
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"🎯 Budget Analytique — Exercice {self._sp_ex.value()}")
+        fl = QFormLayout(dlg)
+        cb_sec = QComboBox()
+        for sid_c, lbl_c in choices:
+            cb_sec.addItem(lbl_c, sid_c)
+        sp_ch = QDoubleSpinBox()
+        sp_ch.setRange(0.0, 999_999_999.0)
+        sp_ch.setDecimals(3)
+        sp_pr = QDoubleSpinBox()
+        sp_pr.setRange(0.0, 999_999_999.0)
+        sp_pr.setDecimals(3)
+        ed_note = QLineEdit()
+        fl.addRow("Section analytique :", cb_sec)
+        fl.addRow("Budget Charges 6xx (DT) :", sp_ch)
+        fl.addRow("Objectif Produits 7xx (DT) :", sp_pr)
+        fl.addRow("Note :", ed_note)
+        b_save = QPushButton("💾 Enregistrer le budget")
+        b_save.setStyleSheet(btn_style(COLORS["primary"]))
+        b_save.clicked.connect(dlg.accept)
+        fl.addRow(b_save)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+
+        s2 = self.db_manager.get_session()
+        if not s2:
+            return
+        try:
+            from compta_avance_engine import definir_budget_analytique
+            definir_budget_analytique(
+                s2, self.societe_id, int(cb_sec.currentData()), self._sp_ex.value(),
+                budget_charges=sp_ch.value(), budget_produits=sp_pr.value(), notes=ed_note.text(),
+            )
+            s2.commit()
+        except Exception as e:
+            s2.rollback()
+            styled_warning(self, "Erreur budget", str(e))
+        finally:
+            s2.close()
+        self._refresh()
 
     @Slot()
     def _add_axe(self):

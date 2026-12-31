@@ -3439,6 +3439,23 @@ class VentilationAnalytique(Base):
     created_at = Column(DateTime, default=datetime.now)
 
 
+class BudgetAnalytique(Base):
+    """Budget annuel par exercice et par section analytique (Charges 6xx / Produits 7xx)."""
+    __tablename__ = 'budgets_analytiques'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'section_id', 'exercice', name='uq_budget_analytique_soc_sec_ex'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    section_id = Column(Integer, ForeignKey('sections_analytiques.id', ondelete='CASCADE'), nullable=False, index=True)
+    exercice = Column(Integer, nullable=False, index=True)
+    budget_charges = Column(Float, nullable=False, default=0.0)
+    budget_produits = Column(Float, nullable=False, default=0.0)
+    notes = Column(String(250), nullable=True)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
 class ModeleEcritureComptable(Base):
     """Modèle d'écriture / Abonnement comptable récurrent (loyer, assurance, OD mensuelle...)."""
     __tablename__ = 'modeles_ecritures_comptables'

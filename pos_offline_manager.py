@@ -145,7 +145,7 @@ def _open_local_db(local_db_path: Optional[str] = None) -> sqlite3.Connection:
     )
     # Migration douce des colonnes sur une base POS locale existante
     cols_q = {str(r[1]) for r in conn.execute("PRAGMA table_info(pos_tickets_queue)").fetchall()}
-    for cname, ctype in (("depot_id", "INTEGER"), ("caisse_id", "INTEGER"), ("caisse_code", "TEXT")):
+    for cname, ctype in (("depot_id", "INTEGER"), ("caisse_id", "INTEGER"), ("caisse_code", "TEXT"), ("tiers_id", "INTEGER")):
         if cname not in cols_q:
             conn.execute(f"ALTER TABLE pos_tickets_queue ADD COLUMN {cname} {ctype}")
     cols_a = {str(r[1]) for r in conn.execute("PRAGMA table_info(pos_articles_cache)").fetchall()}
@@ -474,19 +474,26 @@ def count_pending_tickets(societe_id: int, local_db_path: Optional[str] = None) 
         conn.close()
 
 
-def get_rapport_z_jour(societe_id: int, date_iso: Optional[str] = None, local_db_path: Optional[str] = None) -> dict[str, Any]:
-    """Calcule le récapitulatif de caisse (Rapport Z) du jour depuis la base locale."""
+def get_rapport_z_jour(
+    societe_id: int,
+    date_iso: Optional[str] = None,
+    local_db_path: Optional[str] = None,
+    caisse_id: Optional[int] = None,
+) -> dict[str, Any]:
+    """Calcule le récapitulatif de caisse (Rapport Z) du jour depuis la base locale (filtrable par caisse)."""
     dt_s = (date_iso or date.today().isoformat())[:10]
     conn = _open_local_db(local_db_path)
     try:
-        cur = conn.execute(
-            """
+        sql = """
             SELECT mode_paiement, statut_sync, total_ht, total_tva, total_ttc
             FROM pos_tickets_queue
             WHERE societe_id = ? AND date_ticket = ?
-            """,
-            (societe_id, dt_s),
-        )
+        """
+        params: list[Any] = [societe_id, dt_s]
+        if caisse_id is not None:
+            sql += " AND caisse_id = ?"
+            params.append(caisse_id)
+        cur = conn.execute(sql, params)
         rows = cur.fetchall()
         par_mode: dict[str, float] = {}
         tot_ht = tot_tva = tot_ttc = Decimal("0")
@@ -632,6 +639,11 @@ def _push_single_ticket_to_server(db_manager: Any, ticket_row: dict[str, Any]) -
             use_depot_id = int(comp_dep) if comp_dep is not None else (
                 int(dep_default) if (dep_default is not None and target_soc_id == default_soc_id) else None
             )
+            use_tiers_id = (
+                int(ticket_row["tiers_id"])
+                if (ticket_row.get("tiers_id") is not None and target_soc_id == default_soc_id)
+                else None
+            )
             part_tag = f" [Multi-Soc {idx_s}/{nb_socs}]" if nb_socs > 1 else ""
             doc = creer_document_commercial(
                 session=session,
@@ -639,7 +651,7 @@ def _push_single_ticket_to_server(db_manager: Any, ticket_row: dict[str, Any]) -
                 sens="VENTE",
                 type_doc="BL",
                 date_doc=str(ticket_row["date_ticket"]),
-                tiers_id=None,
+                tiers_id=use_tiers_id,
                 tiers_nom=str(ticket_row.get("client_nom") or "Client Comptoir"),
                 lignes=soc_lignes,
                 depot_id=use_depot_id,
@@ -659,7 +671,7 @@ def _push_single_ticket_to_server(db_manager: Any, ticket_row: dict[str, Any]) -
                 session=session,
                 societe_id=target_soc_id,
                 sens="CLIENT",
-                tiers_id=None,
+                tiers_id=use_tiers_id,
                 tiers_nom=str(ticket_row.get("client_nom") or "Client Comptoir"),
                 date_reglement=str(ticket_row["date_ticket"]),
                 mode_paiement=str(ticket_row["mode_paiement"]),
@@ -740,6 +752,7 @@ def enregistrer_ticket_caisse(
     depot_id: Optional[int] = None,
     caisse_id: Optional[int] = None,
     caisse_code: str = "",
+    tiers_id: Optional[int] = None,
 ) -> dict[str, Any]:
     """Enregistre un ticket de caisse en local (garantie zéro perte), puis synchronise immédiatement si serveur joignable."""
     clean_lignes, tot_ht, tot_fod, tot_tva, tot_ttc = _calculer_totaux_panier(lignes_panier)
@@ -787,13 +800,13 @@ def enregistrer_ticket_caisse(
                 """
                 INSERT INTO pos_tickets_queue (
                     ticket_uuid, societe_id, numero_ticket, date_ticket, heure_ticket,
-                    caissier, client_nom, mode_paiement, total_ht, total_fodec, total_tva, total_ttc,
+                    caissier, client_nom, tiers_id, mode_paiement, total_ht, total_fodec, total_tva, total_ttc,
                     montant_recu, monnaie_rendue, lignes_json, depot_id, caisse_id, caisse_code, statut_sync, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?)
                 """,
                 (
                     t_uuid, societe_id, num_t, dt_s, hr_s,
-                    caissier or "Caissier", client_nom or "Client Comptoir", mode_paiement,
+                    caissier or "Caissier", client_nom or "Client Comptoir", tiers_id, mode_paiement,
                     tot_ht, tot_fod, tot_tva, tot_ttc, _r3(recu_d), monnaie,
                     json.dumps(clean_lignes, ensure_ascii=False), depot_id, caisse_id, caisse_code or "POS",
                     now.isoformat(timespec="seconds"),
@@ -819,8 +832,10 @@ def enregistrer_ticket_caisse(
         "heure_ticket": hr_s,
         "caissier": caissier or "Caissier",
         "client_nom": client_nom or "Client Comptoir",
+        "tiers_id": tiers_id,
         "mode_paiement": mode_paiement,
         "total_ht": tot_ht,
+        "total_fodec": tot_fod,
         "total_tva": tot_tva,
         "total_ttc": tot_ttc,
         "montant_recu": _r3(recu_d),

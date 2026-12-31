@@ -411,12 +411,39 @@ def test_backup_et_mobile_encaisse_serveur(tmp_path):
         try:
             assert mob._httpd is not None
             port = mob._httpd.server_address[1]
+            # Sans jeton -> 401 obligatoire
+            conn0 = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn0.request(
+                "POST",
+                "/api/table/encaisse-serveur",
+                body=json.dumps({"commande_id": cid, "mode_paiement": "Carte bancaire"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            resp0 = conn0.getresponse()
+            resp0.read()
+            conn0.close()
+            assert resp0.status == 401
+
+            # Connexion PIN -> jeton requis
+            conn_l = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn_l.request(
+                "POST",
+                "/api/login",
+                body=json.dumps({"pin": "4321"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            resp_l = conn_l.getresponse()
+            login_data = json.loads(resp_l.read().decode("utf-8"))
+            conn_l.close()
+            assert resp_l.status == 200 and login_data["ok"] is True
+            tok = str(login_data["token"])
+
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             conn.request(
                 "POST",
                 "/api/table/encaisse-serveur",
                 body=json.dumps({"commande_id": cid, "mode_paiement": "Carte bancaire"}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers={"Content-Type": "application/json", "X-Serveur-Token": tok},
             )
             resp = conn.getresponse()
             raw = resp.read().decode("utf-8", errors="replace")
@@ -464,3 +491,93 @@ def test_backup_et_mobile_encaisse_serveur(tmp_path):
             s_bk.close()
     finally:
         eng.dispose()
+
+
+def test_regressions_logique_restauration_pos(tmp_path):
+    """Tests de régression des erreurs de logique détectées lors de l'audit :
+    - Paiement partiel puis Encaissé Serveur : montant_a_remettre = reste dû uniquement
+    - Interdiction d'annuler une ligne déjà payée
+    - Interdiction de fusionner/demander l'addition sur une commande clôturée ou ENCAISSE_SERVEUR
+    - Cumul de montant_paye lors d'une fusion valide
+    - Forçage manuel du poste CUISINE respecté pour un article boisson
+    - Filtrage caisse_id sur get_rapport_z_jour
+    """
+    import pytest
+    from pos_offline_manager import enregistrer_ticket_caisse, get_rapport_z_jour
+    from restauration_engine import (
+        lister_suivi_remises_serveurs,
+        marquer_encaisse_par_serveur,
+    )
+
+    eng = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(eng)
+    Session = sessionmaker(bind=eng)
+    s = Session()
+    try:
+        soc: Any = Societe(raison_sociale="AUDIT RESTO", identifiant_fiscal="4444444/R/M/000")
+        s.add(soc)
+        s.flush()
+        sid = int(soc.id)
+
+        ensure_default_salle_et_tables(s, sid)
+        tbls: list[Any] = s.query(TableRestaurant).filter_by(societe_id=sid).order_by(TableRestaurant.id).all()
+        srv = creer_serveur_restaurant(s, sid, "SRVA", "Hedi", pin_code="7777")
+        plat: Any = Article(societe_id=sid, reference="P-1", designation="Plat Royal", categorie="Plats", prix_vente_ht=10.0, taux_tva=19.0)
+        cafe: Any = Article(societe_id=sid, reference="C-1", designation="Café Crème", categorie="Boissons", prix_vente_ht=5.0, taux_tva=19.0)
+        s.add_all([plat, cafe])
+        s.flush()
+
+        # 1) Forçage manuel vers CUISINE respecté même pour un café
+        cmd = ouvrir_table(s, sid, int(tbls[0].id), serveur_id=int(srv.id), nb_couverts=2)
+        lg_p = ajouter_article_commande_table(s, sid, int(cmd.id), int(plat.id), 1.0)
+        lg_c_forced = ajouter_article_commande_table(s, sid, int(cmd.id), int(cafe.id), 1.0, poste_preparation="CUISINE")
+        assert lg_c_forced.poste_preparation == "CUISINE"
+        s.commit()
+
+        class _DM:
+            def get_session(self):
+                return Session()
+
+        local_db = str(tmp_path / "audit_pos.db")
+        # 2) Paiement partiel de la ligne plat (11.900 DT)
+        res_part = encaisser_commande_table(
+            _DM(), s, sid, int(cmd.id), mode_paiement="Espèces",
+            ligne_ids_partiel=[int(lg_p.id)], local_db_path=local_db, caisse_id=10,
+        )
+        s.commit()
+        assert res_part["table_liberee"] is False
+        assert round(float(res_part["ticket"]["total_ttc"]), 3) == 11.9
+
+        # Interdiction d'annuler la ligne déjà payée
+        with pytest.raises(ValueError):
+            changer_statut_preparation_ligne(s, sid, int(lg_p.id), "ANNULE")
+
+        # 3) Encaissé Serveur sur le solde restant (5.950 DT, PAS 17.850 DT !)
+        marquer_encaisse_par_serveur(s, sid, int(cmd.id), mode_paiement="Espèces")
+        s.commit()
+
+        stats = calculer_statistiques_serveurs(s, sid)
+        assert stats[0]["montant_a_remettre"] == 5.95
+        suivi = lister_suivi_remises_serveurs(s, sid, serveur_id=int(srv.id), statut_filtre="ENCAISSE_SERVEUR")
+        assert suivi[0]["total_ttc"] == 5.95
+
+        # Interdiction de demander l'addition ou de fusionner sur ENCAISSE_SERVEUR
+        with pytest.raises(ValueError):
+            demander_addition_table(s, sid, int(cmd.id))
+        cmd2 = ouvrir_table(s, sid, int(tbls[1].id), serveur_id=int(srv.id))
+        ajouter_article_commande_table(s, sid, int(cmd2.id), int(plat.id), 1.0)
+        with pytest.raises(ValueError):
+            fusionner_tables(s, sid, int(cmd.id), int(cmd2.id))
+
+        # 4) Rapport Z strictement filtré par caisse_id
+        enregistrer_ticket_caisse(
+            _DM(), sid,
+            [{"article_id": int(plat.id), "reference": "P-1", "designation": "Plat", "quantite": 1.0, "prix_vente_ht": 20.0, "taux_tva": 19.0}],
+            mode_paiement="Espèces", local_db_path=local_db, caisse_id=20,
+        )
+        z10 = get_rapport_z_jour(sid, local_db_path=local_db, caisse_id=10)
+        z20 = get_rapport_z_jour(sid, local_db_path=local_db, caisse_id=20)
+        assert z10["total_ttc"] == 11.9
+        assert z20["total_ttc"] == 23.8
+    finally:
+        s.close()
