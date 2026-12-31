@@ -67,16 +67,19 @@ def calculer_previsionnel_tresorerie(
     horizon_jours: int = 90,
     date_ref: Optional[date] = None,
     inclure_paie_estimee: bool = True,
+    inclure_dgi_cnss: bool = True,
 ) -> dict[str, Any]:
     """Calcule le prévisionnel de trésorerie glissant sur `horizon_jours` (30, 60 ou 90 jours)."""
     from sqlalchemy import func
     from models import (
         CaissePoste,
+        DeclarationMensuelle,
         DocumentCommercial,
         EcheanceLoyer,
         EcritureComptable,
         LigneEcritureComptable,
         PaieMensuelle,
+        Societe,
     )
 
     ref = date_ref or date.today()
@@ -207,6 +210,80 @@ def calculer_previsionnel_tresorerie(
                     m = 1
                     y += 1
 
+    # 5. Échéances fiscales DGI & cotisations trimestrielles CNSS (Tunisie)
+    cnss_trim_est_d = Decimal("0")
+    if inclure_dgi_cnss:
+        soc_obj: Any = session.get(Societe, societe_id)
+        nat_dos = str(getattr(soc_obj, "nature_dossier", "PM") or "PM").upper() if soc_obj is not None else "PM"
+        jour_ech_dgi = 15 if nat_dos == "PP" else 28
+
+        decls: list[Any] = (
+            session.query(DeclarationMensuelle)
+            .filter(DeclarationMensuelle.societe_id == societe_id)
+            .all()
+        )
+        for decl in decls:
+            st_raw = getattr(decl.statut, "value", decl.statut)
+            st_s = str(st_raw or "").upper()
+            if st_s in ("PAYEE", "PAYE", "PAYÉE"):
+                continue
+            reste_dgi_d = max(Decimal("0"), _d(decl.montant_total) - _d(decl.montant_paye))
+            if reste_dgi_d <= Decimal("0.005"):
+                continue
+            dm, dy = int(decl.mois), int(decl.annee)
+            em, ey = (1, dy + 1) if dm == 12 else (dm + 1, dy)
+            last_em = calendar.monthrange(ey, em)[1]
+            ech_dgi = date(ey, em, min(jour_ech_dgi, last_em))
+            if ech_dgi > fin_date:
+                continue
+            delta = (ech_dgi - ref).days
+            flux.append({
+                "date": ech_dgi.isoformat(),
+                "tranche": _bucket_for_delta(delta),
+                "jours": delta,
+                "sens": "DECAISSEMENT",
+                "categorie": "Échéance DGI",
+                "reference": f"DGI-{dy}-{dm:02d}",
+                "libelle": f"Déclaration fiscale {dm:02d}/{dy} ({nat_dos})",
+                "montant": _r3(reste_dgi_d),
+            })
+
+        # Cotisations CNSS trimestrielles estimées (échéance le 15/01, 15/04, 15/07, 15/10)
+        last_p_cnss = (
+            session.query(PaieMensuelle.annee, PaieMensuelle.mois)
+            .filter_by(societe_id=societe_id)
+            .order_by(PaieMensuelle.annee.desc(), PaieMensuelle.mois.desc())
+            .first()
+        )
+        if last_p_cnss is not None:
+            cnss_row = (
+                session.query(
+                    func.coalesce(func.sum(PaieMensuelle.retenue_cnss), 0.0),
+                    func.coalesce(func.sum(PaieMensuelle.cnss_patronale), 0.0),
+                )
+                .filter_by(societe_id=societe_id, annee=int(last_p_cnss[0]), mois=int(last_p_cnss[1]))
+                .first()
+            )
+            if cnss_row is not None:
+                cnss_mens_d = max(Decimal("0"), _d(cnss_row[0]) + _d(cnss_row[1]))
+                cnss_trim_est_d = cnss_mens_d * Decimal("3")
+        if cnss_trim_est_d > Decimal("0.005"):
+            for yr in (ref.year, ref.year + 1):
+                for q_m, q_lbl in ((1, f"T4 {yr - 1}"), (4, f"T1 {yr}"), (7, f"T2 {yr}"), (10, f"T3 {yr}")):
+                    dt_cnss = date(yr, q_m, 15)
+                    if ref <= dt_cnss <= fin_date:
+                        delta = (dt_cnss - ref).days
+                        flux.append({
+                            "date": dt_cnss.isoformat(),
+                            "tranche": _bucket_for_delta(delta),
+                            "jours": delta,
+                            "sens": "DECAISSEMENT",
+                            "categorie": "CNSS estimée",
+                            "reference": f"CNSS-{q_lbl.replace(' ', '-')}",
+                            "libelle": f"Cotisations CNSS estimées ({q_lbl})",
+                            "montant": _r3(cnss_trim_est_d),
+                        })
+
     # Trier chronologiquement et calculer le solde cumulé projeté
     flux.sort(key=lambda x: (x["date"], 0 if x["sens"] == "ENCAISSEMENT" else 1, x["reference"]))
     cumul_d = solde_initial_d
@@ -264,6 +341,7 @@ def calculer_previsionnel_tresorerie(
         "solde_projete": _r3(cumul_d),
         "alerte_negative": alerte_negative,
         "paie_mensuelle_estimee": _r3(paie_mensuelle_est_d),
+        "cnss_trimestrielle_estimee": _r3(cnss_trim_est_d),
         "tranches": tranches_out,
         "flux": flux,
     }

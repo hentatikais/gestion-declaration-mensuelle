@@ -72,6 +72,11 @@ class TresoreriePrevisionnelleDialogQt(QDialog):
         self._chk_paie.stateChanged.connect(self._refresh)
         top.addWidget(self._chk_paie)
 
+        self._chk_dgi_cnss = QCheckBox("Inclure échéances DGI / CNSS")
+        self._chk_dgi_cnss.setChecked(True)
+        self._chk_dgi_cnss.stateChanged.connect(self._refresh)
+        top.addWidget(self._chk_dgi_cnss)
+
         top.addStretch()
         b_ref = QPushButton("🔄 Actualiser")
         b_ref.setStyleSheet(btn_style(COLORS["primary"]))
@@ -129,6 +134,7 @@ class TresoreriePrevisionnelleDialogQt(QDialog):
                 s, self.societe_id,
                 horizon_jours=horizon,
                 inclure_paie_estimee=self._chk_paie.isChecked(),
+                inclure_dgi_cnss=self._chk_dgi_cnss.isChecked(),
             )
             self._last_data = data
         finally:

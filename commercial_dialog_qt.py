@@ -2874,6 +2874,7 @@ class CommercialDialogQt(QDialog):
             m_str.addSeparator()
             m_str.addAction("💱 Multi-Devises && Frais d'approche Import…", self._open_devises_import)
             m_str.addAction("🎁 Kits && Packs Commerciaux…", self._open_kits_packs)
+            m_str.addAction("🎨 Gammes && Variantes d'articles…", self._open_gammes_variantes)
             m_str.addAction("🔀 Articles Intermédiaires Multi-Sociétés (POS)…", self._open_packs_multi_societes)
 
             m_trt = mb_loc.addMenu("Traitement")
@@ -2891,6 +2892,7 @@ class CommercialDialogQt(QDialog):
             m_trt.addAction("🏷️ Lots, Séries && Péremptions FEFO…", self._open_lots_series)
             m_trt.addSeparator()
             m_trt.addAction("🔁 Abonnements && Facturation récurrente…", self._open_abonnements)
+            m_trt.addAction("🔗 Contremarque (BC Client → BC Fournisseur)…", self._creer_contremarque_depuis_selection)
             m_trt.addAction("📧 Envoyer document PDF par E-mail (SMTP)…", self._send_doc_email)
             m_trt.addAction("🍽️ Restauration (Tables, Serveurs, Cuisine && Wi-Fi)…", self._open_restauration)
 
@@ -5840,6 +5842,127 @@ class CommercialDialogQt(QDialog):
         from restauration_dialog_qt import RestaurationDialogQt
         dlg = RestaurationDialogQt(self, self.db_manager, self.societe_id, societe_nom=soc_nom, societe_mf=soc_mf)
         dlg.exec()
+        self._refresh_all()
+
+    @Slot()
+    def _open_gammes_variantes(self):
+        """Génère et consulte les gammes / variantes (Taille × Couleur) d'un article."""
+        if not self.societe_id or not self.db_manager:
+            return
+        s = self.db_manager.get_session()
+        if not s:
+            return
+        try:
+            from models import Article
+            arts: list[Any] = s.query(Article).filter_by(societe_id=self.societe_id, actif=True).order_by(Article.designation).limit(300).all()
+            choices = [(int(a.id), f"{a.reference} — {a.designation}") for a in arts]
+        finally:
+            s.close()
+        if not choices:
+            styled_warning(self, "Aucun article", "Créez d'abord un article.")
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("🎨 Gammes & Variantes d'articles (Taille / Couleur)")
+        dlg.resize(620, 440)
+        vl = QVBoxLayout(dlg)
+        fl = QFormLayout()
+        cb_art = QComboBox()
+        for aid, albl in choices:
+            cb_art.addItem(albl, aid)
+        ed_ax1 = QLineEdit("S, M, L, XL")
+        ed_ax2 = QLineEdit("Noir, Blanc")
+        sp_stk = QDoubleSpinBox()
+        sp_stk.setRange(0.0, 999_999.0)
+        sp_stk.setDecimals(2)
+        fl.addRow("Article parent :", cb_art)
+        fl.addRow("Axe 1 (ex: Tailles, virgules) :", ed_ax1)
+        fl.addRow("Axe 2 (ex: Couleurs, optionnel) :", ed_ax2)
+        fl.addRow("Stock initial / variante :", sp_stk)
+        vl.addLayout(fl)
+
+        tbl = QTableWidget(0, 5)
+        tbl.setHorizontalHeaderLabels(["Code variante", "Axe 1", "Axe 2", "Prix HT (DT)", "Stock"])
+        tbl.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        apply_table_theme(tbl)
+        vl.addWidget(tbl, 1)
+
+        def _reload_vars():
+            sv = self.db_manager.get_session()
+            if not sv:
+                return
+            try:
+                from commercial_gammes_engine import lister_variantes_article
+                rows = lister_variantes_article(sv, self.societe_id, int(cb_art.currentData()))
+                tbl.setRowCount(len(rows))
+                for i, r in enumerate(rows):
+                    tbl.setItem(i, 0, QTableWidgetItem(r["code_variante"]))
+                    tbl.setItem(i, 1, QTableWidgetItem(r["attribut_1"]))
+                    tbl.setItem(i, 2, QTableWidgetItem(r["attribut_2"]))
+                    tbl.setItem(i, 3, QTableWidgetItem(_fmt_dt(r["prix_vente_ht"])))
+                    tbl.setItem(i, 4, QTableWidgetItem(f"{r['stock_actuel']:g}"))
+            finally:
+                sv.close()
+
+        def _gen_matrix():
+            v1 = [x.strip() for x in ed_ax1.text().split(",") if x.strip()]
+            v2 = [x.strip() for x in ed_ax2.text().split(",") if x.strip()]
+            sg = self.db_manager.get_session()
+            if not sg:
+                return
+            try:
+                from commercial_gammes_engine import generer_matrice_gammes
+                created = generer_matrice_gammes(
+                    sg, self.societe_id, int(cb_art.currentData()), v1, v2,
+                    stock_initial_par_variante=sp_stk.value(),
+                )
+                sg.commit()
+                styled_info(dlg, "Matrice générée ✅", f"{len(created)} nouvelle(s) variante(s) créée(s).")
+            except Exception as e:
+                sg.rollback()
+                styled_warning(dlg, "Erreur gammes", str(e))
+            finally:
+                sg.close()
+            _reload_vars()
+
+        cb_art.currentIndexChanged.connect(_reload_vars)
+        hb = QHBoxLayout()
+        b_gen = QPushButton("⚡ Générer la matrice de variantes")
+        b_gen.setStyleSheet(btn_style(COLORS["primary"]))
+        b_gen.clicked.connect(_gen_matrix)
+        b_cl = QPushButton("Fermer")
+        b_cl.clicked.connect(dlg.accept)
+        hb.addWidget(b_gen)
+        hb.addStretch()
+        hb.addWidget(b_cl)
+        vl.addLayout(hb)
+        _reload_vars()
+        dlg.exec()
+
+    @Slot()
+    def _creer_contremarque_depuis_selection(self):
+        """Crée un BC Fournisseur lié (contremarque) à partir du BC Client sélectionné."""
+        if not self.societe_id or not self.db_manager:
+            return
+        doc_id = self._selected_doc_id("VENTE")
+        if doc_id is None:
+            styled_warning(self, "BC Client requis", "Sélectionnez un Bon de Commande Client dans l'onglet Ventes.")
+            return
+        s = self.db_manager.get_session()
+        if not s:
+            return
+        try:
+            from commercial_gammes_engine import creer_contremarque_bc_fournisseur
+            bc_f = creer_contremarque_bc_fournisseur(s, self.societe_id, doc_id)
+            s.commit()
+            styled_info(self, "Contremarque créée ✅", f"BC Fournisseur {bc_f.numero} généré et lié au BC Client sélectionné.")
+            self._tabs.setCurrentIndex(2)
+        except Exception as e:
+            s.rollback()
+            styled_warning(self, "Contremarque impossible", str(e))
+        finally:
+            s.close()
         self._refresh_all()
 
     @Slot()

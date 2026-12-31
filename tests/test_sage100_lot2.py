@@ -185,3 +185,53 @@ def test_pointeuse_csv_zk_et_rappel_salaire(tmp_path):
     assert rap["rappel_brut_total"] == 600.0
     assert rap["net_a_payer"] > 0.0
     assert rap["cout_total_employeur"] > 600.0
+
+
+def test_regles_ventilation_analytique_auto():
+    from compta_avance_engine import (
+        appliquer_regles_ventilation_auto,
+        definir_regle_ventilation_analytique,
+    )
+
+    eng = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(eng)
+    Session = sessionmaker(bind=eng)
+    s = Session()
+    try:
+        soc: Any = Societe(raison_sociale="STE VENT AUTO", identifiant_fiscal="4444555/V/M/000")
+        s.add(soc)
+        s.flush()
+        sid = int(soc.id)
+
+        axe = creer_axe_analytique(s, sid, "MAG", "Magasins")
+        s1 = creer_section_analytique(s, sid, int(axe.id), "M1", "Tunis")
+        s2 = creer_section_analytique(s, sid, int(axe.id), "M2", "Sfax")
+
+        definir_regle_ventilation_analytique(
+            s, sid, "607",
+            [{"section_id": int(s1.id), "pourcentage": 60.0}, {"section_id": int(s2.id), "pourcentage": 40.0}],
+        )
+
+        ecr: Any = EcritureComptable(
+            societe_id=sid, exercice=2026, journal_code="ACH", date_ecriture="2026-03-01",
+            libelle="Achats marchandises", statut="VALIDE",
+        )
+        s.add(ecr)
+        s.flush()
+        s.add(LigneEcritureComptable(
+            ecriture_id=int(ecr.id), societe_id=sid, compte_numero="607100", debit=1000.0, credit=0.0,
+        ))
+        s.commit()
+
+        res = appliquer_regles_ventilation_auto(s, sid, 2026)
+        assert res["lignes_ventilees"] == 1
+        # Deuxième appel idempotent : déjà ventilée -> 0 nouvelle ventilation
+        res2 = appliquer_regles_ventilation_auto(s, sid, 2026)
+        assert res2["lignes_ventilees"] == 0
+
+        suivi = calculer_suivi_budgetaire_analytique(s, sid, 2026)
+        by_code = {r["code"]: r for r in suivi["lignes"]}
+        assert by_code["M1"]["charges"] == 600.0
+        assert by_code["M2"]["charges"] == 400.0
+    finally:
+        s.close()

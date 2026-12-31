@@ -144,3 +144,50 @@ def test_previsionnel_tresorerie_complet_et_pdf(tmp_path):
         assert "Client Alpha" in txt
     finally:
         s.close()
+
+
+def test_dgi_et_cnss_dans_previsionnel_tresorerie():
+    eng = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(eng)
+    Session = sessionmaker(bind=eng)
+    s = Session()
+    try:
+        soc: Any = Societe(raison_sociale="STE DGI CNSS", identifiant_fiscal="8888777/D/M/000", nature_dossier="PM")
+        s.add(soc)
+        s.flush()
+        sid = int(soc.id)
+
+        # Déclaration 02/2026 validée non payée (montant_total = 3 000, paye = 500 -> reste 2 500 au 28/03/2026)
+        decl: Any = DeclarationMensuelle(
+            societe_id=sid, mois=2, annee=2026,
+            montant_total=3000.0, montant_paye=500.0,
+        )
+        s.add(decl)
+        s.flush()
+        # Paie 02/2026 -> CNSS mensuelle = 200 + 400 = 600 -> trimestrielle estimée = 1 800 au 15/04/2026
+        s.add(PaieMensuelle(
+            declaration_id=int(decl.id), societe_id=sid, mois=2, annee=2026,
+            salarie_nom="S1", salaire_brut=2000.0, retenue_cnss=200.0, cnss_patronale=400.0, net_a_payer=1500.0,
+        ))
+        s.commit()
+
+        ref = date(2026, 3, 1)
+        d = calculer_previsionnel_tresorerie(
+            s, sid, horizon_jours=60, date_ref=ref, inclure_paie_estimee=False, inclure_dgi_cnss=True,
+        )
+        cats = {fx["categorie"]: fx for fx in d["flux"]}
+        assert "Échéance DGI" in cats
+        assert cats["Échéance DGI"]["date"] == "2026-03-28"
+        assert cats["Échéance DGI"]["montant"] == 2500.0
+        assert "CNSS estimée" in cats
+        assert cats["CNSS estimée"]["date"] == "2026-04-15"
+        assert cats["CNSS estimée"]["montant"] == 1800.0
+        assert d["cnss_trimestrielle_estimee"] == 1800.0
+        assert d["total_decaissements"] == 4300.0
+
+        d_off = calculer_previsionnel_tresorerie(
+            s, sid, horizon_jours=60, date_ref=ref, inclure_paie_estimee=False, inclure_dgi_cnss=False,
+        )
+        assert d_off["total_decaissements"] == 0.0
+    finally:
+        s.close()

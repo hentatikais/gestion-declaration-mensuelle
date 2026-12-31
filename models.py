@@ -3456,6 +3456,22 @@ class BudgetAnalytique(Base):
     updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
+class RegleVentilationAnalytique(Base):
+    """Règle d'éclatement analytique automatique par préfixe de compte SCE (ex : 607 -> 60% S1 / 40% S2)."""
+    __tablename__ = 'regles_ventilation_analytique'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'prefixe_compte', name='uq_regle_vent_analytique_soc_pref'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    prefixe_compte = Column(String(20), nullable=False, index=True)
+    repartition_json = Column(Text, nullable=False, default='[]')  # [{"section_id": 1, "pourcentage": 60.0}, ...]
+    actif = Column(Boolean, nullable=False, default=True)
+    notes = Column(String(250), nullable=True)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
 class ModeleEcritureComptable(Base):
     """Modèle d'écriture / Abonnement comptable récurrent (loyer, assurance, OD mensuelle...)."""
     __tablename__ = 'modeles_ecritures_comptables'
@@ -3732,5 +3748,31 @@ class PostePreparation(Base):
     zone_id = Column(Integer, ForeignKey('zones_salle.id', ondelete='SET NULL'), nullable=True)
     categories_mots_cles = Column(String(300), nullable=True)  # ex: "pizza,calzone" ou "boisson,café,jus,thé"
     est_defaut = Column(Boolean, nullable=False, default=False)
+    actif = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# SAGE 100 LOT 3.4 : Gammes / Variantes d'Articles (Taille, Couleur, Modèle...)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class GammeVarianteArticle(Base):
+    """Déclinaison (variante) d'un article parent selon 1 ou 2 axes de gamme (ex: Taille / Couleur)."""
+    __tablename__ = 'gammes_variantes_articles'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'code_variante', name='uq_gamme_var_soc_code'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    article_id = Column(Integer, ForeignKey('articles.id', ondelete='CASCADE'), nullable=False, index=True)
+    code_variante = Column(String(80), nullable=False, index=True)
+    attribut_1_nom = Column(String(40), nullable=False, default='Taille')
+    attribut_1_val = Column(String(60), nullable=False, default='')
+    attribut_2_nom = Column(String(40), nullable=True)
+    attribut_2_val = Column(String(60), nullable=True)
+    code_barres = Column(String(80), nullable=True, index=True)
+    prix_vente_ht_override = Column(Float, nullable=True)
+    stock_actuel = Column(Float, nullable=False, default=0.0)
     actif = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=datetime.now)

@@ -683,6 +683,96 @@ def calculer_suivi_budgetaire_analytique(
     }
 
 
+def definir_regle_ventilation_analytique(
+    session: Any,
+    societe_id: int,
+    prefixe_compte: str,
+    repartition: list[dict[str, Any]],
+    notes: str = "",
+) -> Any:
+    """Crée ou met à jour une règle d'éclatement analytique par préfixe de compte (6xx / 7xx)."""
+    from models import RegleVentilationAnalytique
+
+    pref = (prefixe_compte or "").strip()
+    if not pref or pref[0] not in ("6", "7"):
+        raise ValueError("Le préfixe de compte doit commencer par 6 (charges) ou 7 (produits).")
+    if not repartition:
+        raise ValueError("La répartition analytique ne peut pas être vide.")
+    tot_pct = sum(float(r.get("pourcentage") or 0.0) for r in repartition)
+    if abs(tot_pct - 100.0) > 0.05:
+        raise ValueError(f"La somme des pourcentages doit être égale à 100 % (actuel : {tot_pct:.2f} %).")
+
+    clean = [
+        {"section_id": int(r["section_id"]), "pourcentage": round(float(r["pourcentage"]), 4)}
+        for r in repartition
+        if float(r.get("pourcentage") or 0.0) > 0.0
+    ]
+    rule: Any = (
+        session.query(RegleVentilationAnalytique)
+        .filter_by(societe_id=societe_id, prefixe_compte=pref[:20])
+        .first()
+    )
+    if rule is None:
+        rule = RegleVentilationAnalytique(societe_id=societe_id, prefixe_compte=pref[:20])
+        session.add(rule)
+    rule.repartition_json = json.dumps(clean, ensure_ascii=False)
+    rule.actif = True
+    rule.notes = (notes or "").strip()[:250] or None
+    session.flush()
+    return rule
+
+
+def appliquer_regles_ventilation_auto(
+    session: Any,
+    societe_id: int,
+    exercice: int,
+) -> dict[str, int]:
+    """Applique les règles d'éclatement par défaut aux lignes 6xx/7xx validées non encore ventilées."""
+    from models import EcritureComptable, LigneEcritureComptable, RegleVentilationAnalytique, VentilationAnalytique
+
+    rules: list[Any] = (
+        session.query(RegleVentilationAnalytique)
+        .filter_by(societe_id=societe_id, actif=True)
+        .all()
+    )
+    if not rules:
+        return {"lignes_ventilees": 0, "lignes_ignorees": 0}
+    # Préfixe le plus long prioritaire (ex: 607100 avant 607 avant 6)
+    rules_sorted = sorted(rules, key=lambda r: len(str(r.prefixe_compte or "")), reverse=True)
+
+    already_ids = {
+        int(row[0])
+        for row in session.query(VentilationAnalytique.ligne_ecriture_id).filter_by(societe_id=societe_id).all()
+    }
+    lgs: list[Any] = (
+        session.query(LigneEcritureComptable)
+        .join(EcritureComptable, LigneEcritureComptable.ecriture_id == EcritureComptable.id)
+        .filter(
+            LigneEcritureComptable.societe_id == societe_id,
+            EcritureComptable.exercice == exercice,
+            EcritureComptable.statut == "VALIDE",
+        )
+        .all()
+    )
+    nb_vent = nb_skip = 0
+    for lg in lgs:
+        cpt = str(lg.compte_numero or "")
+        if not cpt or cpt[0] not in ("6", "7") or int(lg.id) in already_ids:
+            continue
+        match_rule = next((r for r in rules_sorted if cpt.startswith(str(r.prefixe_compte))), None)
+        if match_rule is None:
+            nb_skip += 1
+            continue
+        rep = json.loads(str(match_rule.repartition_json or "[]"))
+        if not rep:
+            nb_skip += 1
+            continue
+        ventiler_ligne_analytique(session, societe_id, int(lg.id), rep)
+        nb_vent += 1
+    session.flush()
+    return {"lignes_ventilees": nb_vent, "lignes_ignorees": nb_skip}
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # 3. MODÈLES D'ÉCRITURES & ABONNEMENTS COMPTABLES
 # ══════════════════════════════════════════════════════════════════════════════

@@ -434,10 +434,14 @@ class ComptabiliteAnalytiqueDialogQt(QDialog):
         btn_bud = QPushButton("🎯 Budget Annuel (Prévu / Réalisé)…")
         btn_bud.setStyleSheet(btn_style("#EA580C"))
         btn_bud.clicked.connect(self._open_budgets_dialog)
+        btn_rules = QPushButton("⚡ Règles Auto (6xx/7xx)…")
+        btn_rules.setStyleSheet(btn_style("#0284C7"))
+        btn_rules.clicked.connect(self._open_regles_ventilation_auto)
         top.addWidget(btn_axe)
         top.addWidget(btn_sec)
         top.addWidget(btn_vent)
         top.addWidget(btn_bud)
+        top.addWidget(btn_rules)
         top.addStretch()
         vl.addLayout(top)
 
@@ -558,6 +562,121 @@ class ComptabiliteAnalytiqueDialogQt(QDialog):
         finally:
             s2.close()
         self._refresh()
+
+    @Slot()
+    def _open_regles_ventilation_auto(self):
+        """Définit des règles d'éclatement par préfixe (6xx/7xx) et les applique aux lignes non ventilées."""
+        s = self.db_manager.get_session()
+        if not s:
+            return
+        try:
+            from models import RegleVentilationAnalytique, SectionAnalytique
+            secs: list[Any] = (
+                s.query(SectionAnalytique)
+                .filter_by(societe_id=self.societe_id, actif=True)
+                .order_by(SectionAnalytique.code)
+                .all()
+            )
+            sec_choices = [(int(sc.id), f"{sc.code} — {sc.libelle}") for sc in secs]
+            rules_cur: list[Any] = (
+                s.query(RegleVentilationAnalytique)
+                .filter_by(societe_id=self.societe_id, actif=True)
+                .order_by(RegleVentilationAnalytique.prefixe_compte)
+                .all()
+            )
+            rules_txt = "\n".join(f"• {r.prefixe_compte} → {r.repartition_json}" for r in rules_cur) or "Aucune règle définie."
+        finally:
+            s.close()
+
+        if not sec_choices:
+            styled_warning(self, "Aucune section", "Créez d'abord au moins une section analytique.")
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle(f"⚡ Règles d'éclatement analytique (6xx/7xx) — {self._sp_ex.value()}")
+        dlg.resize(520, 340)
+        vl = QVBoxLayout(dlg)
+        lbl_cur = QLabel(f"<b>Règles actives :</b>\n{rules_txt}")
+        lbl_cur.setWordWrap(True)
+        vl.addWidget(lbl_cur)
+
+        fl = QFormLayout()
+        ed_pref = QLineEdit("607")
+        ed_pref.setPlaceholderText("Ex: 607, 640, 701")
+        cb_s1 = QComboBox()
+        cb_s2 = QComboBox()
+        cb_s2.addItem("— Aucune (100 % sur Section 1) —", None)
+        for sid_c, lbl_c in sec_choices:
+            cb_s1.addItem(lbl_c, sid_c)
+            cb_s2.addItem(lbl_c, sid_c)
+        sp_p1 = QDoubleSpinBox()
+        sp_p1.setRange(0.0, 100.0)
+        sp_p1.setValue(100.0)
+        sp_p1.setSuffix(" %")
+        fl.addRow("Préfixe de compte (6xx/7xx) :", ed_pref)
+        fl.addRow("Section 1 :", cb_s1)
+        fl.addRow("Part Section 1 :", sp_p1)
+        fl.addRow("Section 2 (reste) :", cb_s2)
+        vl.addLayout(fl)
+
+        hb = QHBoxLayout()
+        b_save_rule = QPushButton("💾 Enregistrer la règle")
+        b_save_rule.setStyleSheet(btn_style(COLORS["primary"]))
+        b_apply_all = QPushButton(f"⚡ Appliquer aux écritures {self._sp_ex.value()}")
+        b_apply_all.setStyleSheet(btn_style(COLORS["success"]))
+        b_close = QPushButton("Fermer")
+        b_close.clicked.connect(dlg.accept)
+
+        def _save_rule():
+            p1 = float(sp_p1.value())
+            s1_id = int(cb_s1.currentData())
+            s2_id = cb_s2.currentData()
+            rep = [{"section_id": s1_id, "pourcentage": p1}]
+            if s2_id is not None and p1 < 99.99:
+                rep.append({"section_id": int(s2_id), "pourcentage": round(100.0 - p1, 4)})
+            sr = self.db_manager.get_session()
+            if not sr:
+                return
+            try:
+                from compta_avance_engine import definir_regle_ventilation_analytique
+                definir_regle_ventilation_analytique(sr, self.societe_id, ed_pref.text(), rep)
+                sr.commit()
+                styled_info(dlg, "Règle enregistrée ✅", f"Règle pour le préfixe « {ed_pref.text().strip()} » sauvegardée.")
+            except Exception as e:
+                sr.rollback()
+                styled_warning(dlg, "Règle invalide", str(e))
+            finally:
+                sr.close()
+
+        def _apply_rules():
+            sa = self.db_manager.get_session()
+            if not sa:
+                return
+            try:
+                from compta_avance_engine import appliquer_regles_ventilation_auto
+                res_a = appliquer_regles_ventilation_auto(sa, self.societe_id, self._sp_ex.value())
+                sa.commit()
+                styled_info(
+                    dlg,
+                    "Ventilation automatique terminée ✅",
+                    f"{res_a['lignes_ventilees']} ligne(s) ventilée(s) automatiquement.\n"
+                    f"{res_a['lignes_ignorees']} ligne(s) sans règle correspondante.",
+                )
+            except Exception as e:
+                sa.rollback()
+                styled_warning(dlg, "Erreur ventilation auto", str(e))
+            finally:
+                sa.close()
+            self._refresh()
+
+        b_save_rule.clicked.connect(_save_rule)
+        b_apply_all.clicked.connect(_apply_rules)
+        hb.addWidget(b_save_rule)
+        hb.addWidget(b_apply_all)
+        hb.addStretch()
+        hb.addWidget(b_close)
+        vl.addLayout(hb)
+        dlg.exec()
 
     @Slot()
     def _add_axe(self):

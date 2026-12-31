@@ -4563,9 +4563,53 @@ class PaieDialogQt(QDialog):
                 tbl.setItem(i, 3, QTableWidgetItem(f"{r['heures_sup']:.2f}"))
                 tbl.setItem(i, 4, QTableWidgetItem(str(r["retards_min"])))
             vl.addWidget(tbl, 1)
+            btns = QHBoxLayout()
+            b_apply = QPushButton("⚡ Appliquer dans la grille de paie")
+            b_apply.setStyleSheet(_btn_style("#059669", "#FFFFFF"))
             b_ok = QPushButton("Fermer")
             b_ok.clicked.connect(dlg.accept)
-            vl.addWidget(b_ok)
+
+            def _apply_pointeuse_to_grid() -> None:
+                if self._est_cloturee:
+                    styled_warning(dlg, "Paie clôturée", "Impossible de modifier une paie clôturée.")
+                    return
+                by_key = {str(r["matricule"]).strip().lower(): r for r in rows}
+                matched = 0
+                self._loading_grid = True
+                try:
+                    for i in range(self._table.rowCount()):
+                        it_nom = self._table.item(i, self.COL_NOM)
+                        it_cin = self._table.item(i, self.COL_CIN)
+                        prof = self._row_sal_profile.get(i, {})
+                        cands = [
+                            str(prof.get("matricule_cnss") or "").strip().lower(),
+                            it_cin.text().strip().lower() if it_cin is not None else "",
+                            it_nom.text().strip().lower() if it_nom is not None else "",
+                        ]
+                        hit = next((by_key[k] for k in cands if k and k in by_key), None)
+                        if hit is not None:
+                            self._table.setItem(i, self.COL_JRS_TRAV, QTableWidgetItem(f"{float(hit['jours_travailles']):g}"))
+                            self._table.setItem(i, self.COL_HSUP, QTableWidgetItem(f"{float(hit['heures_sup']):.2f}"))
+                            matched += 1
+                    self._dirty = self._dirty or (matched > 0)
+                finally:
+                    self._loading_grid = False
+                if matched > 0:
+                    self._recalc_totals_bar()
+                    styled_info(dlg, "Pointeuse appliquée ✅", f"{matched} salarié(s) mis à jour dans la grille (Jrs Trav. & H. Sup).")
+                    dlg.accept()
+                else:
+                    styled_warning(
+                        dlg,
+                        "Aucune correspondance",
+                        "Aucun matricule/badge du fichier ne correspond aux salariés de la grille (CIN, N° CNSS ou Nom).",
+                    )
+
+            b_apply.clicked.connect(_apply_pointeuse_to_grid)
+            btns.addWidget(b_apply)
+            btns.addStretch()
+            btns.addWidget(b_ok)
+            vl.addLayout(btns)
             dlg.exec()
         except Exception as e:
             styled_critical(self, "Erreur Import Pointeuse", str(e))
@@ -4620,8 +4664,55 @@ class PaieDialogQt(QDialog):
         fl.addRow("Nouveau brut mensuel (DT) :", sp_new)
         fl.addRow("Nombre de mois rétroactifs :", sp_nb)
         fl.addRow("Taux IRPP marginal estimé :", sp_irpp)
+        ed_sal = QLineEdit()
+        ed_sal.setPlaceholderText("Nom du salarié (ex: Ali Ben Salah)")
+        fl.addRow("Salarié (pour injection) :", ed_sal)
         fl.addRow(lbl_res)
+
+        def _inject_rappel() -> None:
+            if self._est_cloturee:
+                styled_warning(dlg, "Paie clôturée", "Impossible d'injecter un rappel dans une paie clôturée.")
+                return
+            from paie_pointeuse_engine import calculer_rappel_salaire
+            r = calculer_rappel_salaire(
+                sp_old.value(), sp_new.value(), sp_nb.value(),
+                taux_cnss_salarie=self._taux_cnss_sal,
+                taux_cnss_patronale=self._taux_cnss_pat,
+                taux_irpp_marginal=sp_irpp.value(),
+                taux_css=self._taux_css,
+            )
+            if r["rappel_brut_total"] <= 0.005:
+                styled_warning(dlg, "Montant nul", "Le nouveau brut doit être supérieur à l'ancien brut.")
+                return
+            sal_lbl = ed_sal.text().strip() or "Salarié"
+            self._add_blank_row()
+            row_idx = self._table.rowCount() - 1
+            self._loading_grid = True
+            try:
+                self._table.setItem(row_idx, self.COL_NOM, QTableWidgetItem(f"[RAPPEL {sp_nb.value()}M] {sal_lbl}"))
+                self._table.setItem(row_idx, self.COL_BASE, QTableWidgetItem(f"{r['rappel_brut_total']:.3f}"))
+                self._table.setItem(row_idx, self.COL_BRUT, QTableWidgetItem(f"{r['rappel_brut_total']:.3f}"))
+                self._table.setItem(row_idx, self.COL_CNSS_SAL, QTableWidgetItem(f"{r['cnss_salarie']:.3f}"))
+                self._table.setItem(row_idx, self.COL_CNSS_PAT, QTableWidgetItem(f"{r['cnss_patronale']:.3f}"))
+                self._table.setItem(row_idx, self.COL_IMP, QTableWidgetItem(f"{r['base_imposable']:.3f}"))
+                self._table.setItem(row_idx, self.COL_RS, QTableWidgetItem(f"{r['irpp_estime']:.3f}"))
+                self._table.setItem(row_idx, self.COL_CSS, QTableWidgetItem(f"{r['css']:.3f}"))
+                self._table.setItem(row_idx, self.COL_NET, QTableWidgetItem(f"{r['net_a_payer']:.3f}"))
+                self._dirty = True
+            finally:
+                self._loading_grid = False
+            self._recalc_totals_bar()
+            styled_info(dlg, "Rappel injecté ✅", f"Ligne rappel ajoutée ({r['rappel_brut_total']:,.3f} DT brut · Net {r['net_a_payer']:,.3f} DT).")
+            dlg.accept()
+
+        btns_r = QHBoxLayout()
+        b_inj = QPushButton("➕ Injecter le rappel dans la grille")
+        b_inj.setStyleSheet(_btn_style("#059669", "#FFFFFF"))
+        b_inj.clicked.connect(_inject_rappel)
         b_cl = QPushButton("Fermer")
         b_cl.clicked.connect(dlg.accept)
-        fl.addRow(b_cl)
+        btns_r.addWidget(b_inj)
+        btns_r.addStretch()
+        btns_r.addWidget(b_cl)
+        fl.addRow(btns_r)
         dlg.exec()
