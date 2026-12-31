@@ -451,10 +451,10 @@ class ComptabiliteDialogQt(QDialog):
 
         # ── KPIs ──
         kpi = QHBoxLayout()
-        c1, self._kpi_ecr, _ = make_kpi_card("📒 Écritures", "0", COLORS["primary"])
-        c2, self._kpi_deb, _ = make_kpi_card("⚖️ Total Mouvements", "0.000 D", COLORS["info"])
-        c3, self._kpi_act, _ = make_kpi_card("🏛️ Total Actif (Bilan)", "0.000 D", COLORS.get("purple", "#7C3AED"))
-        c4, self._kpi_res, _ = make_kpi_card("📈 Résultat Net SCE", "0.000 D", COLORS["success"])
+        c1, _, self._kpi_ecr = make_kpi_card("📒 Écritures", "0", COLORS["primary"])
+        c2, _, self._kpi_deb = make_kpi_card("⚖️ Total Mouvements", "0.000 D", COLORS["info"])
+        c3, _, self._kpi_act = make_kpi_card("🏛️ Total Actif (Bilan)", "0.000 D", COLORS.get("purple", "#7C3AED"))
+        c4, _, self._kpi_res = make_kpi_card("📈 Résultat Net SCE", "0.000 D", COLORS["success"])
         for c in (c1, c2, c3, c4):
             kpi.addWidget(c, 1)
         vl.addLayout(kpi)

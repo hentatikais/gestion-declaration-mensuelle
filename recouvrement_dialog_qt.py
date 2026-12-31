@@ -1741,11 +1741,11 @@ class RecouvrementDialogQt(QDialog):
         # ── KPIs (cliquables pour filtrer) ──
         kpi_row = QHBoxLayout()
         kpi_row.setSpacing(10)
-        c1, self._kpi_actifs, _ = make_kpi_card("⚖️ Dossiers actifs", "0", COLORS["primary"])
-        c2, self._kpi_principal, _ = make_kpi_card("📄 Principal impayé", "0,000 D", COLORS["info"])
-        c3, self._kpi_frais, _ = make_kpi_card("🏛️ Intérêts & Frais", "0,000 D", COLORS["warning"])
-        c4, self._kpi_recouvre, _ = make_kpi_card("✅ Total recouvré", "0,000 D", COLORS["success"])
-        c5, self._kpi_reste, _ = make_kpi_card("⚠️ Reste à recouvrer", "0,000 D", COLORS["danger"])
+        c1, _, self._kpi_actifs = make_kpi_card("⚖️ Dossiers actifs", "0", COLORS["primary"])
+        c2, _, self._kpi_principal = make_kpi_card("📄 Principal impayé", "0,000 D", COLORS["info"])
+        c3, _, self._kpi_frais = make_kpi_card("🏛️ Intérêts & Frais", "0,000 D", COLORS["warning"])
+        c4, _, self._kpi_recouvre = make_kpi_card("✅ Total recouvré", "0,000 D", COLORS["success"])
+        c5, _, self._kpi_reste = make_kpi_card("⚠️ Reste à recouvrer", "0,000 D", COLORS["danger"])
         for card, flt_k in ((c1, ""), (c2, ""), (c3, "CONTENTIEUX"), (c4, "RECOUVRE"), (c5, "MISE_EN_DEMEURE")):
             card.setCursor(Qt.CursorShape.PointingHandCursor)
             card.setToolTip("Cliquer pour filtrer la liste des dossiers")

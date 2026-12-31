@@ -641,10 +641,10 @@ class _ArticleHistoriqueStockDialog(QDialog):
         vl.addWidget(self._lbl_header)
 
         kpi_row = QHBoxLayout()
-        self._k_reel, self._v_reel, _ = make_kpi_card("Stock Réel", "0", COLORS["primary"])
-        self._k_virt, self._v_virt, _ = make_kpi_card("Stock Virtuel", "0", "#2563EB")
-        self._k_valo, self._v_valo, _ = make_kpi_card("Méthode / CUMP", "CMUP", "#4F46E5")
-        self._k_val, self._v_val, _ = make_kpi_card("Valeur Réelle", "0,000 DT", COLORS["success"])
+        self._k_reel, _, self._v_reel = make_kpi_card("Stock Réel", "0", COLORS["primary"])
+        self._k_virt, _, self._v_virt = make_kpi_card("Stock Virtuel", "0", "#2563EB")
+        self._k_valo, _, self._v_valo = make_kpi_card("Méthode / CUMP", "CMUP", "#4F46E5")
+        self._k_val, _, self._v_val = make_kpi_card("Valeur Réelle", "0,000 DT", COLORS["success"])
         for c in (self._k_reel, self._k_virt, self._k_valo, self._k_val):
             kpi_row.addWidget(c, 1)
         vl.addLayout(kpi_row)
@@ -2929,10 +2929,10 @@ class CommercialDialogQt(QDialog):
 
         # KPIs
         kpi = QHBoxLayout()
-        c1, self._kpi_ca, _ = make_kpi_card("🛒 CA Ventes (Factures)", "0.000 D", COLORS["success"])
-        c2, self._kpi_ach, _ = make_kpi_card("📥 Achats (Factures)", "0.000 D", COLORS["primary"])
-        c3, self._kpi_stk, _ = make_kpi_card("📦 Valeur Stock (CUMP)", "0.000 D", COLORS["info"])
-        c4, self._kpi_of, _ = make_kpi_card("🏭 OF Actifs / Ruptures", "0 / 0", COLORS["warning"])
+        c1, _, self._kpi_ca = make_kpi_card("🛒 CA Ventes (Factures)", "0.000 D", COLORS["success"])
+        c2, _, self._kpi_ach = make_kpi_card("📥 Achats (Factures)", "0.000 D", COLORS["primary"])
+        c3, _, self._kpi_stk = make_kpi_card("📦 Valeur Stock (CUMP)", "0.000 D", COLORS["info"])
+        c4, _, self._kpi_of = make_kpi_card("🏭 OF Actifs / Ruptures", "0 / 0", COLORS["warning"])
         for c in (c1, c2, c3, c4):
             kpi.addWidget(c, 1)
         vl.addLayout(kpi)

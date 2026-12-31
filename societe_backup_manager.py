@@ -603,6 +603,47 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             _model_to_dict(ab, exclude_cols=("id", "societe_id"))
             for ab in session.query(AbonnementCommercial).filter_by(societe_id=societe_id).order_by(AbonnementCommercial.id).all()
         ]
+        # Phases 2, 3, 4 Sage 100 (Rapprochement, Analytique, Modèles, Avances/Contrats RH, Devises)
+        from models import (
+            AvancePretSalarie,
+            AxeAnalytique,
+            ContratTravailRH,
+            ModeleEcritureComptable,
+            ReleveBancaire,
+            TauxChangeDevise,
+        )
+        releves_banque_list = []
+        for rb in session.query(ReleveBancaire).filter_by(societe_id=societe_id).order_by(ReleveBancaire.id).all():
+            rb_d = _model_to_dict(rb, exclude_cols=("id", "societe_id"))
+            rb_d["lignes"] = [
+                _model_to_dict(lg, exclude_cols=("id", "releve_id", "societe_id", "ligne_ecriture_id"))
+                for lg in (rb.lignes or [])
+            ]
+            releves_banque_list.append(rb_d)
+        axes_analytiques_list = []
+        for ax in session.query(AxeAnalytique).filter_by(societe_id=societe_id).order_by(AxeAnalytique.id).all():
+            ax_d = _model_to_dict(ax, exclude_cols=("id", "societe_id"))
+            ax_d["sections"] = [
+                _model_to_dict(sec, exclude_cols=("id", "axe_id", "societe_id"))
+                for sec in (ax.sections or [])
+            ]
+            axes_analytiques_list.append(ax_d)
+        modeles_ecritures_list = [
+            _model_to_dict(me, exclude_cols=("id", "societe_id", "derniere_ecriture_id"))
+            for me in session.query(ModeleEcritureComptable).filter_by(societe_id=societe_id).order_by(ModeleEcritureComptable.id).all()
+        ]
+        avances_prets_list = [
+            _model_to_dict(av, exclude_cols=("id", "societe_id"))
+            for av in session.query(AvancePretSalarie).filter_by(societe_id=societe_id).order_by(AvancePretSalarie.id).all()
+        ]
+        contrats_rh_list = [
+            _model_to_dict(cr, exclude_cols=("id", "societe_id"))
+            for cr in session.query(ContratTravailRH).filter_by(societe_id=societe_id).order_by(ContratTravailRH.id).all()
+        ]
+        taux_change_list = [
+            _model_to_dict(tc, exclude_cols=("id", "societe_id"))
+            for tc in session.query(TauxChangeDevise).filter_by(societe_id=societe_id).order_by(TauxChangeDevise.id).all()
+        ]
         commerciaux_list = []
         for cm in session.query(CommercialVendeur).filter_by(societe_id=societe_id).order_by(CommercialVendeur.id).all():
             cmd = _model_to_dict(cm, exclude_cols=("id", "societe_id"))
@@ -711,6 +752,12 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             "demandes_derogation_prod": demandes_derog_prod_list,
             "lots_series_stock": lots_series_list,
             "abonnements_commerciaux": abonnements_comm_list,
+            "releves_bancaires": releves_banque_list,
+            "axes_analytiques": axes_analytiques_list,
+            "modeles_ecritures_comptables": modeles_ecritures_list,
+            "avances_prets_salaries": avances_prets_list,
+            "contrats_travail_rh": contrats_rh_list,
+            "taux_change_devises": taux_change_list,
             "caisses_postes": caisses_postes_list,
             "sessions_caisse": sessions_caisse_list,
             "mouvements_caisse": mouvements_caisse_list,
@@ -1019,6 +1066,27 @@ def restore_societe_complete(
             if "abonnements_commerciaux" in backup_data:
                 from models import AbonnementCommercial as _ABC_C
                 session.query(_ABC_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "releves_bancaires" in backup_data:
+                from models import LigneReleveBancaire as _LRB_C, ReleveBancaire as _RB_C
+                session.query(_LRB_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_RB_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "axes_analytiques" in backup_data:
+                from models import AxeAnalytique as _AX_C, SectionAnalytique as _SEC_C, VentilationAnalytique as _VA_C
+                session.query(_VA_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_SEC_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_AX_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "modeles_ecritures_comptables" in backup_data:
+                from models import ModeleEcritureComptable as _MEC_C
+                session.query(_MEC_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "avances_prets_salaries" in backup_data:
+                from models import AvancePretSalarie as _APS_C
+                session.query(_APS_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "contrats_travail_rh" in backup_data:
+                from models import ContratTravailRH as _CTRH_C
+                session.query(_CTRH_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "taux_change_devises" in backup_data:
+                from models import TauxChangeDevise as _TCD_C
+                session.query(_TCD_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
             if any(k in backup_data for k in ("commerciaux", "regles_commissions")):
                 from models import CommercialVendeur as _CM_C, RegleCommission as _RC_C
                 session.query(_RC_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
@@ -1905,13 +1973,84 @@ def restore_societe_complete(
             ab_kw = _cols_only_top(AbonnementCommercial, ab_d, extra_skip=("societe_id", "tiers_id", "depot_id", "commercial_id"))
             _coerce_dates(AbonnementCommercial, ab_kw)
             ab_kw["societe_id"] = target_soc_id
-            if ab_d.get("tiers_id") is not None and int(ab_d["tiers_id"]) in tiers_id_map:
-                ab_kw["tiers_id"] = tiers_id_map[int(ab_d["tiers_id"])]
+            if ab_d.get("tiers_id") is not None and int(ab_d["tiers_id"]) in tier_id_map:
+                ab_kw["tiers_id"] = tier_id_map[int(ab_d["tiers_id"])]
             if ab_d.get("depot_id") is not None and int(ab_d["depot_id"]) in depot_id_map:
                 ab_kw["depot_id"] = depot_id_map[int(ab_d["depot_id"])]
             if ab_d.get("commercial_id") is not None and int(ab_d["commercial_id"]) in comm_id_map:
                 ab_kw["commercial_id"] = comm_id_map[int(ab_d["commercial_id"])]
             session.add(AbonnementCommercial(**ab_kw))
+
+        # Restauration Phases 2, 3, 4 Sage 100
+        from models import (
+            AvancePretSalarie,
+            AxeAnalytique,
+            ContratTravailRH,
+            LigneReleveBancaire,
+            ModeleEcritureComptable,
+            ReleveBancaire,
+            SectionAnalytique,
+            TauxChangeDevise,
+        )
+        for rb_d in backup_data.get("releves_bancaires", []):
+            rb_kw = _cols_only_top(ReleveBancaire, rb_d, extra_skip=("societe_id",))
+            _coerce_dates(ReleveBancaire, rb_kw)
+            rb_kw["societe_id"] = target_soc_id
+            new_rb: Any = ReleveBancaire(**rb_kw)
+            session.add(new_rb)
+            session.flush()
+            for lg_d in rb_d.get("lignes", []):
+                lg_kw = _cols_only_top(LigneReleveBancaire, lg_d, extra_skip=("releve_id", "societe_id", "ligne_ecriture_id"))
+                _coerce_dates(LigneReleveBancaire, lg_kw)
+                lg_kw["releve_id"] = new_rb.id
+                lg_kw["societe_id"] = target_soc_id
+                session.add(LigneReleveBancaire(**lg_kw))
+
+        for ax_d in backup_data.get("axes_analytiques", []):
+            ax_kw = _cols_only_top(AxeAnalytique, ax_d, extra_skip=("societe_id",))
+            _coerce_dates(AxeAnalytique, ax_kw)
+            ax_kw["societe_id"] = target_soc_id
+            new_ax: Any = AxeAnalytique(**ax_kw)
+            session.add(new_ax)
+            session.flush()
+            for sec_d in ax_d.get("sections", []):
+                sec_kw = _cols_only_top(SectionAnalytique, sec_d, extra_skip=("axe_id", "societe_id"))
+                _coerce_dates(SectionAnalytique, sec_kw)
+                sec_kw["axe_id"] = new_ax.id
+                sec_kw["societe_id"] = target_soc_id
+                session.add(SectionAnalytique(**sec_kw))
+
+        for me_d in backup_data.get("modeles_ecritures_comptables", []):
+            me_kw = _cols_only_top(ModeleEcritureComptable, me_d, extra_skip=("societe_id", "derniere_ecriture_id"))
+            _coerce_dates(ModeleEcritureComptable, me_kw)
+            me_kw["societe_id"] = target_soc_id
+            session.add(ModeleEcritureComptable(**me_kw))
+
+        for av_d in backup_data.get("avances_prets_salaries", []):
+            t_old = av_d.get("tiers_id")
+            if t_old is None or int(t_old) not in tier_id_map:
+                continue
+            av_kw = _cols_only_top(AvancePretSalarie, av_d, extra_skip=("societe_id", "tiers_id"))
+            _coerce_dates(AvancePretSalarie, av_kw)
+            av_kw["societe_id"] = target_soc_id
+            av_kw["tiers_id"] = tier_id_map[int(t_old)]
+            session.add(AvancePretSalarie(**av_kw))
+
+        for cr_d in backup_data.get("contrats_travail_rh", []):
+            t_old = cr_d.get("tiers_id")
+            if t_old is None or int(t_old) not in tier_id_map:
+                continue
+            cr_kw = _cols_only_top(ContratTravailRH, cr_d, extra_skip=("societe_id", "tiers_id"))
+            _coerce_dates(ContratTravailRH, cr_kw)
+            cr_kw["societe_id"] = target_soc_id
+            cr_kw["tiers_id"] = tier_id_map[int(t_old)]
+            session.add(ContratTravailRH(**cr_kw))
+
+        for tc_d in backup_data.get("taux_change_devises", []):
+            tc_kw = _cols_only_top(TauxChangeDevise, tc_d, extra_skip=("societe_id",))
+            _coerce_dates(TauxChangeDevise, tc_kw)
+            tc_kw["societe_id"] = target_soc_id
+            session.add(TauxChangeDevise(**tc_kw))
 
         # RH : Grilles, Barèmes primes, Augmentations, Congés
         grille_id_map: Dict[int, int] = {}

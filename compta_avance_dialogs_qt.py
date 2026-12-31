@@ -104,10 +104,10 @@ class RapprochementBancaireDialogQt(QDialog):
 
         # KPIs
         kpi_row = QHBoxLayout()
-        c_cpt, self._k_cpt, _ = make_kpi_card("Solde Comptable (532)", "0.000 DT", "#1E3A8A")
-        c_bnq, self._k_bnq, _ = make_kpi_card("Solde Relevé Banque", "0.000 DT", "#0D9488")
-        c_rc, self._k_rc, _ = make_kpi_card("Solde Rapproché", "0.000 DT", "#16A34A")
-        c_ec, self._k_ec, _ = make_kpi_card("Écart de rapprochement", "0.000 DT", "#DC2626")
+        c_cpt, _, self._k_cpt = make_kpi_card("Solde Comptable (532)", "0.000 DT", "#1E3A8A")
+        c_bnq, _, self._k_bnq = make_kpi_card("Solde Relevé Banque", "0.000 DT", "#0D9488")
+        c_rc, _, self._k_rc = make_kpi_card("Solde Rapproché", "0.000 DT", "#16A34A")
+        c_ec, _, self._k_ec = make_kpi_card("Écart de rapprochement", "0.000 DT", "#DC2626")
         for c in (c_cpt, c_bnq, c_rc, c_ec):
             kpi_row.addWidget(c)
         vl.addLayout(kpi_row)
@@ -234,13 +234,6 @@ class RapprochementBancaireDialogQt(QDialog):
                 self._tbl_cpt.setItem(i, 4, QTableWidgetItem(_fmt(oc["credit"]) if oc["credit"] > 0 else ""))
         finally:
             s.close()
-
-    @staticmethod
-    def _set_kpi(card: QWidget, val: str):
-        for lbl in card.findChildren(QLabel):
-            if lbl.objectName() == "kpi_value" or "DT" in lbl.text():
-                lbl.setText(val)
-                break
 
     @Slot()
     def _new_releve(self):
