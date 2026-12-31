@@ -12,19 +12,25 @@
 - **Stock multi-magasins & Valorisation** : Familles & sous-familles avec héritage TVA, fiche article enrichie (image, marque, description), stock **Réel / Réservé / En commande / En transit / Virtuel** par magasin et global, valorisation **CMUP / FIFO / LIFO**, **Kardex PDF**, **Bons de Transfert inter-magasins**, **Pièces jointes par ligne d'article + Scan WIA multi-pages PDF**.
 - **Production (BOM / OF) & Contrôles industriels** : lancement direct d'OF depuis un BC validé (+ Fiche Atelier PDF), **synchronisation automatique BC → OF** après modification, workflow d'autorisation **Commercial → Responsable Production** (avec protection du reliquat non livré sur BC `PARTIEL`), et **blocage lancement production** (< 30 % payé) & **livraison BL** (< 100 % payé) sauf **Double Visa Commercial + Direction Financière** (+ PDF officiel).
 - **Tarifs, Commerciaux, Suspensions & Modèle de Facture** : Listes de prix (paliers quantité, VIP) & Promotions, Souches/préfixes par Magasin/Caisse/Nature, Commerciaux & Commissions, Suspensions TVA/FODEC avec contrôle de validité, recherche/création directe de Client depuis le document commercial, et **Éditeur de Modèle de Facture PDF** (Logo, couleur, styles Moderne/Classique/Compact, pleine page A4, récapitulatif TVA par taux, tableau du détail des règlements, RIB, filigrane).
-- **Commercial Avancé (Parité Sage 100)** : **Plafond d'encours client bloquant** (avec dérogation Double Visa `DEPASSEMENT_ENCOURS`), **Traçabilité Lots & Numéros de série** (sortie FEFO & alertes péremption), **Statistiques Commerciales & Palmarès N/N-1 (+ PDF)**, **Abonnements & Facturation récurrente**, **Multi-devises (BCT → TND) & Calculateur Frais d'approche Import**, **Kits / Packs Commerciaux (BOM)** et **Envoi direct de PDF par E-mail (SMTP)**.
+- **Commercial Avancé (Parité Sage 100)** : **Plafond d'encours client bloquant** (avec dérogation Double Visa `DEPASSEMENT_ENCOURS`), **Traçabilité Lots & Numéros de série** (sortie FEFO & alertes péremption), **Statistiques Commerciales & Palmarès N/N-1 (+ PDF)**, **Abonnements & Facturation récurrente**, **Multi-devises (BCT → TND) & Calculateur Frais d'approche Import**, **Kits / Packs Commerciaux (BOM)**, **Gammes / Variantes d'articles** (matrice Taille × Couleur, stock individuel), **Contremarque commerciale (`BC Client → BC Fournisseur`)**, **Relevé de compte Tiers PDF** (solde progressif Débit/Crédit) et **Envoi direct de PDF par E-mail (SMTP)**.
 - **Dépôts, Magasins & Caisses enrichis** : fiches magasins complètes (adresse, ville, CP, téléphone, e-mail, responsable, horaires, établissement MF), caisses avec **caissier assigné**, emplacement, imprimante ticket, compte SCE `540xxx`, plafond espèces, et ajout direct de caisses depuis la fiche magasin.
 
-### 🖥️ Caisse Tactile (POS) Hors-Ligne & Liquidité Multi-Magasins
-- **Caisse Tactile plein écran (`--pos`)** pour PC distants avec cache SQLite local offline-first, pré-sélection automatique de la caisse assignée au caissier connecté, alerte dépassement plafond espèces, synchronisation automatique idempotente, ticket 80 mm et Rapport Z.
+### 🖥️ Caisse Tactile (POS) Hors-Ligne, Multi-Sociétés & 🍽️ Pack Restauration
+- **Caisse Tactile plein écran (`--pos`)** pour PC distants avec cache SQLite local offline-first, pré-sélection automatique de la caisse assignée au caissier connecté, alerte dépassement plafond espèces, synchronisation automatique idempotente, ticket 80 mm et **Rapport Z filtré par caisse**.
+- **Ticket POS = BL validé & Facturation nominative A4** : la facturation officielle `BL → FACTURE` (depuis le Back-Office ou le POS) est autorisée uniquement lorsque le serveur est connecté (strictement bloquée hors-ligne), avec sélecteur/création client nominatif et transmission de `tiers_id`.
+- **Articles Intermédiaires / Packs Multi-Sociétés** : un pack regroupant 2+ articles de 2+ sociétés distinctes génère automatiquement **1 ticket séparé par société + 1 ticket récapitulatif 80 mm** et ventile la synchronisation (`BL` + sortie stock + règlement) dans chaque société concernée.
+- **Pack Restauration (`--module=restauration`, activable par dossier)** : plan de salle & zones, serveurs avec code PIN rapide, écran cuisine/bar **KDS**, **multi-cuisines / multi-bars** avec routage automatique et bons thermiques 80 mm dédiés (Windows ou ESC/POS TCP `IP:9100`), **terminal mobile Wi-Fi** sécurisé par jeton (`/api/login`), **Paiement partiel (Split Bill UI)**, et **liaison bidirectionnelle POS ↔ Restauration** (*Tables ouvertes* encaissables depuis la caisse tactile + flux **`ENCAISSE_SERVEUR`** libérant la table tout en suivant le solde à remettre par serveur et permettant la remise partielle **X − Y tables** ou groupée en fin de service).
 - **Liquidité multi-magasins / multi-caisses** : versement des caisses POS vers la **Caisse Principale du dépôt** ou la Banque, avec **validation obligatoire de la Direction Financière** pour clôturer chaque recette.
+
+### 💧 Prévisionnel de Trésorerie (Cash-Flow 30 / 60 / 90 j)
+- Tableau de bord consolidant le **solde initial** (caisses actives + banques SCE `532xxx`), les **encaissements prévus** (ventes impayées, loyers `PRODUIT`), les **décaissements prévus** (achats impayés, loyers `CHARGE`, masse salariale nette estimée), les **échéances DGI** (`PP` le 15 / `PM` le 28 M+1) et les **cotisations CNSS trimestrielles estimées** (15/01, 15/04, 15/07, 15/10), avec détection d'alerte négative et export **PDF A4**.
 
 ### 📚 Comptabilité Générale (SCE Tunisie — NCT 01)
 - Plan comptable SCE tunisien, journaux auxiliaires, génération automatique des OD (Achats, Ventes, Règlements, RS/TEJ, Paie, Amortissements, Remises en Banque), brouillard, extourne, lettrage/délettrage, **Journal Général**, **Grand Livre**, **Balance 6 colonnes**, **Bilan SCE (Actif / Passif)**, clôture d'exercice & à-nouveaux, exports PDF & Excel 4 feuilles.
-- **Comptabilité SCE Avancée (Parité Sage 100)** : **Rapprochement Bancaire (532xxx)** (import CSV, pointage auto/manuel, État PDF), **Comptabilité Analytique** (Axes, Sections, Budgets, Ventilations % 6xx/7xx), **Modèles d'Écritures & Abonnements Comptables**, **Balance Âgée Comptable (411/401 + PDF)** et **Tableau des Flux de Trésorerie (NCT 01 + PDF)**.
+- **Comptabilité SCE Avancée (Parité Sage 100)** : menus normalisés **`Structure · Traitement · État`**, panneau latéral sombre & recherche instantanée, **Rapprochement Bancaire (532xxx)** (import CSV, pointage auto/manuel, État PDF), **Comptabilité Analytique** (Axes, Sections, **Budgets annuels Prévu / Réalisé / Écart & alerte dépassement**, **règles d'éclatement automatique `6xx`/`7xx`**), **Modèles d'Écritures & Abonnements Comptables**, **Balance Âgée Comptable (411/401 + PDF)** et **Tableau des Flux de Trésorerie (NCT 01 + PDF)**.
 
 ### 💼 Paie & RH Avancée (Tunisie)
-- **Avances & Prêts au personnel** avec échéancier mensuel automatique, **Solde de Tout Compte (STC) & Attestations RH PDF** (Travail, Salaire, Reçu STC), **Virement de Masse Salaires (CSV bancaire RIB)**, **OD Comptable Automatique de Paie (Journal `PAIE`)**, et **Suivi Contrats RH (CDI/CDD/SIVP/Karama)** avec alertes fin de contrat et période d'essai.
+- Menus normalisés **`Structure · Traitement · État`** dans `PaieDialogQt`, **Avances & Prêts au personnel** avec échéancier mensuel automatique, **Solde de Tout Compte (STC) & Attestations RH PDF** (Travail, Salaire, Reçu STC), **Virement de Masse Salaires (CSV bancaire RIB)**, **OD Comptable Automatique de Paie (Journal `PAIE`)**, **Suivi Contrats RH (CDI/CDD/SIVP/Karama)** avec alertes fin de contrat et période d'essai, **Import Pointeuse Biométrique (CSV / ZKTeco)** avec injection directe `Jrs Trav.` / `H. Sup` dans la grille, et **Calculateur de Rappel de salaire rétroactif** avec injection `[RAPPEL NM]`.
 
 ### ⚖️ Module Recouvrement & Contentieux (Tunisie — Loi n° 2024-41)
 - Suivi des créances, chèques impayés (CNP/ANR, préavis BCT 7 j, prescriptions), traites impayées (Protêt, Injonction), workflow guidé 6 étapes, intérêts légaux BCT, échéanciers, relances FR/AR, remises huissier/avocat et Balance âgée Excel.
@@ -60,7 +66,7 @@
 
 ### 🔒 Sécurité, RBAC, Interfaces par Module & Mises à jour
 - **4 Profils RBAC métier & Multi-utilisateurs** : **Commercial**, **Responsable Production**, **Direction Financière / Financier**, **Comptable / Saisie** (+ Admin / Invité) avec séparation stricte des tâches (visas Production, visas Direction Financière, accès par dossier et par module dès l'écran de connexion), journal d'audit des transactions, sauvegardes `.gdbackup` couvrant 100 % des 71 tables métier.
-- **Interfaces dédiées par module (`--hub`, `--pos`, `--module=commercial|comptabilite|paie|recouvrement|tresorerie|fiscalite`)** en plus de l'interface globale unifiée.
+- **Interfaces dédiées par module (`--hub`, `--pos`, `--module=commercial|restauration|comptabilite|paie|recouvrement|tresorerie|fiscalite`)** en plus de l'interface globale unifiée, avec activation configurable **par dossier** (onglet **🧩 Modules du dossier** dans la fiche société).
 - **Multilingue & PDF Arabe** : Français, العربية (RTL automatique), English — thème clair / sombre, **prise en charge complète des caractères arabes** dans tous les exports PDF (contrats, retenues, bulletins, déclarations).
 - **Base de données** : PostgreSQL embarqué (`pgserver`, mode monoposte ou client/serveur réseau) ou SQLite local.
 - **Mises à jour automatiques Velopack** via GitHub Releases (`Aide → 🔄 Vérifier les mises à jour…`).
@@ -95,8 +101,8 @@ python build_all_versions.py --full-only
 ### Publication automatique sur GitHub Actions
 Pousser un tag SemVer `vX.Y.Z` déclenche automatiquement le workflow [release-velopack.yml](.github/workflows/release-velopack.yml) :
 ```powershell
-git tag -a v1.9.0-beta.1 -m "GestionERP Tunisie v1.9.0-beta.1"
-git push origin main v1.9.0-beta.1
+git tag -a v1.9.0-beta.3 -m "GestionERP Tunisie v1.9.0-beta.3"
+git push origin main v1.9.0-beta.3
 ```
 
 ---

@@ -23,8 +23,9 @@
 14. [Workflow Mensuel Type (Check-list Comptable)](#14-workflow-mensuel-type-check-list-comptable)
 15. [Raccourcis Clavier & Paramètres](#15-raccourcis-clavier--paramètres)
 16. [FAQ & Dépannage Avancé](#16-faq--dépannage-avancé)
-17. [Notes de Version (v1.9.0-beta.3 & Historique)](#17-notes-de-version-v190-beta1--historique)
-18. [Gestion Commerciale, Stock, Production, POS Tactile & Comptabilité SCE (Nouveautés v1.9.0-beta.3)](#18-gestion-commerciale-stock-production-pos-tactile--comptabilité-sce-nouveautés-v190-beta1)
+17. [Notes de Version (v1.9.0-beta.3 & Historique)](#17-notes-de-version-v190-beta3--historique)
+18. [Gestion Commerciale, Stock, Production, POS Tactile & Comptabilité SCE (Nouveautés v1.9.0-beta.1)](#18-gestion-commerciale-stock-production-pos-tactile--comptabilité-sce-nouveautés-v190-beta1)
+19. [Nouveautés v1.9.0-beta.2 & v1.9.0-beta.3 (Sage 100 Lots 1–3, POS Multi-Sociétés & Pack Restauration)](#19-nouveautés-v190-beta2--v190-beta3-sage-100-lots-13-pos-multi-sociétés--pack-restauration)
 
 ---
 
@@ -589,3 +590,31 @@ Dès l'écran de connexion, l'utilisateur peut choisir son interface cible (**Ap
 * **Modification d'un BC ayant des OF actifs** : nécessite l'autorisation du **Responsable Production** ; sur un BC partiellement livré (`PARTIEL`), seul le **reliquat non livré** est modifiable et les OF liés se synchronisent automatiquement à la re-validation.
 * **Correction d'un BL déjà validé** : un BL validé ne peut jamais être supprimé ; utilisez **➡️ Transformer → RETOUR** (*Bon de Retour Client `BRV-`*) pour réintégrer le stock, déduire les quantités retournées de la future facture et libérer le reliquat du BC.
 * **Pièces jointes & Scan WIA** : depuis chaque ligne d'article ou attestation de suspension, cliquez sur **🖨️ Scanner un document** pour numériser une ou plusieurs pages en PDF A4 directement depuis un scanner Windows.
+
+---
+
+## 19. Nouveautés v1.9.0-beta.2 & v1.9.0-beta.3 (Sage 100 Lots 1–3, POS Multi-Sociétés & Pack Restauration)
+
+### 19.1 Activation des modules par dossier
+Depuis la **Fiche Société → onglet 🧩 Modules du dossier**, chaque dossier peut activer ou désactiver indépendamment ses modules (notamment le **Pack Restauration**).
+
+### 19.2 Pack Restauration & Liaison bidirectionnelle Caisse Tactile (POS)
+* **Plan de salle & Serveurs** (*`--module=restauration`* ou *Traitement → 🍽️ Restauration*) : zones, tables (`LIBRE`, `OCCUPEE`, `ADDITION`), serveurs avec code PIN rapide, taux de commission, transfert et fusion sécurisée de tables.
+* **Multi-cuisines / Multi-bars & Impression 80 mm** : création de postes dédiés (*Cuisine Chaude, Pizzeria, Bar Salle, Bar Terrasse…*) avec routage automatique par catégorie/mots-clés et par zone, écran **KDS**, et impression de bons 80 mm séparés (imprimante Windows ou réseau **ESC/POS TCP `IP:9100`**).
+* **Terminal mobile serveur Wi-Fi** : mini-serveur local intégré (port `8765`) sécurisé par jeton de session (`X-Serveur-Token`) permettant aux serveurs de saisir les commandes, envoyer en cuisine et déclarer l'encaissement à table depuis un smartphone ou une tablette.
+* **Paiement partiel (Split Bill)** : bouton **✂️ Paiement partiel** pour cocher les articles réglés, choisir le mode de paiement et émettre un ticket 80 mm sans libérer la table tant qu'il reste un solde.
+* **Tables payées chez le serveur (`ENCAISSE_SERVEUR`) & Remises en caisse** :
+  * Cliquer sur **🧑‍🍽️ Encaissé Serveur** libère immédiatement la table (`LIBRE`) mais **ne crée aucun ticket/BL** tant que le serveur n'est pas passé à la caisse tactile.
+  * L'onglet **Serveurs & Commissions** affiche pour chaque serveur (y compris inactif ayant encore un solde) le nombre de tables en attente et le **montant exact restant à remettre** (`total_ttc - montant_paye`), ainsi qu'un tableau d'historique filtrable.
+  * Dans la **Caisse Tactile POS**, le bouton **🍽️ Tables & Serveurs** permet soit de charger une table ouverte dans le panier POS (clôture exacte des lignes encaissées uniquement), soit d'encaisser les remises serveurs **à l'unité, par sélection partielle (`X − Y` tables cochées) ou en lot de fin de service**.
+
+### 19.3 POS Multi-Sociétés & Facturation nominative A4
+* **Articles Intermédiaires / Packs Multi-Sociétés** (*Structure → 🔀 Articles Intermédiaires Multi-Sociétés*) : un pack regroupant des articles de 2+ sociétés émet **1 ticket séparé par société + 1 ticket récapitulatif 80 mm**, et ventile la synchronisation serveur dans chaque société.
+* **Facturation nominative** : tout ticket POS correspond à un **BL validé + règlement** (Rapport Z filtré par caisse). La transformation `BL → FACTURE` A4 depuis le POS ou le Back-Office est strictement réservée au mode serveur connecté (bloquée hors-ligne).
+
+### 19.4 Parité Sage 100 (Commercial, Comptabilité SCE, Trésorerie & Paie)
+* **Commercial** : *Plafond d'encours client bloquant* (Double Visa `DEPASSEMENT_ENCOURS`), *Lots & Séries FEFO*, *Statistiques & Palmarès N/N-1 (+ PDF)*, *Abonnements récurrents*, *Multi-devises BCT & Frais d'approche Import*, *Kits/Packs*, *Envoi PDF par E-mail SMTP*, **Relevé de compte Tiers PDF** (depuis *Tiers → 📑 Relevé de compte PDF*), **Gammes / Variantes d'articles** (*Structure → 🎨 Gammes & Variantes*) et **Contremarque `BC Client → BC Fournisseur`** (*Traitement → 🔗 Contremarque*).
+* **Comptabilité Générale SCE** : menus normalisés **`Structure · Traitement · État`**, panneau latéral sombre, recherche instantanée, *Rapprochement bancaire (`532xxx`)*, *Modèles d'écritures*, *Balance âgée `411`/`401`*, *Flux de trésorerie NCT 01*, et **Comptabilité Analytique** avec **Budgets annuels (Prévu / Réalisé / Dépassement)** et **règles d'éclatement automatique `6xx`/`7xx`**.
+* **Prévisionnel de Trésorerie 30 / 60 / 90 j** (*Trésorerie → 🎯 Prévisionnel de Trésorerie* ou ruban rapide *Cash-Flow*) : consolide caisses, banques `532xxx`, ventes/achats impayés, loyers, masse salariale nette estimée, **échéances DGI** (`PP` le 15 / `PM` le 28 M+1) et **CNSS trimestrielles estimées** (15/01, 15/04, 15/07, 15/10), avec export **PDF A4**.
+* **Paie & RH** : menus normalisés **`Structure · Traitement · État`** dans `PaieDialogQt`, *Avances & Prêts*, *STC & Attestations FR/AR*, *Virement de masse CSV & OD Paie SCE*, *Contrats RH (CDI/CDD/SIVP/Karama)*, **Import Pointeuse Biométrique (CSV / ZKTeco)** avec injection directe `Jrs Trav.` / `H. Sup` dans la grille, et **Calculateur de Rappel de salaire rétroactif** avec injection `[RAPPEL NM]`.
+* **Sauvegarde / Restauration intégrale** : inclut les 6 tables du **Pack Restauration** et les **Budgets Analytiques** avec remapping complet des clés étrangères.

@@ -29,11 +29,14 @@ GestionDeclarations_Qt/
 ├── # Pack Paie & RH Avancée (Tunisie)
 ├── paie_avance_engine.py          ← Phase 3 Sage 100 : Avances/Prêts, STC & Attestations PDF, Virement masse CSV, OD Paie SCE, Contrats RH
 ├── paie_avance_dialogs_qt.py      ← Centre Paie & RH Avancé (4 onglets)
+├── paie_pointeuse_engine.py       ← Import Pointeuse biométrique (CSV / ZKTeco) & Rappels de salaire rétroactifs
 │
-├── # Pack Gestion Commerciale, Stock, Production & Caisse Tactile (POS)
+├── # Pack Gestion Commerciale, Stock, Production, POS & Restauration
 ├── commercial_engine.py           ← Cycle Achat/Vente (+ Bon de Retour Client BRV), immuabilité, suspensions TVA/FODEC, sync BC→OF, double visa Prod/Livraison, pont DGI/TEJ
 ├── commercial_avance_engine.py    ← Phase 1 Sage 100 : Plafond encours client, Lots/Séries FEFO, Statistiques & Palmarès N/N-1, Abonnements
 ├── commercial_avance_dialogs_qt.py← Dialogues Statistiques/Palmarès, Abonnements & Lots/Péremptions FEFO
+├── commercial_gammes_engine.py    ← Gammes / Variantes d'articles (matrice Taille × Couleur) & Contremarque BC Client → BC Fournisseur
+├── releve_compte_tiers.py         ← Relevé de compte chronologique Client / Fournisseur + export PDF A4
 ├── depots_caisses_dialogs_qt.py   ← Fiches enrichies Dépôts/Magasins (adresse, tél, email, horaires) & Caisses (caissier assigné, plafond espèces, compte SCE)
 ├── sage100_finitions_engine.py    ← Phase 4 Sage 100 : Multi-devises BCT, Frais d'approche Import, Kits/Packs BOM, Envoi PDF SMTP
 ├── sage100_finitions_dialogs_qt.py← Dialogues Devises/Import, Kits/Packs & Envoi E-mail PDF SMTP
@@ -45,9 +48,15 @@ GestionDeclarations_Qt/
 ├── numerotation_engine.py         ← Souches & préfixes de numérotation par Magasin, Caisse et Nature de document
 ├── commissions_engine.py          ← Commerciaux, objectifs & calcul des commissions (% ou fixe / famille)
 ├── remise_banque_engine.py        ← Bordereaux de Remise en Banque (Chèques/Traites, Encaissement/Escompte, OD SCE & lien Recouvrement)
-├── pos_offline_manager.py         ← Cache SQLite local & file de tickets offline-first + tickets 80 mm / Rapport Z
-├── pos_caisse_dialog_qt.py        ← Interface Caisse Tactile (POS) plein écran pour PC distants (synchro auto 30 s)
+├── pos_offline_manager.py         ← Cache SQLite local & file de tickets offline-first + tickets 80 mm / multi-sociétés / Rapport Z filtré par caisse
+├── pos_caisse_dialog_qt.py        ← Interface Caisse Tactile (POS) plein écran (client nominatif, tables/remises serveurs X−Y, synchro auto 30 s)
+├── packs_multi_societes_dialog_qt.py ← Articles Intermédiaires / Packs répartis sur 2+ sociétés (2 tickets + récap 80 mm)
 ├── caisse_liquidite_engine.py     ← Liquidité multi-magasins/multi-caisses & validation obligatoire Direction Financière
+├── restauration_engine.py         ← Pack Restauration : zones, tables, serveurs PIN, KDS, multi-cuisines/bars 80 mm/ESC-POS, remises serveurs X−Y
+├── restauration_dialog_qt.py      ← Interface Pack Restauration (plan de salle, KDS, suivi remises serveurs, Split Bill UI, postes/imprimantes)
+├── restauration_mobile_server.py  ← Mini-serveur HTTP Wi-Fi local (stdlib, jeton Bearer) pour terminaux mobiles serveurs
+├── tresorerie_previsionnelle_engine.py    ← Prévisionnel de Trésorerie 30/60/90 j (caisses, banques 532, ventes, achats, loyers, paie, DGI & CNSS) + PDF A4
+├── tresorerie_previsionnelle_dialog_qt.py ← Tableau de bord Qt Prévisionnel de Trésorerie (Cash-Flow)
 │
 ├── # Pack Recouvrement & Contentieux (Débiteurs · Huissiers · Maîtres · Traites impayées)
 ├── recouvrement_juridique.py      ← Moteur contentieux Tunisie (relances, traites impayées, huissiers, avocats)
@@ -106,6 +115,7 @@ Chaque module peut être lancé comme une application autonome complète (avec s
 ```powershell
 python startup_fix_qt.py --hub                    # Hub visuel de choix de module
 python startup_fix_qt.py --pos                    # Caisse Tactile (POS) directe (mode offline-first)
+python startup_fix_qt.py --module=restauration    # Pack Restauration (Tables, Serveurs PIN, KDS, multi-cuisines/bars & Wi-Fi)
 python startup_fix_qt.py --module=commercial      # Gestion Commerciale, Stock, Production & Transferts
 python startup_fix_qt.py --module=comptabilite    # Comptabilité Générale (SCE Tunisie)
 python startup_fix_qt.py --module=paie            # Paie, CNSS & RH
