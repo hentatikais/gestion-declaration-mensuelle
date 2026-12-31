@@ -2494,6 +2494,17 @@ class TiersCreateDialogQt(QDialog):
         h_ct.addWidget(self._fields["compte_tiers"], stretch=1)
         fl_id.addRow("Compte tiers :", h_ct)
 
+        self._sp_plafond_credit = QDoubleSpinBox()
+        self._sp_plafond_credit.setRange(0.0, 999999999.0)
+        self._sp_plafond_credit.setDecimals(3)
+        self._sp_plafond_credit.setSuffix(" DT")
+        self._sp_plafond_credit.setSpecialValueText("Illimité (0 DT)")
+        self._sp_plafond_credit.setToolTip(
+            "Plafond d'encours client bloquant (Sage 100) : bloque la validation des BC/BL si dépassé "
+            "(sauf dérogation Double Visa Commercial + Direction Financière). 0 = illimité."
+        )
+        fl_id.addRow("Plafond encours client :", self._sp_plafond_credit)
+
         # ── Spécifique Personne Physique (CIN + Date de naissance sur la même ligne, Remarque 12) ──
         from PySide6.QtCore import QRegularExpression
         from PySide6.QtGui import QRegularExpressionValidator
@@ -4273,6 +4284,8 @@ class TiersCreateDialogQt(QDialog):
                     self._fields["compte_tiers"].blockSignals(True)
                     self._fields["compte_tiers"].setText(ct_val)
                     self._fields["compte_tiers"].blockSignals(False)
+                    if hasattr(self, "_sp_plafond_credit"):
+                        self._sp_plafond_credit.setValue(float(getattr(t, "plafond_credit", 0.0) or 0.0))
                     raw_cin_db = (t.cin or "").strip()
                     if raw_cin_db and raw_cin_db.isdigit() and len(raw_cin_db) < 8:
                         raw_cin_db = raw_cin_db.zfill(8)
@@ -4844,6 +4857,8 @@ class TiersCreateDialogQt(QDialog):
                         t.set_compte_tiers(cur_ct_txt, self.societe_id)
                 else:
                     t.compte_tiers = cur_ct_txt or None
+                if hasattr(self, "_sp_plafond_credit"):
+                    t.plafond_credit = float(self._sp_plafond_credit.value())
                 t.cin = cin
                 if is_pp and self._chk_has_dn.isChecked():
                     qd = self._date_naissance_edit.date()

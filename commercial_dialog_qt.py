@@ -38,6 +38,7 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QTableWidget,
     QTableWidgetItem,
+    QTabWidget,
     QTextEdit,
     QVBoxLayout,
     QWidget,
@@ -54,6 +55,8 @@ from commercial_engine import (
     generer_approvisionnements_depuis_besoins,
     get_suspension_valide_tiers,
     lancer_of_depuis_bon_commande,
+    lister_documents_lies,
+    lister_historique_document,
     lister_reglements_document,
     lister_suspensions_tiers,
     modifier_document_brouillon,
@@ -1431,6 +1434,15 @@ class _DocumentEditDialog(QDialog):
         self._sp_timb.setValue(float(init.get("timbre", 0.0)) if init else 0.0)
         self._sp_timb.valueChanged.connect(self._recalc)
 
+        # En-tête compact façon Sage 100 en 3 onglets (Général & Tiers · Livraison & Transport · Fiscalité & Suspension)
+        hdr_tabs = QTabWidget()
+        hdr_tabs.setMaximumHeight(112)
+
+        # Onglet 1 : Général & Tiers
+        tab_gen = QWidget()
+        gen_l = QVBoxLayout(tab_gen)
+        gen_l.setContentsMargins(8, 6, 8, 6)
+        gen_l.setSpacing(6)
         top.addWidget(QLabel("Type :"))
         top.addWidget(self._cb_type)
         top.addWidget(QLabel("Date :"))
@@ -1439,14 +1451,9 @@ class _DocumentEditDialog(QDialog):
         top.addWidget(self._cb_tiers, 1)
         top.addWidget(btn_search_tiers)
         top.addWidget(btn_new_tiers)
-        top.addWidget(QLabel("Régime :"))
-        top.addWidget(self._cb_reg)
-        top.addWidget(QLabel("Timbre :"))
-        top.addWidget(self._sp_timb)
-        vl.addLayout(top)
+        gen_l.addLayout(top)
 
-        # Barre Magasin d'origine, Dates de livraison (BC/BL/BR) & Transport Chauffeur/Camion (BL/BR)
-        log_row = QHBoxLayout()
+        gen_row2 = QHBoxLayout()
         self._cb_depot = QComboBox()
         if self.db_manager and self.societe_id:
             s_dp = self.db_manager.get_session()
@@ -1462,6 +1469,39 @@ class _DocumentEditDialog(QDialog):
             if idx_dp >= 0:
                 self._cb_depot.setCurrentIndex(idx_dp)
 
+        self._cb_comm = QComboBox()
+        self._cb_comm.addItem("— Aucun commercial —", userData=None)
+        if self.sens == "VENTE" and self.db_manager and self.societe_id:
+            s_cm = self.db_manager.get_session()
+            if s_cm:
+                try:
+                    from models import CommercialVendeur
+                    for cm in s_cm.query(CommercialVendeur).filter_by(societe_id=self.societe_id, actif=True).order_by(CommercialVendeur.nom).all():
+                        self._cb_comm.addItem(f"👔 {cm.nom} ({cm.code})", userData=int(cm.id))
+                finally:
+                    s_cm.close()
+        if init and init.get("commercial_id") is not None:
+            idx_cm = self._cb_comm.findData(int(init["commercial_id"]))
+            if idx_cm >= 0:
+                self._cb_comm.setCurrentIndex(idx_cm)
+        self._cb_comm.setVisible(self.sens == "VENTE")
+
+        gen_row2.addWidget(QLabel("Magasin :"))
+        gen_row2.addWidget(self._cb_depot)
+        if self.sens == "VENTE":
+            gen_row2.addWidget(QLabel("Commercial :"))
+            gen_row2.addWidget(self._cb_comm)
+        gen_row2.addStretch()
+        gen_l.addLayout(gen_row2)
+        hdr_tabs.addTab(tab_gen, "📋 Général & Tiers")
+
+        # Onglet 2 : Livraison & Transport
+        tab_liv = QWidget()
+        liv_vl = QVBoxLayout(tab_liv)
+        liv_vl.setContentsMargins(8, 6, 8, 6)
+        liv_vl.setSpacing(6)
+        log_row = QHBoxLayout()
+
         self._w_liv = QWidget()
         liv_l = QHBoxLayout(self._w_liv)
         liv_l.setContentsMargins(0, 0, 0, 0)
@@ -1474,7 +1514,7 @@ class _DocumentEditDialog(QDialog):
         self._ed_liv_eff = QLineEdit(str(init.get("date_livraison_effective", "") or "") if init else "")
         self._ed_liv_eff.setPlaceholderText("Effective (AAAA-MM-JJ)")
         self._ed_liv_eff.setMaximumWidth(145)
-        liv_l.addWidget(QLabel("Livraison :"))
+        liv_l.addWidget(QLabel("Dates livraison :"))
         liv_l.addWidget(self._ed_liv_souh)
         liv_l.addWidget(self._ed_liv_plan)
         liv_l.addWidget(self._ed_liv_eff)
@@ -1492,19 +1532,18 @@ class _DocumentEditDialog(QDialog):
         tr_l.addWidget(self._ed_chauf)
         tr_l.addWidget(self._ed_camion)
 
-        log_row.addWidget(QLabel("Magasin :"))
-        log_row.addWidget(self._cb_depot)
         log_row.addWidget(self._w_liv)
         log_row.addWidget(self._w_trsp)
         log_row.addStretch()
-        vl.addLayout(log_row)
+        liv_vl.addLayout(log_row)
 
         adr_row = QHBoxLayout()
         self._ed_adr_liv = QLineEdit(str(init.get("adresse_livraison", "") or "") if init else "")
         self._ed_adr_liv.setPlaceholderText("Adresse de livraison (pré-remplie depuis la fiche client, modifiable librement — ex. chantier / dépôt client)")
         adr_row.addWidget(QLabel("📍 Adresse livraison :"))
         adr_row.addWidget(self._ed_adr_liv, 1)
-        vl.addLayout(adr_row)
+        liv_vl.addLayout(adr_row)
+        hdr_tabs.addTab(tab_liv, "🚚 Livraison & Transport")
 
         def _sync_log_visibility():
             td = str(self._cb_type.currentData() or "DEVIS").upper()
@@ -1514,7 +1553,19 @@ class _DocumentEditDialog(QDialog):
         self._cb_type.currentIndexChanged.connect(lambda _=0: _sync_log_visibility())
         _sync_log_visibility()
 
-        # Barre de contrôle Suspension TVA / FODEC
+        # Onglet 3 : Fiscalité, Timbre & Suspension TVA / FODEC
+        tab_fisc = QWidget()
+        fisc_vl = QVBoxLayout(tab_fisc)
+        fisc_vl.setContentsMargins(8, 6, 8, 6)
+        fisc_vl.setSpacing(6)
+        fisc_r1 = QHBoxLayout()
+        fisc_r1.addWidget(QLabel("Régime TVA :"))
+        fisc_r1.addWidget(self._cb_reg)
+        fisc_r1.addWidget(QLabel("Timbre fiscal :"))
+        fisc_r1.addWidget(self._sp_timb)
+        fisc_r1.addStretch()
+        fisc_vl.addLayout(fisc_r1)
+
         susp_row = QHBoxLayout()
         self._lbl_susp_info = QLabel("")
         self._lbl_susp_info.setStyleSheet("color: #059669; font-weight: 600;")
@@ -1527,28 +1578,14 @@ class _DocumentEditDialog(QDialog):
         self._ed_num_susp = QLineEdit(str(init.get("num_autorisation_suspension", "") or "") if init else "")
         self._ed_num_susp.setPlaceholderText("N° Attestation suspension")
         self._ed_num_susp.setMaximumWidth(210)
-        self._cb_comm = QComboBox()
-        self._cb_comm.addItem("— Aucun commercial —", userData=None)
-        if self.sens == "VENTE" and self.db_manager and self.societe_id:
-            s_cm = self.db_manager.get_session()
-            if s_cm:
-                try:
-                    from models import CommercialVendeur
-                    for cm in s_cm.query(CommercialVendeur).filter_by(societe_id=self.societe_id, actif=True).order_by(CommercialVendeur.nom).all():
-                        self._cb_comm.addItem(f"👔 {cm.nom} ({cm.code})", userData=int(cm.id))
-                finally:
-                    s_cm.close()
-        if init and init.get("commercial_id") is not None:
-            idx_cm = self._cb_comm.findData(int(init["commercial_id"]))
-            if idx_cm >= 0:
-                self._cb_comm.setCurrentIndex(idx_cm)
-        self._cb_comm.setVisible(self.sens == "VENTE")
-        susp_row.addWidget(self._cb_comm)
         susp_row.addWidget(self._lbl_susp_info, 1)
         susp_row.addWidget(self._chk_susp_tva)
         susp_row.addWidget(self._chk_susp_fod)
         susp_row.addWidget(self._ed_num_susp)
-        vl.addLayout(susp_row)
+        fisc_vl.addLayout(susp_row)
+        hdr_tabs.addTab(tab_fisc, "⚖️ Fiscalité & Suspension")
+
+        vl.addWidget(hdr_tabs)
 
         if init and init.get("tiers_id") is not None:
             for i in range(self._cb_tiers.count()):
@@ -2260,6 +2297,204 @@ class _RemiseBanqueEditDialog(QDialog):
         self.accept()
 
 
+class _DocumentHistoriqueDialog(QDialog):
+    """Chronologie complète des opérations effectuées sur un document commercial."""
+
+    def __init__(self, parent, db_manager, societe_id: int, doc_id: int):
+        super().__init__(parent)
+        self.db_manager = db_manager
+        self.societe_id = societe_id
+        self.doc_id = doc_id
+        self.setWindowTitle("📜 Historique des opérations du document")
+        self.setModal(True)
+        self.resize(880, 480)
+        self._build_ui()
+        self._reload()
+        auto_fit_dialog(self)
+
+    def _build_ui(self):
+        vl = QVBoxLayout(self)
+        self._lbl_hdr = QLabel("<b>Chargement de l'historique…</b>")
+        self._lbl_hdr.setWordWrap(True)
+        vl.addWidget(self._lbl_hdr)
+
+        self._tbl = QTableWidget(0, 5)
+        self._tbl.setHorizontalHeaderLabels(["Date / Heure", "Opération", "Intervenant", "Détail", "Statut / Impact"])
+        self._tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._tbl.verticalHeader().setVisible(False)
+        self._tbl.horizontalHeader().setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        apply_table_theme(self._tbl)
+        vl.addWidget(self._tbl, 1)
+
+        foot = QHBoxLayout()
+        foot.addStretch()
+        b_cl = QPushButton("Fermer")
+        b_cl.setStyleSheet(btn_style(COLORS.get("secondary", "#64748B")))
+        b_cl.clicked.connect(self.accept)
+        foot.addWidget(b_cl)
+        vl.addLayout(foot)
+
+    def _reload(self):
+        if not self.db_manager or not self.societe_id:
+            return
+        s = self.db_manager.get_session()
+        if not s:
+            return
+        try:
+            data = lister_historique_document(s, self.societe_id, self.doc_id)
+        except Exception as e:
+            styled_warning(self, "Historique document", str(e))
+            return
+        finally:
+            s.close()
+
+        d0 = data["document"]
+        self.setWindowTitle(f"📜 Historique — {d0['type_doc']} {d0['numero']}")
+        self._lbl_hdr.setText(
+            f"<b>{d0['type_doc']} {d0['numero']}</b>  ·  Tiers : <b>{d0['tiers_nom']}</b>  ·  "
+            f"Statut actuel : <b>{d0['statut']}</b>  ·  {len(data['evenements'])} événement(s)"
+        )
+        self._tbl.setRowCount(0)
+        for ev in data["evenements"]:
+            r = self._tbl.rowCount()
+            self._tbl.insertRow(r)
+            for ci, val in enumerate((
+                ev["date"],
+                ev["categorie"],
+                ev["acteur"],
+                ev["detail"],
+                ev["statut"],
+            )):
+                self._tbl.setItem(r, ci, QTableWidgetItem(val))
+
+
+class _DocumentsLiesDialog(QDialog):
+    """Fenêtre affichant toute la chaîne des documents liés (Devis ↔ BC ↔ OF ↔ BL/BR ↔ Retour ↔ Facture ↔ Avoir)."""
+
+    def __init__(self, parent, db_manager, societe_id: int, doc_id: int, on_export_doc_pdf=None, on_export_of_pdf=None):
+        super().__init__(parent)
+        self.db_manager = db_manager
+        self.societe_id = societe_id
+        self.doc_id = doc_id
+        self._on_export_doc_pdf = on_export_doc_pdf
+        self._on_export_of_pdf = on_export_of_pdf
+        self._row_meta: dict[int, tuple[str, int, str]] = {}
+        self.setWindowTitle("🔗 Documents liés (Chaîne documentaire)")
+        self.setModal(True)
+        self.resize(820, 440)
+        self._build_ui()
+        self._reload()
+        auto_fit_dialog(self)
+
+    def _build_ui(self):
+        vl = QVBoxLayout(self)
+        self._lbl_hdr = QLabel("<b>Chaîne documentaire…</b>")
+        self._lbl_hdr.setWordWrap(True)
+        vl.addWidget(self._lbl_hdr)
+
+        self._tbl = QTableWidget(0, 7)
+        self._tbl.setHorizontalHeaderLabels([
+            "Position", "Type", "Numéro", "Date", "Statut", "Total TTC / Coût (DT)", "Payé / Produit",
+        ])
+        self._tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._tbl.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._tbl.verticalHeader().setVisible(False)
+        self._tbl.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        apply_table_theme(self._tbl)
+        vl.addWidget(self._tbl, 1)
+
+        foot = QHBoxLayout()
+        b_pdf = QPushButton("📄 Ouvrir PDF du document sélectionné")
+        b_pdf.setStyleSheet(btn_style(COLORS.get("purple", "#7C3AED")))
+        b_pdf.clicked.connect(self._open_selected_pdf)
+        foot.addWidget(b_pdf)
+        foot.addStretch()
+        b_cl = QPushButton("Fermer")
+        b_cl.setStyleSheet(btn_style(COLORS.get("secondary", "#64748B")))
+        b_cl.clicked.connect(self.accept)
+        foot.addWidget(b_cl)
+        vl.addLayout(foot)
+
+    def _reload(self):
+        if not self.db_manager or not self.societe_id:
+            return
+        s = self.db_manager.get_session()
+        if not s:
+            return
+        try:
+            data = lister_documents_lies(s, self.societe_id, self.doc_id)
+        except Exception as e:
+            styled_warning(self, "Documents liés", str(e))
+            return
+        finally:
+            s.close()
+
+        d0 = data["document"]
+        self.setWindowTitle(f"🔗 Documents liés — {d0['type_doc']} {d0['numero']}")
+        self._lbl_hdr.setText(
+            f"<b>Document sélectionné :</b> {d0['type_doc']} <b>{d0['numero']}</b>  ·  "
+            f"Tiers : <b>{d0['tiers_nom']}</b>  ·  Statut : <b>{d0['statut']}</b>"
+        )
+        self._tbl.setRowCount(0)
+        self._row_meta.clear()
+
+        rel_labels = {
+            "AMONT": "⬆️ Amont",
+            "COURANT": "📍 Courant",
+            "AVAL": "⬇️ Aval",
+            "OF": "🏭 Fabrication",
+        }
+        for d in data["documents"]:
+            r = self._tbl.rowCount()
+            self._tbl.insertRow(r)
+            self._row_meta[r] = ("DOC", int(d["id"]), str(d["numero"]))
+            for ci, val in enumerate((
+                rel_labels.get(d["relation"], d["relation"]),
+                d["type_doc"],
+                d["numero"],
+                d["date_doc"],
+                d["statut"],
+                _fmt_dt(d["total_ttc"]),
+                _fmt_dt(d["montant_paye"]),
+            )):
+                it = QTableWidgetItem(val)
+                if ci in (5, 6):
+                    it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self._tbl.setItem(r, ci, it)
+
+        for o in data["ordres_fabrication"]:
+            r = self._tbl.rowCount()
+            self._tbl.insertRow(r)
+            self._row_meta[r] = ("OF", int(o["id"]), str(o["numero"]))
+            for ci, val in enumerate((
+                rel_labels["OF"],
+                "OF",
+                o["numero"],
+                o["date_doc"],
+                o["statut"],
+                _fmt_dt(o["cout_total"]),
+                f"{o['quantite_produite']:g} / {o['quantite_prevue']:g}",
+            )):
+                it = QTableWidgetItem(val)
+                if ci in (5, 6):
+                    it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                self._tbl.setItem(r, ci, it)
+
+    def _open_selected_pdf(self):
+        r = self._tbl.currentRow()
+        meta = self._row_meta.get(r)
+        if meta is None:
+            styled_warning(self, "Sélection requise", "Sélectionnez un document ou un OF dans la chaîne.")
+            return
+        kind, obj_id, num = meta
+        if kind == "OF" and callable(self._on_export_of_pdf):
+            self._on_export_of_pdf(obj_id, num)
+        elif kind == "DOC" and callable(self._on_export_doc_pdf):
+            self._on_export_doc_pdf(obj_id)
+
+
 class _DocumentReglementsDialog(QDialog):
     """Fenêtre de consultation détaillée des règlements et acomptes d'un document commercial."""
 
@@ -2619,30 +2854,46 @@ class CommercialDialogQt(QDialog):
         vl.setSpacing(10)
         vl.setContentsMargins(14, 14, 14, 14)
 
-        # Barre de menu intégrée lorsque la fenêtre est ouverte en dialogue autonome (hors ModuleShellWindowQt)
+        # Barre de menu normalisée façon Sage 100 lorsque la fenêtre est ouverte en dialogue autonome
         if type(self.parent()).__name__ != "ModuleShellWindowQt":
             from PySide6.QtWidgets import QMenuBar
             mb_loc = QMenuBar(self)
-            m_art_loc = mb_loc.addMenu("📦 Articles && Stocks")
-            m_art_loc.addAction("📦 Vue Articles && Stocks", lambda: self._tabs.setCurrentIndex(3))
-            m_art_loc.addSeparator()
-            m_art_loc.addAction("➕ Nouvel Article…", self._add_article)
-            m_art_loc.addAction("🏷️ Familles && Sous-Familles…", self._manage_familles)
-            m_art_loc.addAction("🏢 Nouveau Dépôt…", self._add_depot)
-            m_art_loc.addAction("📥 Entrée / Sortie manuelle…", self._manual_stock_mvt)
-            m_art_loc.addAction("📋 Inventaire Physique…", self._inventaire_depot)
-            m_tp_loc = mb_loc.addMenu("🏷️ Tarifs && Promotions")
-            m_tp_loc.addAction("🏷️ Vue Listes de Prix && Promotions", lambda: self._tabs.setCurrentIndex(5))
-            m_tp_loc.addSeparator()
-            m_tp_loc.addAction("➕ Nouvelle Liste de Prix…", self._add_liste_prix)
-            m_tp_loc.addAction("🔥 Nouvelle Promotion…", self._add_promotion)
-            m_adm_loc = mb_loc.addMenu("⚙️ Administration")
-            m_adm_loc.addAction("👔 Commerciaux && Commissions", lambda: self._tabs.setCurrentIndex(6))
-            m_adm_loc.addSeparator()
-            m_adm_loc.addAction("➕ Nouveau Commercial…", self._add_commercial)
-            m_adm_loc.addAction("📐 Nouvelle Règle Commission…", self._add_regle_commission)
-            m_adm_loc.addAction("🔢 Souches && Préfixes…", self._manage_souches_numerotation)
-            m_adm_loc.addAction("🎨 Modèle de Facture (Logo · RIB · Style)…", self._manage_modele_facture)
+            m_str = mb_loc.addMenu("Structure")
+            m_str.addAction("📦 Articles && Stocks", lambda: self._tabs.setCurrentIndex(3))
+            m_str.addAction("🏷️ Familles && Sous-Familles…", self._manage_familles)
+            m_str.addAction("🏢 Dépôts, Magasins && Caisses…", self._manage_depots)
+            m_str.addAction("➕ Nouveau Dépôt / Magasin…", self._add_depot)
+            m_str.addSeparator()
+            m_str.addAction("🏷️ Tarifs && Promotions", lambda: self._tabs.setCurrentIndex(5))
+            m_str.addAction("➕ Nouvelle Liste de Prix…", self._add_liste_prix)
+            m_str.addAction("🔥 Nouvelle Promotion…", self._add_promotion)
+            m_str.addSeparator()
+            m_str.addAction("👔 Commerciaux && Commissions", lambda: self._tabs.setCurrentIndex(6))
+            m_str.addAction("🔢 Souches && Préfixes…", self._manage_souches_numerotation)
+            m_str.addAction("🎨 Modèle de Facture (Logo · RIB · Style)…", self._manage_modele_facture)
+
+            m_trt = mb_loc.addMenu("Traitement")
+            m_trt.addAction("🛒 Documents des Ventes", lambda: self._tabs.setCurrentIndex(1))
+            m_trt.addAction("📥 Documents des Achats", lambda: self._tabs.setCurrentIndex(2))
+            m_trt.addAction("🔄 Transferts Magasins", lambda: self._tabs.setCurrentIndex(4))
+            m_trt.addAction("🏭 Production && OF", lambda: self._tabs.setCurrentIndex(7))
+            m_trt.addSeparator()
+            m_trt.addAction("💳 Règlements && Échéances", lambda: self._tabs.setCurrentIndex(8))
+            m_trt.addAction("🏛️ Remises en Banque", lambda: self._tabs.setCurrentIndex(9))
+            m_trt.addAction("🏦 Caisses && Validation DF", lambda: self._tabs.setCurrentIndex(10))
+            m_trt.addSeparator()
+            m_trt.addAction("📥 Entrée / Sortie stock manuelle…", self._manual_stock_mvt)
+            m_trt.addAction("📋 Inventaire Physique…", self._inventaire_depot)
+            m_trt.addAction("🏷️ Lots, Séries && Péremptions FEFO…", self._open_lots_series)
+            m_trt.addSeparator()
+            m_trt.addAction("🔁 Abonnements && Facturation récurrente…", self._open_abonnements)
+
+            m_et = mb_loc.addMenu("État")
+            m_et.addAction("📊 Tableau de bord && Besoins MRP", lambda: self._tabs.setCurrentIndex(0))
+            m_et.addAction("🏆 Statistiques Commerciales && Palmarès…", self._open_stats_commerciales)
+            m_et.addSeparator()
+            m_et.addAction("📄 État des Stocks valorisé (PDF)…", self._export_stock_pdf)
+            m_et.addAction("📊 Export Excel Commercial (3 feuilles)…", self._export_excel)
             vl.setMenuBar(mb_loc)
 
         hdr = QHBoxLayout()
@@ -2697,21 +2948,30 @@ class CommercialDialogQt(QDialog):
         )
         sb_l = QVBoxLayout(self._sidebar)
         sb_l.setContentsMargins(10, 12, 10, 12)
-        sb_l.setSpacing(6)
-        lbl_nav = QLabel("NAVIGATION")
-        lbl_nav.setStyleSheet("color: #94A3B8; font-size: 8.5pt; font-weight: 700; padding: 2px 6px; background: transparent;")
-        sb_l.addWidget(lbl_nav)
+        sb_l.setSpacing(5)
+
+        def _add_sb_section(title: str) -> None:
+            lbl_s = QLabel(title)
+            lbl_s.setStyleSheet(
+                "color: #94A3B8; font-size: 7.8pt; font-weight: 700; letter-spacing: 0.6px; "
+                "padding: 8px 6px 2px 6px; background: transparent;"
+            )
+            sb_l.addWidget(lbl_s)
+
+        _add_sb_section("PILOTAGE")
 
         self._tabs = QStackedWidget()
         self._nav_buttons: list[tuple[int, QPushButton]] = []
 
-        def _add_page(widget: QWidget, label: str, in_sidebar: bool = True) -> None:
+        def _add_page(widget: QWidget, label: str, in_sidebar: bool = True, section_before: str = "") -> None:
             idx = self._tabs.addWidget(widget)
             if not in_sidebar:
                 return
+            if section_before:
+                _add_sb_section(section_before)
             btn = QPushButton(label.replace("&", "&&"))
             btn.setCheckable(True)
-            btn.setMinimumHeight(42)
+            btn.setMinimumHeight(38)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.clicked.connect(lambda _=False, i=idx: self._tabs.setCurrentIndex(i))
             sb_l.addWidget(btn)
@@ -2733,7 +2993,7 @@ class CommercialDialogQt(QDialog):
 
         # ── Page 2 : Ventes ──
         self._tbl_vte, t2 = self._build_docs_tab("VENTE")
-        _add_page(t2, "🛒 Ventes (Devis→Facture)")
+        _add_page(t2, "🛒 Ventes (Devis→Facture)", section_before="TRAITEMENT")
 
         # ── Page 3 : Achats ──
         self._tbl_ach, t3 = self._build_docs_tab("ACHAT")
@@ -3022,7 +3282,7 @@ class CommercialDialogQt(QDialog):
         self._tbl_reg.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         apply_table_theme(self._tbl_reg)
         v6.addWidget(self._tbl_reg, 1)
-        _add_page(t6, "💳 Règlements & Échéances")
+        _add_page(t6, "💳 Règlements & Échéances", section_before="TRÉSORERIE")
 
         # ── Page 6b : Bordereaux de Remise en Banque (Chèques & Traites) ──
         t_rb = QWidget()
@@ -3062,6 +3322,7 @@ class CommercialDialogQt(QDialog):
         b7 = QHBoxLayout()
         for lbl, col_k, fn in (
             ("➕ Nouvelle Caisse POS", COLORS["success"], self._add_caisse_pos),
+            ("🏢 Magasins & Caisses (Détails / Caissiers)", COLORS["primary"], self._manage_depots),
             ("✅ Valider Recette (DF)", COLORS["primary"], self._valider_session_df),
             ("❌ Rejeter (Recomptage)", COLORS["danger"], self._rejeter_session_df),
             ("🏦 Verser Caisse Principale → Banque", "#0D9488", self._verser_cp_banque),
@@ -3131,23 +3392,41 @@ class CommercialDialogQt(QDialog):
     def _build_docs_tab(self, sens: str) -> tuple[QTableWidget, QWidget]:
         w = QWidget()
         v = QVBoxLayout(w)
-        bar = QHBoxLayout()
+        v.setSpacing(7)
+
+        # Ligne 1 : Actions principales (toujours visibles sans débordement horizontal)
+        bar1 = QHBoxLayout()
+        bar1.setSpacing(6)
         for lbl, col_k, fn in (
             ("➕ Nouveau", COLORS["success"], lambda _=False, s=sens: self._new_doc(s)),
-            ("✏️ Modifier (Brouillard)", COLORS["info"], lambda _=False, s=sens: self._edit_doc(s)),
+            ("✏️ Modifier", COLORS["info"], lambda _=False, s=sens: self._edit_doc(s)),
             ("✅ Valider", COLORS["primary"], lambda _=False, s=sens: self._validate_doc(s)),
             ("➡️ Transformer", COLORS["warning"], lambda _=False, s=sens: self._transform_doc(s)),
-            ("📑 Facturer Multi-Bons", "#0D9488", lambda _=False, s=sens: self._facturer_multi(s)),
+            ("📑 Multi-Bons", "#0D9488", lambda _=False, s=sens: self._facturer_multi(s)),
             ("💳 Régler", COLORS["success"], lambda _=False, s=sens: self._regler_doc(s)),
-            ("💰 Détail Paiements", "#0284C7", lambda _=False, s=sens: self._show_doc_reglements(s)),
-            ("📎 Pièces jointes", "#2563EB", lambda _=False, s=sens: self._show_doc_pieces_jointes(s)),
             ("📄 PDF", COLORS.get("purple", "#7C3AED"), lambda _=False, s=sens: self._export_doc_pdf(s)),
             ("🗑️ Supprimer", COLORS["danger"], lambda _=False, s=sens: self._delete_doc(s)),
         ):
             b = QPushButton(lbl)
             b.setStyleSheet(btn_style(col_k))
             b.clicked.connect(fn)
-            bar.addWidget(b)
+            bar1.addWidget(b)
+        bar1.addStretch()
+        v.addLayout(bar1)
+
+        # Ligne 2 : Consultation, traçabilité & workflows Production/Dérogation
+        bar2 = QHBoxLayout()
+        bar2.setSpacing(6)
+        for lbl, col_k, fn in (
+            ("💰 Détail Paiements", "#0284C7", lambda _=False, s=sens: self._show_doc_reglements(s)),
+            ("🔗 Docs liés", "#4F46E5", lambda _=False, s=sens: self._show_doc_lies(s)),
+            ("📜 Historique", "#475569", lambda _=False, s=sens: self._show_doc_historique(s)),
+            ("📎 Pièces jointes", "#2563EB", lambda _=False, s=sens: self._show_doc_pieces_jointes(s)),
+        ):
+            b = QPushButton(lbl)
+            b.setStyleSheet(btn_style(col_k, padding="4px 10px"))
+            b.clicked.connect(fn)
+            bar2.addWidget(b)
         if sens == "VENTE":
             for lbl, col_k, fn in (
                 ("🏭 Lancer OF (BC)", "#0F766E", self._lancer_of_depuis_bc),
@@ -3155,11 +3434,11 @@ class CommercialDialogQt(QDialog):
                 ("📝 Demande Modif BC", "#D97706", self._demander_modif_bc_prod),
             ):
                 b = QPushButton(lbl)
-                b.setStyleSheet(btn_style(col_k))
+                b.setStyleSheet(btn_style(col_k, padding="4px 10px"))
                 b.clicked.connect(fn)
-                bar.addWidget(b)
-        bar.addStretch()
-        v.addLayout(bar)
+                bar2.addWidget(b)
+        bar2.addStretch()
+        v.addLayout(bar2)
 
         flt = QHBoxLayout()
         cb_t = QComboBox()
@@ -3171,17 +3450,38 @@ class CommercialDialogQt(QDialog):
         ):
             cb_t.addItem(lbl, userData=code)
         cb_t.currentIndexChanged.connect(self._refresh_all)
+        cb_st = QComboBox()
+        cb_st.addItem("Tous statuts", userData="")
+        for scode, slbl in (
+            ("BROUILLON", "Brouillon"),
+            ("VALIDE", "Validé"),
+            ("PARTIEL", "Partiel"),
+            ("TRANSFORME", "Transformé"),
+            ("RETOURNE", "Retourné"),
+            ("ANNULE", "Annulé"),
+        ):
+            cb_st.addItem(slbl, userData=scode)
+        cb_st.currentIndexChanged.connect(self._refresh_all)
+
         ed_q = QLineEdit()
-        ed_q.setPlaceholderText("🔍 Rechercher par numéro, tiers ou statut…")
+        ed_q.setPlaceholderText("🔍 Rechercher par numéro, tiers, magasin ou statut…")
         ed_q.textChanged.connect(self._refresh_all)
         flt.addWidget(QLabel("Type :"))
         flt.addWidget(cb_t)
+        flt.addWidget(QLabel("Statut :"))
+        flt.addWidget(cb_st)
         flt.addWidget(ed_q, 1)
         v.addLayout(flt)
+
+        lbl_tot_list = QLabel("Nb docs : 0  ·  Total HT : 0,000 DT  ·  Total TTC : 0,000 DT  ·  Payé : 0,000 DT  ·  Solde : 0,000 DT")
+        lbl_tot_list.setStyleSheet(
+            f"background: {COLORS.get('bg_card', '#F1F5F9')}; border: 1px solid {COLORS.get('border', '#CBD5E1')}; "
+            "border-radius: 6px; padding: 6px 10px; font-weight: 600; font-size: 9pt;"
+        )
         if sens == "VENTE":
-            self._cb_flt_vte, self._ed_flt_vte = cb_t, ed_q
+            self._cb_flt_vte, self._cb_flt_st_vte, self._ed_flt_vte, self._lbl_tot_vte = cb_t, cb_st, ed_q, lbl_tot_list
         else:
-            self._cb_flt_ach, self._ed_flt_ach = cb_t, ed_q
+            self._cb_flt_ach, self._cb_flt_st_ach, self._ed_flt_ach, self._lbl_tot_ach = cb_t, cb_st, ed_q, lbl_tot_list
 
         tbl = QTableWidget(0, 10)
         tbl.setHorizontalHeaderLabels(["Type", "Numéro", "Date", "Magasin", "Tiers", "Statut", "Total HT", "Total TTC", "Payé", "DGI"])
@@ -3190,9 +3490,38 @@ class CommercialDialogQt(QDialog):
         tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         tbl.verticalHeader().setVisible(False)
         tbl.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        tbl.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        tbl.customContextMenuRequested.connect(lambda pos, s=sens, t=tbl: self._show_doc_context_menu(s, t, pos))
         apply_table_theme(tbl)
         v.addWidget(tbl, 1)
+        v.addWidget(lbl_tot_list)
         return tbl, w
+
+    def _show_doc_context_menu(self, sens: str, tbl: QTableWidget, pos):
+        """Menu contextuel clic droit façon Sage 100 sur la liste des documents commerciaux."""
+        from PySide6.QtWidgets import QMenu
+        if tbl.currentRow() < 0:
+            return
+        m = QMenu(self)
+        m.addAction("✏️ Modifier (Brouillard)", lambda: self._edit_doc(sens))
+        m.addAction("✅ Valider", lambda: self._validate_doc(sens))
+        m.addAction("➡️ Transformer…", lambda: self._transform_doc(sens))
+        m.addAction("📑 Facturer Multi-Bons", lambda: self._facturer_multi(sens))
+        m.addSeparator()
+        m.addAction("💳 Régler…", lambda: self._regler_doc(sens))
+        m.addAction("💰 Détail Paiements", lambda: self._show_doc_reglements(sens))
+        m.addAction("🔗 Documents liés", lambda: self._show_doc_lies(sens))
+        m.addAction("📜 Historique des opérations", lambda: self._show_doc_historique(sens))
+        m.addAction("📎 Pièces jointes", lambda: self._show_doc_pieces_jointes(sens))
+        if sens == "VENTE":
+            m.addSeparator()
+            m.addAction("🏭 Lancer OF depuis BC", self._lancer_of_depuis_bc)
+            m.addAction("🔓 Dérogation Production / Livraison", self._demander_derogation_prod)
+            m.addAction("📝 Demande Modif BC (Production)", self._demander_modif_bc_prod)
+        m.addSeparator()
+        m.addAction("📄 Imprimer PDF…", lambda: self._export_doc_pdf(sens))
+        m.addAction("🗑️ Supprimer (Brouillard)", lambda: self._delete_doc(sens))
+        m.exec(tbl.viewport().mapToGlobal(pos))
 
     def _on_exercice_changed(self, val: int):
         self.exercice = val
@@ -3217,13 +3546,14 @@ class CommercialDialogQt(QDialog):
                 for dp in session.query(_DS_HDR).filter_by(societe_id=self.societe_id).all()
             }
             ca_tot = ach_tot = 0.0
-            for sens, tbl, id_map, cb_flt, ed_flt in (
-                ("VENTE", self._tbl_vte, self._vte_ids, getattr(self, "_cb_flt_vte", None), getattr(self, "_ed_flt_vte", None)),
-                ("ACHAT", self._tbl_ach, self._ach_ids, getattr(self, "_cb_flt_ach", None), getattr(self, "_ed_flt_ach", None)),
+            for sens, tbl, id_map, cb_flt, cb_st_flt, ed_flt, lbl_tot in (
+                ("VENTE", self._tbl_vte, self._vte_ids, getattr(self, "_cb_flt_vte", None), getattr(self, "_cb_flt_st_vte", None), getattr(self, "_ed_flt_vte", None), getattr(self, "_lbl_tot_vte", None)),
+                ("ACHAT", self._tbl_ach, self._ach_ids, getattr(self, "_cb_flt_ach", None), getattr(self, "_cb_flt_st_ach", None), getattr(self, "_ed_flt_ach", None), getattr(self, "_lbl_tot_ach", None)),
             ):
                 tbl.setRowCount(0)
                 id_map.clear()
                 flt_type = str(cb_flt.currentData() or "") if cb_flt is not None else ""
+                flt_st = str(cb_st_flt.currentData() or "") if cb_st_flt is not None else ""
                 flt_txt = ed_flt.text().strip().lower() if ed_flt is not None else ""
                 docs: list[Any] = (
                     session.query(DocumentCommercial)
@@ -3231,6 +3561,8 @@ class CommercialDialogQt(QDialog):
                     .order_by(DocumentCommercial.date_doc.desc(), DocumentCommercial.id.desc())
                     .all()
                 )
+                sum_ht = sum_ttc = sum_paye = 0.0
+                nb_vis = 0
                 for d in docs:
                     if str(d.type_doc) == "FACTURE" and str(d.statut) == "VALIDE":
                         if sens == "VENTE":
@@ -3239,13 +3571,27 @@ class CommercialDialogQt(QDialog):
                             ach_tot = round(ach_tot + float(d.total_ttc or 0.0), 3)
                     if flt_type and str(d.type_doc) != flt_type:
                         continue
-                    if flt_txt and flt_txt not in f"{d.numero} {d.tiers_nom} {d.statut}".lower():
+                    if flt_st and str(d.statut or "").upper() != flt_st:
+                        continue
+                    mag_c = _dep_codes_doc.get(int(d.depot_id), "—") if d.depot_id is not None else "—"
+                    if flt_txt and flt_txt not in f"{d.numero} {d.tiers_nom} {d.statut} {mag_c}".lower():
                         continue
                     r = tbl.rowCount()
                     tbl.insertRow(r)
                     id_map[r] = int(d.id)
+                    nb_vis += 1
+                    sum_ht = round(sum_ht + float(d.total_ht or 0.0), 3)
+                    sum_ttc = round(sum_ttc + float(d.total_ttc or 0.0), 3)
+                    sum_paye = round(sum_paye + float(d.montant_paye or 0.0), 3)
                     dgi_ok = "✅" if (d.facture_vente_id or d.facture_achat_id) else "—"
-                    mag_c = _dep_codes_doc.get(int(d.depot_id), "—") if d.depot_id is not None else "—"
+                    _st_colors = {
+                        "VALIDE": "#059669",
+                        "TRANSFORME": "#0D9488",
+                        "PARTIEL": "#D97706",
+                        "BROUILLON": "#2563EB",
+                        "RETOURNE": "#7C3AED",
+                        "ANNULE": "#DC2626",
+                    }
                     for ci, val in enumerate((
                         str(d.type_doc), str(d.numero), str(d.date_doc), mag_c, str(d.tiers_nom), str(d.statut),
                         _fmt_dt(d.total_ht), _fmt_dt(d.total_ttc), _fmt_dt(d.montant_paye), dgi_ok,
@@ -3253,7 +3599,21 @@ class CommercialDialogQt(QDialog):
                         it = QTableWidgetItem(val)
                         if ci in (6, 7, 8):
                             it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                        elif ci == 5:
+                            col_st = _st_colors.get(val.upper())
+                            if col_st:
+                                it.setForeground(QColor(col_st))
+                                f_st = it.font()
+                                f_st.setBold(True)
+                                it.setFont(f_st)
                         tbl.setItem(r, ci, it)
+                if lbl_tot is not None:
+                    solde_l = round(max(0.0, sum_ttc - sum_paye), 3)
+                    lbl_tot.setText(
+                        f"Nb docs : {nb_vis}  ·  Total HT : {_fmt_dt(sum_ht)} DT  ·  "
+                        f"Total TTC : {_fmt_dt(sum_ttc)} DT  ·  Payé : {_fmt_dt(sum_paye)} DT  ·  "
+                        f"Solde : {_fmt_dt(solde_l)} DT"
+                    )
 
             # 2. Articles & Stocks (Global ou par Magasin/Dépôt — Réel & Virtuel)
             from models import DepotStock, FamilleArticle
@@ -4543,6 +4903,62 @@ class CommercialDialogQt(QDialog):
                 pass
 
     @Slot()
+    def _show_doc_historique(self, sens: str):
+        if not self.societe_id or not self.db_manager:
+            return
+        did = self._selected_doc_id(sens)
+        if did is None:
+            styled_warning(self, "Document requis", "Sélectionnez un document pour consulter l'historique de ses opérations.")
+            return
+        dlg = _DocumentHistoriqueDialog(self, self.db_manager, self.societe_id, did)
+        dlg.exec()
+
+    @Slot()
+    def _show_doc_lies(self, sens: str):
+        if not self.societe_id or not self.db_manager:
+            return
+        did = self._selected_doc_id(sens)
+        if did is None:
+            styled_warning(self, "Document requis", "Sélectionnez un document pour consulter sa chaîne de documents liés.")
+            return
+        dlg = _DocumentsLiesDialog(
+            self, self.db_manager, self.societe_id, did,
+            on_export_doc_pdf=self._export_doc_pdf_by_id,
+            on_export_of_pdf=self._export_of_pdf_by_id,
+        )
+        dlg.exec()
+
+    def _export_doc_pdf_by_id(self, doc_id: int):
+        if not self.societe_id or not self.db_manager:
+            return
+        session = self.db_manager.get_session()
+        if not session:
+            return
+        try:
+            from models import DocumentCommercial, Societe
+            soc = session.get(Societe, self.societe_id)
+            doc: Any = (
+                session.query(DocumentCommercial)
+                .options(joinedload(DocumentCommercial.lignes))
+                .filter_by(id=doc_id, societe_id=self.societe_id)
+                .first()
+            )
+            if not soc or not doc:
+                return
+            chiffre = str(doc.type_doc or "").upper() not in ("BL", "BR", "RETOUR")
+            out_p, _ = QFileDialog.getSaveFileName(
+                self, f"Enregistrer {doc.numero}", f"{str(doc.numero).replace('/', '-')}.pdf", "PDF (*.pdf)"
+            )
+            if not out_p:
+                return
+            generer_document_commercial_pdf(out_p, soc, doc, chiffre=chiffre)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(out_p)))
+        except Exception as e:
+            styled_critical(self, "Erreur PDF", str(e))
+        finally:
+            session.close()
+
+    @Slot()
     def _show_doc_reglements(self, sens: str):
         if not self.societe_id or not self.db_manager:
             return
@@ -4787,32 +5203,19 @@ class CommercialDialogQt(QDialog):
         from compat_bridge import require_write
         if not require_write(self, feature_id="commercial") or not self.societe_id or not self.db_manager:
             return
-        code, ok1 = QInputDialog.getText(self, "Nouveau Dépôt", "Code dépôt (ex. ATELIER, MAGASIN2) :")
-        if not ok1 or not code.strip():
+        from depots_caisses_dialogs_qt import DepotEditDialogQt
+        dlg = DepotEditDialogQt(self, self.db_manager, self.societe_id)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self._refresh_all()
+
+    @Slot()
+    def _manage_depots(self):
+        if not self.societe_id or not self.db_manager:
             return
-        nom, ok2 = QInputDialog.getText(self, "Nouveau Dépôt", "Nom du dépôt :", text=code.strip().title())
-        if not ok2 or not nom.strip():
-            return
-        t_dep, ok3 = QInputDialog.getItem(self, "Type de dépôt", "Type :", ["MAGASIN", "ATELIER", "ENTREPOT"], 0, False)
-        if not ok3:
-            return
-        session = self.db_manager.get_session()
-        if not session:
-            return
-        err: Optional[str] = None
-        try:
-            from models import DepotStock
-            session.add(DepotStock(societe_id=self.societe_id, code=code.strip().upper(), nom=nom.strip(), type_depot=t_dep, actif=True))
-            session.commit()
-        except Exception as e:
-            session.rollback()
-            err = str(e)
-        finally:
-            session.close()
-        if err:
-            styled_warning(self, "Création dépôt impossible", err)
-        else:
-            styled_info(self, "Dépôt créé ✅", f"Dépôt « {code.strip().upper()} — {nom.strip()} » ajouté.")
+        from depots_caisses_dialogs_qt import DepotsMagasinsManagerDialogQt
+        dlg = DepotsMagasinsManagerDialogQt(self, self.db_manager, self.societe_id)
+        dlg.exec()
+        self._refresh_all()
 
     @Slot()
     def _show_article_stock_by_magasin(self):
@@ -5209,44 +5612,9 @@ class CommercialDialogQt(QDialog):
         from compat_bridge import require_write
         if not require_write(self, feature_id="commercial") or not self.societe_id or not self.db_manager:
             return
-        session = self.db_manager.get_session()
-        if not session:
-            return
-        deps: list[tuple[int, str]] = []
-        try:
-            from models import DepotStock
-            deps = [(int(d.id), f"{d.code} — {d.nom}") for d in session.query(DepotStock).filter_by(societe_id=self.societe_id, actif=True).all()]
-        finally:
-            session.close()
-        if not deps:
-            return
-        lbls = [x[1] for x in deps]
-        sel, ok1 = QInputDialog.getItem(self, "Nouvelle Caisse POS", "Rattacher au magasin / dépôt :", lbls, 0, False)
-        if not ok1:
-            return
-        code, ok2 = QInputDialog.getText(self, "Code Caisse", "Code unique (ex. CAISSE-2-LAC) :")
-        if not ok2 or not code.strip():
-            return
-        nom, ok3 = QInputDialog.getText(self, "Nom Caisse", "Nom affiché :", text=code.strip().title())
-        if not ok3:
-            return
-        dep_id = deps[lbls.index(sel)][0]
-        session = self.db_manager.get_session()
-        if not session:
-            return
-        err: Optional[str] = None
-        try:
-            from caisse_liquidite_engine import creer_caisse_poste
-            creer_caisse_poste(session, self.societe_id, dep_id, code, nom)
-            session.commit()
-        except Exception as e:
-            session.rollback()
-            err = str(e)
-        finally:
-            session.close()
-        if err:
-            styled_warning(self, "Création caisse impossible", err)
-        else:
+        from depots_caisses_dialogs_qt import CaisseEditDialogQt
+        dlg = CaisseEditDialogQt(self, self.db_manager, self.societe_id)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
             self._refresh_all()
 
     @Slot()
@@ -5393,6 +5761,34 @@ class CommercialDialogQt(QDialog):
                 session.close()
         from pos_caisse_dialog_qt import PosCaisseDialogQt
         dlg = PosCaisseDialogQt(self, self.db_manager, self.societe_id, societe_nom=soc_nom, societe_mf=soc_mf)
+        dlg.exec()
+        self._refresh_all()
+
+    @Slot()
+    def _open_stats_commerciales(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        from commercial_avance_dialogs_qt import StatistiquesCommercialesDialogQt
+        dlg = StatistiquesCommercialesDialogQt(
+            self, self.db_manager, self.societe_id, exercice=self.exercice
+        )
+        dlg.exec()
+
+    @Slot()
+    def _open_abonnements(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        from commercial_avance_dialogs_qt import AbonnementsCommerciauxDialogQt
+        dlg = AbonnementsCommerciauxDialogQt(self, self.db_manager, self.societe_id)
+        dlg.exec()
+        self._refresh_all()
+
+    @Slot()
+    def _open_lots_series(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        from commercial_avance_dialogs_qt import LotsSeriesDialogQt
+        dlg = LotsSeriesDialogQt(self, self.db_manager, self.societe_id)
         dlg.exec()
         self._refresh_all()
 

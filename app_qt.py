@@ -3467,6 +3467,11 @@ class MainWindowQt(QMainWindow):
             except Exception as _te:
                 logger.debug(f"closeEvent detach _bg_update_thread: {_te}")
             try:
+                from config_manager import set_last_opened_module
+                set_last_opened_module("complet", getattr(self.current_user, "username", None))
+            except Exception:
+                pass
+            try:
                 from audit_journal import log_user_transaction
                 u_name = getattr(self.current_user, "username", None) or "invité"
                 log_user_transaction(

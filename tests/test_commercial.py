@@ -1652,3 +1652,138 @@ def test_lister_reglements_document_chaine_bc_bl_facture(comm_session):
     assert len(det["reglements"]) == 2
     assert det["reglements"][0]["reference"] == "VIR-AC-300" and det["reglements"][0]["est_acompte"] is True
     assert det["reglements"][1]["reference"] == "CHQ-400" and det["reglements"][1]["montant_impute"] == 400.0
+
+
+def test_lister_documents_lies_chaine_complete_et_pdf(comm_session, tmp_path):
+    """Vérifie la remontée complète de la chaîne des documents liés
+    (Devis -> BC + OF -> BL1 + BL2 -> Facture Multi-BL) et leur affichage sur le PDF A4."""
+    from commercial_engine import (
+        creer_document_commercial,
+        facturer_multi_bons,
+        lancer_of_depuis_bon_commande,
+        lister_documents_lies,
+        transformer_document,
+        valider_document_commercial,
+    )
+    from commercial_pdf_qt import generer_document_commercial_pdf
+    from models import DepotStock, LigneDocumentCommercial
+    from stock_production_engine import TYPE_ARTICLE_PRODUCTION, enregistrer_mouvement_stock
+
+    s = comm_session
+    soc: Any = Societe(
+        raison_sociale="CHAINE DOCS SARL",
+        identifiant_fiscal="4445556/N/M/000",
+        pct_acompte_min_production=0.0,
+        exiger_paiement_integral_livraison=False,
+    )
+    s.add(soc)
+    s.flush()
+    dep: Any = DepotStock(societe_id=soc.id, code="MAG-CH", nom="Magasin Chaîne", actif=True)
+    s.add(dep)
+    s.flush()
+    pf: Any = Article(
+        societe_id=soc.id, reference="PF-CH", designation="Produit Chaîne",
+        type_article=TYPE_ARTICLE_PRODUCTION, prix_vente_ht=150.0, taux_tva=0.0,
+    )
+    s.add(pf)
+    s.flush()
+    enregistrer_mouvement_stock(s, soc.id, pf.id, dep.id, "ENTREE_PRODUCTION", 20.0, cout_unitaire=80.0)
+
+    dv = creer_document_commercial(
+        s, soc.id, "VENTE", "DEVIS", "2026-12-01", None, "Client Chaîne",
+        [{"article_id": pf.id, "quantite": 6.0, "prix_unitaire_ht": 150.0, "taux_tva": 0.0}],
+        depot_id=dep.id,
+    )
+    valider_document_commercial(s, soc.id, dv.id)
+    bc = transformer_document(s, soc.id, dv.id, "BC", date_doc="2026-12-02")
+    valider_document_commercial(s, soc.id, bc.id)
+    lancer_of_depuis_bon_commande(s, soc.id, bc.id)
+
+    lg_bc = s.query(LigneDocumentCommercial).filter_by(document_id=int(bc.id)).first()
+    assert lg_bc is not None
+    bl1 = transformer_document(s, soc.id, bc.id, "BL", quantites_partielles={int(lg_bc.id): 2.0}, date_doc="2026-12-03")
+    valider_document_commercial(s, soc.id, bl1.id)
+    bl2 = transformer_document(s, soc.id, bc.id, "BL", quantites_partielles={int(lg_bc.id): 4.0}, date_doc="2026-12-04")
+    valider_document_commercial(s, soc.id, bl2.id)
+    fac = facturer_multi_bons(s, soc.id, [int(bl1.id), int(bl2.id)], date_doc="2026-12-05")
+    valider_document_commercial(s, soc.id, fac.id)
+
+    res = lister_documents_lies(s, soc.id, int(fac.id))
+    types_trouves = {d["type_doc"] for d in res["documents"]}
+    assert types_trouves == {"DEVIS", "BC", "BL", "FACTURE"}
+    assert len(res["documents"]) == 5  # DV + BC + BL1 + BL2 + FAC
+    assert len(res["ordres_fabrication"]) == 1
+
+    pdf_out = str(tmp_path / "facture_multi_bl_docs_lies.pdf")
+    generer_document_commercial_pdf(pdf_out, soc, fac, chiffre=True)
+    assert os.path.isfile(pdf_out) and os.path.getsize(pdf_out) > 1500
+
+
+def test_historique_operations_document_commercial(comm_session):
+    """Vérifie que `lister_historique_document` reconstitue la chronologie complète :
+    création, dérogation + double visa, OF lancé, demande modif BC + décision Production, règlement et transformation BL."""
+    from commercial_engine import (
+        creer_document_commercial,
+        demander_autorisation_modif_bc,
+        demander_derogation_lancement_production,
+        enregistrer_reglement_commercial,
+        lancer_of_depuis_bon_commande,
+        lister_historique_document,
+        statuer_demande_modif_bc,
+        statuer_derogation_lancement_production,
+        transformer_document,
+        valider_document_commercial,
+    )
+    from models import DepotStock
+    from stock_production_engine import TYPE_ARTICLE_PRODUCTION
+
+    s = comm_session
+    soc: Any = Societe(
+        raison_sociale="HISTO DOC SARL",
+        identifiant_fiscal="5556667/P/M/000",
+        pct_acompte_min_production=30.0,
+        exiger_paiement_integral_livraison=False,
+    )
+    s.add(soc)
+    s.flush()
+    dep: Any = DepotStock(societe_id=soc.id, code="MAG-H", nom="Magasin Histo", actif=True)
+    s.add(dep)
+    s.flush()
+    pf: Any = Article(
+        societe_id=soc.id, reference="PF-H", designation="Produit Histo",
+        type_article=TYPE_ARTICLE_PRODUCTION, prix_vente_ht=500.0, taux_tva=0.0,
+    )
+    s.add(pf)
+    s.flush()
+
+    bc = creer_document_commercial(
+        s, soc.id, "VENTE", "BC", "2026-12-01", None, "Client Histo",
+        [{"article_id": pf.id, "quantite": 2.0, "prix_unitaire_ht": 500.0, "taux_tva": 0.0}],
+        depot_id=dep.id,
+    )
+    valider_document_commercial(s, soc.id, bc.id)
+    dg = demander_derogation_lancement_production(s, soc.id, bc.id, "Sami", "Urgence client")
+    statuer_derogation_lancement_production(s, soc.id, int(dg.id), "COMMERCIAL", True, "Sami", "OK")
+    statuer_derogation_lancement_production(s, soc.id, int(dg.id), "FINANCIER", True, "Amira", "OK")
+    lancer_of_depuis_bon_commande(s, soc.id, bc.id)
+    dm = demander_autorisation_modif_bc(s, soc.id, bc.id, "Sami", "Changement date")
+    statuer_demande_modif_bc(s, soc.id, int(dm.id), False, "Karim", "Déjà en atelier")
+    enregistrer_reglement_commercial(
+        s, soc.id, sens="CLIENT", tiers_id=None, tiers_nom="Client Histo",
+        date_reglement="2026-12-02", mode_paiement="Virement",
+        imputations=[{"document_id": int(bc.id), "montant": 300.0}],
+        est_acompte=True, reference="VIR-H",
+    )
+    transformer_document(s, soc.id, bc.id, "BL", date_doc="2026-12-03")
+
+    hist = lister_historique_document(s, soc.id, int(bc.id))
+    cats = " | ".join(e["categorie"] for e in hist["evenements"])
+    assert "Création document" in cats
+    assert "Demande Dérogation" in cats
+    assert "Visa Commercial" in cats
+    assert "Visa Financier" in cats
+    assert "Lancement OF" in cats
+    assert "Demande Modif BC" in cats
+    assert "Décision Production" in cats
+    assert "Acompte" in cats
+    assert "Transformation → BL" in cats

@@ -338,6 +338,28 @@ def generer_document_commercial_pdf(
     else:
         right_info.append(f"<b>Référence :</b> {_esc(doc_comm.notes or '—')}")
 
+    # Indication automatique des documents liés amont (BC / BL(s) / BR(s) / Facture d'origine)
+    docs_lies_txt = str(getattr(doc_comm, "docs_lies_label", None) or "").strip()
+    if not docs_lies_txt and getattr(doc_comm, "id", None) is not None:
+        try:
+            from sqlalchemy.orm import object_session
+            from commercial_engine import lister_documents_lies
+            s_dl = object_session(doc_comm)
+            soc_id_dl = getattr(doc_comm, "societe_id", None) or getattr(societe, "id", None)
+            if s_dl is not None and soc_id_dl is not None:
+                dl_res = lister_documents_lies(s_dl, int(soc_id_dl), int(doc_comm.id))
+                amont_nums = [
+                    f"{d['type_doc']} {d['numero']}"
+                    for d in dl_res.get("documents", [])
+                    if d.get("relation") == "AMONT"
+                ]
+                if amont_nums:
+                    docs_lies_txt = " · ".join(amont_nums[:6])
+        except Exception:
+            docs_lies_txt = ""
+    if docs_lies_txt:
+        right_info.append(f"<b>Documents liés :</b> {_esc(docs_lies_txt)}")
+
     info_tbl = Table(
         [[
             Paragraph("<br/>".join(left_info), st["td"]),
@@ -1579,5 +1601,77 @@ def generer_derogation_production_pdf(
         ("BOTTOMPADDING", (0, 0), (-1, -1), 18),
     ]))
     story.append(t_sig)
+    doc.build(story)
+    return output_path
+
+
+def generer_statistiques_commerciales_pdf(
+    session: Any,
+    societe_id: int,
+    exercice: int,
+    output_path: str,
+) -> str:
+    """Génère le rapport PDF A4 Statistiques Commerciales & Palmarès (Top Clients, Top Articles, Familles, Magasins)."""
+    from commercial_avance_engine import calculer_statistiques_commerciales
+    from models import Societe
+
+    soc: Any = session.query(Societe).filter_by(id=societe_id).first()
+    data = calculer_statistiques_commerciales(session, societe_id, exercice)
+    syn = data["synthese"]
+    st = _styles()
+
+    doc = SimpleDocTemplate(
+        output_path, pagesize=A4,
+        leftMargin=14 * mm, rightMargin=14 * mm, topMargin=14 * mm, bottomMargin=14 * mm,
+    )
+    ev_txt = f"{syn['evolution_pct']:+.1f} %" if syn["evolution_pct"] is not None else "N/A"
+    story: list[Any] = [
+        Paragraph(f"<b>{_esc(soc.raison_sociale if soc else 'Société')}</b>", st["h2"]),
+        Paragraph(f"STATISTIQUES COMMERCIALES & PALMARÈS — EXERCICE {exercice}", st["title"]),
+        Paragraph(
+            f"CA HT : <b>{_fmt_dt(syn['ca_ht'])} DT</b>  ·  Marge HT : <b>{_fmt_dt(syn['marge_ht'])} DT ({syn['taux_marge_pct']:.1f} %)</b>  ·  "
+            f"Factures : <b>{syn['nb_factures']}</b>  ·  Évolution N vs N-1 : <b>{ev_txt}</b>",
+            st["sub"],
+        ),
+        HRFlowable(width="100%", thickness=1.0, color=NAVY),
+        Spacer(1, 4 * mm),
+    ]
+
+    # Top Clients
+    story.append(Paragraph("🏆 Top Clients (CA HT)", st["h2"]))
+    r_cli: list[list[Any]] = [[
+        Paragraph("#", st["th"]), Paragraph("Client", st["th"]), Paragraph("Docs", st["th"]),
+        Paragraph("CA HT (DT)", st["th"]), Paragraph("CA TTC (DT)", st["th"]), Paragraph("Part %", st["th"]),
+    ]]
+    for i, c in enumerate(data["top_clients"], 1):
+        r_cli.append([
+            Paragraph(str(i), st["td_r"]), Paragraph(_esc(c["tiers_nom"]), st["td"]),
+            Paragraph(str(c["nb_docs"]), st["td_r"]), Paragraph(_fmt_dt(c["ca_ht"]), st["td_r"]),
+            Paragraph(_fmt_dt(c["ca_ttc"]), st["td_r"]), Paragraph(f"{c['part_pct']:.1f} %", st["td_r"]),
+        ])
+    t_cli = Table(r_cli, colWidths=[10 * mm, 82 * mm, 16 * mm, 28 * mm, 28 * mm, 18 * mm], repeatRows=1)
+    t_cli.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), NAVY), ("GRID", (0, 0), (-1, -1), 0.35, BORDER), ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
+    story.append(t_cli)
+    story.append(Spacer(1, 5 * mm))
+
+    # Top Articles
+    story.append(Paragraph("📦 Top Articles (CA & Marge HT)", st["h2"]))
+    r_art: list[list[Any]] = [[
+        Paragraph("#", st["th"]), Paragraph("Réf.", st["th"]), Paragraph("Désignation", st["th"]),
+        Paragraph("Qté", st["th"]), Paragraph("CA HT (DT)", st["th"]), Paragraph("Marge HT", st["th"]), Paragraph("Marge %", st["th"]),
+    ]]
+    for i, a in enumerate(data["top_articles"], 1):
+        r_art.append([
+            Paragraph(str(i), st["td_r"]), Paragraph(_esc(a["reference"]), st["td"]),
+            Paragraph(_esc(a["designation"]), st["td"]), Paragraph(f"{a['quantite']:g}", st["td_r"]),
+            Paragraph(_fmt_dt(a["ca_ht"]), st["td_r"]), Paragraph(_fmt_dt(a["marge_ht"]), st["td_r"]),
+            Paragraph(f"{a['taux_marge_pct']:.1f} %", st["td_r"]),
+        ])
+    t_art = Table(r_art, colWidths=[9 * mm, 24 * mm, 63 * mm, 16 * mm, 26 * mm, 26 * mm, 18 * mm], repeatRows=1)
+    t_art.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), NAVY), ("GRID", (0, 0), (-1, -1), 0.35, BORDER), ("TOPPADDING", (0, 0), (-1, -1), 3), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]))
+    story.append(t_art)
+
+    story.append(Spacer(1, 6 * mm))
+    story.append(Paragraph(f"GestionERP Tunisie — Édité le {datetime.now().strftime('%d/%m/%Y à %H:%M')}", st["small"]))
     doc.build(story)
     return output_path

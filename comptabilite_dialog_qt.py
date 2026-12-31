@@ -1455,3 +1455,45 @@ class ComptabiliteDialogQt(QDialog):
             styled_critical(self, "Erreur Excel", str(e))
         finally:
             session.close()
+
+    @Slot()
+    def _open_rapprochement_bancaire(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        from compta_avance_dialogs_qt import RapprochementBancaireDialogQt
+        dlg = RapprochementBancaireDialogQt(self, self.db_manager, self.societe_id, exercice=self.exercice)
+        dlg.exec()
+        self._refresh_all()
+
+    @Slot()
+    def _open_analytique(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        from compta_avance_dialogs_qt import ComptabiliteAnalytiqueDialogQt
+        dlg = ComptabiliteAnalytiqueDialogQt(self, self.db_manager, self.societe_id, exercice=self.exercice)
+        dlg.exec()
+
+    @Slot()
+    def _open_modeles_ecritures(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        from compta_avance_dialogs_qt import ModelesEcrituresDialogQt
+        dlg = ModelesEcrituresDialogQt(self, self.db_manager, self.societe_id)
+        dlg.exec()
+        self._refresh_all()
+
+    @Slot()
+    def _open_balance_agee(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        from compta_avance_dialogs_qt import BalanceAgeeComptaDialogQt
+        dlg = BalanceAgeeComptaDialogQt(self, self.db_manager, self.societe_id)
+        dlg.exec()
+
+    @Slot()
+    def _open_flux_tresorerie(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        from compta_avance_dialogs_qt import FluxTresorerieNCT01DialogQt
+        dlg = FluxTresorerieNCT01DialogQt(self, self.db_manager, self.societe_id, exercice=self.exercice)
+        dlg.exec()

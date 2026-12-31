@@ -162,12 +162,15 @@ class LoginDialog(QDialog):
         logo_label.setObjectName("logoIcon")
         logo_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
-        brand_title = QLabel("Gestion\nDéclarations")
+        from constants import APP_NAME, APP_VERSION
+        brand_title = QLabel(APP_NAME.replace(" ", "\n", 1))
         brand_title.setObjectName("brandTitle")
         brand_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
 
         brand_subtitle = QLabel(
-            "Interface de facturation et de gestion fiscale professionnelle.")
+            f"Suite ERP Tunisie v{APP_VERSION}\n"
+            "Fiscalité DGI · Compta SCE · Commercial & Stock · POS · Paie & Recouvrement"
+        )
         brand_subtitle.setObjectName("brandSubtitle")
         brand_subtitle.setAlignment(Qt.AlignmentFlag.AlignCenter)
         brand_subtitle.setWordWrap(True)
@@ -199,6 +202,7 @@ class LoginDialog(QDialog):
         self.user_edit = QLineEdit()
         self.user_edit.setPlaceholderText("Ex: admin")
         self.user_edit.setMinimumHeight(38)
+        self.user_edit.textChanged.connect(self._sync_default_module_for_username)
 
         pwd_label = QLabel("Mot de passe")
         pwd_label.setObjectName("fieldLabel")
@@ -390,6 +394,19 @@ class LoginDialog(QDialog):
         except Exception:
             self.module_combo.addItem("🏢  Interface Commune Complète", userData="complet")
         self.module_combo.addItem("🪟  Choisir dans le Hub après connexion…", userData="hub")
+        self._sync_default_module_for_username()
+
+    def _sync_default_module_for_username(self, _text: str = ""):
+        """Pré-sélectionne la dernière interface fermée/utilisée pour l'utilisateur saisi (ou globale)."""
+        try:
+            from config_manager import get_last_opened_module
+            uname = self.user_edit.text().strip() if hasattr(self, "user_edit") else ""
+            last_mid = get_last_opened_module(uname or None)
+            idx = self.module_combo.findData(last_mid)
+            if idx >= 0:
+                self.module_combo.setCurrentIndex(idx)
+        except Exception:
+            pass
 
     def _verify_selected_module_access(self, user) -> bool:
         """Vérifie que l'utilisateur authentifié dispose bien des droits d'accès au module sélectionné."""
@@ -410,6 +427,11 @@ class LoginDialog(QDialog):
         except Exception as e:
             logger.warning(f"_verify_selected_module_access: {e}")
         self.selected_module_id = mod_id
+        try:
+            from config_manager import set_last_opened_module
+            set_last_opened_module(mod_id, getattr(user, "username", None))
+        except Exception:
+            pass
         return True
 
     def handle_login(self):

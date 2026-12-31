@@ -397,59 +397,84 @@ class ModuleShellWindowQt(QMainWindow):
         m_f.addSeparator()
         m_f.addAction(_act("🚪 Quitter cette fenêtre", self.close, "Ctrl+Q"))
 
-        # ── 2. Menus métier complets dédiés au module actif ──────────────────
+        # ── 2. Menus métier normalisés façon Sage 100 (Structure · Traitement · État) ──
         mid = self.module_id
         if mid == "commercial":
-            m_v = mb.addMenu("Ventes")
-            m_v.addAction(_act("📋 Tableau de bord & Besoins", lambda: self._set_embedded_tab(0)))
-            m_v.addAction(_act("🛒 Liste des Ventes (Devis · BC · BL · Factures)", lambda: self._set_embedded_tab(1)))
-            m_v.addSeparator()
-            m_v.addAction(_act("➕ Nouveau document de Vente…", lambda: self._call_embedded("_new_doc", "VENTE")))
-            m_v.addAction(_act("📑 Facturer Multi-BL…", lambda: self._call_embedded("_facturer_multi", "VENTE")))
-            m_v.addAction(_act("💳 Régler la facture sélectionnée…", lambda: self._call_embedded("_regler_doc", "VENTE")))
-            m_v.addSeparator()
-            m_v.addAction(_act("🖥️ Ouvrir la Caisse Tactile (POS)…", lambda: self._switch_to("pos")))
+            m_str = mb.addMenu("Structure")
+            sm_art = m_str.addMenu("📦 Articles & Stocks")
+            sm_art.addAction(_act("📦 Catalogue Articles & Stocks", lambda: self._set_embedded_tab(3)))
+            sm_art.addSeparator()
+            sm_art.addAction(_act("➕ Nouvel Article…", lambda: self._call_embedded("_add_article")))
+            sm_art.addAction(_act("🏷️ Familles & Sous-Familles…", lambda: self._call_embedded("_manage_familles")))
+            sm_art.addAction(_act("🏢 Dépôts, Magasins & Caisses…", lambda: self._call_embedded("_manage_depots")))
+            sm_art.addAction(_act("➕ Nouveau Dépôt / Magasin…", lambda: self._call_embedded("_add_depot")))
 
-            m_a = mb.addMenu("Achats")
-            m_a.addAction(_act("📥 Liste des Achats (Devis · BC · BR · Factures)", lambda: self._set_embedded_tab(2)))
-            m_a.addSeparator()
-            m_a.addAction(_act("➕ Nouveau document d'Achat…", lambda: self._call_embedded("_new_doc", "ACHAT")))
-            m_a.addAction(_act("📑 Facturer Multi-BR…", lambda: self._call_embedded("_facturer_multi", "ACHAT")))
-            m_a.addAction(_act("💳 Régler fournisseur (RS / TEJ)…", lambda: self._call_embedded("_regler_doc", "ACHAT")))
+            sm_tp = m_str.addMenu("🏷️ Tarifs & Promotions")
+            sm_tp.addAction(_act("🏷️ Listes de Prix & Promotions", lambda: self._set_embedded_tab(5)))
+            sm_tp.addSeparator()
+            sm_tp.addAction(_act("➕ Nouvelle Liste de Prix…", lambda: self._call_embedded("_add_liste_prix")))
+            sm_tp.addAction(_act("🔥 Nouvelle Promotion…", lambda: self._call_embedded("_add_promotion")))
 
-            m_art = mb.addMenu("Articles && Stocks")
-            m_art.addAction(_act("📦 Vue Articles & Stocks", lambda: self._set_embedded_tab(3)))
-            m_art.addAction(_act("🔄 Transferts entre Magasins", lambda: self._set_embedded_tab(4)))
-            m_art.addSeparator()
-            m_art.addAction(_act("➕ Nouvel Article…", lambda: self._call_embedded("_add_article")))
-            m_art.addAction(_act("🏷️ Familles & Sous-Familles…", lambda: self._call_embedded("_manage_familles")))
-            m_art.addAction(_act("🏢 Nouveau Dépôt…", lambda: self._call_embedded("_add_depot")))
-            m_art.addAction(_act("📥 Entrée / Sortie manuelle…", lambda: self._call_embedded("_manual_stock_mvt")))
-            m_art.addAction(_act("🔄 Transfert entre dépôts…", lambda: self._call_embedded("_transfer_stock")))
-            m_art.addAction(_act("📋 Inventaire Physique…", lambda: self._call_embedded("_inventaire_depot")))
+            sm_t = m_str.addMenu("👥 Tiers (Clients & Fournisseurs)")
+            sm_t.addAction(_act("👥 Tous les Tiers…", self._open_tiers))
+            sm_t.addAction(_act("🛒 Clients…", lambda: self._open_tiers("client")))
+            sm_t.addAction(_act("📥 Fournisseurs…", lambda: self._open_tiers("fournisseur")))
 
-            m_tp = mb.addMenu("Tarifs && Promotions")
-            m_tp.addAction(_act("🏷️ Vue Listes de Prix & Promotions", lambda: self._set_embedded_tab(5)))
-            m_tp.addSeparator()
-            m_tp.addAction(_act("➕ Nouvelle Liste de Prix…", lambda: self._call_embedded("_add_liste_prix")))
-            m_tp.addAction(_act("🔥 Nouvelle Promotion…", lambda: self._call_embedded("_add_promotion")))
+            sm_cm = m_str.addMenu("👔 Commerciaux & Commissions")
+            sm_cm.addAction(_act("Vue Commerciaux & Commissions", lambda: self._set_embedded_tab(6)))
+            sm_cm.addSeparator()
+            sm_cm.addAction(_act("➕ Nouveau Commercial…", lambda: self._call_embedded("_add_commercial")))
+            sm_cm.addAction(_act("📐 Nouvelle Règle Commission…", lambda: self._call_embedded("_add_regle_commission")))
 
-            m_s = mb.addMenu("Production")
-            m_s.addAction(_act("🏭 Vue Production & OF", lambda: self._set_embedded_tab(7)))
-            m_s.addSeparator()
-            m_s.addAction(_act("🧩 Ajouter composant BOM…", lambda: self._call_embedded("_add_bom_line")))
-            m_s.addAction(_act("➕ Nouvel Ordre de Fabrication…", lambda: self._call_embedded("_new_of")))
-            m_s.addAction(_act("✅ Clôturer OF sélectionné…", lambda: self._call_embedded("_close_of")))
-            m_s.addSeparator()
-            m_s.addAction(_act("⚡ Lancer Besoins auto (BC & OF)", lambda: self._call_embedded("_run_mrp_auto")))
+            m_str.addSeparator()
+            m_str.addAction(_act("🔢 Souches & Préfixes de numérotation…", lambda: self._call_embedded("_manage_souches_numerotation")))
+            m_str.addAction(_act("🎨 Modèle de Facture (Logo · RIB · Style)…", lambda: self._call_embedded("_manage_modele_facture")))
 
-            m_r = mb.addMenu("Règlements & Exports")
-            m_r.addAction(_act("💳 Historique Règlements & Échéances", lambda: self._set_embedded_tab(8)))
-            m_r.addAction(_act("🏛️ Remises en Banque (Chèques/Traites)", lambda: self._set_embedded_tab(9)))
-            m_r.addAction(_act("🏦 Caisses & Validation DF", lambda: self._set_embedded_tab(10)))
-            m_r.addSeparator()
-            m_r.addAction(_act("📄 État des Stocks valorisé (PDF)…", lambda: self._call_embedded("_export_stock_pdf")))
-            m_r.addAction(_act("📊 Export Excel Commercial (3 feuilles)…", lambda: self._call_embedded("_export_excel")))
+            m_trt = mb.addMenu("Traitement")
+            sm_v = m_trt.addMenu("🛒 Documents des Ventes")
+            sm_v.addAction(_act("Liste des Ventes (Devis · BC · BL · Retours · Factures)", lambda: self._set_embedded_tab(1)))
+            sm_v.addSeparator()
+            sm_v.addAction(_act("➕ Nouveau document de Vente…", lambda: self._call_embedded("_new_doc", "VENTE")))
+            sm_v.addAction(_act("📑 Facturer Multi-BL…", lambda: self._call_embedded("_facturer_multi", "VENTE")))
+            sm_v.addAction(_act("💳 Régler document sélectionné…", lambda: self._call_embedded("_regler_doc", "VENTE")))
+
+            sm_a = m_trt.addMenu("📥 Documents des Achats")
+            sm_a.addAction(_act("Liste des Achats (Devis · BC · BR · Factures)", lambda: self._set_embedded_tab(2)))
+            sm_a.addSeparator()
+            sm_a.addAction(_act("➕ Nouveau document d'Achat…", lambda: self._call_embedded("_new_doc", "ACHAT")))
+            sm_a.addAction(_act("📑 Facturer Multi-BR…", lambda: self._call_embedded("_facturer_multi", "ACHAT")))
+            sm_a.addAction(_act("💳 Régler fournisseur (RS / TEJ)…", lambda: self._call_embedded("_regler_doc", "ACHAT")))
+
+            sm_stk = m_trt.addMenu("🔄 Mouvements & Transferts de Stock")
+            sm_stk.addAction(_act("🔄 Transferts entre Magasins", lambda: self._set_embedded_tab(4)))
+            sm_stk.addAction(_act("📥 Entrée / Sortie manuelle…", lambda: self._call_embedded("_manual_stock_mvt")))
+            sm_stk.addAction(_act("🔄 Transfert direct…", lambda: self._call_embedded("_transfer_stock")))
+            sm_stk.addAction(_act("📋 Inventaire Physique…", lambda: self._call_embedded("_inventaire_depot")))
+            sm_stk.addSeparator()
+            sm_stk.addAction(_act("🏷️ Lots, Séries & Péremptions FEFO…", lambda: self._call_embedded("_open_lots_series")))
+
+            sm_prod = m_trt.addMenu("🏭 Production & Ordres de Fabrication (OF)")
+            sm_prod.addAction(_act("🏭 Vue Production, OF & Dérogations", lambda: self._set_embedded_tab(7)))
+            sm_prod.addSeparator()
+            sm_prod.addAction(_act("🧩 Ajouter composant BOM…", lambda: self._call_embedded("_add_bom_line")))
+            sm_prod.addAction(_act("➕ Nouvel Ordre de Fabrication…", lambda: self._call_embedded("_new_of")))
+            sm_prod.addAction(_act("✅ Clôturer OF sélectionné…", lambda: self._call_embedded("_close_of")))
+            sm_prod.addAction(_act("⚡ Lancer Besoins auto (MRP)", lambda: self._call_embedded("_run_mrp_auto")))
+
+            m_trt.addSeparator()
+            m_trt.addAction(_act("💳 Règlements & Échéances", lambda: self._set_embedded_tab(8)))
+            m_trt.addAction(_act("🏛️ Remises en Banque (Chèques / Traites)", lambda: self._set_embedded_tab(9)))
+            m_trt.addAction(_act("🏦 Caisses & Validation DF", lambda: self._set_embedded_tab(10)))
+            m_trt.addSeparator()
+            m_trt.addAction(_act("🔁 Abonnements & Facturation récurrente…", lambda: self._call_embedded("_open_abonnements")))
+            m_trt.addAction(_act("🖥️ Ouvrir la Caisse Tactile (POS)…", lambda: self._switch_to("pos")))
+
+            m_et = mb.addMenu("État")
+            m_et.addAction(_act("📊 Tableau de bord & Besoins MRP", lambda: self._set_embedded_tab(0)))
+            m_et.addAction(_act("🏆 Statistiques Commerciales & Palmarès (N/N-1)…", lambda: self._call_embedded("_open_stats_commerciales")))
+            m_et.addSeparator()
+            m_et.addAction(_act("📄 État des Stocks valorisé (PDF)…", lambda: self._call_embedded("_export_stock_pdf")))
+            m_et.addAction(_act("📊 Export Excel Commercial (3 feuilles)…", lambda: self._call_embedded("_export_excel")))
 
         elif mid == "pos":
             m_c = mb.addMenu("Caisse (POS)")
@@ -477,13 +502,19 @@ class ModuleShellWindowQt(QMainWindow):
             m_ec.addAction(_act("✅ Valider écriture sélectionnée", lambda: self._call_embedded("_valider_ecriture")))
             m_ec.addAction(_act("↩️ Extourner écriture sélectionnée", lambda: self._call_embedded("_extourner_ecriture")))
             m_ec.addSeparator()
+            m_ec.addAction(_act("🏦 Rapprochement Bancaire (532xxx)…", lambda: self._call_embedded("_open_rapprochement_bancaire")))
+            m_ec.addAction(_act("🔁 Modèles d'Écritures & Abonnements…", lambda: self._call_embedded("_open_modeles_ecritures")))
+            m_ec.addSeparator()
             m_ec.addAction(_act("🔄 Resynchroniser tout l'exercice", lambda: self._call_embedded("_sync_exercice", True)))
             m_ec.addAction(_act("🔒 Clôturer Exercice & À-Nouveaux N+1", lambda: self._call_embedded("_cloturer_exercice")))
 
             m_et = mb.addMenu("États & Livres SCE")
             m_et.addAction(_act("📖 Grand Livre & Lettrage", lambda: self._set_embedded_tab(1)))
             m_et.addAction(_act("⚖️ Balance Générale 6 colonnes", lambda: self._set_embedded_tab(2)))
+            m_et.addAction(_act("⏳ Balance Âgée Comptable (411 / 401)…", lambda: self._call_embedded("_open_balance_agee")))
             m_et.addAction(_act("🏛️ Bilan SCE (Actif / Passif NCT 01)", lambda: self._set_embedded_tab(3)))
+            m_et.addAction(_act("💧 Tableau des Flux de Trésorerie (NCT 01)…", lambda: self._call_embedded("_open_flux_tresorerie")))
+            m_et.addAction(_act("📊 Comptabilité Analytique & Budgets…", lambda: self._call_embedded("_open_analytique")))
             m_et.addAction(_act("🗂️ Plan Comptable SCE", lambda: self._set_embedded_tab(4)))
             m_et.addSeparator()
             m_et.addAction(_act("📑 État de Résultat & Immobilisations…", self._open_etat_resultat))
@@ -505,9 +536,15 @@ class ModuleShellWindowQt(QMainWindow):
             m_pa = mb.addMenu("Paie & Salaires")
             m_pa.addAction(_act("💼 Journal de Paie Mensuelle…", self._open_paie_mensuelle))
             m_pa.addAction(_act("📊 Conventions & Grilles Salaires…", self._open_grilles))
+            m_pa.addSeparator()
+            m_pa.addAction(_act("💳 Avances & Prêts au Personnel…", lambda: self._open_paie_rh_avance(0)))
+            m_pa.addAction(_act("🏦 Virement Masse Salaires & OD Paie SCE…", lambda: self._open_paie_rh_avance(2)))
             m_cn = mb.addMenu("CNSS & RH")
             m_cn.addAction(_act("📋 Déclaration Trimestrielle CNSS (DS/CD)…", self._open_cnss_trim))
             m_cn.addAction(_act("🏖️ Congés & Absences…", self._open_conges))
+            m_cn.addSeparator()
+            m_cn.addAction(_act("📄 Solde de Tout Compte (STC) & Attestations PDF…", lambda: self._open_paie_rh_avance(1)))
+            m_cn.addAction(_act("📑 Contrats RH (CDI/CDD/SIVP/Karama) & Alertes…", lambda: self._open_paie_rh_avance(3)))
 
         elif mid == "tresorerie":
             m_tr = mb.addMenu("Paiements")
@@ -593,6 +630,11 @@ class ModuleShellWindowQt(QMainWindow):
 
     def _build_status_bar(self):
         sb = QStatusBar(self)
+        sb.setStyleSheet(
+            f"QStatusBar {{ background: {COLORS.get('surface_alt', '#F1F5F9')}; "
+            f"border-top: 1px solid {COLORS.get('border', '#CBD5E1')}; "
+            f"color: {COLORS.get('text_secondary', '#475569')}; font-size: 8.8pt; padding: 2px 6px; }}"
+        )
         self.setStatusBar(sb)
         self._st_left = QLabel("")
         self._st_right = QLabel("")
@@ -604,11 +646,32 @@ class ModuleShellWindowQt(QMainWindow):
             return
         _sid, soc_nom, soc_mf = self._current_soc_info()
         user_lbl = str(getattr(self.current_user, "username", None) or getattr(self.current_user, "nom", None) or "Utilisateur")
+        role_lbl = "Administrateur" if getattr(self.current_user, "is_admin", False) else "Utilisateur"
+        try:
+            from permissions_manager import (
+                can_authorize_modif_bc_production,
+                can_validate_caisse_direction_financiere,
+                can_write_feature,
+                is_guest,
+            )
+            if self.current_user is not None and not getattr(self.current_user, "is_admin", False):
+                if is_guest(self.current_user):
+                    role_lbl = "Consultation"
+                elif can_validate_caisse_direction_financiere(self.current_user):
+                    role_lbl = "Direction Financière"
+                elif can_authorize_modif_bc_production(self.current_user):
+                    role_lbl = "Resp. Production"
+                elif can_write_feature(self.current_user, "comptabilite"):
+                    role_lbl = "Comptable"
+                elif can_write_feature(self.current_user, "commercial"):
+                    role_lbl = "Commercial"
+        except Exception:
+            pass
         self._st_left.setText(
             f"  {self._spec['icone']} {self._spec['titre']}  ·  Dossier : {soc_nom}"
             + (f" (MF : {soc_mf})" if soc_mf else "")
         )
-        self._st_right.setText(f"👤 {user_lbl}  ·  📅 {date.today().strftime('%d/%m/%Y')}  ")
+        self._st_right.setText(f"👤 {user_lbl} ({role_lbl})  ·  📅 {date.today().strftime('%d/%m/%Y')}  ")
 
     def _build_shell(self):
         root = QWidget()
@@ -617,14 +680,19 @@ class ModuleShellWindowQt(QMainWindow):
         vl.setContentsMargins(0, 0, 0, 0)
         vl.setSpacing(0)
 
-        # Bandeau supérieur unifié du module dédié
+        # Bandeau supérieur dégradé moderne du module dédié
         self._header_bar = QFrame()
-        self._header_bar.setStyleSheet(f"background: {self._spec['couleur']}; padding: 6px 12px;")
+        self._header_bar.setStyleSheet(
+            f"background: qlineargradient(x1:0, y1:0, x2:1, y2:0, "
+            f"stop:0 #0F172A, stop:0.55 {self._spec['couleur']}, stop:1 #1E3A5F); "
+            "padding: 6px 12px;"
+        )
         hl = QHBoxLayout(self._header_bar)
-        hl.setContentsMargins(12, 8, 12, 8)
+        hl.setContentsMargins(14, 9, 14, 9)
         hl.setSpacing(10)
 
-        self._lbl_title = QLabel(f"{self._spec['icone']}  <b>{self._spec['titre']}</b>")
+        from constants import APP_VERSION
+        self._lbl_title = QLabel(f"{self._spec['icone']}  <b>{self._spec['titre']}</b>  <span style='font-size:8.5pt; color:#CBD5E1;'>v{APP_VERSION}</span>")
         self._lbl_title.setStyleSheet("color: white; font-size: 12.5pt; background: transparent;")
         hl.addWidget(self._lbl_title)
 
@@ -634,8 +702,8 @@ class ModuleShellWindowQt(QMainWindow):
         hl.addWidget(lbl_soc)
 
         self._cb_soc = QComboBox()
-        self._cb_soc.setMinimumWidth(240)
-        self._cb_soc.setStyleSheet("background: white; color: #0F172A; padding: 4px 8px; border-radius: 6px;")
+        self._cb_soc.setMinimumWidth(250)
+        self._cb_soc.setStyleSheet("background: white; color: #0F172A; padding: 5px 10px; border-radius: 7px; font-weight: 600;")
         self._cb_soc.currentIndexChanged.connect(self._on_societe_changed)
         hl.addWidget(self._cb_soc)
 
@@ -1034,6 +1102,18 @@ class ModuleShellWindowQt(QMainWindow):
         except Exception as e:
             styled_critical(self, "Erreur Congés", str(e))
 
+    def _open_paie_rh_avance(self, tab_idx: int = 0):
+        if self.societe_id is None:
+            styled_warning(self, "Société requise", "Sélectionnez une société.")
+            return
+        try:
+            from paie_avance_dialogs_qt import PaieRHAvanceDialogQt
+            dlg = PaieRHAvanceDialogQt(self, self.db_manager, self.societe_id, initial_tab=tab_idx)
+            dlg.exec()
+            self._mount_module_view()
+        except Exception as e:
+            styled_critical(self, "Erreur Paie & RH Avancée", str(e))
+
     def _open_grilles(self):
         if self.societe_id is None:
             styled_warning(self, "Société requise", "Sélectionnez une société.")
@@ -1096,6 +1176,11 @@ class ModuleShellWindowQt(QMainWindow):
             self._switch_to(dlg.selected_module_id)
 
     def _switch_to(self, target_module_id: str):
+        try:
+            from config_manager import set_last_opened_module
+            set_last_opened_module(target_module_id, getattr(self.current_user, "username", None))
+        except Exception:
+            pass
         if target_module_id in ("complet", "fiscalite"):
             if self.on_switch_module is not None:
                 self.close()
@@ -1112,3 +1197,11 @@ class ModuleShellWindowQt(QMainWindow):
         self.setWindowTitle(f"{spec['icone']} {spec['titre']} — {APP_NAME}")
         self._build_menu_bar()
         self._mount_module_view()
+
+    def closeEvent(self, event):
+        try:
+            from config_manager import set_last_opened_module
+            set_last_opened_module(self.module_id, getattr(self.current_user, "username", None))
+        except Exception:
+            pass
+        super().closeEvent(event)

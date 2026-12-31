@@ -126,10 +126,11 @@ if __name__ == "__main__":
     except Exception:
         _log_file = None
     try:
-        from constants import APP_VERSION as _APP_VER
+        from constants import APP_NAME as _APP_NAME, APP_VERSION as _APP_VER
     except Exception:
-        _APP_VER = "1.0.0"
-    logger.info("=== Démarrage GestionDeclarations v%s (log: %s) ===", _APP_VER, _log_file)
+        _APP_NAME = "GestionERP Tunisie"
+        _APP_VER = "1.9.0-beta.1"
+    logger.info("=== Démarrage %s v%s (log: %s) ===", _APP_NAME, _APP_VER, _log_file)
 else:
     _log_file = None
 
@@ -147,16 +148,51 @@ from PySide6.QtGui     import QPixmap, QFont, QColor, QPainter, QSurfaceFormat
 
 
 def _make_splash():
-    """Génère un splash screen centré et stylisé."""
-    px = QPixmap(480, 260)
-    px.fill(QColor("#1a1a2e"))
+    """Génère un splash screen moderne GestionERP Tunisie avec version dynamique et bandeau modules."""
+    from PySide6.QtGui import QLinearGradient
+    try:
+        from constants import APP_NAME as _SPL_NAME, APP_VERSION as _SPL_VER
+    except Exception:
+        _SPL_NAME = "GestionERP Tunisie"
+        _SPL_VER = "1.9.0-beta.1"
+
+    w, h = 540, 290
+    px = QPixmap(w, h)
+    px.fill(QColor("#0F172A"))
     p = QPainter(px)
-    p.setPen(QColor("#4fc3f7"))
-    p.setFont(QFont("Segoe UI", 22, QFont.Weight.Bold))
-    p.drawText(px.rect(), Qt.AlignmentFlag.AlignCenter, "GestionDeclarations")
-    p.setPen(QColor("#90caf9"))
-    p.setFont(QFont("Segoe UI", 11))
-    p.drawText(0, 190, 480, 40, Qt.AlignmentFlag.AlignCenter, "Chargement en cours…")
+    p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+    grad = QLinearGradient(0, 0, w, h)
+    grad.setColorAt(0.0, QColor("#0F172A"))
+    grad.setColorAt(1.0, QColor("#1E3A5F"))
+    p.fillRect(0, 0, w, h, grad)
+
+    # Bandeau supérieur émeraude (accent ERP moderne)
+    p.fillRect(0, 0, w, 6, QColor("#0D9488"))
+
+    # Titre principal
+    p.setPen(QColor("#FFFFFF"))
+    p.setFont(QFont("Segoe UI", 24, QFont.Weight.Bold))
+    p.drawText(24, 52, w - 48, 46, Qt.AlignmentFlag.AlignCenter, _SPL_NAME)
+
+    # Badge version
+    p.setPen(QColor("#5EEAD4"))
+    p.setFont(QFont("Segoe UI", 11, QFont.Weight.DemiBold))
+    p.drawText(24, 100, w - 48, 26, Qt.AlignmentFlag.AlignCenter, f"Version {_SPL_VER}")
+
+    # Sous-titre modules ERP
+    p.setPen(QColor("#CBD5E1"))
+    p.setFont(QFont("Segoe UI", 9))
+    p.drawText(
+        28, 136, w - 56, 44,
+        Qt.AlignmentFlag.AlignCenter | Qt.TextFlag.TextWordWrap,
+        "Fiscalité DGI · Comptabilité SCE · Gestion Commerciale\nStock & Production · Caisse POS · Paie & Recouvrement",
+    )
+
+    # Zone basse dédiée aux messages d'avancement (splash_msg)
+    p.fillRect(0, h - 42, w, 42, QColor(15, 23, 42, 190))
+    p.setPen(QColor("#1E293B"))
+    p.drawLine(0, h - 42, w, h - 42)
     p.end()
     return QSplashScreen(px, Qt.WindowType.WindowStaysOnTopHint)
 

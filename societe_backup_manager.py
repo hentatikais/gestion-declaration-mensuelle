@@ -594,6 +594,15 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             _model_to_dict(dd, exclude_cols=("id", "societe_id"))
             for dd in session.query(DemandeDerogationProduction).filter_by(societe_id=societe_id).order_by(DemandeDerogationProduction.id).all()
         ]
+        from models import AbonnementCommercial, LotSerieStock
+        lots_series_list = [
+            _model_to_dict(ls, exclude_cols=("id", "societe_id"))
+            for ls in session.query(LotSerieStock).filter_by(societe_id=societe_id).order_by(LotSerieStock.id).all()
+        ]
+        abonnements_comm_list = [
+            _model_to_dict(ab, exclude_cols=("id", "societe_id"))
+            for ab in session.query(AbonnementCommercial).filter_by(societe_id=societe_id).order_by(AbonnementCommercial.id).all()
+        ]
         commerciaux_list = []
         for cm in session.query(CommercialVendeur).filter_by(societe_id=societe_id).order_by(CommercialVendeur.id).all():
             cmd = _model_to_dict(cm, exclude_cols=("id", "societe_id"))
@@ -700,6 +709,8 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             "regles_commissions": regles_comm_list,
             "demandes_modif_bc": demandes_modif_bc_list,
             "demandes_derogation_prod": demandes_derog_prod_list,
+            "lots_series_stock": lots_series_list,
+            "abonnements_commerciaux": abonnements_comm_list,
             "caisses_postes": caisses_postes_list,
             "sessions_caisse": sessions_caisse_list,
             "mouvements_caisse": mouvements_caisse_list,
@@ -1002,6 +1013,12 @@ def restore_societe_complete(
             if "demandes_derogation_prod" in backup_data:
                 from models import DemandeDerogationProduction as _DDP_C
                 session.query(_DDP_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "lots_series_stock" in backup_data:
+                from models import LotSerieStock as _LSS_C
+                session.query(_LSS_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "abonnements_commerciaux" in backup_data:
+                from models import AbonnementCommercial as _ABC_C
+                session.query(_ABC_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
             if any(k in backup_data for k in ("commerciaux", "regles_commissions")):
                 from models import CommercialVendeur as _CM_C, RegleCommission as _RC_C
                 session.query(_RC_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
@@ -1870,6 +1887,31 @@ def restore_societe_complete(
             dd_kw["societe_id"] = target_soc_id
             dd_kw["bc_document_id"] = doc_comm_id_map[int(bc_old)]
             session.add(DemandeDerogationProduction(**dd_kw))
+
+        from models import AbonnementCommercial, LotSerieStock
+        for ls_d in backup_data.get("lots_series_stock", []):
+            a_old = ls_d.get("article_id")
+            d_old = ls_d.get("depot_id")
+            if a_old is None or d_old is None or int(a_old) not in article_id_map or int(d_old) not in depot_id_map:
+                continue
+            ls_kw = _cols_only_top(LotSerieStock, ls_d, extra_skip=("societe_id", "article_id", "depot_id"))
+            _coerce_dates(LotSerieStock, ls_kw)
+            ls_kw["societe_id"] = target_soc_id
+            ls_kw["article_id"] = article_id_map[int(a_old)]
+            ls_kw["depot_id"] = depot_id_map[int(d_old)]
+            session.add(LotSerieStock(**ls_kw))
+
+        for ab_d in backup_data.get("abonnements_commerciaux", []):
+            ab_kw = _cols_only_top(AbonnementCommercial, ab_d, extra_skip=("societe_id", "tiers_id", "depot_id", "commercial_id"))
+            _coerce_dates(AbonnementCommercial, ab_kw)
+            ab_kw["societe_id"] = target_soc_id
+            if ab_d.get("tiers_id") is not None and int(ab_d["tiers_id"]) in tiers_id_map:
+                ab_kw["tiers_id"] = tiers_id_map[int(ab_d["tiers_id"])]
+            if ab_d.get("depot_id") is not None and int(ab_d["depot_id"]) in depot_id_map:
+                ab_kw["depot_id"] = depot_id_map[int(ab_d["depot_id"])]
+            if ab_d.get("commercial_id") is not None and int(ab_d["commercial_id"]) in comm_id_map:
+                ab_kw["commercial_id"] = comm_id_map[int(ab_d["commercial_id"])]
+            session.add(AbonnementCommercial(**ab_kw))
 
         # RH : Grilles, Barèmes primes, Augmentations, Congés
         grille_id_map: Dict[int, int] = {}

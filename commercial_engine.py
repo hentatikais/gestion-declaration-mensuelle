@@ -979,6 +979,10 @@ def valider_document_commercial(
 
     # 2. Mouvements de stock selon le type de document
     if sens == "VENTE" and tdoc == "BC":
+        from commercial_avance_engine import verifier_plafond_credit_client
+        chk_cr = verifier_plafond_credit_client(session, societe_id, doc)
+        if not chk_cr["autorise"]:
+            raise ValueError(str(chk_cr["raison"]))
         for lg in (doc.lignes or []):
             if lg.article_id is not None:
                 reserver_stock(session, societe_id, int(lg.article_id), dep_id, float(lg.quantite))
@@ -986,6 +990,10 @@ def valider_document_commercial(
         doc._sync_of_result = synchroniser_of_depuis_bc_modifie(session, societe_id, int(doc.id))
 
     elif sens == "VENTE" and tdoc == "BL" and not doc.stock_mouvemente:
+        from commercial_avance_engine import verifier_plafond_credit_client
+        chk_cr_bl = verifier_plafond_credit_client(session, societe_id, doc)
+        if not chk_cr_bl["autorise"]:
+            raise ValueError(str(chk_cr_bl["raison"]))
         elig_liv = verifier_eligibilite_livraison(
             session, societe_id, int(doc.id), exiger_paiement_integral=verifier_paiement_livraison
         )
@@ -1814,8 +1822,8 @@ def demander_derogation_lancement_production(
     from models import DemandeDerogationProduction, DocumentCommercial
 
     td = (type_derogation or "LANCEMENT_PRODUCTION").strip().upper()
-    if td not in ("LANCEMENT_PRODUCTION", "LIVRAISON_AVANT_PAIEMENT"):
-        raise ValueError("type_derogation doit être 'LANCEMENT_PRODUCTION' ou 'LIVRAISON_AVANT_PAIEMENT'.")
+    if td not in ("LANCEMENT_PRODUCTION", "LIVRAISON_AVANT_PAIEMENT", "DEPASSEMENT_ENCOURS"):
+        raise ValueError("type_derogation doit être 'LANCEMENT_PRODUCTION', 'LIVRAISON_AVANT_PAIEMENT' ou 'DEPASSEMENT_ENCOURS'.")
 
     doc: Any = session.query(DocumentCommercial).filter_by(id=bc_id, societe_id=societe_id).first()
     if doc is None:
@@ -1824,13 +1832,13 @@ def demander_derogation_lancement_production(
         raise ValueError("Cette dérogation concerne uniquement un document de Vente (BC ou BL).")
     if td == "LANCEMENT_PRODUCTION" and str(doc.type_doc or "").upper() != "BC":
         raise ValueError("La dérogation de lancement production concerne uniquement un Bon de Commande Client (BC).")
-    if td == "LIVRAISON_AVANT_PAIEMENT" and str(doc.type_doc or "").upper() not in ("BC", "BL"):
-        raise ValueError("La dérogation de livraison concerne uniquement un BC ou un BL Client.")
+    if td in ("LIVRAISON_AVANT_PAIEMENT", "DEPASSEMENT_ENCOURS") and str(doc.type_doc or "").upper() not in ("BC", "BL"):
+        raise ValueError("Cette dérogation concerne uniquement un BC ou un BL Client.")
     m_clean = (motif or "").strip()
     if not m_clean:
         raise ValueError("Le motif de dérogation est obligatoire.")
 
-    if td == "LIVRAISON_AVANT_PAIEMENT":
+    if td in ("LIVRAISON_AVANT_PAIEMENT", "DEPASSEMENT_ENCOURS"):
         tot_ttc = round(float(doc.total_ttc or 0.0), 3)
         mnt_paye = round(float(doc.montant_paye or 0.0), 3)
         pct_p = round((mnt_paye / tot_ttc) * 100.0, 2) if tot_ttc > 0.005 else 100.0
@@ -2237,6 +2245,368 @@ def synchroniser_of_depuis_bc_modifie(
 
     session.flush()
     return res
+
+
+def lister_historique_document(
+    session: Any,
+    societe_id: int,
+    doc_id: int,
+) -> dict[str, Any]:
+    """Reconstitue la chronologie complète des opérations effectuées sur un document commercial :
+    création, demandes de modification BC & décisions Production, dérogations & visas Commercial/Financier,
+    OF lancés/clôturés, transformations aval (BL/BR/Retour/Facture/Avoir), mouvements de stock,
+    règlements/acomptes et entrées AuditTransaction."""
+    from models import (
+        Article,
+        AuditTransaction,
+        DemandeDerogationProduction,
+        DemandeModificationBC,
+        DocumentCommercial,
+        MouvementStock,
+        OrdreFabrication,
+        ReglementCommercial,
+    )
+
+    doc: Any = session.query(DocumentCommercial).filter_by(id=doc_id, societe_id=societe_id).first()
+    if doc is None:
+        raise ValueError("Document commercial introuvable.")
+
+    events: list[dict[str, str]] = []
+
+    def _add(dt: Any, cat: str, acteur: str, detail: str, statut: str = "") -> None:
+        dt_s = ""
+        if dt is not None:
+            dt_s = dt.isoformat(sep=" ", timespec="seconds")[:19] if hasattr(dt, "isoformat") else str(dt).replace("T", " ")[:19]
+        events.append({
+            "date": dt_s or str(doc.date_doc or ""),
+            "categorie": cat,
+            "acteur": acteur or "Système",
+            "detail": detail,
+            "statut": statut,
+        })
+
+    # 1. Création du document
+    _add(
+        getattr(doc, "created_at", None) or doc.date_doc,
+        "📄 Création document",
+        "Utilisateur",
+        f"Création {doc.type_doc} {doc.numero} ({doc.tiers_nom}) — TTC : {float(doc.total_ttc or 0.0):.3f} DT",
+        str(doc.statut or ""),
+    )
+
+    # 2. Demandes de modification BC & décisions Production
+    dmbcs: list[Any] = (
+        session.query(DemandeModificationBC)
+        .filter_by(societe_id=societe_id, bc_document_id=int(doc.id))
+        .order_by(DemandeModificationBC.id.asc())
+        .all()
+    )
+    for dm in dmbcs:
+        _add(
+            dm.date_demande,
+            "📝 Demande Modif BC",
+            str(dm.demandeur_nom or "Commercial"),
+            f"DMBC-{int(dm.id):04d} — Motif : {dm.motif_modification}",
+            "EN_ATTENTE_PRODUCTION",
+        )
+        if dm.date_decision:
+            _add(
+                dm.date_decision,
+                "🏭 Décision Production",
+                str(dm.valide_par_production or "Responsable Production"),
+                f"DMBC-{int(dm.id):04d} — {dm.commentaire_production or 'Sans commentaire'}",
+                str(dm.statut or ""),
+            )
+
+    # 3. Dérogations Production / Livraison & Visas Commercial / Financier
+    derogs: list[Any] = (
+        session.query(DemandeDerogationProduction)
+        .filter_by(societe_id=societe_id, bc_document_id=int(doc.id))
+        .order_by(DemandeDerogationProduction.id.asc())
+        .all()
+    )
+    for dd in derogs:
+        td_lbl = "Livraison" if str(getattr(dd, "type_derogation", "") or "").upper() == "LIVRAISON_AVANT_PAIEMENT" else "Production"
+        _add(
+            dd.date_demande,
+            f"🔓 Demande Dérogation ({td_lbl})",
+            str(dd.demandeur_nom or "Commercial"),
+            f"DEROG-{int(dd.id):04d} ({float(dd.pct_paye or 0.0):.1f}% / {float(dd.pct_requis or 0.0):.1f}%) — {dd.motif}",
+            str(dd.statut_global or ""),
+        )
+        if dd.accord_commercial_date:
+            _add(
+                dd.accord_commercial_date,
+                "✅ Visa Commercial" if dd.accord_commercial_statut == "ACCORDE" else "❌ Refus Commercial",
+                str(dd.accord_commercial_par or "Commercial"),
+                f"DEROG-{int(dd.id):04d} — {dd.accord_commercial_note or ''}".strip(" —"),
+                str(dd.accord_commercial_statut or ""),
+            )
+        if dd.accord_financier_date:
+            _add(
+                dd.accord_financier_date,
+                "✅ Visa Financier" if dd.accord_financier_statut == "ACCORDE" else "❌ Refus Financier",
+                str(dd.accord_financier_par or "Direction Financière"),
+                f"DEROG-{int(dd.id):04d} — {dd.accord_financier_note or ''}".strip(" —"),
+                str(dd.accord_financier_statut or ""),
+            )
+
+    # 4. Ordres de Fabrication (OF) rattachés
+    ofs: list[Any] = (
+        session.query(OrdreFabrication)
+        .filter_by(societe_id=societe_id, document_vente_source_id=int(doc.id))
+        .order_by(OrdreFabrication.id.asc())
+        .all()
+    )
+    for o in ofs:
+        _add(
+            o.date_lancement,
+            "🏭 Lancement OF",
+            "Production",
+            f"{o.numero} — Qté prévue : {float(o.quantite_prevue or 0.0):g}" + (f" · {o.notes}" if o.notes else ""),
+            str(o.statut or ""),
+        )
+        if o.date_cloture:
+            _add(
+                o.date_cloture,
+                "🏁 Clôture OF",
+                "Production",
+                f"{o.numero} — Produit : {float(o.quantite_produite or 0.0):g} · Coût total : {float(o.cout_total or 0.0):.3f} DT",
+                "TERMINE",
+            )
+
+    # 5. Transformations aval (BL, BR, Retour, Facture, Avoir)
+    all_soc_docs: list[Any] = (
+        session.query(DocumentCommercial)
+        .filter_by(societe_id=societe_id)
+        .order_by(DocumentCommercial.id.asc())
+        .all()
+    )
+    for ch in all_soc_docs:
+        if int(ch.id) == int(doc.id):
+            continue
+        is_child = (ch.source_doc_id is not None and int(ch.source_doc_id) == int(doc.id))
+        if not is_child and ch.source_doc_ids_json:
+            try:
+                is_child = int(doc.id) in [int(x) for x in json.loads(str(ch.source_doc_ids_json))]
+            except Exception:
+                is_child = False
+        if is_child:
+            _add(
+                getattr(ch, "created_at", None) or ch.date_doc,
+                f"➡️ Transformation → {ch.type_doc}",
+                "Commercial",
+                f"Génération {ch.type_doc} {ch.numero} (TTC : {float(ch.total_ttc or 0.0):.3f} DT)",
+                str(ch.statut or ""),
+            )
+
+    # 6. Mouvements de stock directement liés au document
+    mvts: list[Any] = (
+        session.query(MouvementStock)
+        .filter_by(societe_id=societe_id, document_id=int(doc.id))
+        .order_by(MouvementStock.id.asc())
+        .all()
+    )
+    if mvts:
+        art_ids = {int(m.article_id) for m in mvts}
+        art_map = {
+            int(a.id): str(a.reference)
+            for a in session.query(Article).filter(Article.id.in_(art_ids)).all()
+        }
+        for m in mvts:
+            _add(
+                m.date_mvt,
+                f"📦 Stock ({m.type_mvt})",
+                "Magasin",
+                f"Article {art_map.get(int(m.article_id), f'#{m.article_id}')} : {float(m.quantite or 0.0):+g} (stock après : {float(m.stock_apres or 0.0):g})",
+                f"{float(m.valeur_totale or 0.0):.3f} DT",
+            )
+
+    # 7. Règlements / Acomptes imputés sur ce document
+    regs: list[Any] = (
+        session.query(ReglementCommercial)
+        .filter_by(societe_id=societe_id)
+        .order_by(ReglementCommercial.date_reglement.asc(), ReglementCommercial.id.asc())
+        .all()
+    )
+    for rg in regs:
+        if not rg.imputations_json:
+            continue
+        try:
+            imps = json.loads(str(rg.imputations_json))
+        except Exception:
+            continue
+        mnt_m = round(
+            sum(
+                float(im.get("montant") or 0.0)
+                for im in (imps or [])
+                if isinstance(im, dict) and im.get("document_id") is not None and int(im["document_id"]) == int(doc.id)
+            ),
+            3,
+        )
+        if mnt_m > 0.005:
+            lbl_r = "Acompte" if rg.est_acompte else "Règlement"
+            _add(
+                rg.date_reglement,
+                f"💳 {lbl_r} ({rg.mode_paiement})",
+                "Trésorerie",
+                f"{mnt_m:.3f} DT" + (f" · Réf. {rg.reference}" if rg.reference else "") + (f" · {rg.banque}" if rg.banque else ""),
+                "ENCAISSÉ" if str(doc.sens or "").upper() == "VENTE" else "PAYÉ",
+            )
+
+    # 8. Entrées AuditTransaction mentionnant ce numéro
+    try:
+        auds: list[Any] = (
+            session.query(AuditTransaction)
+            .filter(
+                AuditTransaction.societe_id == societe_id,
+                AuditTransaction.summary.contains(str(doc.numero)),
+            )
+            .order_by(AuditTransaction.id.asc())
+            .limit(50)
+            .all()
+        )
+        for au in auds:
+            _add(
+                au.created_at,
+                f"🛡️ Audit ({au.action})",
+                str(au.username or "Système"),
+                str(au.summary or ""),
+                str(au.entity_type or ""),
+            )
+    except Exception:
+        pass
+
+    events.sort(key=lambda e: e["date"])
+    return {
+        "document": {
+            "id": int(doc.id),
+            "type_doc": str(doc.type_doc or ""),
+            "numero": str(doc.numero or ""),
+            "tiers_nom": str(doc.tiers_nom or ""),
+            "statut": str(doc.statut or ""),
+        },
+        "evenements": events,
+    }
+
+
+def lister_documents_lies(
+    session: Any,
+    societe_id: int,
+    doc_id: int,
+) -> dict[str, Any]:
+    """Retourne toute la chaîne des documents liés (amont + aval) et des Ordres de Fabrication (OF)
+    rattachés à un document commercial (`Devis ↔ BC ↔ OF ↔ BL/BR ↔ Retour ↔ Facture ↔ Avoir`)."""
+    from models import DocumentCommercial, OrdreFabrication
+
+    doc0: Any = session.query(DocumentCommercial).filter_by(id=doc_id, societe_id=societe_id).first()
+    if doc0 is None:
+        raise ValueError("Document commercial introuvable.")
+
+    def _parents_of(d_obj: Any) -> list[int]:
+        pids: list[int] = []
+        if d_obj.source_doc_id is not None:
+            pids.append(int(d_obj.source_doc_id))
+        if d_obj.source_doc_ids_json:
+            try:
+                for x in json.loads(str(d_obj.source_doc_ids_json)):
+                    xi = int(x)
+                    if xi not in pids:
+                        pids.append(xi)
+            except Exception:
+                pass
+        return pids
+
+    all_docs: list[Any] = (
+        session.query(DocumentCommercial)
+        .filter_by(societe_id=societe_id)
+        .all()
+    )
+    by_id: dict[int, Any] = {int(d.id): d for d in all_docs}
+    children_map: dict[int, list[int]] = {}
+    for d in all_docs:
+        did = int(d.id)
+        for pid in _parents_of(d):
+            children_map.setdefault(pid, []).append(did)
+
+    amont_ids: set[int] = set()
+    q_up: list[int] = list(_parents_of(doc0))
+    while q_up:
+        pid = q_up.pop(0)
+        if pid in amont_ids or pid == int(doc0.id) or pid not in by_id:
+            continue
+        amont_ids.add(pid)
+        for gp in _parents_of(by_id[pid]):
+            if gp not in amont_ids:
+                q_up.append(gp)
+
+    aval_ids: set[int] = set()
+    q_dn: list[int] = list(children_map.get(int(doc0.id), []))
+    while q_dn:
+        cid = q_dn.pop(0)
+        if cid in aval_ids or cid == int(doc0.id) or cid not in by_id:
+            continue
+        aval_ids.add(cid)
+        for ch in children_map.get(cid, []):
+            if ch not in aval_ids:
+                q_dn.append(ch)
+
+    chain_ids = amont_ids | {int(doc0.id)} | aval_ids
+    ordre_type = {"DEVIS": 1, "BC": 2, "BL": 3, "BR": 3, "RETOUR": 4, "FACTURE": 5, "AVOIR": 6}
+    docs_out: list[dict[str, Any]] = []
+    for cid in sorted(
+        chain_ids,
+        key=lambda i: (ordre_type.get(str(by_id[i].type_doc or "").upper(), 9), str(by_id[i].date_doc or ""), i),
+    ):
+        d_c = by_id[cid]
+        rel = "COURANT" if cid == int(doc0.id) else ("AMONT" if cid in amont_ids else "AVAL")
+        docs_out.append({
+            "id": cid,
+            "relation": rel,
+            "sens": str(d_c.sens or ""),
+            "type_doc": str(d_c.type_doc or ""),
+            "numero": str(d_c.numero or ""),
+            "date_doc": str(d_c.date_doc or ""),
+            "statut": str(d_c.statut or ""),
+            "total_ttc": round(float(d_c.total_ttc or 0.0), 3),
+            "montant_paye": round(float(d_c.montant_paye or 0.0), 3),
+        })
+
+    ofs_q: list[Any] = (
+        session.query(OrdreFabrication)
+        .filter(
+            OrdreFabrication.societe_id == societe_id,
+            OrdreFabrication.document_vente_source_id.in_(list(chain_ids)),
+        )
+        .order_by(OrdreFabrication.id.asc())
+        .all()
+    )
+    ofs_out = [
+        {
+            "id": int(o.id),
+            "relation": "OF",
+            "type_doc": "OF",
+            "numero": str(o.numero or ""),
+            "date_doc": str(o.date_lancement or ""),
+            "statut": str(o.statut or ""),
+            "quantite_prevue": float(o.quantite_prevue or 0.0),
+            "quantite_produite": float(o.quantite_produite or 0.0),
+            "cout_total": round(float(o.cout_total or 0.0), 3),
+        }
+        for o in ofs_q
+    ]
+
+    return {
+        "document": {
+            "id": int(doc0.id),
+            "type_doc": str(doc0.type_doc or ""),
+            "numero": str(doc0.numero or ""),
+            "tiers_nom": str(doc0.tiers_nom or ""),
+            "statut": str(doc0.statut or ""),
+        },
+        "documents": docs_out,
+        "ordres_fabrication": ofs_out,
+    }
 
 
 def lister_reglements_document(

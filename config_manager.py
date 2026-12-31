@@ -646,11 +646,39 @@ def save_auto_backup_config(enabled: bool, folder: str, keep_last: int = 10, on_
     """Enregistre la configuration de sauvegarde automatique dans app_state.json."""
     cfg = get_app_config()
     cfg["auto_backup"] = {
-        "enabled": bool(enabled),
-        "folder": str(folder or "").strip(),
-        "keep_last": max(1, int(keep_last or 10)),
-        "on_close": bool(on_close),
+        "enabled": enabled,
+        "folder": (folder or "").strip(),
+        "keep_last": max(1, keep_last or 10),
+        "on_close": on_close,
     }
+    save_app_config(cfg)
+
+
+def get_last_opened_module(username: Optional[str] = None) -> str:
+    """Retourne l'identifiant de la dernière interface utilisée/fermée (par utilisateur si connu, sinon global)."""
+    cfg = get_app_config()
+    uname = (username or "").strip().lower()
+    if uname:
+        by_u = cfg.get("last_module_by_user")
+        if isinstance(by_u, dict) and by_u.get(uname):
+            return str(by_u[uname]).strip().lower()
+    return str(cfg.get("last_module") or "complet").strip().lower()
+
+
+def set_last_opened_module(module_id: str, username: Optional[str] = None) -> None:
+    """Mémorise la dernière interface ouverte/fermée dans app_state.json (globalement et par utilisateur)."""
+    mid = (module_id or "complet").strip().lower()
+    if not mid or mid == "hub":
+        return
+    cfg = get_app_config()
+    cfg["last_module"] = mid
+    uname = (username or "").strip().lower()
+    if uname:
+        by_u = cfg.get("last_module_by_user")
+        if not isinstance(by_u, dict):
+            by_u = {}
+        by_u[uname] = mid
+        cfg["last_module_by_user"] = by_u
     save_app_config(cfg)
 
 

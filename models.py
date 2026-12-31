@@ -1448,6 +1448,8 @@ class Tiers(Base):
     # Régime TVA si taux = 0% : 'non_assujetti' | 'suspension' | 'exonere'
     # Régime TVA si taux > 0% : 'deductible' | 'non_deductible'
     tva_defaut_regime = Column(String(30), nullable=True)
+    # Plafond d'encours client bloquant Sage 100 (0 / None = illimité)
+    plafond_credit    = Column(Float, nullable=True, default=0.0)
     # Type d'achat par défaut fournisseur (ex: 'autres_locaux', 'frais_generaux', 'immobilisations'...)
     type_achat_defaut = Column(String(50), nullable=True)
     # Retenue à la source par défaut fournisseur
@@ -2490,6 +2492,8 @@ class LigneEcritureComptable(Base):
     debit = Column(Float, nullable=False, default=0.0)
     credit = Column(Float, nullable=False, default=0.0)
     lettrage = Column(String(20), nullable=True, index=True)
+    rapproche_banque = Column(Boolean, nullable=False, default=False)
+    date_rapprochement = Column(String(20), nullable=True)
 
     ecriture = relationship("EcritureComptable", back_populates="lignes")
 
@@ -2525,8 +2529,16 @@ class DepotStock(Base):
     societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
     code = Column(String(30), nullable=False, index=True)
     nom = Column(String(150), nullable=False)
-    type_depot = Column(String(30), nullable=False, default='MAGASIN')  # MAGASIN | ATELIER | ENTREPOT
+    type_depot = Column(String(30), nullable=False, default='MAGASIN')  # MAGASIN | ATELIER | ENTREPOT | SHOWROOM | SIEGE
     adresse = Column(String(250), nullable=True)
+    ville = Column(String(100), nullable=True)
+    code_postal = Column(String(20), nullable=True)
+    telephone = Column(String(40), nullable=True)
+    email = Column(String(150), nullable=True)
+    responsable = Column(String(120), nullable=True)
+    matricule_fiscal_etab = Column(String(60), nullable=True)
+    horaires = Column(String(150), nullable=True)
+    notes = Column(Text, nullable=True)
     est_defaut = Column(Boolean, nullable=False, default=False)
     actif = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=datetime.now)
@@ -2938,6 +2950,7 @@ class SuspensionTiers(Base):
     created_at = Column(DateTime, default=datetime.now)
 
 
+
 class DemandeModificationBC(Base):
     """Demande d'autorisation du Commercial au Responsable Production pour modifier un BC ayant déjà des OF lancés."""
     __tablename__ = 'demandes_modif_bc'
@@ -3074,6 +3087,7 @@ class ListePrix(Base):
     notes = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.now)
 
+
     lignes = relationship("LigneListePrix", back_populates="liste", cascade="all, delete-orphan")
 
 
@@ -3118,6 +3132,7 @@ class PromotionCommerciale(Base):
     created_at = Column(DateTime, default=datetime.now)
 
 
+
 class SoucheNumerotation(Base):
     """Souche / Préfixe de numérotation configurable par Société, Magasin/Dépôt, Caisse POS et Nature de document."""
     __tablename__ = 'souches_numerotation'
@@ -3137,6 +3152,7 @@ class SoucheNumerotation(Base):
     actif = Column(Boolean, nullable=False, default=True)
     notes = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.now)
+
 
 
 class CommercialVendeur(Base):
@@ -3165,6 +3181,7 @@ class CommercialVendeur(Base):
     created_at = Column(DateTime, default=datetime.now)
 
 
+
 class RegleCommission(Base):
     """Règle de commission (Pourcentage, Fixe par unité ou Fixe par ligne) par Commercial, Famille ou Article."""
     __tablename__ = 'regles_commissions'
@@ -3182,6 +3199,7 @@ class RegleCommission(Base):
     created_at = Column(DateTime, default=datetime.now)
 
 
+
 class CaissePoste(Base):
     """Caisse physique d'un magasin/dépôt : 1 Caisse Principale du Dépôt + N Caisses de vente (POS)."""
     __tablename__ = 'caisses_postes'
@@ -3196,6 +3214,14 @@ class CaissePoste(Base):
     nom = Column(String(150), nullable=False)
     est_caisse_principale = Column(Boolean, nullable=False, default=False)
     solde_especes = Column(Float, nullable=False, default=0.0)
+    caissier_user_id = Column(Integer, ForeignKey('users.id', ondelete='SET NULL'), nullable=True, index=True)
+    caissier_nom = Column(String(120), nullable=True)
+    telephone = Column(String(40), nullable=True)
+    emplacement = Column(String(120), nullable=True)
+    imprimante_ticket = Column(String(150), nullable=True)
+    plafond_especes = Column(Float, nullable=False, default=0.0)
+    compte_caisse_sce = Column(String(20), nullable=True, default='540000')
+    notes = Column(Text, nullable=True)
     actif = Column(Boolean, nullable=False, default=True)
     created_at = Column(DateTime, default=datetime.now)
 
@@ -3252,4 +3278,248 @@ class MouvementCaisse(Base):
     libelle = Column(String(250), nullable=False)
     reference = Column(String(80), nullable=True)
     utilisateur = Column(String(120), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class LotSerieStock(Base):
+    """Traçabilité Lots & Numéros de Série (FEFO — First Expired, First Out) par Article et Dépôt."""
+    __tablename__ = 'lots_series_stock'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    article_id = Column(Integer, ForeignKey('articles.id', ondelete='CASCADE'), nullable=False, index=True)
+    depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='CASCADE'), nullable=False, index=True)
+    # LOT | SERIE
+    type_suivi = Column(String(12), nullable=False, default='LOT')
+    numero_lot = Column(String(80), nullable=False, index=True)
+    numero_serie = Column(String(80), nullable=True, index=True)
+    date_entree = Column(String(20), nullable=False)
+    date_fabrication = Column(String(20), nullable=True)
+    date_peremption = Column(String(20), nullable=True, index=True)
+    quantite_initiale = Column(Float, nullable=False, default=1.0)
+    quantite_restante = Column(Float, nullable=False, default=1.0)
+    cout_unitaire = Column(Float, nullable=False, default=0.0)
+    document_entree_id = Column(Integer, nullable=True)
+    actif = Column(Boolean, nullable=False, default=True)
+    notes = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class AbonnementCommercial(Base):
+    """Facturation récurrente / Abonnement commercial (maintenance, contrat mensuel/trimestriel/annuel)."""
+    __tablename__ = 'abonnements_commerciaux'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    code = Column(String(40), nullable=False, index=True)
+    libelle = Column(String(200), nullable=False)
+    tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='SET NULL'), nullable=True, index=True)
+    tiers_nom = Column(String(200), nullable=False, default='')
+    depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='SET NULL'), nullable=True)
+    commercial_id = Column(Integer, ForeignKey('commerciaux.id', ondelete='SET NULL'), nullable=True)
+    # MENSUEL | TRIMESTRIEL | SEMESTRIEL | ANNUEL
+    periodicite = Column(String(20), nullable=False, default='MENSUEL')
+    date_debut = Column(String(20), nullable=False)
+    date_fin = Column(String(20), nullable=True)
+    prochaine_facturation = Column(String(20), nullable=False, index=True)
+    regime_tva = Column(String(20), nullable=False, default='LOCAL')
+    timbre = Column(Float, nullable=False, default=1.0)
+    lignes_json = Column(Text, nullable=False, default='[]')
+    auto_valider = Column(Boolean, nullable=False, default=False)
+    nb_factures_generees = Column(Integer, nullable=False, default=0)
+    derniere_facture_id = Column(Integer, nullable=True)
+    actif = Column(Boolean, nullable=False, default=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# PHASE 2 SAGE 100 COMPTABILITÉ SCE AVANCÉE :
+# Rapprochement bancaire, Analytique, Modèles & Abonnements comptables
+# ══════════════════════════════════════════════════════════════════════════════
+
+class ReleveBancaire(Base):
+    """Relevé bancaire (importé CSV/OFX ou saisi) pour rapprochement avec les comptes 532xxx."""
+    __tablename__ = 'releves_bancaires'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    compte_banque = Column(String(20), nullable=False, default='532000', index=True)
+    banque_nom = Column(String(120), nullable=False, default='')
+    reference = Column(String(80), nullable=False, default='')
+    date_debut = Column(String(20), nullable=False)
+    date_fin = Column(String(20), nullable=False)
+    solde_initial = Column(Float, nullable=False, default=0.0)
+    solde_final = Column(Float, nullable=False, default=0.0)
+    statut = Column(String(20), nullable=False, default='OUVERT')  # OUVERT | CLOTURE
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+    lignes = relationship(
+        "LigneReleveBancaire",
+        back_populates="releve",
+        cascade="all, delete-orphan",
+        order_by="LigneReleveBancaire.date_operation",
+    )
+
+
+class LigneReleveBancaire(Base):
+    """Opération d'un relevé bancaire (pointable avec une ligne d'écriture comptable 532xxx)."""
+    __tablename__ = 'lignes_releves_bancaires'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    releve_id = Column(Integer, ForeignKey('releves_bancaires.id', ondelete='CASCADE'), nullable=False, index=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    date_operation = Column(String(20), nullable=False)
+    date_valeur = Column(String(20), nullable=True)
+    reference = Column(String(80), nullable=True)
+    libelle = Column(String(300), nullable=False, default='')
+    debit = Column(Float, nullable=False, default=0.0)   # Sortie banque (= Crédit 532)
+    credit = Column(Float, nullable=False, default=0.0)  # Entrée banque (= Débit 532)
+    ligne_ecriture_id = Column(Integer, ForeignKey('lignes_ecritures_comptables.id', ondelete='SET NULL'), nullable=True, index=True)
+    rapproche = Column(Boolean, nullable=False, default=False)
+    date_rapprochement = Column(String(20), nullable=True)
+
+    releve = relationship("ReleveBancaire", back_populates="lignes")
+
+
+class AxeAnalytique(Base):
+    """Axe d'analyse comptable (ex : CHANTIER, MAGASIN, DEPARTEMENT, PROJET)."""
+    __tablename__ = 'axes_analytiques'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'code', name='uq_axe_analytique_soc_code'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    code = Column(String(30), nullable=False, index=True)
+    libelle = Column(String(150), nullable=False)
+    actif = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+    sections = relationship(
+        "SectionAnalytique",
+        back_populates="axe",
+        cascade="all, delete-orphan",
+    )
+
+
+class SectionAnalytique(Base):
+    """Section / Centre de coûts ou de profits rattaché à un axe analytique."""
+    __tablename__ = 'sections_analytiques'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'axe_id', 'code', name='uq_section_analytique_soc_axe_code'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    axe_id = Column(Integer, ForeignKey('axes_analytiques.id', ondelete='CASCADE'), nullable=False, index=True)
+    code = Column(String(40), nullable=False, index=True)
+    libelle = Column(String(180), nullable=False)
+    responsable = Column(String(120), nullable=True)
+    budget_annuel = Column(Float, nullable=False, default=0.0)
+    actif = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+    axe = relationship("AxeAnalytique", back_populates="sections")
+
+
+class VentilationAnalytique(Base):
+    """Ventilation analytique d'une ligne d'écriture comptable (charges 6xx / produits 7xx)."""
+    __tablename__ = 'ventilations_analytiques'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    ligne_ecriture_id = Column(Integer, ForeignKey('lignes_ecritures_comptables.id', ondelete='CASCADE'), nullable=False, index=True)
+    section_id = Column(Integer, ForeignKey('sections_analytiques.id', ondelete='CASCADE'), nullable=False, index=True)
+    pourcentage = Column(Float, nullable=False, default=100.0)
+    montant = Column(Float, nullable=False, default=0.0)
+    notes = Column(String(250), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class ModeleEcritureComptable(Base):
+    """Modèle d'écriture / Abonnement comptable récurrent (loyer, assurance, OD mensuelle...)."""
+    __tablename__ = 'modeles_ecritures_comptables'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    code = Column(String(40), nullable=False, index=True)
+    libelle = Column(String(200), nullable=False)
+    journal_code = Column(String(12), nullable=False, default='OD')
+    # PONCTUEL | MENSUEL | TRIMESTRIEL | SEMESTRIEL | ANNUEL
+    periodicite = Column(String(20), nullable=False, default='MENSUEL')
+    prochaine_echeance = Column(String(20), nullable=True, index=True)
+    date_fin = Column(String(20), nullable=True)
+    lignes_json = Column(Text, nullable=False, default='[]')
+    auto_valider = Column(Boolean, nullable=False, default=False)
+    nb_generations = Column(Integer, nullable=False, default=0)
+    derniere_ecriture_id = Column(Integer, nullable=True)
+    actif = Column(Boolean, nullable=False, default=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# PHASE 3 SAGE 100 PAIE & RH AVANCÉE :
+# Avances / Prêts au personnel & Contrats de travail RH (CDI/CDD/SIVP/Karama)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class AvancePretSalarie(Base):
+    """Avance sur salaire ou Prêt au personnel avec échéancier de retenue mensuelle."""
+    __tablename__ = 'avances_prets_salaries'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='CASCADE'), nullable=False, index=True)
+    type_avance = Column(String(20), nullable=False, default='AVANCE')  # AVANCE | PRET
+    reference = Column(String(60), nullable=False, default='')
+    date_octroi = Column(String(20), nullable=False)
+    montant_total = Column(Float, nullable=False, default=0.0)
+    nb_mensualites = Column(Integer, nullable=False, default=1)
+    mensualite = Column(Float, nullable=False, default=0.0)
+    montant_rembourse = Column(Float, nullable=False, default=0.0)
+    reste_a_rembourser = Column(Float, nullable=False, default=0.0)
+    debut_retenue_mois = Column(String(7), nullable=False)  # AAAA-MM
+    statut = Column(String(20), nullable=False, default='ACTIF')  # ACTIF | SOLDE | ANNULE
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class ContratTravailRH(Base):
+    """Suivi des contrats de travail RH (CDI, CDD, SIVP, Karama, Stage) & alertes échéances."""
+    __tablename__ = 'contrats_travail_rh'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='CASCADE'), nullable=False, index=True)
+    type_contrat = Column(String(20), nullable=False, default='CDI')  # CDI | CDD | SIVP | KARAMA | STAGE
+    reference = Column(String(60), nullable=True)
+    poste = Column(String(120), nullable=True)
+    date_debut = Column(String(20), nullable=False)
+    date_fin = Column(String(20), nullable=True, index=True)
+    date_fin_essai = Column(String(20), nullable=True, index=True)
+    salaire_brut_contractuel = Column(Float, nullable=False, default=0.0)
+    statut = Column(String(20), nullable=False, default='ACTIF')  # ACTIF | RENOUVELE | TERMINE
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# PHASE 4 SAGE 100 FINITIONS : Multi-Devises & Taux de Change (TND)
+# ══════════════════════════════════════════════════════════════════════════════
+
+class TauxChangeDevise(Base):
+    """Taux de change officiel (BCT / Banque) vers TND pour facturation export/import multi-devises."""
+    __tablename__ = 'taux_change_devises'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'devise', 'date_cours', name='uq_taux_change_soc_dev_date'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    devise = Column(String(8), nullable=False, index=True)  # EUR | USD | GBP | DZD | LYD | MAD
+    date_cours = Column(String(20), nullable=False, index=True)
+    taux_vers_tnd = Column(Float, nullable=False, default=1.0)
+    source = Column(String(60), nullable=True, default='BCT')
     created_at = Column(DateTime, default=datetime.now)

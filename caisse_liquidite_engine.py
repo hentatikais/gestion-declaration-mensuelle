@@ -76,24 +76,50 @@ def creer_caisse_poste(
     depot_id: int,
     code: str,
     nom: str,
+    caissier_user_id: Optional[int] = None,
+    caissier_nom: str = "",
+    telephone: str = "",
+    emplacement: str = "",
+    imprimante_ticket: str = "",
+    plafond_especes: float = 0.0,
+    compte_caisse_sce: str = "540000",
+    notes: str = "",
+    est_caisse_principale: bool = False,
 ) -> Any:
-    """Crée une caisse de vente (POS) rattachée à un magasin/dépôt."""
-    from models import CaissePoste
+    """Crée une caisse de vente (POS) ou principale rattachée à un magasin/dépôt avec détails & caissier assigné."""
+    from models import CaissePoste, User
 
-    ensure_caisse_principale_depot(session, societe_id, depot_id)
+    if not est_caisse_principale:
+        ensure_caisse_principale_depot(session, societe_id, depot_id)
     c_clean = (code or "").strip().upper()
     if not c_clean:
         raise ValueError("Le code caisse est obligatoire.")
     dup = session.query(CaissePoste.id).filter_by(societe_id=societe_id, code=c_clean).first()
     if dup is not None:
         raise ValueError(f"Une caisse portant le code « {c_clean} » existe déjà.")
-    caisse = CaissePoste(
+
+    c_nom = (caissier_nom or "").strip()
+    if caissier_user_id is not None and not c_nom:
+        u: Any = session.get(User, caissier_user_id)
+        if u is not None:
+            full = f"{getattr(u, 'prenom', '') or ''} {getattr(u, 'nom', '') or ''}".strip()
+            c_nom = full or str(getattr(u, "username", "") or "")
+
+    caisse: Any = CaissePoste(
         societe_id=societe_id,
         depot_id=depot_id,
         code=c_clean[:40],
         nom=(nom or c_clean).strip()[:150],
-        est_caisse_principale=False,
+        est_caisse_principale=est_caisse_principale,
         solde_especes=0.0,
+        caissier_user_id=caissier_user_id,
+        caissier_nom=c_nom[:120] or None,
+        telephone=(telephone or "").strip()[:40] or None,
+        emplacement=(emplacement or "").strip()[:120] or None,
+        imprimante_ticket=(imprimante_ticket or "").strip()[:150] or None,
+        plafond_especes=round(max(0.0, float(plafond_especes or 0.0)), 3),
+        compte_caisse_sce=(compte_caisse_sce or "540000").strip()[:20] or "540000",
+        notes=(notes or "").strip() or None,
         actif=True,
     )
     session.add(caisse)

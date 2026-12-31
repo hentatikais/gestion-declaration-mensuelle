@@ -1447,6 +1447,7 @@ class DatabaseManager:  # noqa: SIM115
             ("documents_commerciaux", "camion_immatriculation", "VARCHAR(60)"),
             ("documents_commerciaux", "adresse_livraison", "VARCHAR(300)"),
             ("tiers", "commercial_id", "INTEGER"),
+            ("tiers", "plafond_credit", "DOUBLE PRECISION DEFAULT 0.0"),
             ("societes", "pct_acompte_min_production", "DOUBLE PRECISION DEFAULT 30.0"),
             ("societes", "exiger_paiement_integral_livraison", "BOOLEAN DEFAULT TRUE"),
             ("societes", "facture_template_json", "TEXT"),
@@ -1489,6 +1490,68 @@ class DatabaseManager:  # noqa: SIM115
                 err = str(e).lower()
                 if "already exists" not in err and "duplicate column" not in err:
                     logger.warning(f"Migration DDL {table}.{col} : {e}")
+
+        # Synchronisation automatique de sécurité : toute colonne déclarée dans models.Base.metadata
+        # mais absente d'une table existante est ajoutée automatiquement (évite UndefinedColumn).
+        try:
+            from models import Base as _ModelsBase
+            existing_tables = {t.lower() for t in insp.get_table_names()}
+            for tbl_name, tbl in _ModelsBase.metadata.tables.items():
+                if tbl_name.lower() not in existing_tables:
+                    continue
+                if tbl_name not in cols_cache:
+                    try:
+                        cols_cache[tbl_name] = {c["name"].lower() for c in insp.get_columns(tbl_name)}
+                    except Exception:
+                        cols_cache[tbl_name] = set()
+                for col_obj in tbl.columns:
+                    c_name = col_obj.name
+                    if c_name.lower() in cols_cache[tbl_name]:
+                        continue
+                    try:
+                        ddl_type = col_obj.type.compile(dialect=self.engine.dialect)
+                        default_clause = ""
+                        col_def_obj = col_obj.default
+                        if col_def_obj is not None and not callable(getattr(col_def_obj, "arg", None)):
+                            val = getattr(col_def_obj, "arg", None)
+                            if isinstance(val, bool):
+                                default_clause = (
+                                    f" DEFAULT {'TRUE' if val else 'FALSE'}"
+                                    if self.db_type == "postgres"
+                                    else f" DEFAULT {1 if val else 0}"
+                                )
+                            elif isinstance(val, (int, float)):
+                                default_clause = f" DEFAULT {val}"
+                            elif isinstance(val, str):
+                                esc = val.replace("'", "''")
+                                default_clause = f" DEFAULT '{esc}'"
+                        if self.db_type == "postgres":
+                            with self.engine.connect() as conn:
+                                conn.execute(_text(
+                                    f'ALTER TABLE "{tbl_name}" ADD COLUMN IF NOT EXISTS "{c_name}" {ddl_type}{default_clause}'
+                                ))
+                                conn.commit()
+                        else:
+                            raw = self.engine.raw_connection()
+                            try:
+                                raw.isolation_level = None
+                                raw.execute(
+                                    f'ALTER TABLE "{tbl_name}" ADD COLUMN "{c_name}" {ddl_type}{default_clause}'
+                                )
+                            finally:
+                                raw.close()
+                        cols_cache[tbl_name].add(c_name.lower())
+                        applied_count += 1
+                        logger.info(
+                            f"Migration DDL auto-sync appliquée : {tbl_name}.{c_name} ({ddl_type}{default_clause})"
+                        )
+                    except Exception as e_auto:
+                        err_auto = str(e_auto).lower()
+                        if "already exists" not in err_auto and "duplicate column" not in err_auto:
+                            logger.warning(f"Migration DDL auto-sync {tbl_name}.{c_name} : {e_auto}")
+        except Exception as e_sync:
+            logger.debug(f"Auto-sync colonnes metadata : {e_sync}")
+
         if applied_count == 0:
             logger.debug("Vérification DDL terminée : schéma déjà à jour.")
 

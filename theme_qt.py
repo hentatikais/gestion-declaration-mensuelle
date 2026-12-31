@@ -713,28 +713,55 @@ class MaterialCard(QWidget):
 
 
 def apply_table_theme(table) -> None:
-    """Applique le style cohérent de l'application à une QTableWidget."""
+    """Applique le style moderne haute lisibilité de l'application à une QTableWidget."""
+    try:
+        table.setAlternatingRowColors(True)
+        table.setShowGrid(False)
+        vh = table.verticalHeader()
+        if vh is not None:
+            vh.setDefaultSectionSize(32)
+            vh.setMinimumSectionSize(28)
+        hh = table.horizontalHeader()
+        if hh is not None:
+            hh.setMinimumHeight(34)
+            hh.setHighlightSections(False)
+    except Exception:
+        pass
     table.setStyleSheet(f"""
         QTableWidget {{
             background-color: {COLORS['surface']};
             alternate-background-color: {COLORS['surface_alt']};
             color: {COLORS['text_primary']};
-            gridline-color: {COLORS['divider']};
+            gridline-color: transparent;
             border: 1px solid {COLORS['border']};
-            border-radius: 6px;
+            border-radius: 8px;
             font-size: 9.5pt;
+            outline: none;
+        }}
+        QTableWidget::item {{
+            padding: 4px 8px;
+            border-bottom: 1px solid {COLORS['divider']};
+        }}
+        QTableWidget::item:hover {{
+            background-color: {COLORS.get('info_light', '#EFF6FF')};
         }}
         QTableWidget::item:selected {{
             background-color: {COLORS['selected_bg']};
             color: {COLORS['text_primary']};
+            font-weight: 600;
         }}
         QHeaderView::section {{
             background-color: {COLORS['surface_alt']};
             color: {COLORS['text_secondary']};
-            font-weight: 600;
-            padding: 6px;
+            font-weight: 700;
+            font-size: 8.8pt;
+            padding: 7px 8px;
             border: none;
             border-bottom: 2px solid {COLORS['border']};
+            border-right: 1px solid {COLORS['divider']};
+        }}
+        QHeaderView::section:last {{
+            border-right: none;
         }}
     """)
 
@@ -1097,18 +1124,18 @@ def clamp_dialog_to_screen(dialog: QWidget, ratio: float = 0.90) -> None:
 def btn_style(
     bg: str,
     fg: str = "#FFFFFF",
-    padding: str = "5px 12px",
-    radius: int = 6,
+    padding: str = "6px 13px",
+    radius: int = 7,
     border: str = "",
 ) -> str:
-    """Génère un QSS cohérent pour un bouton (hover/pressed calculés automatiquement)."""
+    """Génère un QSS cohérent pour un bouton moderne (hover/pressed calculés automatiquement)."""
     c_bg = QColor(bg)
-    hv = c_bg.darker(112).name() if c_bg.isValid() else bg
-    pr = c_bg.darker(125).name() if c_bg.isValid() else bg
+    hv = c_bg.darker(110).name() if c_bg.isValid() else bg
+    pr = c_bg.darker(122).name() if c_bg.isValid() else bg
     bdr = f"border: 1px solid {border};" if border else "border: none;"
     return (
         f"QPushButton {{ background-color: {bg}; color: {fg}; {bdr} "
-        f"border-radius: {radius}px; padding: {padding}; font-weight: 600; }} "
+        f"border-radius: {radius}px; padding: {padding}; font-weight: 600; font-size: 9pt; min-height: 22px; }} "
         f"QPushButton:hover {{ background-color: {hv}; }} "
         f"QPushButton:pressed {{ background-color: {pr}; }} "
         f"QPushButton:disabled {{ background-color: {COLORS['border']}; color: {COLORS['text_muted']}; }}"
@@ -1138,20 +1165,20 @@ def make_kpi_card(
     accent_key: str = "primary",
     parent: Optional[QWidget] = None,
 ) -> tuple[QFrame, QLabel, QLabel]:
-    """Crée une carte KPI thématisée `(frame, lbl_title, lbl_value)` qui suit `COLORS`."""
+    """Crée une carte KPI thématisée `(frame, lbl_title, lbl_value)` qui suit `COLORS` (ou couleur #HEX directe)."""
     card = QFrame(parent)
-    accent = COLORS.get(accent_key, COLORS["primary"])
+    accent = accent_key if accent_key.startswith("#") else COLORS.get(accent_key, COLORS["primary"])
     card.setStyleSheet(
         f"QFrame {{ background-color: {COLORS['surface']}; border: 1px solid {COLORS['border']}; "
-        f"border-left: 4px solid {accent}; border-radius: 8px; }}"
+        f"border-left: 4px solid {accent}; border-radius: 10px; }}"
     )
     vl = QVBoxLayout(card)
-    vl.setContentsMargins(10, 8, 10, 8)
-    vl.setSpacing(2)
+    vl.setContentsMargins(14, 10, 14, 10)
+    vl.setSpacing(3)
     lbl_t = QLabel(title, card)
     lbl_t.setStyleSheet(f"color: {COLORS['text_secondary']}; font-size: 8.5pt; font-weight: 600; border: none; background: transparent;")
     lbl_v = QLabel(value, card)
-    lbl_v.setStyleSheet(f"color: {accent}; font-size: 13pt; font-weight: 700; border: none; background: transparent;")
+    lbl_v.setStyleSheet(f"color: {accent}; font-size: 14pt; font-weight: 700; border: none; background: transparent;")
     vl.addWidget(lbl_t)
     vl.addWidget(lbl_v)
     return card, lbl_t, lbl_v
