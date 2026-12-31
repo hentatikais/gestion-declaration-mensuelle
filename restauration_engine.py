@@ -348,6 +348,7 @@ def encaisser_commande_table(
     ligne_ids_partiel: Optional[list[int]] = None,
     client_nom: str = "Client Comptoir",
     local_db_path: Optional[str] = None,
+    depot_id: Optional[int] = None,
     caisse_id: Optional[int] = None,
     caisse_code: str = "RESTO",
 ) -> dict[str, Any]:
@@ -393,7 +394,7 @@ def encaisser_commande_table(
         caissier=str(cmd.serveur_nom or "Serveur"),
         client_nom=client_nom,
         local_db_path=local_db_path,
-        depot_id=cmd.depot_id,
+        depot_id=depot_id if depot_id is not None else cmd.depot_id,
         caisse_id=caisse_id,
         caisse_code=caisse_code,
     )
@@ -597,7 +598,7 @@ def valider_remise_groupee_serveur_en_caisse(
     elif serveur_nom:
         q = q.filter(CommandeTable.serveur_nom == serveur_nom)
     if commande_ids is not None:
-        ids_clean = [int(cid) for cid in commande_ids]
+        ids_clean = list(commande_ids)
         if not ids_clean:
             raise ValueError("Aucune table sélectionnée pour la remise serveur.")
         q = q.filter(CommandeTable.id.in_(ids_clean))

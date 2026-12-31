@@ -409,6 +409,7 @@ def test_backup_et_mobile_encaisse_serveur(tmp_path):
         mob = RestaurationMobileServer(_DM(), sid, host="127.0.0.1", port=0)
         mob.start()
         try:
+            assert mob._httpd is not None
             port = mob._httpd.server_address[1]
             conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             conn.request(
@@ -431,8 +432,10 @@ def test_backup_et_mobile_encaisse_serveur(tmp_path):
 
         s_chk = Session()
         try:
-            assert s_chk.get(TableRestaurant, tid).statut == "LIBRE"
-            assert s_chk.get(CommandeTable, cid).mode_paiement_serveur == "Carte bancaire"
+            tbl_chk = s_chk.get(TableRestaurant, tid)
+            cmd_chk = s_chk.get(CommandeTable, cid)
+            assert tbl_chk is not None and tbl_chk.statut == "LIBRE"
+            assert cmd_chk is not None and cmd_chk.mode_paiement_serveur == "Carte bancaire"
         finally:
             s_chk.close()
 
