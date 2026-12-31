@@ -27,6 +27,7 @@ PACK_TRESORERIE = "tresorerie"
 PACK_RECOUVREMENT = "recouvrement"
 PACK_COMPTABILITE = "comptabilite"
 PACK_COMMERCIAL = "commercial"
+PACK_RESTAURATION = "restauration"
 
 ALL_PACKS: list[dict[str, Any]] = [
     {
@@ -75,7 +76,14 @@ ALL_PACKS: list[dict[str, Any]] = [
         "id": PACK_COMMERCIAL,
         "code": "COMM",
         "label": "🛒 Pack Gestion Commerciale, Stock & Production",
-        "description": "Cycle Achats & Ventes complet (Devis, BC, BL/BR, Multi-BL → Facture, Avoirs), Règlements alignés DGI/TEJ, Stocks multi-dépôts valorisés (CUMP), Nomenclatures (BOM) et Ordres de Fabrication (OF).",
+        "description": "Cycle Achats & Ventes complet (Devis, BC, BL/BR, Multi-BL → Facture, Avoirs), Règlements alignés DGI/TEJ, Stocks multi-dépôts valorisés (CUMP), Nomenclatures (BOM), Ordres de Fabrication (OF) et Caisse Tactile (POS).",
+        "required": False,
+    },
+    {
+        "id": PACK_RESTAURATION,
+        "code": "RESTO",
+        "label": "🍽️ Pack Restauration (Tables, Serveurs, Cuisine & Wi-Fi)",
+        "description": "Plan de salle & tables, serveurs avec PIN & commissions, notes de table ouvertes, multi-cuisines/bars avec imprimantes 80 mm dédiées, écran Cuisine KDS, split bill et terminal serveur mobile Wi-Fi.",
         "required": False,
     },
 ]
@@ -87,7 +95,8 @@ _PACK_LABELS: dict[str, str] = {p["id"]: p["label"] for p in ALL_PACKS}
 
 # Préréglages commerciaux en 1 clic
 PACK_PRESETS: dict[str, list[str]] = {
-    "Pack Intégral (Tous les modules)": [PACK_SOCLE, PACK_FISCALITE, PACK_PAIE_RH, PACK_TRESORERIE, PACK_RECOUVREMENT, PACK_COMPTABILITE, PACK_COMMERCIAL],
+    "Pack Intégral (Tous les modules)": [PACK_SOCLE, PACK_FISCALITE, PACK_PAIE_RH, PACK_TRESORERIE, PACK_RECOUVREMENT, PACK_COMPTABILITE, PACK_COMMERCIAL, PACK_RESTAURATION],
+    "Pack Restaurant / Café / Salon de Thé": [PACK_SOCLE, PACK_COMMERCIAL, PACK_RESTAURATION, PACK_PAIE_RH, PACK_FISCALITE, PACK_COMPTABILITE],
     "Pack PME Commerciale & Production (Commercial + Fiscalité + Trésorerie + Comptabilité)": [PACK_SOCLE, PACK_COMMERCIAL, PACK_FISCALITE, PACK_TRESORERIE, PACK_COMPTABILITE],
     "Pack Gestion Commerciale, Stock & Production seule": [PACK_SOCLE, PACK_COMMERCIAL],
     "Pack Cabinet Comptable (Fiscalité + Paie + Comptabilité)": [PACK_SOCLE, PACK_FISCALITE, PACK_PAIE_RH, PACK_COMPTABILITE],
@@ -126,6 +135,7 @@ FEATURE_TO_PACK: dict[str, str] = {
     "recouvrement": PACK_RECOUVREMENT,
     "comptabilite": PACK_COMPTABILITE,
     "commercial": PACK_COMMERCIAL,
+    "restauration": PACK_RESTAURATION,
 }
 
 # Clé interne de signature pour les clés d'activation de packs (usage éditeur / client)
@@ -168,6 +178,45 @@ def is_pack_enabled(pack_id: str) -> bool:
     if pid == PACK_SOCLE:
         return True
     return pid in get_enabled_packs()
+
+
+def get_societe_enabled_packs(societe_obj: Any = None) -> list[str]:
+    """Retourne les packs activés pour un dossier (Societe).
+
+    Si `societe_obj.modules_actifs_json` est renseigné, retourne sa liste normalisée
+    (filtrée par les packs globaux autorisés). Sinon retourne `get_enabled_packs()`.
+    """
+    global_packs = get_enabled_packs()
+    if societe_obj is None:
+        return global_packs
+    raw = getattr(societe_obj, "modules_actifs_json", None)
+    if not raw:
+        return global_packs
+    try:
+        import json as _json
+        parsed = _json.loads(raw) if isinstance(raw, str) else raw
+        if isinstance(parsed, list) and len(parsed) > 0:
+            norm = _normalize_packs(parsed)
+            return [p for p in norm if p in global_packs or p == PACK_SOCLE]
+    except Exception:
+        pass
+    return global_packs
+
+
+def set_societe_enabled_packs(societe_obj: Any, packs: Iterable[str]) -> list[str]:
+    """Enregistre la liste des modules activés sur un objet `Societe` (champ `modules_actifs_json`)."""
+    import json as _json
+    norm = _normalize_packs(packs)
+    societe_obj.modules_actifs_json = _json.dumps(norm, ensure_ascii=False)
+    return norm
+
+
+def is_pack_enabled_for_societe(pack_id: str, societe_obj: Any = None) -> bool:
+    """Vérifie si un module/pack est activé à la fois globalement et pour le dossier donné."""
+    pid = (pack_id or "").strip().lower()
+    if pid == PACK_SOCLE:
+        return True
+    return pid in get_societe_enabled_packs(societe_obj)
 
 
 def get_pack_label(pack_id: str) -> str:

@@ -45,9 +45,11 @@ from packs_manager import (
     PACK_FISCALITE,
     PACK_PAIE_RH,
     PACK_RECOUVREMENT,
+    PACK_RESTAURATION,
     PACK_SOCLE,
     PACK_TRESORERIE,
     is_pack_enabled,
+    is_pack_enabled_for_societe,
 )
 from theme_qt import COLORS, auto_fit_dialog, btn_style, make_kpi_card
 
@@ -88,6 +90,15 @@ MODULE_INTERFACES: list[dict[str, Any]] = [
         "couleur": "#7C3AED",
         "description": "Caisse tactile plein écran pour PC distant avec enregistrement local SQLite si serveur coupé.",
         "pack_id": PACK_COMMERCIAL,
+        "feature_id": "commercial",
+    },
+    {
+        "id": "restauration",
+        "titre": "Restauration (Tables, Serveurs & Cuisine)",
+        "icone": "🍽️",
+        "couleur": "#EA580C",
+        "description": "Plan de salle & tables, serveurs PIN, multi-cuisines/bars avec imprimantes 80 mm, KDS et terminal Wi-Fi.",
+        "pack_id": PACK_RESTAURATION,
         "feature_id": "commercial",
     },
     {
@@ -473,6 +484,7 @@ class ModuleShellWindowQt(QMainWindow):
             m_trt.addSeparator()
             m_trt.addAction(_act("🔁 Abonnements & Facturation récurrente…", lambda: self._call_embedded("_open_abonnements")))
             m_trt.addAction(_act("📧 Envoyer document PDF par E-mail (SMTP)…", lambda: self._call_embedded("_send_doc_email")))
+            m_trt.addAction(_act("🍽️ Restauration (Tables, Serveurs, Cuisine & Wi-Fi)…", lambda: self._call_embedded("_open_restauration")))
             m_trt.addAction(_act("🖥️ Ouvrir la Caisse Tactile (POS)…", lambda: self._switch_to("pos")))
 
             m_et = mb.addMenu("État")
@@ -899,10 +911,39 @@ class ModuleShellWindowQt(QMainWindow):
             return
 
         mid = self.module_id
+        # Vérification d'activation du module sur la fiche dossier (Societe.modules_actifs_json)
+        if soc_id is not None and self._spec.get("pack_id") and self._spec["pack_id"] != PACK_SOCLE:
+            s_chk = self.db_manager.get_session() if self.db_manager else None
+            if s_chk is not None:
+                try:
+                    from models import Societe
+                    soc_obj = s_chk.get(Societe, soc_id)
+                    if soc_obj is not None and not is_pack_enabled_for_societe(str(self._spec["pack_id"]), soc_obj):
+                        lbl_off = QLabel(
+                            f"🔒 Le module « {self._spec['titre']} » n'est pas activé pour le dossier « {soc_nom} ».\n\n"
+                            "Ouvrez la Fiche Dossier → onglet « 🧩 Modules du dossier » pour l'activer."
+                        )
+                        lbl_off.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                        lbl_off.setWordWrap(True)
+                        lbl_off.setStyleSheet("font-size: 11pt; color: #64748B; padding: 32px;")
+                        self._host_layout.addWidget(lbl_off)
+                        return
+                finally:
+                    s_chk.close()
+
         try:
             if mid == "commercial":
                 from commercial_dialog_qt import CommercialDialogQt
                 self._embed_dialog_as_view(CommercialDialogQt(self, self.db_manager, societe_id=soc_id))
+
+            elif mid == "restauration":
+                from restauration_dialog_qt import RestaurationDialogQt
+                self._embed_dialog_as_view(
+                    RestaurationDialogQt(
+                        self, self.db_manager, societe_id=soc_id or 1,
+                        societe_nom=soc_nom, societe_mf=soc_mf,
+                    )
+                )
 
             elif mid == "pos":
                 from pos_caisse_dialog_qt import PosCaisseDialogQt

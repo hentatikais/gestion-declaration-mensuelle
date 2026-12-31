@@ -281,6 +281,7 @@ class Societe(Base):
     pct_acompte_min_production = Column(Float, nullable=False, default=30.0)  # % acompte min avant lancement OF (0 = désactivé)
     exiger_paiement_integral_livraison = Column(Boolean, nullable=False, default=True)  # Bloquer BL si non payé à 100% sauf double accord
     facture_template_json = Column(Text, nullable=True)  # Configuration JSON du modèle de facture PDF (logo, couleur, style, RIB, pied de page)
+    modules_actifs_json = Column(Text, nullable=True)  # Liste JSON des packs/modules activés pour ce dossier (None = tous les packs globaux)
     date_creation = Column(DateTime, default=datetime.now)
     is_active = Column(Boolean, default=True)
     
@@ -3574,3 +3575,143 @@ class LignePackMultiSocietes(Base):
     soumis_fodec = Column(Boolean, nullable=False, default=False)
 
     pack = relationship("PackMultiSocietes", back_populates="composants")
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# PACK RESTAURATION : Zones, Tables, Serveurs, Commandes de Table & Cuisine
+# ══════════════════════════════════════════════════════════════════════════════
+
+class ZoneSalle(Base):
+    """Zone d'un restaurant / café (Salle intérieure, Terrasse, VIP, Comptoir)."""
+    __tablename__ = 'zones_salle'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'code', name='uq_zone_salle_soc_code'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='SET NULL'), nullable=True)
+    code = Column(String(30), nullable=False)
+    nom = Column(String(120), nullable=False)
+    couleur = Column(String(20), nullable=False, default='#0284C7')
+    ordre = Column(Integer, nullable=False, default=0)
+    actif = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class ServeurRestaurant(Base):
+    """Serveur / Chef de rang avec PIN rapide, zone par défaut et suivi des tables."""
+    __tablename__ = 'serveurs_restaurant'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'code', name='uq_serveur_resto_soc_code'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    user_id = Column(Integer, ForeignKey('users.id', ondelete='SET NULL'), nullable=True)
+    code = Column(String(30), nullable=False)
+    nom = Column(String(120), nullable=False)
+    pin_code = Column(String(12), nullable=True)
+    zone_defaut_id = Column(Integer, ForeignKey('zones_salle.id', ondelete='SET NULL'), nullable=True)
+    taux_commission_pct = Column(Float, nullable=False, default=0.0)
+    actif = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class TableRestaurant(Base):
+    """Table physique d'une zone (LIBRE | OCCUPEE | ADDITION | RESERVEE)."""
+    __tablename__ = 'tables_restaurant'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'code', name='uq_table_resto_soc_code'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    zone_id = Column(Integer, ForeignKey('zones_salle.id', ondelete='CASCADE'), nullable=False, index=True)
+    code = Column(String(30), nullable=False)
+    nom = Column(String(80), nullable=False)
+    capacite = Column(Integer, nullable=False, default=4)
+    serveur_id = Column(Integer, ForeignKey('serveurs_restaurant.id', ondelete='SET NULL'), nullable=True)
+    statut = Column(String(20), nullable=False, default='LIBRE', index=True)  # LIBRE | OCCUPEE | ADDITION | RESERVEE
+    pos_x = Column(Integer, nullable=False, default=0)
+    pos_y = Column(Integer, nullable=False, default=0)
+    actif = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class CommandeTable(Base):
+    """Note / Commande ouverte sur une table (convertie en Ticket POS / BL au paiement)."""
+    __tablename__ = 'commandes_tables'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='SET NULL'), nullable=True)
+    table_id = Column(Integer, ForeignKey('tables_restaurant.id', ondelete='CASCADE'), nullable=False, index=True)
+    serveur_id = Column(Integer, ForeignKey('serveurs_restaurant.id', ondelete='SET NULL'), nullable=True, index=True)
+    serveur_nom = Column(String(120), nullable=False, default='')
+    numero_note = Column(String(60), nullable=False, index=True)
+    nb_couverts = Column(Integer, nullable=False, default=2)
+    statut = Column(String(20), nullable=False, default='OUVERTE', index=True)  # OUVERTE | ADDITION | PAYEE | ANNULEE
+    total_ht = Column(Float, nullable=False, default=0.0)
+    total_tva = Column(Float, nullable=False, default=0.0)
+    total_ttc = Column(Float, nullable=False, default=0.0)
+    montant_paye = Column(Float, nullable=False, default=0.0)
+    ticket_uuid = Column(String(64), nullable=True)
+    notes = Column(Text, nullable=True)
+    opened_at = Column(DateTime, default=datetime.now)
+    closed_at = Column(DateTime, nullable=True)
+
+    lignes = relationship(
+        "LigneCommandeTable",
+        back_populates="commande",
+        cascade="all, delete-orphan",
+        order_by="LigneCommandeTable.id",
+    )
+
+
+class LigneCommandeTable(Base):
+    """Ligne de commande sur une table avec routage Cuisine/Bar et suivi préparation/paiement."""
+    __tablename__ = 'lignes_commandes_tables'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    commande_id = Column(Integer, ForeignKey('commandes_tables.id', ondelete='CASCADE'), nullable=False, index=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    article_id = Column(Integer, ForeignKey('articles.id', ondelete='SET NULL'), nullable=True)
+    reference = Column(String(60), nullable=False, default='')
+    designation = Column(String(200), nullable=False)
+    quantite = Column(Float, nullable=False, default=1.0)
+    prix_unitaire_ht = Column(Float, nullable=False, default=0.0)
+    taux_tva = Column(Float, nullable=False, default=19.0)
+    soumis_fodec = Column(Boolean, nullable=False, default=False)
+    total_ht = Column(Float, nullable=False, default=0.0)
+    total_tva = Column(Float, nullable=False, default=0.0)
+    total_ttc = Column(Float, nullable=False, default=0.0)
+    # CUISINE | BAR | PIZZERIA | COMPTOIR
+    poste_preparation = Column(String(20), nullable=False, default='CUISINE')
+    # A_ENVOYER | EN_ATTENTE | EN_PREPARATION | PRET | SERVI | ANNULE
+    statut_preparation = Column(String(20), nullable=False, default='A_ENVOYER', index=True)
+    note_cuisson = Column(String(200), nullable=True)
+    est_payee = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime, default=datetime.now)
+
+    commande = relationship("CommandeTable", back_populates="lignes")
+
+
+class PostePreparation(Base):
+    """Poste de préparation (Cuisine Chaude, Pizzeria, Bar Salle, Bar Terrasse...) avec imprimante dédiée."""
+    __tablename__ = 'postes_preparation'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'code', name='uq_poste_prep_soc_code'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    code = Column(String(30), nullable=False)
+    nom = Column(String(120), nullable=False)
+    type_poste = Column(String(20), nullable=False, default='CUISINE')  # CUISINE | BAR | PIZZERIA | PATISSERIE | GRILL
+    imprimante_nom = Column(String(160), nullable=True)  # Nom imprimante Windows ou IP:9100 (ESC/POS)
+    zone_id = Column(Integer, ForeignKey('zones_salle.id', ondelete='SET NULL'), nullable=True)
+    categories_mots_cles = Column(String(300), nullable=True)  # ex: "pizza,calzone" ou "boisson,café,jus,thé"
+    est_defaut = Column(Boolean, nullable=False, default=False)
+    actif = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.now)

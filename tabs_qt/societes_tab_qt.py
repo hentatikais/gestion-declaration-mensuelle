@@ -1254,6 +1254,47 @@ class SocieteDialog(QDialog):
             bl.addWidget(lbl_save_first)
             bl.addStretch()
         self._soc_tabs.addTab(tab_bank, "🏦 Banques & Comptes")
+
+        # ── Onglet 3 : Modules & Packs activés pour ce dossier ──────────────
+        tab_mods = QWidget()
+        ml = QVBoxLayout(tab_mods)
+        ml.setContentsMargins(12, 12, 12, 12)
+        ml.setSpacing(8)
+        lbl_m_info = QLabel(
+            "<b>Activez ou désactivez les modules métier spécifiques à ce dossier :</b><br>"
+            "<span style='color:#64748B;'>Seuls les modules cochés seront proposés pour cette société "
+            "(Fiscalité, Paie & RH, Comptabilité SCE, Commercial/POS, Restauration, Recouvrement…).</span>"
+        )
+        lbl_m_info.setWordWrap(True)
+        ml.addWidget(lbl_m_info)
+
+        from packs_manager import ALL_PACKS, PACK_PRESETS
+        preset_bar = QHBoxLayout()
+        preset_bar.addWidget(QLabel("Préréglage rapide :"))
+        self._cb_mod_preset = QComboBox()
+        self._cb_mod_preset.addItem("— Choisir un profil métier —", None)
+        for p_lbl, p_ids in PACK_PRESETS.items():
+            self._cb_mod_preset.addItem(p_lbl, list(p_ids))
+        self._cb_mod_preset.currentIndexChanged.connect(self._apply_module_preset)
+        preset_bar.addWidget(self._cb_mod_preset, 1)
+        ml.addLayout(preset_bar)
+
+        self._mod_checks: dict[str, QCheckBox] = {}
+        for p_def in ALL_PACKS:
+            pid = str(p_def["id"])
+            chk = QCheckBox(str(p_def["label"]))
+            chk.setStyleSheet("font-weight: 600; font-size: 9.5pt;")
+            chk.setChecked(True)
+            if p_def.get("required"):
+                chk.setEnabled(False)
+            self._mod_checks[pid] = chk
+            ml.addWidget(chk)
+            desc = QLabel(f"    {p_def['description']}")
+            desc.setWordWrap(True)
+            desc.setStyleSheet("color: #64748B; font-size: 8.5pt; margin-bottom: 4px;")
+            ml.addWidget(desc)
+        ml.addStretch()
+        self._soc_tabs.addTab(tab_mods, "🧩 Modules du dossier")
         vl.addWidget(self._soc_tabs, stretch=1)
 
         bar = QHBoxLayout()
@@ -1490,7 +1531,24 @@ class SocieteDialog(QDialog):
             self._combo_paie_irpp_cumul.setCurrentIndex(idx_ic)
         is_act = bool(s.is_active) if s.is_active is not None else True
         self._active_check.setChecked(is_act)
+        if hasattr(self, "_mod_checks"):
+            from packs_manager import get_societe_enabled_packs
+            enabled_s = set(get_societe_enabled_packs(s))
+            for pid, chk in self._mod_checks.items():
+                if chk.isEnabled():
+                    chk.setChecked(pid in enabled_s)
         self._sync_pp_representant()
+
+    def _apply_module_preset(self):
+        if not hasattr(self, "_cb_mod_preset") or not hasattr(self, "_mod_checks"):
+            return
+        ids = self._cb_mod_preset.currentData()
+        if not isinstance(ids, list):
+            return
+        s_ids = set(ids)
+        for pid, chk in self._mod_checks.items():
+            if chk.isEnabled():
+                chk.setChecked(pid in s_ids)
 
     def _save(self):
         rs = self._fields["raison_sociale"].text().strip()
@@ -1637,6 +1695,10 @@ class SocieteDialog(QDialog):
                 if hasattr(self, "_combo_paie_irpp_cumul"):
                     setattr(s, 'paie_irpp_cumulatif', self._combo_paie_irpp_cumul.currentData())
                 setattr(s, 'is_active', self._active_check.isChecked())
+                if hasattr(self, "_mod_checks"):
+                    from packs_manager import set_societe_enabled_packs
+                    chosen = [pid for pid, chk in self._mod_checks.items() if chk.isChecked()]
+                    set_societe_enabled_packs(s, chosen)
                 session.commit()
             self.accept()
         except Exception as e:

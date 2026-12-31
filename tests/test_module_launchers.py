@@ -24,8 +24,8 @@ from module_launchers_qt import (
 
 
 def test_parse_cli_module_arg_et_registre():
-    assert len(MODULE_INTERFACES) == 8
-    for expected in ("complet", "fiscalite", "commercial", "pos", "comptabilite", "paie", "recouvrement", "tresorerie"):
+    assert len(MODULE_INTERFACES) == 9
+    for expected in ("complet", "fiscalite", "commercial", "pos", "restauration", "comptabilite", "paie", "recouvrement", "tresorerie"):
         assert expected in VALID_MODULE_IDS
 
     assert parse_cli_module_arg([]) == (False, None)

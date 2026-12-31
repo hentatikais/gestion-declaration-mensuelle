@@ -2892,6 +2892,7 @@ class CommercialDialogQt(QDialog):
             m_trt.addSeparator()
             m_trt.addAction("🔁 Abonnements && Facturation récurrente…", self._open_abonnements)
             m_trt.addAction("📧 Envoyer document PDF par E-mail (SMTP)…", self._send_doc_email)
+            m_trt.addAction("🍽️ Restauration (Tables, Serveurs, Cuisine && Wi-Fi)…", self._open_restauration)
 
             m_et = mb_loc.addMenu("État")
             m_et.addAction("📊 Tableau de bord && Besoins MRP", lambda: self._tabs.setCurrentIndex(0))
@@ -5820,6 +5821,26 @@ class CommercialDialogQt(QDialog):
         from packs_multi_societes_dialog_qt import PacksMultiSocietesDialogQt
         dlg = PacksMultiSocietesDialogQt(self, self.db_manager, self.societe_id)
         dlg.exec()
+
+    @Slot()
+    def _open_restauration(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        soc_nom, soc_mf = "Restaurant", ""
+        s = self.db_manager.get_session()
+        if s:
+            try:
+                from models import Societe
+                soc: Any = s.get(Societe, self.societe_id)
+                if soc is not None:
+                    soc_nom = str(soc.raison_sociale or "Restaurant")
+                    soc_mf = str(soc.identifiant_fiscal or "")
+            finally:
+                s.close()
+        from restauration_dialog_qt import RestaurationDialogQt
+        dlg = RestaurationDialogQt(self, self.db_manager, self.societe_id, societe_nom=soc_nom, societe_mf=soc_mf)
+        dlg.exec()
+        self._refresh_all()
 
     @Slot()
     def _send_doc_email(self):
