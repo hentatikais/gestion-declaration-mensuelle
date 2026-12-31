@@ -2871,6 +2871,10 @@ class CommercialDialogQt(QDialog):
             m_str.addAction("👔 Commerciaux && Commissions", lambda: self._tabs.setCurrentIndex(6))
             m_str.addAction("🔢 Souches && Préfixes…", self._manage_souches_numerotation)
             m_str.addAction("🎨 Modèle de Facture (Logo · RIB · Style)…", self._manage_modele_facture)
+            m_str.addSeparator()
+            m_str.addAction("💱 Multi-Devises && Frais d'approche Import…", self._open_devises_import)
+            m_str.addAction("🎁 Kits && Packs Commerciaux…", self._open_kits_packs)
+            m_str.addAction("🔀 Articles Intermédiaires Multi-Sociétés (POS)…", self._open_packs_multi_societes)
 
             m_trt = mb_loc.addMenu("Traitement")
             m_trt.addAction("🛒 Documents des Ventes", lambda: self._tabs.setCurrentIndex(1))
@@ -2887,6 +2891,7 @@ class CommercialDialogQt(QDialog):
             m_trt.addAction("🏷️ Lots, Séries && Péremptions FEFO…", self._open_lots_series)
             m_trt.addSeparator()
             m_trt.addAction("🔁 Abonnements && Facturation récurrente…", self._open_abonnements)
+            m_trt.addAction("📧 Envoyer document PDF par E-mail (SMTP)…", self._send_doc_email)
 
             m_et = mb_loc.addMenu("État")
             m_et.addAction("📊 Tableau de bord && Besoins MRP", lambda: self._tabs.setCurrentIndex(0))
@@ -5791,6 +5796,68 @@ class CommercialDialogQt(QDialog):
         dlg = LotsSeriesDialogQt(self, self.db_manager, self.societe_id)
         dlg.exec()
         self._refresh_all()
+
+    @Slot()
+    def _open_devises_import(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        from sage100_finitions_dialogs_qt import DevisesImportDialogQt
+        dlg = DevisesImportDialogQt(self, self.db_manager, self.societe_id)
+        dlg.exec()
+
+    @Slot()
+    def _open_kits_packs(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        from sage100_finitions_dialogs_qt import KitsPacksDialogQt
+        dlg = KitsPacksDialogQt(self, self.db_manager, self.societe_id)
+        dlg.exec()
+
+    @Slot()
+    def _open_packs_multi_societes(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        from packs_multi_societes_dialog_qt import PacksMultiSocietesDialogQt
+        dlg = PacksMultiSocietesDialogQt(self, self.db_manager, self.societe_id)
+        dlg.exec()
+
+    @Slot()
+    def _send_doc_email(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        import tempfile
+        pdf_path, rec_email, subj = "", "", "Document GestionERP Tunisie"
+        sens = "ACHAT" if self._tabs.currentIndex() == 2 else "VENTE"
+        doc_id = self._selected_doc_id(sens)
+        if doc_id is not None:
+            s = self.db_manager.get_session()
+            if s:
+                try:
+                    from commercial_pdf_qt import generer_document_commercial_pdf
+                    from models import DocumentCommercial, Societe, Tiers
+                    doc_obj: Any = (
+                        s.query(DocumentCommercial)
+                        .options(joinedload(DocumentCommercial.lignes))
+                        .filter_by(id=doc_id, societe_id=self.societe_id)
+                        .first()
+                    )
+                    soc_obj: Any = s.get(Societe, self.societe_id)
+                    if doc_obj is not None and soc_obj is not None:
+                        subj = f"{doc_obj.type_doc} {doc_obj.numero} — {doc_obj.tiers_nom or ''}"
+                        if doc_obj.tiers_id:
+                            t_obj: Any = s.get(Tiers, doc_obj.tiers_id)
+                            if t_obj is not None:
+                                rec_email = str(getattr(t_obj, "email", None) or "")
+                        tmp_pdf = os.path.join(tempfile.gettempdir(), f"{str(doc_obj.numero).replace('/', '_')}.pdf")
+                        generer_document_commercial_pdf(tmp_pdf, soc_obj, doc_obj)
+                        pdf_path = tmp_pdf
+                except Exception:
+                    pass
+                finally:
+                    s.close()
+        from sage100_finitions_dialogs_qt import EnvoiEmailPdfDialogQt
+        dlg = EnvoiEmailPdfDialogQt(self, pdf_path=pdf_path, recipient_email=rec_email, subject=subj)
+        dlg.exec()
 
     @Slot()
     def _export_excel(self):

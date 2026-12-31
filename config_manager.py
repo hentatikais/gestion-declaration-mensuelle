@@ -682,6 +682,54 @@ def set_last_opened_module(module_id: str, username: Optional[str] = None) -> No
     save_app_config(cfg)
 
 
+def get_smtp_config() -> dict:
+    """Retourne la configuration SMTP enregistrée dans app_state.json (mot de passe déchiffré si protégé)."""
+    cfg = get_app_config()
+    sm = cfg.get("smtp")
+    if not isinstance(sm, dict):
+        sm = {}
+    raw_pwd = str(sm.get("password", "") or "")
+    try:
+        pwd = decrypt_secret(raw_pwd) if raw_pwd.startswith("enc:") else raw_pwd
+    except Exception:
+        pwd = raw_pwd
+    return {
+        "host": str(sm.get("host", "") or ""),
+        "port": int(sm.get("port", 587) or 587),
+        "user": str(sm.get("user", "") or ""),
+        "password": pwd,
+        "sender": str(sm.get("sender", "") or ""),
+        "use_tls": bool(sm.get("use_tls", True)),
+    }
+
+
+def save_smtp_config(
+    host: str,
+    port: int,
+    user: str,
+    password: str,
+    sender: str = "",
+    use_tls: bool = True,
+) -> None:
+    """Enregistre la configuration SMTP dans app_state.json (mot de passe chiffré si possible)."""
+    cfg = get_app_config()
+    enc_pwd = password
+    if password:
+        try:
+            enc_pwd = encrypt_secret(password)
+        except Exception:
+            enc_pwd = password
+    cfg["smtp"] = {
+        "host": (host or "").strip(),
+        "port": port or 587,
+        "user": (user or "").strip(),
+        "password": enc_pwd,
+        "sender": (sender or user or "").strip(),
+        "use_tls": use_tls,
+    }
+    save_app_config(cfg)
+
+
 # ── Sécurité réseau PostgreSQL (mode serveur) ─────────────────────────────────
 import secrets as _secrets
 

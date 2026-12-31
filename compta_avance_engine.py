@@ -953,3 +953,136 @@ def calculer_flux_tresorerie_nct01(
         "variation_reelle": variation_reelle,
         "ecart_controle": round(variation_reelle - variation_tresorerie, 3),
     }
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# 6. EXPORTS PDF A4 — RAPPROCHEMENT, BALANCE ÂGÉE & FLUX DE TRÉSORERIE NCT 01
+# ══════════════════════════════════════════════════════════════════════════════
+
+def _build_compta_pdf_table(output_path: str, soc_nom: str, title: str, subtitle: str, headers: list[str], rows: list[list[str]], col_widths_mm: list[float]) -> str:
+    from reportlab.lib import colors
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+    from reportlab.lib.units import mm
+    from reportlab.platypus import HRFlowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+
+    navy = colors.HexColor("#1E3A8A")
+    st = getSampleStyleSheet()
+    st_t = ParagraphStyle("ct", parent=st["Normal"], fontSize=13, leading=16, textColor=navy, spaceAfter=4)
+    st_s = ParagraphStyle("cs", parent=st["Normal"], fontSize=9, leading=12, textColor=colors.HexColor("#475569"), spaceAfter=6)
+    st_c = ParagraphStyle("cc", parent=st["Normal"], fontSize=8, leading=10)
+    st_h = ParagraphStyle("ch", parent=st["Normal"], fontSize=8, leading=10, textColor=colors.white)
+
+    doc = SimpleDocTemplate(output_path, pagesize=A4, leftMargin=12 * mm, rightMargin=12 * mm, topMargin=14 * mm, bottomMargin=14 * mm)
+    story: list[Any] = [
+        Paragraph(f"<b>{soc_nom}</b>", st_s),
+        Paragraph(f"<b>{title}</b>", st_t),
+        Paragraph(subtitle, st_s),
+        HRFlowable(width="100%", thickness=1.0, color=navy),
+        Spacer(1, 4 * mm),
+    ]
+    data = [[Paragraph(f"<b>{h}</b>", st_h) for h in headers]]
+    for r in rows:
+        data.append([Paragraph(cell, st_c) for cell in r])
+    t = Table(data, colWidths=[w * mm for w in col_widths_mm], repeatRows=1)
+    t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), navy),
+        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+        ("TOPPADDING", (0, 0), (-1, -1), 3),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
+    ]))
+    story.append(t)
+    story.append(Spacer(1, 5 * mm))
+    story.append(Paragraph(f"GestionERP Tunisie — Édité le {datetime.now().strftime('%d/%m/%Y à %H:%M')}", st_s))
+    doc.build(story)
+    return output_path
+
+
+def generer_rapprochement_bancaire_pdf(session: Any, societe_id: int, releve_id: int, output_path: str) -> str:
+    """Génère le PDF A4 officiel de l'État de Rapprochement Bancaire (532xxx)."""
+    from models import Societe
+    soc: Any = session.get(Societe, societe_id)
+    etat = calculer_etat_rapprochement(session, societe_id, releve_id)
+    rows: list[list[str]] = [
+        ["Solde Comptable (compte " + etat["compte_banque"] + ")", f"{etat['solde_comptable']:,.3f} DT"],
+        ["Solde Relevé Bancaire (" + etat["banque_nom"] + ")", f"{etat['solde_bancaire']:,.3f} DT"],
+        ["Opérations comptables non pointées (" + str(len(etat["ops_compta_non_pointees"])) + ")", f"{sum(o['debit'] - o['credit'] for o in etat['ops_compta_non_pointees']):,.3f} DT"],
+        ["Opérations bancaires non pointées (" + str(len(etat["ops_banque_non_pointees"])) + ")", f"{sum(o['credit'] - o['debit'] for o in etat['ops_banque_non_pointees']):,.3f} DT"],
+        ["Solde Rapproché Comptabilité", f"{etat['solde_rapproche_compta']:,.3f} DT"],
+        ["Solde Rapproché Banque", f"{etat['solde_rapproche_banque']:,.3f} DT"],
+        ["ÉCART DE RAPPROCHEMENT", f"{etat['ecart']:,.3f} DT ({'ÉQUILIBRÉ' if etat['equilibre'] else 'ÉCART'})"],
+    ]
+    return _build_compta_pdf_table(
+        output_path,
+        str(getattr(soc, "raison_sociale", None) or "Société"),
+        f"ÉTAT DE RAPPROCHEMENT BANCAIRE — {etat['compte_banque']}",
+        f"Relevé {etat['reference']} ({etat['date_debut']} → {etat['date_fin']}) · {etat['nb_pointees']}/{etat['nb_lignes_releve']} ligne(s) pointée(s)",
+        ["Rubrique", "Montant (DT)"],
+        rows,
+        [136.0, 50.0],
+    )
+
+
+def generer_balance_agee_compta_pdf(session: Any, societe_id: int, prefixe_compte: str, date_ref: Optional[str], output_path: str) -> str:
+    """Génère le PDF A4 de la Balance Âgée Comptable (411 Clients / 401 Fournisseurs)."""
+    from models import Societe
+    soc: Any = session.get(Societe, societe_id)
+    ba = calculer_balance_agee_comptable(session, societe_id, prefixe_compte, date_ref)
+    rows: list[list[str]] = []
+    for r in ba["lignes"]:
+        rows.append([
+            r["compte_numero"], r["tiers_nom"],
+            f"{r['non_echu']:,.3f}", f"{r['j_0_30']:,.3f}",
+            f"{r['j_31_60']:,.3f}", f"{r['j_61_90']:,.3f}",
+            f"{r['j_plus_90']:,.3f}", f"{r['total']:,.3f}",
+        ])
+    t = ba["totaux"]
+    rows.append([
+        "TOTAL", ba["type_tiers"],
+        f"{t['non_echu']:,.3f}", f"{t['j_0_30']:,.3f}",
+        f"{t['j_31_60']:,.3f}", f"{t['j_61_90']:,.3f}",
+        f"{t['j_plus_90']:,.3f}", f"{t['total']:,.3f}",
+    ])
+    return _build_compta_pdf_table(
+        output_path,
+        str(getattr(soc, "raison_sociale", None) or "Société"),
+        f"BALANCE ÂGÉE COMPTABLE — {ba['type_tiers']} ({ba['prefixe_compte']}xxx)",
+        f"Date de référence : {ba['date_ref']} · Écritures non lettrées uniquement",
+        ["Compte", "Tiers", "Non échu", "0-30j", "31-60j", "61-90j", ">90j", "Total DT"],
+        rows,
+        [20.0, 48.0, 19.0, 19.0, 19.0, 19.0, 19.0, 23.0],
+    )
+
+
+def generer_flux_tresorerie_nct01_pdf(session: Any, societe_id: int, exercice: int, output_path: str) -> str:
+    """Génère le PDF A4 du Tableau des Flux de Trésorerie conforme NCT 01 Tunisie."""
+    from models import Societe
+    soc: Any = session.get(Societe, societe_id)
+    ft = calculer_flux_tresorerie_nct01(session, societe_id, exercice)
+    ex, inv, fin = ft["exploitation"], ft["investissement"], ft["financement"]
+    rows = [
+        ["A. FLUX LIÉS À L'EXPLOITATION", ""],
+        ["  Résultat net de l'exercice", f"{ex['resultat_net']:,.3f}"],
+        ["  + Dotations amortissements & provisions (68x)", f"{ex['dotations']:,.3f}"],
+        ["  - Reprises sur provisions (78x)", f"{-ex['reprises']:,.3f}"],
+        ["  Variation des stocks (3x)", f"{ex['var_stocks']:,.3f}"],
+        ["  Variation des clients (41x)", f"{ex['var_clients']:,.3f}"],
+        ["  Variation des fournisseurs (40x)", f"{ex['var_fournisseurs']:,.3f}"],
+        ["  Variation des dettes fiscales & sociales", f"{ex['var_dettes_fiscales_sociales']:,.3f}"],
+        ["  = Flux nets d'exploitation (A)", f"{ex['total']:,.3f}"],
+        ["B. FLUX LIÉS AUX INVESTISSEMENTS (21x-26x)", f"{inv['total']:,.3f}"],
+        ["C. FLUX LIÉS AU FINANCEMENT (10x, 11x, 16x)", f"{fin['total']:,.3f}"],
+        ["VARIATION DE TRÉSORERIE (A + B + C)", f"{ft['variation_tresorerie']:,.3f}"],
+        ["Trésorerie début d'exercice (N-1)", f"{ft['tresorerie_debut']:,.3f}"],
+        ["Trésorerie clôture d'exercice (N)", f"{ft['tresorerie_fin']:,.3f}"],
+    ]
+    return _build_compta_pdf_table(
+        output_path,
+        str(getattr(soc, "raison_sociale", None) or "Société"),
+        f"TABLEAU DES FLUX DE TRÉSORERIE (NCT 01) — EXERCICE {exercice}",
+        "Système Comptable des Entreprises (Tunisie) — Méthode indirecte",
+        ["Rubrique", "Montant (DT)"],
+        rows,
+        [140.0, 46.0],
+    )

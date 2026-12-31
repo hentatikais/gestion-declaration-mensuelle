@@ -393,6 +393,8 @@ class ModuleShellWindowQt(QMainWindow):
             if mid_s in ("complet", "fiscalite") and self.on_switch_module is None:
                 continue
             sm_if.addAction(_act(f"{spec['icone']} {spec['titre']}", lambda m=mid_s: self._switch_to(m)))
+        sm_if.addSeparator()
+        sm_if.addAction(_act("🔗 Créer raccourcis Bureau par module…", self._create_desktop_shortcuts))
 
         m_f.addSeparator()
         m_f.addAction(_act("🚪 Quitter cette fenêtre", self.close, "Ctrl+Q"))
@@ -429,6 +431,9 @@ class ModuleShellWindowQt(QMainWindow):
             m_str.addSeparator()
             m_str.addAction(_act("🔢 Souches & Préfixes de numérotation…", lambda: self._call_embedded("_manage_souches_numerotation")))
             m_str.addAction(_act("🎨 Modèle de Facture (Logo · RIB · Style)…", lambda: self._call_embedded("_manage_modele_facture")))
+            m_str.addAction(_act("💱 Multi-Devises & Frais d'approche Import…", lambda: self._call_embedded("_open_devises_import")))
+            m_str.addAction(_act("🎁 Kits & Packs Commerciaux…", lambda: self._call_embedded("_open_kits_packs")))
+            m_str.addAction(_act("🔀 Articles Intermédiaires Multi-Sociétés (POS)…", lambda: self._call_embedded("_open_packs_multi_societes")))
 
             m_trt = mb.addMenu("Traitement")
             sm_v = m_trt.addMenu("🛒 Documents des Ventes")
@@ -467,6 +472,7 @@ class ModuleShellWindowQt(QMainWindow):
             m_trt.addAction(_act("🏦 Caisses & Validation DF", lambda: self._set_embedded_tab(10)))
             m_trt.addSeparator()
             m_trt.addAction(_act("🔁 Abonnements & Facturation récurrente…", lambda: self._call_embedded("_open_abonnements")))
+            m_trt.addAction(_act("📧 Envoyer document PDF par E-mail (SMTP)…", lambda: self._call_embedded("_send_doc_email")))
             m_trt.addAction(_act("🖥️ Ouvrir la Caisse Tactile (POS)…", lambda: self._switch_to("pos")))
 
             m_et = mb.addMenu("État")
@@ -1174,6 +1180,20 @@ class ModuleShellWindowQt(QMainWindow):
         dlg = ModuleHubDialogQt(self, current_user=self.current_user)
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_module_id:
             self._switch_to(dlg.selected_module_id)
+
+    def _create_desktop_shortcuts(self):
+        import os
+        try:
+            from create_module_shortcuts import create_windows_module_shortcuts
+            created = create_windows_module_shortcuts()
+            styled_info(
+                self,
+                "Raccourcis Bureau créés ✅",
+                f"{len(created)} raccourci(s) métier créé(s) sur votre Bureau :\n"
+                + "\n".join(f"• {os.path.basename(p)}" for p in created),
+            )
+        except Exception as e:
+            styled_warning(self, "Création raccourcis impossible", str(e))
 
     def _switch_to(self, target_module_id: str):
         try:

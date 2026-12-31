@@ -96,8 +96,11 @@ class RapprochementBancaireDialogQt(QDialog):
         btn_dep = QPushButton("🔓 Dépointer")
         btn_dep.setStyleSheet(btn_style("#D97706"))
         btn_dep.clicked.connect(self._unmatch)
+        btn_pdf = QPushButton("📄 État PDF")
+        btn_pdf.setStyleSheet(btn_style("#475569"))
+        btn_pdf.clicked.connect(self._export_pdf)
 
-        for b in (btn_new, btn_csv, btn_auto, btn_ptr, btn_dep):
+        for b in (btn_new, btn_csv, btn_auto, btn_ptr, btn_dep, btn_pdf):
             top.addWidget(b)
         top.addStretch()
         vl.addLayout(top)
@@ -371,6 +374,23 @@ class RapprochementBancaireDialogQt(QDialog):
             s.close()
         self._refresh_releve()
 
+    @Slot()
+    def _export_pdf(self):
+        if not self._cur_releve_id:
+            return
+        out_path, _ = QFileDialog.getSaveFileName(self, "Exporter État de Rapprochement PDF", f"rapprochement_{self._cur_releve_id}.pdf", "PDF (*.pdf)")
+        if not out_path:
+            return
+        s = self.db_manager.get_session()
+        if not s:
+            return
+        try:
+            from compta_avance_engine import generer_rapprochement_bancaire_pdf
+            generer_rapprochement_bancaire_pdf(s, self.societe_id, self._cur_releve_id, out_path)
+            styled_info(self, "PDF généré ✅", f"État de rapprochement enregistré :\n{out_path}")
+        finally:
+            s.close()
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 2. COMPTABILITÉ ANALYTIQUE (AXES, SECTIONS & BALANCE ANALYTIQUE)
@@ -408,8 +428,12 @@ class ComptabiliteAnalytiqueDialogQt(QDialog):
         btn_sec = QPushButton("➕ Nouvelle Section…")
         btn_sec.setStyleSheet(btn_style("#0D9488"))
         btn_sec.clicked.connect(self._add_section)
+        btn_vent = QPushButton("🔀 Ventiler une écriture (6xx/7xx)…")
+        btn_vent.setStyleSheet(btn_style("#7C3AED"))
+        btn_vent.clicked.connect(self._ventiler_ecriture)
         top.addWidget(btn_axe)
         top.addWidget(btn_sec)
+        top.addWidget(btn_vent)
         top.addStretch()
         vl.addLayout(top)
 
@@ -542,6 +566,86 @@ class ComptabiliteAnalytiqueDialogQt(QDialog):
         except Exception as e:
             s.rollback()
             styled_warning(self, "Erreur", str(e))
+        finally:
+            s.close()
+        self._refresh()
+
+    @Slot()
+    def _ventiler_ecriture(self):
+        s = self.db_manager.get_session()
+        if not s:
+            return
+        try:
+            from models import EcritureComptable, LigneEcritureComptable, SectionAnalytique
+            secs: list[Any] = s.query(SectionAnalytique).filter_by(societe_id=self.societe_id, actif=True).order_by(SectionAnalytique.code).all()
+            lgs: list[Any] = (
+                s.query(LigneEcritureComptable, EcritureComptable)
+                .join(EcritureComptable, LigneEcritureComptable.ecriture_id == EcritureComptable.id)
+                .filter(
+                    LigneEcritureComptable.societe_id == self.societe_id,
+                    EcritureComptable.exercice == self._sp_ex.value(),
+                    EcritureComptable.statut != "ANNULE",
+                )
+                .order_by(EcritureComptable.date_ecriture.desc(), LigneEcritureComptable.id.desc())
+                .limit(200)
+                .all()
+            )
+            lgs_67 = [(le, ec) for le, ec in lgs if str(le.compte_numero or "").startswith(("6", "7"))]
+        finally:
+            s.close()
+        if not secs:
+            styled_warning(self, "Sections requises", "Créez d'abord au moins une section analytique.")
+            return
+        if not lgs_67:
+            styled_warning(self, "Aucune écriture", "Aucune ligne de charge (6xx) ou produit (7xx) trouvée sur cet exercice.")
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("🔀 Ventiler une ligne d'écriture analytiquement")
+        fl = QFormLayout(dlg)
+        cb_lg = QComboBox()
+        for le, ec in lgs_67:
+            mnt = abs(float(le.debit or 0.0) - float(le.credit or 0.0))
+            cb_lg.addItem(f"{ec.date_ecriture} · {le.compte_numero} · {le.libelle or ec.libelle} ({_fmt(mnt)} DT)", int(le.id))
+        cb_s1 = QComboBox()
+        cb_s2 = QComboBox()
+        cb_s2.addItem("— Aucune (100 % sur section 1) —", None)
+        for sec in secs:
+            lbl = f"{sec.code} — {sec.libelle}"
+            cb_s1.addItem(lbl, int(sec.id))
+            cb_s2.addItem(lbl, int(sec.id))
+        sp_p1 = QDoubleSpinBox()
+        sp_p1.setRange(1.0, 100.0)
+        sp_p1.setValue(100.0)
+        sp_p1.setSuffix(" %")
+        fl.addRow("Ligne d'écriture (6xx/7xx) :", cb_lg)
+        fl.addRow("Section 1 :", cb_s1)
+        fl.addRow("Part Section 1 (%) :", sp_p1)
+        fl.addRow("Section 2 (si < 100 %) :", cb_s2)
+        b_ok = QPushButton("💾 Appliquer ventilation")
+        b_ok.setStyleSheet(btn_style("#7C3AED"))
+        b_ok.clicked.connect(dlg.accept)
+        fl.addRow(b_ok)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        reps: list[dict[str, Any]] = [{"section_id": int(cb_s1.currentData()), "pourcentage": sp_p1.value()}]
+        if sp_p1.value() < 99.99:
+            s2 = cb_s2.currentData()
+            if s2 is None:
+                styled_warning(self, "Section 2 requise", "Sélectionnez une deuxième section ou mettez 100 %.")
+                return
+            reps.append({"section_id": int(s2), "pourcentage": round(100.0 - sp_p1.value(), 2)})
+        s = self.db_manager.get_session()
+        if not s:
+            return
+        try:
+            from compta_avance_engine import ventiler_ligne_analytique
+            ventiler_ligne_analytique(s, self.societe_id, int(cb_lg.currentData()), reps)
+            s.commit()
+            styled_info(self, "Ventilation enregistrée ✅", "La ligne comptable a été ventilée sur les sections.")
+        except Exception as e:
+            s.rollback()
+            styled_warning(self, "Erreur ventilation", str(e))
         finally:
             s.close()
         self._refresh()
@@ -754,7 +858,11 @@ class BalanceAgeeComptaDialogQt(QDialog):
         btn_ok = QPushButton("🔄 Calculer")
         btn_ok.setStyleSheet(btn_style(COLORS["primary"]))
         btn_ok.clicked.connect(self._refresh)
+        btn_pdf = QPushButton("📄 Exporter PDF")
+        btn_pdf.setStyleSheet(btn_style("#475569"))
+        btn_pdf.clicked.connect(self._export_pdf)
         top.addWidget(btn_ok)
+        top.addWidget(btn_pdf)
         top.addStretch()
         vl.addLayout(top)
 
@@ -811,6 +919,22 @@ class BalanceAgeeComptaDialogQt(QDialog):
         finally:
             s.close()
 
+    @Slot()
+    def _export_pdf(self):
+        pref = str(self._cb_pref.currentData())
+        out_path, _ = QFileDialog.getSaveFileName(self, "Exporter Balance Âgée PDF", f"balance_agee_{pref}.pdf", "PDF (*.pdf)")
+        if not out_path:
+            return
+        s = self.db_manager.get_session()
+        if not s:
+            return
+        try:
+            from compta_avance_engine import generer_balance_agee_compta_pdf
+            generer_balance_agee_compta_pdf(s, self.societe_id, pref, self._ed_date.text().strip(), out_path)
+            styled_info(self, "PDF généré ✅", f"Balance âgée enregistrée :\n{out_path}")
+        finally:
+            s.close()
+
 
 # ══════════════════════════════════════════════════════════════════════════════
 # 5. TABLEAU DES FLUX DE TRÉSORERIE (NCT 01 — TUNISIE)
@@ -840,6 +964,10 @@ class FluxTresorerieNCT01DialogQt(QDialog):
         self._sp_ex.setValue(self.exercice)
         self._sp_ex.valueChanged.connect(self._refresh)
         top.addWidget(self._sp_ex)
+        btn_pdf = QPushButton("📄 Exporter PDF NCT 01")
+        btn_pdf.setStyleSheet(btn_style("#475569"))
+        btn_pdf.clicked.connect(self._export_pdf)
+        top.addWidget(btn_pdf)
         top.addStretch()
         vl.addLayout(top)
 
@@ -903,5 +1031,21 @@ class FluxTresorerieNCT01DialogQt(QDialog):
                     it1.setFont(bold)
                 self._tbl.setItem(i, 0, it0)
                 self._tbl.setItem(i, 1, it1)
+        finally:
+            s.close()
+
+    @Slot()
+    def _export_pdf(self):
+        ex = self._sp_ex.value()
+        out_path, _ = QFileDialog.getSaveFileName(self, "Exporter Flux de Trésorerie NCT 01 PDF", f"flux_tresorerie_nct01_{ex}.pdf", "PDF (*.pdf)")
+        if not out_path:
+            return
+        s = self.db_manager.get_session()
+        if not s:
+            return
+        try:
+            from compta_avance_engine import generer_flux_tresorerie_nct01_pdf
+            generer_flux_tresorerie_nct01_pdf(s, self.societe_id, ex, out_path)
+            styled_info(self, "PDF généré ✅", f"Tableau des Flux de Trésorerie enregistré :\n{out_path}")
         finally:
             s.close()

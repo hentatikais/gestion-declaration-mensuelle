@@ -6,7 +6,7 @@
 #endif
 
 #ifndef AppVersion
-  #define AppVersion "1.0.0-rc.6"
+  #define AppVersion "1.9.0-beta.2"
 #endif
 
 #ifndef SourceDir
@@ -46,13 +46,24 @@ Password=
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "moduleicons"; Description: "Créer les raccourcis par module métier (Commercial, Comptabilité, Paie, Caisse POS, Recouvrement)"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\GestionDeclarations{#AppSuffix}"; Filename: "{app}\GestionDeclarations.exe"; WorkingDir: "{app}"
+Name: "{group}\GestionERP — Hub Modules"; Filename: "{app}\GestionDeclarations.exe"; Parameters: "--hub"; WorkingDir: "{app}"
+Name: "{group}\GestionERP — Commercial & Stock"; Filename: "{app}\GestionDeclarations.exe"; Parameters: "--module=commercial"; WorkingDir: "{app}"
+Name: "{group}\GestionERP — Comptabilité SCE"; Filename: "{app}\GestionDeclarations.exe"; Parameters: "--module=comptabilite"; WorkingDir: "{app}"
+Name: "{group}\GestionERP — Paie & RH"; Filename: "{app}\GestionDeclarations.exe"; Parameters: "--module=paie"; WorkingDir: "{app}"
+Name: "{group}\GestionERP — Caisse POS"; Filename: "{app}\GestionDeclarations.exe"; Parameters: "--pos"; WorkingDir: "{app}"
+Name: "{group}\GestionERP — Recouvrement"; Filename: "{app}\GestionDeclarations.exe"; Parameters: "--module=recouvrement"; WorkingDir: "{app}"
 Name: "{autodesktop}\GestionDeclarations{#AppSuffix}"; Filename: "{app}\GestionDeclarations.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{autodesktop}\GestionERP — Commercial & Stock"; Filename: "{app}\GestionDeclarations.exe"; Parameters: "--module=commercial"; WorkingDir: "{app}"; Tasks: moduleicons
+Name: "{autodesktop}\GestionERP — Comptabilité SCE"; Filename: "{app}\GestionDeclarations.exe"; Parameters: "--module=comptabilite"; WorkingDir: "{app}"; Tasks: moduleicons
+Name: "{autodesktop}\GestionERP — Paie & RH"; Filename: "{app}\GestionDeclarations.exe"; Parameters: "--module=paie"; WorkingDir: "{app}"; Tasks: moduleicons
+Name: "{autodesktop}\GestionERP — Caisse POS"; Filename: "{app}\GestionDeclarations.exe"; Parameters: "--pos"; WorkingDir: "{app}"; Tasks: moduleicons
 
 [Run]
 Filename: "{app}\GestionDeclarations.exe"; Description: "{cm:LaunchProgram,GestionDeclarations}"; Flags: nowait postinstall skipifsilent

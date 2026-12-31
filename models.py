@@ -3523,3 +3523,54 @@ class TauxChangeDevise(Base):
     taux_vers_tnd = Column(Float, nullable=False, default=1.0)
     source = Column(String(60), nullable=True, default='BCT')
     created_at = Column(DateTime, default=datetime.now)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# POS MULTI-SOCIÉTÉS : Articles Intermédiaires / Packs répartis sur 2+ sociétés
+# ══════════════════════════════════════════════════════════════════════════════
+
+class PackMultiSocietes(Base):
+    """Article intermédiaire POS regroupant 2+ articles de 2+ sociétés distinctes.
+
+    À l'encaissement : 1 ticket séparé par société + 1 ticket récapitulatif global.
+    À la synchronisation : 1 Facture + sortie stock + règlement générés dans chaque société.
+    """
+    __tablename__ = 'packs_multi_societes'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'code', name='uq_pack_multi_soc_code'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    code = Column(String(40), nullable=False, index=True)
+    code_barres = Column(String(80), nullable=True, index=True)
+    designation = Column(String(200), nullable=False)
+    categorie = Column(String(80), nullable=False, default='Packs Multi-Sociétés')
+    couleur_pos = Column(String(20), nullable=True, default='#7C3AED')
+    actif = Column(Boolean, nullable=False, default=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+    composants = relationship(
+        "LignePackMultiSocietes",
+        back_populates="pack",
+        cascade="all, delete-orphan",
+        order_by="LignePackMultiSocietes.id",
+    )
+
+
+class LignePackMultiSocietes(Base):
+    """Composant d'un Article Intermédiaire Multi-Sociétés, rattaché à sa propre société & dépôt."""
+    __tablename__ = 'lignes_packs_multi_societes'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    pack_id = Column(Integer, ForeignKey('packs_multi_societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    target_societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    target_depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='SET NULL'), nullable=True)
+    article_id = Column(Integer, ForeignKey('articles.id', ondelete='CASCADE'), nullable=False, index=True)
+    quantite = Column(Float, nullable=False, default=1.0)
+    prix_unitaire_ht = Column(Float, nullable=False, default=0.0)
+    taux_tva = Column(Float, nullable=False, default=19.0)
+    soumis_fodec = Column(Boolean, nullable=False, default=False)
+
+    pack = relationship("PackMultiSocietes", back_populates="composants")

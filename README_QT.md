@@ -1,4 +1,4 @@
-# GestionERP Tunisie — Guide Technique Qt & Build (v1.9.0-beta.1)
+# GestionERP Tunisie — Guide Technique Qt & Build (v1.9.0-beta.2)
 
 > *Identifiant technique Velopack / AppData conservé : `GestionDeclarations` (rétrocompatibilité totale des bases `pgdata` et mises à jour).*
 
@@ -23,9 +23,20 @@ GestionDeclarations_Qt/
 ├── comptabilite_engine.py         ← Moteur SCE (plan comptable, OD DGI/RS/Amort., lettrage, Bilan NCT 01, clôture)
 ├── comptabilite_pdf_qt.py         ← Journal Général PDF, Balance, Grand Livre, Bilan NCT 01 & Excel 4 feuilles
 ├── comptabilite_dialog_qt.py      ← Interface Comptabilité Générale (saisie guidée par journal, brouillard, états)
+├── compta_avance_engine.py        ← Phase 2 Sage 100 : Rapprochement bancaire 532, Analytique, Modèles/Abonnements, Balance Âgée 411/401, Flux NCT 01 + PDF A4
+├── compta_avance_dialogs_qt.py    ← 5 dialogues Qt Comptabilité SCE Avancée (avec ventilation analytique & exports PDF)
+│
+├── # Pack Paie & RH Avancée (Tunisie)
+├── paie_avance_engine.py          ← Phase 3 Sage 100 : Avances/Prêts, STC & Attestations PDF, Virement masse CSV, OD Paie SCE, Contrats RH
+├── paie_avance_dialogs_qt.py      ← Centre Paie & RH Avancé (4 onglets)
 │
 ├── # Pack Gestion Commerciale, Stock, Production & Caisse Tactile (POS)
 ├── commercial_engine.py           ← Cycle Achat/Vente (+ Bon de Retour Client BRV), immuabilité, suspensions TVA/FODEC, sync BC→OF, double visa Prod/Livraison, pont DGI/TEJ
+├── commercial_avance_engine.py    ← Phase 1 Sage 100 : Plafond encours client, Lots/Séries FEFO, Statistiques & Palmarès N/N-1, Abonnements
+├── commercial_avance_dialogs_qt.py← Dialogues Statistiques/Palmarès, Abonnements & Lots/Péremptions FEFO
+├── depots_caisses_dialogs_qt.py   ← Fiches enrichies Dépôts/Magasins (adresse, tél, email, horaires) & Caisses (caissier assigné, plafond espèces, compte SCE)
+├── sage100_finitions_engine.py    ← Phase 4 Sage 100 : Multi-devises BCT, Frais d'approche Import, Kits/Packs BOM, Envoi PDF SMTP
+├── sage100_finitions_dialogs_qt.py← Dialogues Devises/Import, Kits/Packs & Envoi E-mail PDF SMTP
 ├── stock_production_engine.py     ← Multi-dépôts (Réel/Virtuel), CMUP/FIFO/LIFO, Kardex, Bons de Transfert, BOM, OF & MRP
 ├── commercial_pdf_qt.py           ← Modèle de Facture personnalisable pleine page A4 (Logo, RIB, TVA par taux, détail règlements, filigrane), BL, BC, OF, Kardex, Dérogations PDF & Excel
 ├── commercial_dialog_qt.py        ← Interface Gestion Commerciale (panneau latéral + menus Articles/Tarifs/Administration, éditeur modèle facture, détail paiements, recherche/création tiers)

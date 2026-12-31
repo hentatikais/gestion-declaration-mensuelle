@@ -18,6 +18,7 @@ from models import Article, Base, DocumentCommercial, FactureVente, ReglementCom
 from pos_offline_manager import (
     count_pending_tickets,
     enregistrer_ticket_caisse,
+    facturer_ticket_pos_serveur,
     generer_ticket_thermique_pdf,
     get_rapport_z_jour,
     is_server_reachable,
@@ -114,16 +115,38 @@ def test_pos_offline_enregistrement_local_et_synchro_idempotente(tmp_path):
     res2 = sync_pending_tickets(online_db, soc_id, local_db_path=local_pos_db)
     assert res2["synced"] == 0 and res2["pending"] == 0
 
-    # Vérification côté serveur : DocumentCommercial + FactureVente DGI + ReglementCommercial + Stock décrémenté (10 -> 7)
+    # Vérification côté serveur : Ticket POS -> BL validé + ReglementCommercial + Stock décrémenté (10 -> 7)
+    # Pas de FACTURE tant qu'elle n'est pas déclenchée sur le serveur (Back-Office ou POS en ligne)
     s2 = online_db.get_session()
     try:
-        assert s2.query(DocumentCommercial).filter_by(societe_id=soc_id, type_doc="FACTURE", statut="VALIDE").count() == 1
-        assert s2.query(FactureVente).filter_by(societe_id=soc_id).count() == 1
+        assert s2.query(DocumentCommercial).filter_by(societe_id=soc_id, type_doc="BL", statut="VALIDE").count() == 1
+        assert s2.query(DocumentCommercial).filter_by(societe_id=soc_id, type_doc="FACTURE").count() == 0
         assert s2.query(ReglementCommercial).filter_by(societe_id=soc_id, sens="CLIENT").count() == 1
         a1_srv: Any = s2.query(Article).filter_by(societe_id=soc_id, reference="CAF-01").first()
         assert get_stock_article_global(s2, soc_id, int(a1_srv.id))["stock_physique"] == 7.0
     finally:
         s2.close()
+
+    # 5. Facturation HORS-LIGNE strictement refusée
+    import pytest
+    with pytest.raises(ConnectionError, match="hors-ligne"):
+        facturer_ticket_pos_serveur(offline_db, soc_id, tck["ticket_uuid"], local_db_path=local_pos_db)
+
+    # 6. Facturation EN LIGNE (BL -> FACTURE validée + FactureVente DGI + règlement propagé)
+    facs = facturer_ticket_pos_serveur(
+        online_db, soc_id, tck["ticket_uuid"],
+        tiers_nom="Client Facture POS", tiers_mf="1234567/A/M/000", local_db_path=local_pos_db,
+    )
+    assert len(facs) == 1
+    s3 = online_db.get_session()
+    try:
+        assert s3.query(DocumentCommercial).filter_by(societe_id=soc_id, type_doc="FACTURE", statut="VALIDE").count() == 1
+        assert s3.query(FactureVente).filter_by(societe_id=soc_id).count() == 1
+        # Stock ne doit PAS être décrémenté une deuxième fois (reste à 7.0)
+        a1_srv2: Any = s3.query(Article).filter_by(societe_id=soc_id, reference="CAF-01").first()
+        assert get_stock_article_global(s3, soc_id, int(a1_srv2.id))["stock_physique"] == 7.0
+    finally:
+        s3.close()
         eng.dispose()
 
 

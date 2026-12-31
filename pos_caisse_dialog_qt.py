@@ -80,12 +80,17 @@ class PosCaisseDialogQt(QDialog):
         self._panier: list[dict[str, Any]] = []
         self._montant_recu_str: str = ""
         self._last_ticket: Optional[dict[str, Any]] = None
+        self._client_id: Optional[int] = None
+        self._client_nom: str = "Client Comptoir"
+        self._client_mf: str = ""
         bind = get_pos_binding(self.societe_id, local_db_path=self.local_db_path)
         self._depot_id: Optional[int] = bind.get("depot_id")
         self._depot_nom: str = str(bind.get("depot_nom") or "Dépôt Principal")
         self._caisse_id: Optional[int] = bind.get("caisse_id")
         self._caisse_code: str = str(bind.get("caisse_code") or "POS-1")
         self._caisse_nom: str = str(bind.get("caisse_nom") or "Caisse 1")
+        self._plafond_especes: float = 0.0
+        self._auto_bind_assigned_caisse()
 
         self.setWindowTitle(f"🖥️ Caisse Tactile (POS) — {self.societe_nom} [{self._depot_nom} · {self._caisse_nom}]")
         self.resize(1360, 840)
@@ -135,6 +140,13 @@ class PosCaisseDialogQt(QDialog):
         btn_z.setStyleSheet(btn_style(COLORS["warning"]))
         btn_z.clicked.connect(self._show_rapport_z)
         top.addWidget(btn_z)
+
+        btn_fac = QPushButton("📄 Facturer Ticket (A4)")
+        btn_fac.setMinimumHeight(44)
+        btn_fac.setToolTip("Convertir le dernier ticket (BL) en Facture Officielle A4 (connexion serveur requise, impossible hors-ligne)")
+        btn_fac.setStyleSheet(btn_style("#059669"))
+        btn_fac.clicked.connect(self._facturer_dernier_ticket)
+        top.addWidget(btn_fac)
 
         self._btn_bind = QPushButton(f"🏢 {self._depot_nom} · {self._caisse_code}")
         self._btn_bind.setMinimumHeight(44)
@@ -224,6 +236,37 @@ class PosCaisseDialogQt(QDialog):
         tv.addWidget(self._lbl_total_ttc)
         tv.addWidget(self._lbl_recu_monnaie)
         rv.addWidget(tot_box)
+
+        # Bandeau Client nominatif (Ticket de caisse nominatif & Facturation A4)
+        cli_bar = QHBoxLayout()
+        self._lbl_client = QLabel("👤 Client : Client Comptoir")
+        self._lbl_client.setStyleSheet(
+            "font-weight: 700; font-size: 9.5pt; padding: 5px 10px; "
+            "background: #EFF6FF; color: #1E3A8A; border: 1px solid #BFDBFE; border-radius: 6px;"
+        )
+        cli_bar.addWidget(self._lbl_client, 1)
+        b_pick_cli = QPushButton("🔍 Client")
+        b_pick_cli.setMinimumHeight(34)
+        b_pick_cli.setStyleSheet(btn_style(COLORS["primary"]))
+        b_pick_cli.clicked.connect(self._select_client_pos)
+        b_new_cli = QPushButton("➕ Nouveau")
+        b_new_cli.setMinimumHeight(34)
+        b_new_cli.setStyleSheet(btn_style("#0D9488"))
+        b_new_cli.clicked.connect(self._create_client_pos)
+        b_clr_cli = QPushButton("✖")
+        b_clr_cli.setMinimumHeight(34)
+        b_clr_cli.setMaximumWidth(36)
+        b_clr_cli.setToolTip("Revenir à Client Comptoir")
+        b_clr_cli.clicked.connect(self._reset_client_pos)
+        cli_bar.addWidget(b_pick_cli)
+        cli_bar.addWidget(b_new_cli)
+        cli_bar.addWidget(b_clr_cli)
+        rv.addLayout(cli_bar)
+
+        from PySide6.QtWidgets import QCheckBox
+        self._chk_facture_auto = QCheckBox("📄 Facture nominative A4 immédiate (+ Timbre · serveur requis)")
+        self._chk_facture_auto.setStyleSheet("font-weight: 600; color: #065F46; padding: 2px 4px;")
+        rv.addWidget(self._chk_facture_auto)
 
         # Table panier
         self._tbl_panier = QTableWidget(0, 4)
@@ -435,7 +478,7 @@ class PosCaisseDialogQt(QDialog):
                 self._apply_tarif_promo_item(item)
                 self._refresh_panier_ui()
                 return
-        new_item = {
+        new_item: dict[str, Any] = {
             "article_id": art["article_id"],
             "reference": art["reference"],
             "designation": art["designation"],
@@ -446,7 +489,11 @@ class PosCaisseDialogQt(QDialog):
             "soumis_fodec": art["soumis_fodec"],
             "prix_vente_ttc": art["prix_vente_ttc"],
         }
-        self._apply_tarif_promo_item(new_item)
+        if art.get("est_pack_multi") and art.get("composants_multi"):
+            new_item["est_pack_multi"] = True
+            new_item["composants_multi"] = art["composants_multi"]
+        else:
+            self._apply_tarif_promo_item(new_item)
         self._panier.append(new_item)
         self._refresh_panier_ui()
 
@@ -518,6 +565,14 @@ class PosCaisseDialogQt(QDialog):
         if mode_paiement == "Espèces" and recu + 0.005 < tot:
             styled_warning(self, "Montant insuffisant", f"Le montant reçu ({_fmt_dt(recu)} DT) est inférieur au Total TTC ({_fmt_dt(tot)} DT).")
             return
+        if self._chk_facture_auto.isChecked() and not is_server_reachable(self.db_manager):
+            styled_warning(
+                self,
+                "Facturation nominative impossible hors-ligne",
+                "La facturation nominative A4 exige une connexion active au serveur central.\n\n"
+                "Décochez « Facture nominative A4 immédiate » pour encaisser en Ticket de Caisse (BL local).",
+            )
+            return
         try:
             tck = enregistrer_ticket_caisse(
                 self.db_manager,
@@ -526,11 +581,13 @@ class PosCaisseDialogQt(QDialog):
                 mode_paiement=mode_paiement,
                 montant_recu=recu,
                 caissier=self.caissier,
+                client_nom=self._client_nom,
                 local_db_path=self.local_db_path,
                 depot_id=self._depot_id,
                 caisse_id=self._caisse_id,
                 caisse_code=self._caisse_code,
             )
+            tck["client_mf"] = self._client_mf
             self._last_ticket = tck
             self._clear_panier()
             self._reload_tiles()
@@ -538,18 +595,112 @@ class PosCaisseDialogQt(QDialog):
 
             out_pdf = os.path.join(tempfile.gettempdir(), f"{tck['numero_ticket']}.pdf")
             generer_ticket_thermique_pdf(out_pdf, self.societe_nom, self.societe_mf, tck)
-            etat_txt = "Synchronisé avec le serveur ✅" if tck["synced_now"] else f"Enregistré en local 🟠 ({tck['pending_count']} en attente)"
+            etat_txt = "Synchronisé serveur (BL validé) ✅" if tck["synced_now"] else f"Enregistré en local 🟠 ({tck['pending_count']} en attente)"
+
+            fac_resume = ""
+            if self._chk_facture_auto.isChecked():
+                from pos_offline_manager import facturer_ticket_pos_serveur
+                factures = facturer_ticket_pos_serveur(
+                    self.db_manager,
+                    self.societe_id,
+                    str(tck["ticket_uuid"]),
+                    tiers_id=self._client_id,
+                    tiers_nom=self._client_nom,
+                    tiers_mf=self._client_mf,
+                    local_db_path=self.local_db_path,
+                )
+                s_pdf = self.db_manager.get_session()
+                if s_pdf:
+                    try:
+                        from commercial_pdf_qt import generer_document_commercial_pdf
+                        from models import DocumentCommercial, Societe
+                        from sqlalchemy.orm import joinedload
+                        for f_info in factures:
+                            soc_obj: Any = s_pdf.get(Societe, f_info["societe_id"])
+                            doc_obj: Any = (
+                                s_pdf.query(DocumentCommercial)
+                                .options(joinedload(DocumentCommercial.lignes))
+                                .filter_by(id=f_info["doc_id"])
+                                .first()
+                            )
+                            if soc_obj is not None and doc_obj is not None:
+                                p_fac = os.path.join(tempfile.gettempdir(), f"{str(doc_obj.numero).replace('/', '_')}.pdf")
+                                generer_document_commercial_pdf(p_fac, soc_obj, doc_obj)
+                                QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(p_fac)))
+                    finally:
+                        s_pdf.close()
+                fac_resume = "\n\nFacture(s) A4 générée(s) :\n" + "\n".join(
+                    f"• {f['numero']} ({_fmt_dt(f['total_ttc'])} DT)" for f in factures
+                )
+                self._chk_facture_auto.setChecked(False)
+
             styled_info(
                 self,
                 f"Ticket {tck['numero_ticket']} encaissé",
+                f"Client : {self._client_nom}\n"
                 f"Total TTC : {_fmt_dt(tck['total_ttc'])} DT\n"
                 f"Reçu ({mode_paiement}) : {_fmt_dt(tck['montant_recu'])} DT\n"
                 f"Monnaie à rendre : {_fmt_dt(tck['monnaie_rendue'])} DT\n\n"
-                f"Statut : {etat_txt}",
+                f"Statut : {etat_txt}{fac_resume}",
             )
+            if mode_paiement == "Espèces" and self._plafond_especes > 0.005:
+                z_chk = get_rapport_z_jour(self.societe_id, local_db_path=self.local_db_path)
+                esp_jour = float(z_chk["par_mode"].get("Espèces", 0.0))
+                if esp_jour >= self._plafond_especes:
+                    styled_warning(
+                        self,
+                        "⚠️ Plafond espèces caisse atteint",
+                        f"Les encaissements espèces du jour ({_fmt_dt(esp_jour)} DT) atteignent ou dépassent "
+                        f"le plafond configuré pour cette caisse ({_fmt_dt(self._plafond_especes)} DT).\n\n"
+                        "Veuillez effectuer un versement vers la Caisse Principale / Coffre du magasin.",
+                    )
             QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(out_pdf)))
         except Exception as e:
             styled_critical(self, "Erreur encaissement", str(e))
+
+    def _auto_bind_assigned_caisse(self, refresh_only: bool = False) -> None:
+        """Pré-sélectionne la caisse assignée à l'utilisateur connecté et charge son plafond espèces."""
+        if not self.db_manager:
+            return
+        session = self.db_manager.get_session()
+        if not session:
+            return
+        try:
+            from models import CaissePoste, DepotStock
+            c_obj: Any = None
+            if self._caisse_id is not None:
+                c_obj = session.query(CaissePoste).filter_by(id=self._caisse_id, societe_id=self.societe_id).first()
+            elif not refresh_only:
+                uid = None
+                try:
+                    from compat_bridge import get_current_user
+                    cu = get_current_user()
+                    if cu is not None:
+                        uid = getattr(cu, "id", None)
+                except Exception:
+                    uid = None
+                if uid is not None:
+                    c_obj = (
+                        session.query(CaissePoste)
+                        .filter_by(societe_id=self.societe_id, caissier_user_id=int(uid), actif=True)
+                        .order_by(CaissePoste.est_caisse_principale.asc(), CaissePoste.id.asc())
+                        .first()
+                    )
+                    if c_obj is not None:
+                        dep: Any = session.get(DepotStock, c_obj.depot_id)
+                        self._depot_id = int(c_obj.depot_id)
+                        self._depot_nom = str(dep.nom) if dep else self._depot_nom
+                        self._caisse_id = int(c_obj.id)
+                        self._caisse_code = str(c_obj.code)
+                        self._caisse_nom = str(c_obj.nom)
+                        if getattr(c_obj, "caissier_nom", None):
+                            self.caissier = str(c_obj.caissier_nom)
+            if c_obj is not None:
+                self._plafond_especes = float(getattr(c_obj, "plafond_especes", 0.0) or 0.0)
+        except Exception:
+            pass
+        finally:
+            session.close()
 
     @Slot()
     def _choose_depot_caisse(self):
@@ -574,7 +725,8 @@ class PosCaisseDialogQt(QDialog):
                     societe_id=self.societe_id, depot_id=int(dep.id), est_caisse_principale=False, actif=True
                 ).order_by(CaissePoste.id).all()
                 for c in cs:
-                    choices.append((int(dep.id), str(dep.nom), int(c.id), str(c.code), str(c.nom)))
+                    c_lbl = f"{c.nom} [👤 {c.caissier_nom}]" if getattr(c, "caissier_nom", None) else str(c.nom)
+                    choices.append((int(dep.id), str(dep.nom), int(c.id), str(c.code), c_lbl))
             session.commit()
         finally:
             session.close()
@@ -586,11 +738,175 @@ class PosCaisseDialogQt(QDialog):
             return
         did, dnom, cid, ccode, cnom = choices[lbls.index(sel)]
         self._depot_id, self._depot_nom, self._caisse_id, self._caisse_code, self._caisse_nom = did, dnom, cid, ccode, cnom
+        self._auto_bind_assigned_caisse(refresh_only=True)
         save_pos_binding(self.societe_id, did, dnom, cid, ccode, cnom, local_db_path=self.local_db_path)
         self._btn_bind.setText(f"🏢 {dnom} · {ccode}")
         self.setWindowTitle(f"🖥️ Caisse Tactile (POS) — {self.societe_nom} [{dnom} · {cnom}]")
         refresh_local_catalog(self.db_manager, self.societe_id, local_db_path=self.local_db_path, depot_id=did)
         self._reload_categories_and_tiles()
+
+    def _update_client_label(self) -> None:
+        mf_s = f" ({self._client_mf})" if self._client_mf else ""
+        self._lbl_client.setText(f"👤 Client : {self._client_nom}{mf_s}")
+
+    @Slot()
+    def _reset_client_pos(self):
+        self._client_id = None
+        self._client_nom = "Client Comptoir"
+        self._client_mf = ""
+        self._update_client_label()
+
+    @Slot()
+    def _select_client_pos(self):
+        from PySide6.QtWidgets import QInputDialog
+        if not is_server_reachable(self.db_manager):
+            nom, ok = QInputDialog.getText(self, "Client (Mode Hors-Ligne)", "Nom du client pour le ticket :", text=self._client_nom)
+            if ok and nom.strip():
+                self._client_id = None
+                self._client_nom = nom.strip()
+                self._client_mf = ""
+                self._update_client_label()
+            return
+        choices: list[tuple[Optional[int], str, str]] = [(None, "Client Comptoir", "")]
+        session = self.db_manager.get_session()
+        if session:
+            try:
+                from models import Tiers
+                clis: list[Any] = session.query(Tiers).filter(Tiers.is_client.is_(True)).order_by(Tiers.nom).limit(400).all()
+                for c in clis:
+                    choices.append((int(c.id), str(c.nom or ""), str(getattr(c, "identifiant_fiscal", None) or "")))
+            finally:
+                session.close()
+        lbls = [f"{n} ({m})" if m else n for _i, n, m in choices]
+        sel, ok = QInputDialog.getItem(self, "🔍 Sélectionner un Client", "Client :", lbls, 0, False)
+        if ok:
+            self._client_id, self._client_nom, self._client_mf = choices[lbls.index(sel)]
+            self._update_client_label()
+
+    @Slot()
+    def _create_client_pos(self):
+        from PySide6.QtWidgets import QInputDialog
+        if not is_server_reachable(self.db_manager):
+            styled_warning(self, "Serveur requis", "La création d'une fiche client en base exige une connexion active au serveur.")
+            return
+        nom, ok1 = QInputDialog.getText(self, "➕ Nouveau Client", "Nom / Raison sociale * :")
+        if not ok1 or not nom.strip():
+            return
+        mf, ok2 = QInputDialog.getText(self, "➕ Nouveau Client", "Matricule Fiscal (optionnel) :")
+        if not ok2:
+            return
+        session = self.db_manager.get_session()
+        if not session:
+            return
+        try:
+            from models import Tiers
+            t: Any = Tiers(
+                societe_id=self.societe_id,
+                type_tiers="CLIENT",
+                is_client=True,
+                nom=nom.strip(),
+                identifiant_fiscal=mf.strip() or None,
+            )
+            session.add(t)
+            session.commit()
+            self._client_id = int(t.id)
+            self._client_nom = str(t.nom)
+            self._client_mf = str(t.identifiant_fiscal or "")
+            self._update_client_label()
+            styled_info(self, "Client créé ✅", f"Client « {self._client_nom} » sélectionné pour ce ticket.")
+        except Exception as e:
+            session.rollback()
+            styled_warning(self, "Création client impossible", str(e))
+        finally:
+            session.close()
+
+    @Slot()
+    def _facturer_dernier_ticket(self):
+        """Convertit le dernier ticket encaissé (BL) en Facture Officielle A4 (serveur obligatoire)."""
+        from PySide6.QtWidgets import QInputDialog
+        if not is_server_reachable(self.db_manager):
+            styled_warning(
+                self,
+                "Facturation impossible hors-ligne",
+                "La facturation officielle nécessite une connexion active au serveur central "
+                "(impossible en mode local hors-ligne).\n\n"
+                "Votre ticket est conservé en Bon de Livraison et pourra être facturé dès le retour "
+                "du réseau ou depuis le Back-Office (Gestion Commerciale → Ventes).",
+            )
+            return
+        if not self._last_ticket or not self._last_ticket.get("ticket_uuid"):
+            styled_warning(self, "Aucun ticket récent", "Encaissez d'abord un ticket de caisse avant de le facturer.")
+            return
+
+        # Choix du client (ou Client Comptoir) depuis la base serveur
+        tiers_choices: list[tuple[Optional[int], str, str]] = [(None, "Client Comptoir", "")]
+        session = self.db_manager.get_session()
+        if session:
+            try:
+                from models import Tiers
+                clis: list[Any] = (
+                    session.query(Tiers)
+                    .filter(Tiers.is_client.is_(True))
+                    .order_by(Tiers.nom)
+                    .limit(300)
+                    .all()
+                )
+                for c in clis:
+                    mf = str(getattr(c, "identifiant_fiscal", None) or "")
+                    tiers_choices.append((int(c.id), str(c.nom or ""), mf))
+            finally:
+                session.close()
+
+        lbls = [f"{nom} ({mf})" if mf else nom for _tid, nom, mf in tiers_choices]
+        sel, ok = QInputDialog.getItem(
+            self,
+            "📄 Facturer le Ticket (BL → Facture A4)",
+            f"Ticket {self._last_ticket.get('numero_ticket', '')} — Choisissez le client :",
+            lbls, 0, False,
+        )
+        if not ok:
+            return
+        tid, tnom, tmf = tiers_choices[lbls.index(sel)]
+
+        try:
+            from pos_offline_manager import facturer_ticket_pos_serveur
+            factures = facturer_ticket_pos_serveur(
+                self.db_manager,
+                self.societe_id,
+                str(self._last_ticket["ticket_uuid"]),
+                tiers_id=tid,
+                tiers_nom=tnom,
+                tiers_mf=tmf,
+                local_db_path=self.local_db_path,
+            )
+            # Générer et ouvrir le(s) PDF Facture A4
+            s_pdf = self.db_manager.get_session()
+            opened: list[str] = []
+            if s_pdf:
+                try:
+                    from commercial_pdf_qt import generer_document_commercial_pdf
+                    from models import DocumentCommercial, Societe
+                    from sqlalchemy.orm import joinedload
+                    for f_info in factures:
+                        soc_obj: Any = s_pdf.get(Societe, f_info["societe_id"])
+                        doc_obj: Any = (
+                            s_pdf.query(DocumentCommercial)
+                            .options(joinedload(DocumentCommercial.lignes))
+                            .filter_by(id=f_info["doc_id"])
+                            .first()
+                        )
+                        if soc_obj is not None and doc_obj is not None:
+                            out_p = os.path.join(tempfile.gettempdir(), f"{str(doc_obj.numero).replace('/', '_')}.pdf")
+                            generer_document_commercial_pdf(out_p, soc_obj, doc_obj)
+                            opened.append(out_p)
+                            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(out_p)))
+                finally:
+                    s_pdf.close()
+
+            resume = "\n".join(f"• {f['numero']} — {f['tiers_nom']} : {_fmt_dt(f['total_ttc'])} DT" for f in factures)
+            styled_info(self, "Facturation réussie ✅", f"{len(factures)} Facture(s) officielle(s) générée(s) :\n\n{resume}")
+        except Exception as e:
+            styled_critical(self, "Erreur facturation", str(e))
 
     @Slot()
     def _cloturer_recette_caisse(self):

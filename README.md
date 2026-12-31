@@ -1,4 +1,4 @@
-# 🏢 GestionERP Tunisie v1.9.0-beta.1 (Édition Qt)
+# 🏢 GestionERP Tunisie v1.9.0-beta.2 (Édition Qt)
 
 > **Suite ERP complète conforme à la réglementation tunisienne : Fiscalité DGI, Comptabilité Générale (SCE), Gestion Commerciale, Stock & Production, Caisse Tactile (POS) hors-ligne, Paie & RH, Moyens de paiement et Recouvrement.** *(Anciennement GestionDéclarations — identifiant technique `GestionDeclarations` conservé pour la compatibilité des bases et mises à jour Velopack.)*
 
@@ -12,13 +12,19 @@
 - **Stock multi-magasins & Valorisation** : Familles & sous-familles avec héritage TVA, fiche article enrichie (image, marque, description), stock **Réel / Réservé / En commande / En transit / Virtuel** par magasin et global, valorisation **CMUP / FIFO / LIFO**, **Kardex PDF**, **Bons de Transfert inter-magasins**, **Pièces jointes par ligne d'article + Scan WIA multi-pages PDF**.
 - **Production (BOM / OF) & Contrôles industriels** : lancement direct d'OF depuis un BC validé (+ Fiche Atelier PDF), **synchronisation automatique BC → OF** après modification, workflow d'autorisation **Commercial → Responsable Production** (avec protection du reliquat non livré sur BC `PARTIEL`), et **blocage lancement production** (< 30 % payé) & **livraison BL** (< 100 % payé) sauf **Double Visa Commercial + Direction Financière** (+ PDF officiel).
 - **Tarifs, Commerciaux, Suspensions & Modèle de Facture** : Listes de prix (paliers quantité, VIP) & Promotions, Souches/préfixes par Magasin/Caisse/Nature, Commerciaux & Commissions, Suspensions TVA/FODEC avec contrôle de validité, recherche/création directe de Client depuis le document commercial, et **Éditeur de Modèle de Facture PDF** (Logo, couleur, styles Moderne/Classique/Compact, pleine page A4, récapitulatif TVA par taux, tableau du détail des règlements, RIB, filigrane).
+- **Commercial Avancé (Parité Sage 100)** : **Plafond d'encours client bloquant** (avec dérogation Double Visa `DEPASSEMENT_ENCOURS`), **Traçabilité Lots & Numéros de série** (sortie FEFO & alertes péremption), **Statistiques Commerciales & Palmarès N/N-1 (+ PDF)**, **Abonnements & Facturation récurrente**, **Multi-devises (BCT → TND) & Calculateur Frais d'approche Import**, **Kits / Packs Commerciaux (BOM)** et **Envoi direct de PDF par E-mail (SMTP)**.
+- **Dépôts, Magasins & Caisses enrichis** : fiches magasins complètes (adresse, ville, CP, téléphone, e-mail, responsable, horaires, établissement MF), caisses avec **caissier assigné**, emplacement, imprimante ticket, compte SCE `540xxx`, plafond espèces, et ajout direct de caisses depuis la fiche magasin.
 
 ### 🖥️ Caisse Tactile (POS) Hors-Ligne & Liquidité Multi-Magasins
-- **Caisse Tactile plein écran (`--pos`)** pour PC distants avec cache SQLite local offline-first, synchronisation automatique idempotente, ticket 80 mm et Rapport Z.
+- **Caisse Tactile plein écran (`--pos`)** pour PC distants avec cache SQLite local offline-first, pré-sélection automatique de la caisse assignée au caissier connecté, alerte dépassement plafond espèces, synchronisation automatique idempotente, ticket 80 mm et Rapport Z.
 - **Liquidité multi-magasins / multi-caisses** : versement des caisses POS vers la **Caisse Principale du dépôt** ou la Banque, avec **validation obligatoire de la Direction Financière** pour clôturer chaque recette.
 
 ### 📚 Comptabilité Générale (SCE Tunisie — NCT 01)
 - Plan comptable SCE tunisien, journaux auxiliaires, génération automatique des OD (Achats, Ventes, Règlements, RS/TEJ, Paie, Amortissements, Remises en Banque), brouillard, extourne, lettrage/délettrage, **Journal Général**, **Grand Livre**, **Balance 6 colonnes**, **Bilan SCE (Actif / Passif)**, clôture d'exercice & à-nouveaux, exports PDF & Excel 4 feuilles.
+- **Comptabilité SCE Avancée (Parité Sage 100)** : **Rapprochement Bancaire (532xxx)** (import CSV, pointage auto/manuel, État PDF), **Comptabilité Analytique** (Axes, Sections, Budgets, Ventilations % 6xx/7xx), **Modèles d'Écritures & Abonnements Comptables**, **Balance Âgée Comptable (411/401 + PDF)** et **Tableau des Flux de Trésorerie (NCT 01 + PDF)**.
+
+### 💼 Paie & RH Avancée (Tunisie)
+- **Avances & Prêts au personnel** avec échéancier mensuel automatique, **Solde de Tout Compte (STC) & Attestations RH PDF** (Travail, Salaire, Reçu STC), **Virement de Masse Salaires (CSV bancaire RIB)**, **OD Comptable Automatique de Paie (Journal `PAIE`)**, et **Suivi Contrats RH (CDI/CDD/SIVP/Karama)** avec alertes fin de contrat et période d'essai.
 
 ### ⚖️ Module Recouvrement & Contentieux (Tunisie — Loi n° 2024-41)
 - Suivi des créances, chèques impayés (CNP/ANR, préavis BCT 7 j, prescriptions), traites impayées (Protêt, Injonction), workflow guidé 6 étapes, intérêts légaux BCT, échéanciers, relances FR/AR, remises huissier/avocat et Balance âgée Excel.
