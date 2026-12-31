@@ -175,6 +175,12 @@ _TAB_CLASS_HINTS: tuple[tuple[str, str], ...] = (
 )
 
 _FEATURE_CLASS_HINTS: tuple[tuple[str, str], ...] = (
+    ("recouvrement", "recouvrement"),
+    ("comptabilite", "comptabilite"),
+    ("saisieod", "comptabilite"),
+    ("commercial", "commercial"),
+    ("ordre_fabrication", "commercial"),
+    ("ordrefabrication", "commercial"),
     ("reglement", "reglements"),
     ("contratlocation", "reglements"),
     ("echeancierloyer", "reglements"),
@@ -253,29 +259,51 @@ def require_write(
 
 
 def require_feature(feature_id: str, parent_widget=None, write: bool = False) -> bool:
-    """Vérifie que l'utilisateur connecté a accès (et écriture si `write=True`) au module `feature_id`."""
+    """Vérifie que le pack contenant `feature_id` est activé et que l'utilisateur connecté a accès au module."""
+    from packs_manager import get_pack_for_feature, get_pack_label, is_feature_enabled_by_packs
+    if not is_feature_enabled_by_packs(feature_id):
+        pack_lbl = get_pack_label(get_pack_for_feature(feature_id))
+        if parent_widget is not None:
+            try:
+                from msgbox_qt import styled_warning
+                styled_warning(
+                    parent_widget, "Module non activé",
+                    f"Ce module appartient au « {pack_lbl} » qui n'est pas activé.\n\n"
+                    "Activez-le depuis Administration → 📦 Packs & Modules activés…"
+                )
+            except Exception:
+                logger.warning(f"require_feature: pack désactivé ({feature_id})")
+        else:
+            logger.warning(f"require_feature: pack désactivé ({feature_id})")
+        return False
     from permissions_manager import ACCESS_NONE, ACCESS_RW, get_feature_access
     level = get_feature_access(get_current_user(), feature_id)
     if level == ACCESS_NONE:
-        try:
-            from msgbox_qt import styled_warning
-            styled_warning(
-                parent_widget, "Accès refusé",
-                "Vous n'avez pas les droits d'accès à ce module.\n"
-                "Contactez votre administrateur."
-            )
-        except Exception:
+        if parent_widget is not None:
+            try:
+                from msgbox_qt import styled_warning
+                styled_warning(
+                    parent_widget, "Accès refusé",
+                    "Vous n'avez pas les droits d'accès à ce module.\n"
+                    "Contactez votre administrateur."
+                )
+            except Exception:
+                logger.warning(f"require_feature: accès refusé ({feature_id})")
+        else:
             logger.warning(f"require_feature: accès refusé ({feature_id})")
         return False
     if write and level != ACCESS_RW:
-        try:
-            from msgbox_qt import styled_warning
-            styled_warning(
-                parent_widget, "Accès refusé — Lecture seule",
-                "Vous disposez uniquement d'un accès en lecture seule sur ce module.\n"
-                "Contactez votre administrateur."
-            )
-        except Exception:
+        if parent_widget is not None:
+            try:
+                from msgbox_qt import styled_warning
+                styled_warning(
+                    parent_widget, "Accès refusé — Lecture seule",
+                    "Vous disposez uniquement d'un accès en lecture seule sur ce module.\n"
+                    "Contactez votre administrateur."
+                )
+            except Exception:
+                logger.warning(f"require_feature: écriture refusée ({feature_id})")
+        else:
             logger.warning(f"require_feature: écriture refusée ({feature_id})")
         return False
     return True

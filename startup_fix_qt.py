@@ -819,45 +819,105 @@ def main():
     # Barre d'actions du workflow
     _setup_workflow_bar(main_win, legacy_db, current_user)
 
-    # Afficher la fenêtre principale maximisée et au premier plan après fermeture du login
-    main_win.setWindowState(
-        (main_win.windowState() & ~Qt.WindowState.WindowMinimized)
-        | Qt.WindowState.WindowMaximized
-        | Qt.WindowState.WindowActive
+    # Routage optionnel vers une interface dédiée par module (--hub / --module=<id> / --pos ou choix au login)
+    from module_launchers_qt import (
+        ModuleHubDialogQt,
+        ModuleShellWindowQt,
+        can_user_access_module,
+        parse_cli_module_arg,
     )
-    main_win.showMaximized()
-    main_win.raise_()
-    main_win.activateWindow()
+    _open_hub, _target_mod = parse_cli_module_arg(sys.argv[1:])
+    _login_mod = getattr(login_dlg, "selected_module_id", "complet") or "complet"
+    if not _open_hub and not _target_mod:
+        if _login_mod == "hub":
+            _open_hub = True
+        elif _login_mod != "complet":
+            _target_mod = _login_mod
 
-    def _force_foreground():
-        try:
-            if not main_win.isMaximized():
-                main_win.showMaximized()
+    _login_mod = getattr(login_dlg, "selected_module_id", "complet") or "complet"
+    if not _open_hub and not _target_mod:
+        if _login_mod == "hub":
+            _open_hub = True
+        elif _login_mod != "complet":
+            _target_mod = _login_mod
+
+    if _open_hub and not _target_mod:
+        _hub_dlg = ModuleHubDialogQt(None, current_user=current_user)
+        if _hub_dlg.exec() == QDialog.DialogCode.Accepted and _hub_dlg.selected_module_id:
+            _target_mod = _hub_dlg.selected_module_id
+
+    if _target_mod and _target_mod not in ("complet", "fiscalite"):
+        _ok_mod, _err_mod = can_user_access_module(current_user, _target_mod)
+        if not _ok_mod:
+            from msgbox_qt import styled_warning as _sw_mod
+            _sw_mod(None, "Accès refusé au module", _err_mod)
+            _target_mod = None
+
+    if _target_mod and _target_mod not in ("complet", "fiscalite"):
+        _ok_mod, _err_mod = can_user_access_module(current_user, _target_mod)
+        if not _ok_mod:
+            from msgbox_qt import styled_warning as _sw_mod
+            _sw_mod(None, "Accès refusé au module", _err_mod)
+            _target_mod = None
+
+    _active_shell = None
+    if _target_mod and _target_mod not in ("complet", "fiscalite"):
+        def _back_to_common(_mid: str):
+            main_win.showMaximized()
             main_win.raise_()
             main_win.activateWindow()
-            if sys.platform == "win32":
-                import ctypes
-                hwnd = main_win.winId()
-                user32 = ctypes.windll.user32
-                SW_SHOWMAXIMIZED = 3
-                user32.ShowWindow(hwnd, SW_SHOWMAXIMIZED)
-                # Contourner le verrou de premier plan Windows après fermeture du dialogue de login
-                if not main_win.isActiveWindow():
-                    fg_hwnd = user32.GetForegroundWindow()
-                    cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
-                    fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
-                    if fg_tid and fg_tid != cur_tid:
-                        user32.AttachThreadInput(fg_tid, cur_tid, True)
-                        user32.SetForegroundWindow(hwnd)
-                        user32.BringWindowToTop(hwnd)
-                        user32.AttachThreadInput(fg_tid, cur_tid, False)
-                    else:
-                        user32.SetForegroundWindow(hwnd)
-        except Exception:
-            pass
 
-    QTimer.singleShot(0, _force_foreground)
-    main_win.show_status(f"Bienvenue {getattr(current_user, 'username', 'visiteur')}", 3000)
+        _active_shell = ModuleShellWindowQt(
+            module_id=_target_mod,
+            db_manager=legacy_db,
+            current_user=current_user,
+            societe_id=main_win._get_active_societe_id(),
+            on_switch_module=_back_to_common,
+        )
+        _active_shell.showMaximized()
+        _active_shell.raise_()
+        _active_shell.activateWindow()
+        # Garder une référence sur l'app pour éviter le garbage collection
+        app._active_module_shell = _active_shell  # type: ignore[attr-defined]
+    else:
+        # Afficher la fenêtre principale maximisée et au premier plan après fermeture du login
+        main_win.setWindowState(
+            (main_win.windowState() & ~Qt.WindowState.WindowMinimized)
+            | Qt.WindowState.WindowMaximized
+            | Qt.WindowState.WindowActive
+        )
+        main_win.showMaximized()
+        main_win.raise_()
+        main_win.activateWindow()
+
+        def _force_foreground():
+            try:
+                if not main_win.isMaximized():
+                    main_win.showMaximized()
+                main_win.raise_()
+                main_win.activateWindow()
+                if sys.platform == "win32":
+                    import ctypes
+                    hwnd = main_win.winId()
+                    user32 = ctypes.windll.user32
+                    SW_SHOWMAXIMIZED = 3
+                    user32.ShowWindow(hwnd, SW_SHOWMAXIMIZED)
+                    if not main_win.isActiveWindow():
+                        fg_hwnd = user32.GetForegroundWindow()
+                        cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
+                        fg_tid = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+                        if fg_tid and fg_tid != cur_tid:
+                            user32.AttachThreadInput(fg_tid, cur_tid, True)
+                            user32.SetForegroundWindow(hwnd)
+                            user32.BringWindowToTop(hwnd)
+                            user32.AttachThreadInput(fg_tid, cur_tid, False)
+                        else:
+                            user32.SetForegroundWindow(hwnd)
+            except Exception:
+                pass
+
+        QTimer.singleShot(0, _force_foreground)
+        main_win.show_status(f"Bienvenue {getattr(current_user, 'username', 'visiteur')}", 3000)
 
     # Vérification silencieuse des mises à jour Velopack en arrière-plan (si activée et installée)
     try:

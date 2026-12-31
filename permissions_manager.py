@@ -66,6 +66,12 @@ ALL_FEATURES: list[tuple[str, str]] = [
     ("tiers",               "👥 Tiers / Bénéficiaires"),
     ("reglements",          "💳 Règlements & Paiements"),
     ("impression_paiement", "🖨️ Impression Chèques / Traites / Virements"),
+    ("recouvrement",        "⚖️ Recouvrement & Contentieux"),
+    ("comptabilite",        "📚 Comptabilité Générale (SCE)"),
+    ("commercial",          "🛒 Gestion Commerciale, Stock & Production"),
+    ("commercial_accorder_derogation_prod", "🛒 Commercial : Accord dérogation lancement production"),
+    ("production_autoriser_modif_bc", "🏭 Production : Autoriser modif BC avec OF"),
+    ("direction_financiere_valider_caisse", "🏦 Direction Financière : Valider caisses & banque"),
     ("paie",                "💼 Paie & Salaires"),
     ("export_tej",    "📤 Export / Import TEJ"),
     ("etat_resultat", "📑 État de résultat & Bilan"),
@@ -79,7 +85,12 @@ ALL_FEATURES: list[tuple[str, str]] = [
 ALL_FEATURE_IDS: list[str] = [fid for fid, _ in ALL_FEATURES]
 
 # Fonctionnalités opt-in : refusées par défaut pour les non-admins sauf si explicitement accordées
-_OPT_IN_FEATURES: frozenset[str] = frozenset({"audit_journal"})
+_OPT_IN_FEATURES: frozenset[str] = frozenset({
+    "audit_journal",
+    "commercial_accorder_derogation_prod",
+    "production_autoriser_modif_bc",
+    "direction_financiere_valider_caisse",
+})
 
 # Profils prédéfinis pour configuration rapide en 1 clic
 PERMISSION_PROFILES: dict[str, dict[str, Any]] = {
@@ -98,8 +109,41 @@ PERMISSION_PROFILES: dict[str, dict[str, Any]] = {
         "tab_levels": _make_levels(ALL_TAB_IDS, rw_ids=ALL_TAB_IDS),
         "feature_levels": _make_levels(
             ALL_FEATURE_IDS,
-            rw_ids=["tiers", "reglements", "impression_paiement", "paie", "export_tej", "etat_resultat", "irpp_is"],
-            ro_ids=["dashboard"],
+            rw_ids=["tiers", "reglements", "impression_paiement", "recouvrement", "comptabilite", "paie", "export_tej", "etat_resultat", "irpp_is"],
+            ro_ids=["dashboard", "commercial"],
+        ),
+    },
+    "Commercial": {
+        "read_only": False,
+        "all_societes": True,
+        "tab_levels": _make_levels(ALL_TAB_IDS, ro_ids=["societes"]),
+        "feature_levels": _make_levels(
+            ALL_FEATURE_IDS,
+            rw_ids=["commercial", "commercial_accorder_derogation_prod", "tiers"],
+            ro_ids=["recouvrement", "reglements"],
+        ),
+    },
+    "Responsable Production": {
+        "read_only": False,
+        "all_societes": True,
+        "tab_levels": _make_levels(ALL_TAB_IDS, ro_ids=["societes"]),
+        "feature_levels": _make_levels(
+            ALL_FEATURE_IDS,
+            rw_ids=["commercial", "production_autoriser_modif_bc"],
+            ro_ids=["tiers"],
+        ),
+    },
+    "Direction Financière / Financier": {
+        "read_only": False,
+        "all_societes": True,
+        "tab_levels": _make_levels(ALL_TAB_IDS, ro_ids=["societes", "factures", "recap"]),
+        "feature_levels": _make_levels(
+            ALL_FEATURE_IDS,
+            rw_ids=[
+                "tiers", "reglements", "impression_paiement", "recouvrement",
+                "direction_financiere_valider_caisse", "dashboard", "etat_resultat", "irpp_is",
+            ],
+            ro_ids=["commercial", "comptabilite"],
         ),
     },
     "Facturation uniquement": {
@@ -283,6 +327,46 @@ def can_view_all_audit_transactions(user: Any) -> bool:
     if user is None or is_guest(user):
         return False
     return get_feature_access(user, "audit_journal") != ACCESS_NONE
+
+
+def can_authorize_modif_bc_production(user: Any) -> bool:
+    """Retourne True si l'utilisateur peut autoriser/refuser une demande de modification de BC avec OF actif
+    (administrateur ou droit opt-in 'production_autoriser_modif_bc' en Lecture/Écriture)."""
+    if is_admin_user(user):
+        return True
+    if user is None:
+        return True
+    if is_guest(user):
+        return False
+    return can_write_feature(user, "production_autoriser_modif_bc")
+
+
+def can_validate_caisse_direction_financiere(user: Any) -> bool:
+    """Retourne True si l'utilisateur peut valider/rejeter une clôture de caisse ou verser la Caisse Principale en Banque
+    (administrateur ou droit opt-in 'direction_financiere_valider_caisse' en Lecture/Écriture)."""
+    if is_admin_user(user):
+        return True
+    if user is None:
+        return True
+    if is_guest(user):
+        return False
+    return can_write_feature(user, "direction_financiere_valider_caisse")
+
+
+def can_approve_derogation_prod_commercial(user: Any) -> bool:
+    """Retourne True si l'utilisateur peut donner le Visa Commercial sur une dérogation de lancement production."""
+    if is_admin_user(user):
+        return True
+    if user is None:
+        return True
+    if is_guest(user):
+        return False
+    return can_write_feature(user, "commercial_accorder_derogation_prod")
+
+
+def can_approve_derogation_prod_financier(user: Any) -> bool:
+    """Retourne True si l'utilisateur peut donner le Visa Financier sur une dérogation de lancement production."""
+    return can_validate_caisse_direction_financiere(user)
 
 
 def can_write_feature(user: Any, feature_id: str) -> bool:

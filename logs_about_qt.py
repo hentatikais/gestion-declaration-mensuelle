@@ -283,9 +283,10 @@ class AboutDialog(QDialog):
         tr = self._tr
 
         try:
-            from constants import APP_VERSION
+            from constants import APP_NAME, APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-rc.6"
+            APP_NAME = "GestionERP Tunisie"
+            APP_VERSION = "1.9.0-beta.1"
         try:
             import PySide6
             qt_ver = PySide6.__version__
@@ -337,7 +338,7 @@ class AboutDialog(QDialog):
             upd_status = f"v{APP_VERSION}"
 
         rows = [
-            (tr("Version"), f"GestionDéclarations v{APP_VERSION}"),
+            (tr("Version"), f"{APP_NAME} v{APP_VERSION}"),
             (tr("Mises à jour (Velopack)"), upd_status),
             (tr("Moteur base de données"), db_info),
             (tr("Mode d'exécution"), run_mode),
@@ -358,9 +359,10 @@ class AboutDialog(QDialog):
 
         tr = self._tr
         try:
-            from constants import APP_VERSION
+            from constants import APP_NAME, APP_VERSION
         except Exception:
-            APP_VERSION = "1.0.0-rc.6"
+            APP_NAME = "GestionERP Tunisie"
+            APP_VERSION = "1.9.0-beta.1"
 
         vl = QVBoxLayout(self)
         vl.setSpacing(12)
@@ -447,33 +449,33 @@ class AboutDialog(QDialog):
             "border: none; font-size: 9.5pt;"
         )
         pres_view.setHtml(
-            f"<p><b>GestionDéclarations v{APP_VERSION}</b> — {tr('Solution complète de gestion des déclarations fiscales mensuelles conforme à la réglementation tunisienne (DGI).')}</p>"
+            f"<p><b>{APP_NAME} v{APP_VERSION}</b> — {tr('Suite ERP complète conforme à la réglementation tunisienne : Fiscalité DGI, Comptabilité Générale SCE, Gestion Commerciale, Stock & Production, Caisse Tactile POS hors-ligne, Paie & RH et Recouvrement.')}</p>"
             f"<p><b>{tr('Modules inclus :')}</b></p>"
             "<ul>"
-            f"<li>{tr('Déclarations mensuelles : TVA, Retenues à la source (49 codes DGI), TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA (FODEC), Timbre fiscal')}</li>"
-            f"<li>{tr('Factures Achats / Ventes, Avoirs, Rattachement N-1 & suivi des règlements avec déduction RS')}</li>"
-            f"<li>{tr('Plateforme TEJ : Export XML DGI, Import XML/Excel, Tableau de bord & Rapprochement automatique')}</li>"
-            f"<li>{tr('Fichier Tiers complet : CIN 8 chiffres, MAJ depuis TEJ, détection/fusion de doublons, renumérotation atomique')}</li>"
-            f"<li>{tr('Contrats de location & historique des augmentations de loyer')}</li>"
-            f"<li>{tr('Pilotage : Tableau de bord annuel, Calendrier des échéances fiscales (PM/PP), Comparaison N vs N-1, Recherche globale')}</li>"
-            f"<li>{tr('Exports officiels : PDF DGI, Déclaration Employeur, Sage 100, Excel & Sauvegarde complète (.gdbackup)')}</li>"
+            f"<li>{tr('Gestion Commerciale, Stock & Production : Devis → BC → BL/BR → Facture → Avoir & Bon de Retour Client, Stock multi-magasins (Réel/Virtuel), CMUP/FIFO/LIFO, Kardex, Transferts, BOM & OF, Tarifs/Promotions, Commerciaux/Commissions, Remises en Banque, Modèle de Facture personnalisable & Scan WIA')}</li>"
+            f"<li>{tr('Caisse Tactile (POS) & Liquidité : fonctionnement hors-ligne SQLite, synchro auto, caisses POS → Caisse Principale → Validation Direction Financière')}</li>"
+            f"<li>{tr('Comptabilité Générale (SCE Tunisie) : plan comptable NCT 01, OD automatiques DGI/RS/Amort., lettrage, Journal, Grand Livre, Balance 6 colonnes, Bilan SCE & clôture d’exercice')}</li>"
+            f"<li>{tr('Déclarations mensuelles DGI & TEJ : TVA, Retenues à la source (49 codes), TFP, FOPROLOS, TCL (350 municipalités), DC, FODEC, Timbre, Export/Import XML TEJ')}</li>"
+            f"<li>{tr('Paie & RH (CNSS · IRPP · CSS), Recouvrement & Contentieux (Loi n° 2024-41), Moyens de paiement (Chèques, Traites IORT, Virements) & Contrats de location')}</li>"
+            f"<li>{tr('Interfaces dédiées par module + 4 rôles RBAC métier (Commercial, Responsable Production, Direction Financière, Comptable) & Sauvegarde intégrale (.gdbackup)')}</li>"
             "</ul>"
         )
         pl.addWidget(pres_view)
         tabs.addTab(tab_pres, tr("📌 Présentation"))
 
-        # Onglet 2 : Nouveautés v1.0.0-rc.6
+        # Onglet 2 : Nouveautés v1.9.0-beta.1
         tab_news = QWidget()
         nl = QVBoxLayout(tab_news)
         nl.setContentsMargins(12, 12, 12, 12)
         news_view = QTextBrowser()
         news_view.setStyleSheet(pres_view.styleSheet())
         news_view.setHtml(
-            f"<p><b>{tr('Nouveautés principales de la version 1.0.0-rc.6 :')}</b></p>"
+            f"<p><b>{tr('Nouveautés principales de la version 1.9.0-beta.1 :')}</b></p>"
             "<ul>"
-            f"<li><b>{tr('Module Recouvrement & Contentieux Complet (Tunisie)')}</b> — {tr('Gestion complète des créances, chèques impayés (Loi n° 2024-41, CNP/ANR vs Papillon de rejet, préavis BCT 7 j, prescriptions), traites impayées (Protêt, Injonction), workflow guidé 6 étapes cliquables, intérêts légaux BCT (8 %/an), multi-paiements, annulation titre par titre, échéanciers & rupture d’accord, relances WhatsApp/SMS/E-mail FR/AR, attestations FR/AR/Bilingue, inventaire physique 7 chiffres, remises en caisse, export Excel Balance âgée et audit 1 clic.')}</li>"
-            f"<li><b>{tr('Palette globale Ctrl+K, Alertes Accueil & Ergonomie Saisie')}</b> — {tr('Recherche globale rapide Ctrl+K sur toute l’application (Factures, Tiers, Salariés, Loyers, Recouvrement), badge proactif d’alertes Recouvrement dans la barre d’état, et effacement automatique du 0,000 à la saisie des montants (MoneySpinBox).')}</li>"
-            f"<li><b>{tr('Fiabilité, CI & Qualité Continue')}</b> — {tr('Compatibilité pypdf 7.0.0, contre-audit complet (17 points corrigés), permissions granulaires et plus de 380 tests automatisés verts.')}</li>"
+            f"<li><b>{tr('Pack Gestion Commerciale, Stock & Production complet')}</b> — {tr('Cycle Achat/Vente intégral (Devis → BC → BL/BR → Facture → Avoir + Bon de Retour Client BRV), CMUP/FIFO/LIFO, Kardex PDF, Transferts inter-magasins, Suspensions TVA/FODEC, Pièces jointes + Scan WIA multi-pages PDF, Listes de Prix & Promotions, Souches de numérotation, Commerciaux & Commissions, Bordereaux de Remise en Banque liés au Recouvrement.')}</li>"
+            f"<li><b>{tr('Workflows Industriels & Contrôles RBAC (4 rôles métier)')}</b> — {tr('Lancement OF depuis BC, synchronisation auto BC → OF, demande d’autorisation Commercial → Production pour modifier un BC avec OF (protection du reliquat non livré), blocage lancement production (< 30 % payé) & livraison BL (< 100 % payé) sauf Double Visa Commercial + Direction Financière.')}</li>"
+            f"<li><b>{tr('Modèle de Facture PDF personnalisable & Détail des Paiements')}</b> — {tr('Éditeur Logo/Couleur/Style (Moderne/Classique/Compact), pleine page A4, récapitulatif TVA par taux, RIB, filigrane, tableau du détail des règlements et bouton Détail Paiements depuis chaque document.')}</li>"
+            f"<li><b>{tr('Caisse Tactile (POS) Hors-Ligne, Comptabilité Générale SCE & Interfaces par Module')}</b> — {tr('Caisse POS autonome SQLite, liquidité multi-magasins validée par la Direction Financière, Comptabilité SCE complète, accès direct par module dès l’écran de connexion et 418+ tests automatisés verts.')}</li>"
             "</ul>"
         )
         nl.addWidget(news_view)

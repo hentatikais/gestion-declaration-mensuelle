@@ -491,6 +491,177 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             "factures_vente": nb_fv,
         }
 
+        # Comptabilité Générale SCE (Plan, Écritures + Lignes, Clôtures)
+        from models import ClotureComptable, CompteComptable, EcritureComptable, LigneEcritureComptable
+        comptes_compta_list = [
+            _model_to_dict(c, exclude_cols=("id", "societe_id"))
+            for c in session.query(CompteComptable).filter_by(societe_id=societe_id).all()
+        ]
+        ecritures_compta_list = []
+        for ecr in session.query(EcritureComptable).filter_by(societe_id=societe_id).all():
+            ed = _model_to_dict(ecr, exclude_cols=("id", "societe_id"))
+            ed["lignes"] = [
+                _model_to_dict(lg, exclude_cols=("id", "ecriture_id", "societe_id"))
+                for lg in session.query(LigneEcritureComptable).filter_by(ecriture_id=ecr.id).all()
+            ]
+            ecritures_compta_list.append(ed)
+        clotures_compta_list = [
+            _model_to_dict(cl, exclude_cols=("id", "societe_id"))
+            for cl in session.query(ClotureComptable).filter_by(societe_id=societe_id).all()
+        ]
+
+        # Gestion Commerciale, Stock & Production (11 tables)
+        from models import (
+            Article,
+            DepotStock,
+            DocumentCommercial,
+            FamilleArticle,
+            LigneDocumentCommercial,
+            LigneOrdreFabrication,
+            MouvementStock,
+            NomenclatureLigne,
+            OrdreFabrication,
+            ReglementCommercial,
+            StockDepot,
+        )
+        familles_art_list = []
+        for fa_art in session.query(FamilleArticle).filter_by(societe_id=societe_id).order_by(FamilleArticle.parent_id.asc(), FamilleArticle.id.asc()).all():
+            fad = _model_to_dict(fa_art, exclude_cols=("id", "societe_id"))
+            fad["_orig_id"] = int(fa_art.id)
+            familles_art_list.append(fad)
+        depots_comm_list = []
+        for dep in session.query(DepotStock).filter_by(societe_id=societe_id).all():
+            dd = _model_to_dict(dep, exclude_cols=("id", "societe_id"))
+            dd["_orig_id"] = int(dep.id)
+            depots_comm_list.append(dd)
+        articles_comm_list = []
+        for art in session.query(Article).filter_by(societe_id=societe_id).all():
+            ad = _model_to_dict(art, exclude_cols=("id", "societe_id"))
+            ad["_orig_id"] = int(art.id)
+            articles_comm_list.append(ad)
+        stocks_depots_list = [
+            _model_to_dict(sd, exclude_cols=("id", "societe_id"))
+            for sd in session.query(StockDepot).filter_by(societe_id=societe_id).all()
+        ]
+        nomenclatures_list = [
+            _model_to_dict(nl, exclude_cols=("id", "societe_id"))
+            for nl in session.query(NomenclatureLigne).filter_by(societe_id=societe_id).all()
+        ]
+        docs_comm_list = []
+        for dc in session.query(DocumentCommercial).filter_by(societe_id=societe_id).order_by(DocumentCommercial.id).all():
+            dcd = _model_to_dict(dc, exclude_cols=("id", "societe_id"))
+            dcd["_orig_id"] = int(dc.id)
+            dcd["lignes"] = [
+                _model_to_dict(lg, exclude_cols=("id", "document_id", "societe_id"))
+                for lg in session.query(LigneDocumentCommercial).filter_by(document_id=dc.id).all()
+            ]
+            docs_comm_list.append(dcd)
+        reglements_comm_list = [
+            _model_to_dict(rc, exclude_cols=("id", "societe_id"))
+            for rc in session.query(ReglementCommercial).filter_by(societe_id=societe_id).all()
+        ]
+        ordres_fab_list = []
+        for of in session.query(OrdreFabrication).filter_by(societe_id=societe_id).all():
+            ofd = _model_to_dict(of, exclude_cols=("id", "societe_id"))
+            ofd["_orig_id"] = int(of.id)
+            ofd["lignes"] = [
+                _model_to_dict(lgo, exclude_cols=("id", "ordre_fabrication_id"))
+                for lgo in session.query(LigneOrdreFabrication).filter_by(ordre_fabrication_id=of.id).all()
+            ]
+            ordres_fab_list.append(ofd)
+        mouvements_stock_list = [
+            _model_to_dict(ms, exclude_cols=("id", "societe_id"))
+            for ms in session.query(MouvementStock).filter_by(societe_id=societe_id).order_by(MouvementStock.id).all()
+        ]
+        from models import (
+            BonTransfert,
+            CommercialVendeur,
+            CoucheStock,
+            DemandeModificationBC,
+            ListePrix,
+            PromotionCommerciale,
+            RegleCommission,
+            RemiseBanque,
+            SoucheNumerotation,
+            SuspensionTiers,
+        )
+        demandes_modif_bc_list = [
+            _model_to_dict(dm, exclude_cols=("id", "societe_id"))
+            for dm in session.query(DemandeModificationBC).filter_by(societe_id=societe_id).order_by(DemandeModificationBC.id).all()
+        ]
+        from models import DemandeDerogationProduction
+        demandes_derog_prod_list = [
+            _model_to_dict(dd, exclude_cols=("id", "societe_id"))
+            for dd in session.query(DemandeDerogationProduction).filter_by(societe_id=societe_id).order_by(DemandeDerogationProduction.id).all()
+        ]
+        commerciaux_list = []
+        for cm in session.query(CommercialVendeur).filter_by(societe_id=societe_id).order_by(CommercialVendeur.id).all():
+            cmd = _model_to_dict(cm, exclude_cols=("id", "societe_id"))
+            cmd["_orig_id"] = int(cm.id)
+            commerciaux_list.append(cmd)
+        regles_comm_list = [
+            _model_to_dict(rc, exclude_cols=("id", "societe_id"))
+            for rc in session.query(RegleCommission).filter_by(societe_id=societe_id).order_by(RegleCommission.id).all()
+        ]
+        couches_stock_list = [
+            _model_to_dict(cs, exclude_cols=("id", "societe_id", "mouvement_entree_id"))
+            for cs in session.query(CoucheStock).filter_by(societe_id=societe_id).order_by(CoucheStock.id).all()
+        ]
+        souches_num_list = [
+            _model_to_dict(sn, exclude_cols=("id", "societe_id"))
+            for sn in session.query(SoucheNumerotation).filter_by(societe_id=societe_id).order_by(SoucheNumerotation.id).all()
+        ]
+        listes_prix_list = []
+        for lp in session.query(ListePrix).filter_by(societe_id=societe_id).order_by(ListePrix.id).all():
+            lpd = _model_to_dict(lp, exclude_cols=("id", "societe_id"))
+            lpd["lignes"] = [
+                _model_to_dict(lg, exclude_cols=("id", "liste_prix_id", "societe_id"))
+                for lg in (lp.lignes or [])
+            ]
+            listes_prix_list.append(lpd)
+        promotions_list = [
+            _model_to_dict(pr, exclude_cols=("id", "societe_id"))
+            for pr in session.query(PromotionCommerciale).filter_by(societe_id=societe_id).order_by(PromotionCommerciale.id).all()
+        ]
+        remises_banque_list = []
+        for rb in session.query(RemiseBanque).filter_by(societe_id=societe_id).order_by(RemiseBanque.id).all():
+            rbd = _model_to_dict(rb, exclude_cols=("id", "societe_id"))
+            rbd["lignes"] = [
+                _model_to_dict(lg, exclude_cols=("id", "remise_id", "societe_id", "reglement_commercial_id"))
+                for lg in (rb.lignes or [])
+            ]
+            remises_banque_list.append(rbd)
+        suspensions_tiers_list = []
+        for st_r in session.query(SuspensionTiers).filter_by(societe_id=societe_id).order_by(SuspensionTiers.id).all():
+            std = _model_to_dict(st_r, exclude_cols=("id", "societe_id"))
+            std["_orig_id"] = int(st_r.id)
+            suspensions_tiers_list.append(std)
+        bons_transfert_list = []
+        for bt in session.query(BonTransfert).filter_by(societe_id=societe_id).order_by(BonTransfert.id).all():
+            btd = _model_to_dict(bt, exclude_cols=("id", "societe_id"))
+            btd["lignes"] = [
+                _model_to_dict(lg, exclude_cols=("id", "bon_transfert_id", "societe_id"))
+                for lg in (bt.lignes or [])
+            ]
+            bons_transfert_list.append(btd)
+
+        # Liquidité multi-magasins & multi-caisses (Caisses, Sessions, Mouvements)
+        from models import CaissePoste, MouvementCaisse, SessionCaisse
+        caisses_postes_list = []
+        for cp in session.query(CaissePoste).filter_by(societe_id=societe_id).all():
+            cpd = _model_to_dict(cp, exclude_cols=("id", "societe_id"))
+            cpd["_orig_id"] = int(cp.id)
+            caisses_postes_list.append(cpd)
+        sessions_caisse_list = []
+        for sc in session.query(SessionCaisse).filter_by(societe_id=societe_id).all():
+            scd = _model_to_dict(sc, exclude_cols=("id", "societe_id"))
+            scd["_orig_id"] = int(sc.id)
+            sessions_caisse_list.append(scd)
+        mouvements_caisse_list = [
+            _model_to_dict(mc, exclude_cols=("id", "societe_id"))
+            for mc in session.query(MouvementCaisse).filter_by(societe_id=societe_id).order_by(MouvementCaisse.id).all()
+        ]
+
         full_backup = {
             "backup_version": BACKUP_SCHEMA_VERSION,
             "backup_type": "complete_company",
@@ -506,6 +677,32 @@ def export_societe_complete(db_manager, societe_id: int, file_path: str) -> Dict
             "immobilisations": immos_list,
             "charges_diverses": charges_div_list,
             "dossiers_recouvrement": recouvrement_list,
+            "comptes_comptables": comptes_compta_list,
+            "ecritures_comptables": ecritures_compta_list,
+            "clotures_comptables": clotures_compta_list,
+            "familles_articles": familles_art_list,
+            "depots_stock": depots_comm_list,
+            "articles": articles_comm_list,
+            "stocks_depots": stocks_depots_list,
+            "nomenclatures_lignes": nomenclatures_list,
+            "documents_commerciaux": docs_comm_list,
+            "reglements_commerciaux": reglements_comm_list,
+            "ordres_fabrication": ordres_fab_list,
+            "mouvements_stock": mouvements_stock_list,
+            "couches_stock": couches_stock_list,
+            "bons_transfert": bons_transfert_list,
+            "suspensions_tiers": suspensions_tiers_list,
+            "remises_banque": remises_banque_list,
+            "listes_prix": listes_prix_list,
+            "promotions_commerciales": promotions_list,
+            "souches_numerotation": souches_num_list,
+            "commerciaux": commerciaux_list,
+            "regles_commissions": regles_comm_list,
+            "demandes_modif_bc": demandes_modif_bc_list,
+            "demandes_derogation_prod": demandes_derog_prod_list,
+            "caisses_postes": caisses_postes_list,
+            "sessions_caisse": sessions_caisse_list,
+            "mouvements_caisse": mouvements_caisse_list,
             "grilles_salaires": grilles_list,
             "baremes_primes": baremes_primes_list,
             "augmentations_salariales": augs_sal_list,
@@ -759,6 +956,86 @@ def restore_societe_complete(
                 from models import DocumentRecouvrement as _DR, DossierRecouvrement as _DOS
                 session.query(_DR).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
                 session.query(_DOS).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "comptes_comptables" in backup_data or "ecritures_comptables" in backup_data:
+                from models import (
+                    ClotureComptable as _CL_C,
+                    CompteComptable as _CPT_C,
+                    EcritureComptable as _ECR_C,
+                    LigneEcritureComptable as _LG_C,
+                )
+                session.query(_LG_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_ECR_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_CPT_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_CL_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if any(k in backup_data for k in ("familles_articles", "depots_stock", "articles", "documents_commerciaux", "ordres_fabrication")):
+                from models import (
+                    Article as _ART_C,
+                    DepotStock as _DEP_C,
+                    DocumentCommercial as _DOC_C,
+                    FamilleArticle as _FAM_C,
+                    LigneDocumentCommercial as _LDOC_C,
+                    LigneOrdreFabrication as _LOF_C,
+                    MouvementStock as _MVT_C,
+                    NomenclatureLigne as _NOM_C,
+                    OrdreFabrication as _OF_C,
+                    ReglementCommercial as _REG_C,
+                    StockDepot as _SD_C,
+                )
+                session.query(_MVT_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                from models import CoucheStock as _CS_C
+                session.query(_CS_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                of_ids = [r[0] for r in session.query(_OF_C.id).filter_by(societe_id=target_soc_id).all()]
+                if of_ids:
+                    session.query(_LOF_C).filter(_LOF_C.ordre_fabrication_id.in_(of_ids)).delete(synchronize_session=False)
+                session.query(_OF_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_REG_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_LDOC_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_DOC_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_NOM_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_SD_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_ART_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_FAM_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_DEP_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "demandes_modif_bc" in backup_data:
+                from models import DemandeModificationBC as _DMBC_C
+                session.query(_DMBC_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "demandes_derogation_prod" in backup_data:
+                from models import DemandeDerogationProduction as _DDP_C
+                session.query(_DDP_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if any(k in backup_data for k in ("commerciaux", "regles_commissions")):
+                from models import CommercialVendeur as _CM_C, RegleCommission as _RC_C
+                session.query(_RC_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_CM_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "souches_numerotation" in backup_data:
+                from models import SoucheNumerotation as _SN_C
+                session.query(_SN_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "promotions_commerciales" in backup_data:
+                from models import PromotionCommerciale as _PR_C
+                session.query(_PR_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "listes_prix" in backup_data:
+                from models import LigneListePrix as _LLP_C, ListePrix as _LP_C
+                session.query(_LLP_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_LP_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "remises_banque" in backup_data:
+                from models import LigneRemiseBanque as _LRB_C, RemiseBanque as _RB_C
+                session.query(_LRB_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_RB_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "suspensions_tiers" in backup_data:
+                from models import SuspensionTiers as _ST_C
+                session.query(_ST_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if "bons_transfert" in backup_data:
+                from models import BonTransfert as _BT_C, LigneBonTransfert as _LBT_C
+                session.query(_LBT_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_BT_C).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+            if any(k in backup_data for k in ("caisses_postes", "sessions_caisse", "mouvements_caisse")):
+                from models import (
+                    CaissePoste as _CP_L,
+                    MouvementCaisse as _MC_L,
+                    SessionCaisse as _SC_L,
+                )
+                session.query(_MC_L).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_SC_L).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
+                session.query(_CP_L).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
             if "baremes_primes" in backup_data:
                 session.query(_BP).filter_by(societe_id=target_soc_id).delete(synchronize_session=False)
             if "grilles_salaires" in backup_data:
@@ -1174,6 +1451,425 @@ def restore_societe_complete(
                 doc_kw["dossier_id"] = new_dos.id
                 doc_kw["societe_id"] = target_soc_id
                 session.add(DocumentRecouvrement(**doc_kw))
+
+        # Comptabilité Générale SCE (Plan, Écritures + Lignes, Clôtures)
+        from models import ClotureComptable, CompteComptable, EcritureComptable, LigneEcritureComptable
+        for cpt_d in backup_data.get("comptes_comptables", []):
+            cpt_kw = _cols_only_top(CompteComptable, cpt_d, extra_skip=("societe_id",))
+            _coerce_dates(CompteComptable, cpt_kw)
+            cpt_kw["societe_id"] = target_soc_id
+            session.add(CompteComptable(**cpt_kw))
+        for ecr_d in backup_data.get("ecritures_comptables", []):
+            ecr_kw = _cols_only_top(EcritureComptable, ecr_d, extra_skip=("societe_id",))
+            _coerce_dates(EcritureComptable, ecr_kw)
+            ecr_kw["societe_id"] = target_soc_id
+            new_ecr = EcritureComptable(**ecr_kw)
+            session.add(new_ecr)
+            session.flush()
+            for lg_d in ecr_d.get("lignes", []):
+                lg_kw = _cols_only_top(LigneEcritureComptable, lg_d, extra_skip=("ecriture_id", "societe_id"))
+                _coerce_dates(LigneEcritureComptable, lg_kw)
+                lg_kw["ecriture_id"] = new_ecr.id
+                lg_kw["societe_id"] = target_soc_id
+                session.add(LigneEcritureComptable(**lg_kw))
+        for cl_d in backup_data.get("clotures_comptables", []):
+            cl_kw = _cols_only_top(ClotureComptable, cl_d, extra_skip=("societe_id",))
+            _coerce_dates(ClotureComptable, cl_kw)
+            cl_kw["societe_id"] = target_soc_id
+            session.add(ClotureComptable(**cl_kw))
+
+        # Gestion Commerciale, Stock & Production (11 tables)
+        from models import (
+            Article,
+            DepotStock,
+            DocumentCommercial,
+            FamilleArticle,
+            LigneDocumentCommercial,
+            LigneOrdreFabrication,
+            MouvementStock,
+            NomenclatureLigne,
+            OrdreFabrication,
+            ReglementCommercial,
+            StockDepot,
+        )
+        famille_id_map: Dict[int, int] = {}
+        # Passe 1 : familles racines (parent_id=None), Passe 2 : sous-familles
+        fam_raw = backup_data.get("familles_articles", [])
+        for pass_sub in (False, True):
+            for fm_d in fam_raw:
+                is_sub = fm_d.get("parent_id") is not None
+                if is_sub != pass_sub:
+                    continue
+                orig_id = fm_d.get("_orig_id")
+                fm_kw = _cols_only_top(FamilleArticle, fm_d, extra_skip=("societe_id", "parent_id"))
+                _coerce_dates(FamilleArticle, fm_kw)
+                fm_kw["societe_id"] = target_soc_id
+                if is_sub and int(fm_d["parent_id"]) in famille_id_map:
+                    fm_kw["parent_id"] = famille_id_map[int(fm_d["parent_id"])]
+                nfm: Any = FamilleArticle(**fm_kw)
+                session.add(nfm)
+                session.flush()
+                if orig_id is not None:
+                    famille_id_map[int(orig_id)] = int(nfm.id)
+
+        depot_id_map: Dict[int, int] = {}
+        for dep_d in backup_data.get("depots_stock", []):
+            orig_id = dep_d.get("_orig_id")
+            dep_kw = _cols_only_top(DepotStock, dep_d, extra_skip=("societe_id",))
+            _coerce_dates(DepotStock, dep_kw)
+            dep_kw["societe_id"] = target_soc_id
+            nd: Any = DepotStock(**dep_kw)
+            session.add(nd)
+            session.flush()
+            if orig_id is not None:
+                depot_id_map[int(orig_id)] = int(nd.id)
+
+        article_id_map: Dict[int, int] = {}
+        for art_d in backup_data.get("articles", []):
+            orig_id = art_d.get("_orig_id")
+            art_kw = _cols_only_top(Article, art_d, extra_skip=("societe_id", "fournisseur_defaut_tiers_id", "famille_id", "sous_famille_id"))
+            _coerce_dates(Article, art_kw)
+            art_kw["societe_id"] = target_soc_id
+            ft = art_d.get("fournisseur_defaut_tiers_id")
+            if ft is not None and int(ft) in tier_id_map:
+                art_kw["fournisseur_defaut_tiers_id"] = tier_id_map[int(ft)]
+            if art_d.get("famille_id") is not None and int(art_d["famille_id"]) in famille_id_map:
+                art_kw["famille_id"] = famille_id_map[int(art_d["famille_id"])]
+            if art_d.get("sous_famille_id") is not None and int(art_d["sous_famille_id"]) in famille_id_map:
+                art_kw["sous_famille_id"] = famille_id_map[int(art_d["sous_famille_id"])]
+            na: Any = Article(**art_kw)
+            session.add(na)
+            session.flush()
+            if orig_id is not None:
+                article_id_map[int(orig_id)] = int(na.id)
+
+        for sd_d in backup_data.get("stocks_depots", []):
+            aid = sd_d.get("article_id")
+            did = sd_d.get("depot_id")
+            if aid is None or did is None or int(aid) not in article_id_map or int(did) not in depot_id_map:
+                continue
+            sd_kw = _cols_only_top(StockDepot, sd_d, extra_skip=("societe_id", "article_id", "depot_id"))
+            _coerce_dates(StockDepot, sd_kw)
+            sd_kw["societe_id"] = target_soc_id
+            sd_kw["article_id"] = article_id_map[int(aid)]
+            sd_kw["depot_id"] = depot_id_map[int(did)]
+            session.add(StockDepot(**sd_kw))
+
+        for nl_d in backup_data.get("nomenclatures_lignes", []):
+            pf = nl_d.get("produit_fini_id")
+            cp = nl_d.get("composant_id")
+            if pf is None or cp is None or int(pf) not in article_id_map or int(cp) not in article_id_map:
+                continue
+            nl_kw = _cols_only_top(NomenclatureLigne, nl_d, extra_skip=("societe_id", "produit_fini_id", "composant_id"))
+            nl_kw["societe_id"] = target_soc_id
+            nl_kw["produit_fini_id"] = article_id_map[int(pf)]
+            nl_kw["composant_id"] = article_id_map[int(cp)]
+            session.add(NomenclatureLigne(**nl_kw))
+
+        doc_comm_id_map: Dict[int, int] = {}
+        for dc_d in backup_data.get("documents_commerciaux", []):
+            orig_id = dc_d.get("_orig_id")
+            dc_kw = _cols_only_top(
+                DocumentCommercial, dc_d,
+                extra_skip=("societe_id", "depot_id", "tiers_id", "source_doc_id", "facture_vente_id", "facture_achat_id", "declaration_id"),
+            )
+            _coerce_dates(DocumentCommercial, dc_kw)
+            dc_kw["societe_id"] = target_soc_id
+            if dc_d.get("depot_id") is not None and int(dc_d["depot_id"]) in depot_id_map:
+                dc_kw["depot_id"] = depot_id_map[int(dc_d["depot_id"])]
+            if dc_d.get("tiers_id") is not None and int(dc_d["tiers_id"]) in tier_id_map:
+                dc_kw["tiers_id"] = tier_id_map[int(dc_d["tiers_id"])]
+            if dc_d.get("source_doc_id") is not None and int(dc_d["source_doc_id"]) in doc_comm_id_map:
+                dc_kw["source_doc_id"] = doc_comm_id_map[int(dc_d["source_doc_id"])]
+            if dc_d.get("facture_vente_id") is not None and int(dc_d["facture_vente_id"]) in fv_id_map:
+                dc_kw["facture_vente_id"] = fv_id_map[int(dc_d["facture_vente_id"])]
+            ndc: Any = DocumentCommercial(**dc_kw)
+            session.add(ndc)
+            session.flush()
+            if orig_id is not None:
+                doc_comm_id_map[int(orig_id)] = int(ndc.id)
+            for lg_d in dc_d.get("lignes", []):
+                lg_kw = _cols_only_top(LigneDocumentCommercial, lg_d, extra_skip=("document_id", "societe_id", "article_id"))
+                lg_kw["document_id"] = ndc.id
+                lg_kw["societe_id"] = target_soc_id
+                if lg_d.get("article_id") is not None and int(lg_d["article_id"]) in article_id_map:
+                    lg_kw["article_id"] = article_id_map[int(lg_d["article_id"])]
+                session.add(LigneDocumentCommercial(**lg_kw))
+
+        for rc_d in backup_data.get("reglements_commerciaux", []):
+            rc_kw = _cols_only_top(
+                ReglementCommercial, rc_d,
+                extra_skip=("societe_id", "tiers_id", "moyen_paiement_id", "retenue_detail_id"),
+            )
+            _coerce_dates(ReglementCommercial, rc_kw)
+            rc_kw["societe_id"] = target_soc_id
+            if rc_d.get("tiers_id") is not None and int(rc_d["tiers_id"]) in tier_id_map:
+                rc_kw["tiers_id"] = tier_id_map[int(rc_d["tiers_id"])]
+            session.add(ReglementCommercial(**rc_kw))
+
+        of_id_map: Dict[int, int] = {}
+        for of_d in backup_data.get("ordres_fabrication", []):
+            orig_id = of_d.get("_orig_id")
+            pf = of_d.get("article_pf_id")
+            if pf is None or int(pf) not in article_id_map:
+                continue
+            of_kw = _cols_only_top(
+                OrdreFabrication, of_d,
+                extra_skip=("societe_id", "article_pf_id", "depot_mp_id", "depot_pf_id", "document_vente_source_id"),
+            )
+            _coerce_dates(OrdreFabrication, of_kw)
+            of_kw["societe_id"] = target_soc_id
+            of_kw["article_pf_id"] = article_id_map[int(pf)]
+            if of_d.get("depot_mp_id") is not None and int(of_d["depot_mp_id"]) in depot_id_map:
+                of_kw["depot_mp_id"] = depot_id_map[int(of_d["depot_mp_id"])]
+            if of_d.get("depot_pf_id") is not None and int(of_d["depot_pf_id"]) in depot_id_map:
+                of_kw["depot_pf_id"] = depot_id_map[int(of_d["depot_pf_id"])]
+            if of_d.get("document_vente_source_id") is not None and int(of_d["document_vente_source_id"]) in doc_comm_id_map:
+                of_kw["document_vente_source_id"] = doc_comm_id_map[int(of_d["document_vente_source_id"])]
+            nof: Any = OrdreFabrication(**of_kw)
+            session.add(nof)
+            session.flush()
+            if orig_id is not None:
+                of_id_map[int(orig_id)] = int(nof.id)
+            for lgo_d in of_d.get("lignes", []):
+                mp = lgo_d.get("article_mp_id")
+                if mp is None or int(mp) not in article_id_map:
+                    continue
+                lgo_kw = _cols_only_top(LigneOrdreFabrication, lgo_d, extra_skip=("ordre_fabrication_id", "article_mp_id"))
+                lgo_kw["ordre_fabrication_id"] = nof.id
+                lgo_kw["article_mp_id"] = article_id_map[int(mp)]
+                session.add(LigneOrdreFabrication(**lgo_kw))
+
+        for ms_d in backup_data.get("mouvements_stock", []):
+            aid = ms_d.get("article_id")
+            did = ms_d.get("depot_id")
+            if aid is None or did is None or int(aid) not in article_id_map or int(did) not in depot_id_map:
+                continue
+            ms_kw = _cols_only_top(
+                MouvementStock, ms_d,
+                extra_skip=("societe_id", "article_id", "depot_id", "document_id", "ordre_fabrication_id"),
+            )
+            _coerce_dates(MouvementStock, ms_kw)
+            ms_kw["societe_id"] = target_soc_id
+            ms_kw["article_id"] = article_id_map[int(aid)]
+            ms_kw["depot_id"] = depot_id_map[int(did)]
+            if ms_d.get("document_id") is not None and int(ms_d["document_id"]) in doc_comm_id_map:
+                ms_kw["document_id"] = doc_comm_id_map[int(ms_d["document_id"])]
+            if ms_d.get("ordre_fabrication_id") is not None and int(ms_d["ordre_fabrication_id"]) in of_id_map:
+                ms_kw["ordre_fabrication_id"] = of_id_map[int(ms_d["ordre_fabrication_id"])]
+            session.add(MouvementStock(**ms_kw))
+
+        from models import CoucheStock
+        for cs_d in backup_data.get("couches_stock", []):
+            aid = cs_d.get("article_id")
+            did = cs_d.get("depot_id")
+            if aid is None or did is None or int(aid) not in article_id_map or int(did) not in depot_id_map:
+                continue
+            cs_kw = _cols_only_top(CoucheStock, cs_d, extra_skip=("societe_id", "article_id", "depot_id", "mouvement_entree_id"))
+            _coerce_dates(CoucheStock, cs_kw)
+            cs_kw["societe_id"] = target_soc_id
+            cs_kw["article_id"] = article_id_map[int(aid)]
+            cs_kw["depot_id"] = depot_id_map[int(did)]
+            session.add(CoucheStock(**cs_kw))
+
+        from models import BonTransfert, LigneBonTransfert
+        for bt_d in backup_data.get("bons_transfert", []):
+            src_d = bt_d.get("depot_source_id")
+            dst_d = bt_d.get("depot_dest_id")
+            if src_d is None or dst_d is None or int(src_d) not in depot_id_map or int(dst_d) not in depot_id_map:
+                continue
+            bt_kw = _cols_only_top(BonTransfert, bt_d, extra_skip=("societe_id", "depot_source_id", "depot_dest_id", "lignes"))
+            _coerce_dates(BonTransfert, bt_kw)
+            bt_kw["societe_id"] = target_soc_id
+            bt_kw["depot_source_id"] = depot_id_map[int(src_d)]
+            bt_kw["depot_dest_id"] = depot_id_map[int(dst_d)]
+            nbt: Any = BonTransfert(**bt_kw)
+            session.add(nbt)
+            session.flush()
+            for lg_d in bt_d.get("lignes", []):
+                aid = lg_d.get("article_id")
+                if aid is None or int(aid) not in article_id_map:
+                    continue
+                lg_kw = _cols_only_top(LigneBonTransfert, lg_d, extra_skip=("societe_id", "bon_transfert_id", "article_id"))
+                _coerce_dates(LigneBonTransfert, lg_kw)
+                lg_kw["societe_id"] = target_soc_id
+                lg_kw["bon_transfert_id"] = int(nbt.id)
+                lg_kw["article_id"] = article_id_map[int(aid)]
+                session.add(LigneBonTransfert(**lg_kw))
+
+        from models import SuspensionTiers
+        for st_d in backup_data.get("suspensions_tiers", []):
+            tid_s = st_d.get("tiers_id")
+            if tid_s is None or int(tid_s) not in tier_id_map:
+                continue
+            st_kw = _cols_only_top(SuspensionTiers, st_d, extra_skip=("societe_id", "tiers_id"))
+            _coerce_dates(SuspensionTiers, st_kw)
+            st_kw["societe_id"] = target_soc_id
+            st_kw["tiers_id"] = tier_id_map[int(tid_s)]
+            session.add(SuspensionTiers(**st_kw))
+
+        from models import LigneRemiseBanque, RemiseBanque
+        for rb_d in backup_data.get("remises_banque", []):
+            rb_kw = _cols_only_top(RemiseBanque, rb_d, extra_skip=("societe_id", "lignes"))
+            _coerce_dates(RemiseBanque, rb_kw)
+            rb_kw["societe_id"] = target_soc_id
+            nrb: Any = RemiseBanque(**rb_kw)
+            session.add(nrb)
+            session.flush()
+            for lg_d in rb_d.get("lignes", []):
+                lg_kw = _cols_only_top(LigneRemiseBanque, lg_d, extra_skip=("societe_id", "remise_id", "reglement_commercial_id"))
+                _coerce_dates(LigneRemiseBanque, lg_kw)
+                lg_kw["societe_id"] = target_soc_id
+                lg_kw["remise_id"] = int(nrb.id)
+                session.add(LigneRemiseBanque(**lg_kw))
+
+        from models import LigneListePrix, ListePrix, PromotionCommerciale
+        for lp_d in backup_data.get("listes_prix", []):
+            lp_kw = _cols_only_top(ListePrix, lp_d, extra_skip=("societe_id", "tiers_id", "depot_id", "lignes"))
+            _coerce_dates(ListePrix, lp_kw)
+            lp_kw["societe_id"] = target_soc_id
+            if lp_d.get("tiers_id") is not None and int(lp_d["tiers_id"]) in tier_id_map:
+                lp_kw["tiers_id"] = tier_id_map[int(lp_d["tiers_id"])]
+            if lp_d.get("depot_id") is not None and int(lp_d["depot_id"]) in depot_id_map:
+                lp_kw["depot_id"] = depot_id_map[int(lp_d["depot_id"])]
+            nlp: Any = ListePrix(**lp_kw)
+            session.add(nlp)
+            session.flush()
+            for lg_d in lp_d.get("lignes", []):
+                lg_kw = _cols_only_top(LigneListePrix, lg_d, extra_skip=("societe_id", "liste_prix_id", "article_id", "famille_id"))
+                lg_kw["societe_id"] = target_soc_id
+                lg_kw["liste_prix_id"] = int(nlp.id)
+                if lg_d.get("article_id") is not None and int(lg_d["article_id"]) in article_id_map:
+                    lg_kw["article_id"] = article_id_map[int(lg_d["article_id"])]
+                if lg_d.get("famille_id") is not None and int(lg_d["famille_id"]) in famille_id_map:
+                    lg_kw["famille_id"] = famille_id_map[int(lg_d["famille_id"])]
+                session.add(LigneListePrix(**lg_kw))
+
+        for pr_d in backup_data.get("promotions_commerciales", []):
+            pr_kw = _cols_only_top(PromotionCommerciale, pr_d, extra_skip=("societe_id", "tiers_id", "depot_id", "article_id", "famille_id"))
+            _coerce_dates(PromotionCommerciale, pr_kw)
+            pr_kw["societe_id"] = target_soc_id
+            if pr_d.get("tiers_id") is not None and int(pr_d["tiers_id"]) in tier_id_map:
+                pr_kw["tiers_id"] = tier_id_map[int(pr_d["tiers_id"])]
+            if pr_d.get("depot_id") is not None and int(pr_d["depot_id"]) in depot_id_map:
+                pr_kw["depot_id"] = depot_id_map[int(pr_d["depot_id"])]
+            if pr_d.get("article_id") is not None and int(pr_d["article_id"]) in article_id_map:
+                pr_kw["article_id"] = article_id_map[int(pr_d["article_id"])]
+            if pr_d.get("famille_id") is not None and int(pr_d["famille_id"]) in famille_id_map:
+                pr_kw["famille_id"] = famille_id_map[int(pr_d["famille_id"])]
+            session.add(PromotionCommerciale(**pr_kw))
+
+        # Liquidité multi-magasins & multi-caisses
+        from models import CaissePoste, MouvementCaisse, SessionCaisse
+        caisse_id_map: Dict[int, int] = {}
+        for cp_d in backup_data.get("caisses_postes", []):
+            orig_id = cp_d.get("_orig_id")
+            did = cp_d.get("depot_id")
+            if did is None or int(did) not in depot_id_map:
+                continue
+            cp_kw = _cols_only_top(CaissePoste, cp_d, extra_skip=("societe_id", "depot_id"))
+            _coerce_dates(CaissePoste, cp_kw)
+            cp_kw["societe_id"] = target_soc_id
+            cp_kw["depot_id"] = depot_id_map[int(did)]
+            ncp: Any = CaissePoste(**cp_kw)
+            session.add(ncp)
+            session.flush()
+            if orig_id is not None:
+                caisse_id_map[int(orig_id)] = int(ncp.id)
+
+        session_caisse_id_map: Dict[int, int] = {}
+        for sc_d in backup_data.get("sessions_caisse", []):
+            orig_id = sc_d.get("_orig_id")
+            did = sc_d.get("depot_id")
+            cid = sc_d.get("caisse_id")
+            if did is None or cid is None or int(did) not in depot_id_map or int(cid) not in caisse_id_map:
+                continue
+            sc_kw = _cols_only_top(SessionCaisse, sc_d, extra_skip=("societe_id", "depot_id", "caisse_id"))
+            _coerce_dates(SessionCaisse, sc_kw)
+            sc_kw["societe_id"] = target_soc_id
+            sc_kw["depot_id"] = depot_id_map[int(did)]
+            sc_kw["caisse_id"] = caisse_id_map[int(cid)]
+            nsc: Any = SessionCaisse(**sc_kw)
+            session.add(nsc)
+            session.flush()
+            if orig_id is not None:
+                session_caisse_id_map[int(orig_id)] = int(nsc.id)
+
+        for mc_d in backup_data.get("mouvements_caisse", []):
+            did = mc_d.get("depot_id")
+            cid = mc_d.get("caisse_id")
+            if did is None or cid is None or int(did) not in depot_id_map or int(cid) not in caisse_id_map:
+                continue
+            mc_kw = _cols_only_top(MouvementCaisse, mc_d, extra_skip=("societe_id", "depot_id", "caisse_id", "session_caisse_id"))
+            _coerce_dates(MouvementCaisse, mc_kw)
+            mc_kw["societe_id"] = target_soc_id
+            mc_kw["depot_id"] = depot_id_map[int(did)]
+            mc_kw["caisse_id"] = caisse_id_map[int(cid)]
+            if mc_d.get("session_caisse_id") is not None and int(mc_d["session_caisse_id"]) in session_caisse_id_map:
+                mc_kw["session_caisse_id"] = session_caisse_id_map[int(mc_d["session_caisse_id"])]
+            session.add(MouvementCaisse(**mc_kw))
+
+        from models import SoucheNumerotation
+        for sn_d in backup_data.get("souches_numerotation", []):
+            sn_kw = _cols_only_top(SoucheNumerotation, sn_d, extra_skip=("societe_id", "depot_id", "caisse_id"))
+            _coerce_dates(SoucheNumerotation, sn_kw)
+            sn_kw["societe_id"] = target_soc_id
+            if sn_d.get("depot_id") is not None and int(sn_d["depot_id"]) in depot_id_map:
+                sn_kw["depot_id"] = depot_id_map[int(sn_d["depot_id"])]
+            if sn_d.get("caisse_id") is not None and int(sn_d["caisse_id"]) in caisse_id_map:
+                sn_kw["caisse_id"] = caisse_id_map[int(sn_d["caisse_id"])]
+            session.add(SoucheNumerotation(**sn_kw))
+
+        from models import CommercialVendeur, RegleCommission
+        comm_id_map: Dict[int, int] = {}
+        for cm_d in backup_data.get("commerciaux", []):
+            orig_id = cm_d.get("_orig_id")
+            cm_kw = _cols_only_top(CommercialVendeur, cm_d, extra_skip=("societe_id", "tiers_id", "depot_id"))
+            _coerce_dates(CommercialVendeur, cm_kw)
+            cm_kw["societe_id"] = target_soc_id
+            if cm_d.get("tiers_id") is not None and int(cm_d["tiers_id"]) in tier_id_map:
+                cm_kw["tiers_id"] = tier_id_map[int(cm_d["tiers_id"])]
+            if cm_d.get("depot_id") is not None and int(cm_d["depot_id"]) in depot_id_map:
+                cm_kw["depot_id"] = depot_id_map[int(cm_d["depot_id"])]
+            ncm: Any = CommercialVendeur(**cm_kw)
+            session.add(ncm)
+            session.flush()
+            if orig_id is not None:
+                comm_id_map[int(orig_id)] = int(ncm.id)
+
+        for rc_d in backup_data.get("regles_commissions", []):
+            rc_kw = _cols_only_top(RegleCommission, rc_d, extra_skip=("societe_id", "commercial_id", "famille_id", "article_id"))
+            _coerce_dates(RegleCommission, rc_kw)
+            rc_kw["societe_id"] = target_soc_id
+            if rc_d.get("commercial_id") is not None and int(rc_d["commercial_id"]) in comm_id_map:
+                rc_kw["commercial_id"] = comm_id_map[int(rc_d["commercial_id"])]
+            if rc_d.get("famille_id") is not None and int(rc_d["famille_id"]) in famille_id_map:
+                rc_kw["famille_id"] = famille_id_map[int(rc_d["famille_id"])]
+            if rc_d.get("article_id") is not None and int(rc_d["article_id"]) in article_id_map:
+                rc_kw["article_id"] = article_id_map[int(rc_d["article_id"])]
+            session.add(RegleCommission(**rc_kw))
+
+        from models import DemandeModificationBC
+        for dm_d in backup_data.get("demandes_modif_bc", []):
+            bc_old = dm_d.get("bc_document_id")
+            if bc_old is None or int(bc_old) not in doc_comm_id_map:
+                continue
+            dm_kw = _cols_only_top(DemandeModificationBC, dm_d, extra_skip=("societe_id", "bc_document_id"))
+            _coerce_dates(DemandeModificationBC, dm_kw)
+            dm_kw["societe_id"] = target_soc_id
+            dm_kw["bc_document_id"] = doc_comm_id_map[int(bc_old)]
+            session.add(DemandeModificationBC(**dm_kw))
+
+        from models import DemandeDerogationProduction
+        for dd_d in backup_data.get("demandes_derogation_prod", []):
+            bc_old = dd_d.get("bc_document_id")
+            if bc_old is None or int(bc_old) not in doc_comm_id_map:
+                continue
+            dd_kw = _cols_only_top(DemandeDerogationProduction, dd_d, extra_skip=("societe_id", "bc_document_id"))
+            _coerce_dates(DemandeDerogationProduction, dd_kw)
+            dd_kw["societe_id"] = target_soc_id
+            dd_kw["bc_document_id"] = doc_comm_id_map[int(bc_old)]
+            session.add(DemandeDerogationProduction(**dd_kw))
 
         # RH : Grilles, Barèmes primes, Augmentations, Congés
         grille_id_map: Dict[int, int] = {}

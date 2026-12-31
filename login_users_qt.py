@@ -11,7 +11,7 @@ import json
 from pathlib import Path
 from PySide6.QtWidgets import (
     QDialog, QVBoxLayout, QHBoxLayout, QLabel,
-    QLineEdit, QPushButton, QMessageBox, QFrame
+    QLineEdit, QPushButton, QMessageBox, QFrame, QComboBox
 )
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QAction
@@ -104,9 +104,11 @@ class LoginDialog(QDialog):
         super().__init__(parent)
         self.db_manager = db_manager
         self.logged_user = None
-        self.setWindowTitle("Connexion — GestionDeclarations")
+        self.selected_module_id: str = "complet"
+        from constants import APP_NAME, APP_VERSION
+        self.setWindowTitle(f"Connexion — {APP_NAME} v{APP_VERSION}")
         self.setModal(True)
-        self.setFixedSize(650, 420)
+        self.setFixedSize(680, 490)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowType.WindowContextHelpButtonHint)
         self.setup_ui()
         self.apply_styles()
@@ -222,6 +224,12 @@ class LoginDialog(QDialog):
             "border:none; background:transparent; padding:0;"
         )
 
+        mod_label = QLabel("Module à ouvrir après connexion")
+        mod_label.setObjectName("fieldLabel")
+        self.module_combo = QComboBox()
+        self.module_combo.setMinimumHeight(36)
+        self._populate_module_combo()
+
         self.login_btn = QPushButton("SE CONNECTER")
         self.login_btn.setMinimumHeight(40)
         self.login_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -245,7 +253,10 @@ class LoginDialog(QDialog):
         right_layout.addWidget(self.pwd_edit)
         right_layout.addWidget(
             self.forgot_btn, alignment=Qt.AlignmentFlag.AlignRight)
-        right_layout.addSpacing(12)
+        right_layout.addSpacing(6)
+        right_layout.addWidget(mod_label)
+        right_layout.addWidget(self.module_combo)
+        right_layout.addSpacing(10)
         right_layout.addWidget(self.login_btn)
         right_layout.addWidget(self.skip_btn)
         right_layout.addStretch()
@@ -314,6 +325,17 @@ class LoginDialog(QDialog):
                 border: 2px solid {COLORS['primary']};
                 background-color: {COLORS['bg']};
             }}
+            QComboBox {{
+                border: 1px solid {COLORS['border']};
+                border-radius: 8px;
+                padding: 6px 10px;
+                font-size: 9.5pt;
+                background-color: {COLORS['bg']};
+                color: {COLORS['text_primary']};
+            }}
+            QComboBox:focus {{
+                border: 2px solid {COLORS['primary']};
+            }}
             #loginButton {{
                 background-color: {COLORS['primary']};
                 color: white;
@@ -355,6 +377,41 @@ class LoginDialog(QDialog):
             self.pwd_edit.setEchoMode(QLineEdit.EchoMode.Password)
             self.toggle_pwd_action.setText("👁")
 
+    def _populate_module_combo(self):
+        """Remplit le sélecteur de module cible sur l'écran de connexion."""
+        self.module_combo.clear()
+        try:
+            from module_launchers_qt import MODULE_INTERFACES
+            from packs_manager import is_pack_enabled
+            for m in MODULE_INTERFACES:
+                pack_ok = is_pack_enabled(str(m.get("pack_id") or "")) if m.get("pack_id") else True
+                suffix = "" if pack_ok else " (Pack désactivé)"
+                self.module_combo.addItem(f"{m['icone']}  {m['titre']}{suffix}", userData=m["id"])
+        except Exception:
+            self.module_combo.addItem("🏢  Interface Commune Complète", userData="complet")
+        self.module_combo.addItem("🪟  Choisir dans le Hub après connexion…", userData="hub")
+
+    def _verify_selected_module_access(self, user) -> bool:
+        """Vérifie que l'utilisateur authentifié dispose bien des droits d'accès au module sélectionné."""
+        mod_id = str(self.module_combo.currentData() or "complet")
+        try:
+            from module_launchers_qt import can_user_access_module, get_accessible_modules_for_user
+            ok, reason = can_user_access_module(user, mod_id)
+            if not ok:
+                allowed = get_accessible_modules_for_user(user)
+                allowed_txt = "\n".join(f"• {m['icone']} {m['titre']}" for m in allowed) or "• Aucun module autorisé"
+                styled_warning(
+                    self,
+                    "Accès refusé au module",
+                    f"{reason}\n\nModules autorisés pour votre compte :\n{allowed_txt}\n\n"
+                    "Veuillez sélectionner un module autorisé dans la liste.",
+                )
+                return False
+        except Exception as e:
+            logger.warning(f"_verify_selected_module_access: {e}")
+        self.selected_module_id = mod_id
+        return True
+
     def handle_login(self):
         """Gère la tentative de connexion réelle via la base de données."""
         username = self.user_edit.text().strip()
@@ -368,6 +425,8 @@ class LoginDialog(QDialog):
             if self.db_manager and hasattr(self.db_manager, 'authenticate_user'):
                 user = self.db_manager.authenticate_user(username, password)
                 if user:
+                    if not self._verify_selected_module_access(user):
+                        return
                     self.logged_user = user
                     self.accept()
                     return
@@ -561,7 +620,10 @@ class LoginDialog(QDialog):
                 def __init__(self):
                     self.username = "invité"
                     self.role = "guest"
-            self.logged_user = GuestUser()
+            guest = GuestUser()
+            if not self._verify_selected_module_access(guest):
+                return
+            self.logged_user = guest
             self.accept()
 
     def keyPressEvent(self, event):

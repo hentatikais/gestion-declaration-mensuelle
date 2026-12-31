@@ -1374,6 +1374,10 @@ class _PaiementsEcheancierDialog(QDialog):
         att_menu.addAction("💾 Enregistrer Attestation FR (PDF)", lambda: self._emit_pdf("ATTESTATION_PAIEMENT_FR", False))
         att_menu.addAction("💾 Enregistrer Attestation AR (PDF)", lambda: self._emit_pdf("ATTESTATION_PAIEMENT_AR", False))
         att_menu.addAction("💾 Enregistrer Attestation Bilingue (PDF)", lambda: self._emit_pdf("ATTESTATION_PAIEMENT_BILINGUE", False))
+        att_menu.addSeparator()
+        att_menu.addAction("📑 1 Attestation séparée par chèque (FR / PDF)", lambda: self._emit_par_cheque("FR"))
+        att_menu.addAction("📑 1 Attestation séparée par chèque (AR / PDF)", lambda: self._emit_par_cheque("AR"))
+        att_menu.addAction("📑 1 Attestation séparée par chèque (Bilingue / PDF)", lambda: self._emit_par_cheque("BILINGUE"))
         btn_att.setMenu(att_menu)
 
         act_p.addWidget(btn_quit)
@@ -1675,6 +1679,41 @@ class _PaiementsEcheancierDialog(QDialog):
         soc_em_id = self._cb_soc_em.currentData()
         self._on_generate_pdf_cb(modele, preview_only=preview_only, paiement_cible=p_sel, societe_emettrice_id=soc_em_id)
 
+    def _emit_par_cheque(self, langue: str):
+        from PySide6.QtWidgets import QInputDialog
+        from recouvrement_pdf_qt import generer_attestations_par_cheque_pdf
+        gerant, ok_g = QInputDialog.getText(self, "En-tête Attestation", "Nom du gérant (optionnel) :")
+        if not ok_g:
+            return
+        cin_g, ok_c = QInputDialog.getText(self, "En-tête Attestation", "CIN du gérant (optionnel) :")
+        if not ok_c:
+            return
+        out_path, _ = QFileDialog.getSaveFileName(
+            self, "Enregistrer les attestations individuelles par chèque",
+            f"attestations_par_cheque_{langue.lower()}_{date.today().strftime('%Y%m%d')}.pdf", "PDF (*.pdf)",
+        )
+        if not out_path:
+            return
+        soc_em_id = self._cb_soc_em.currentData() or self.societe_id
+        session = self.db_manager.get_session() if self.db_manager else None
+        if not session:
+            return
+        try:
+            from models import Societe
+            soc_em: Any = session.get(Societe, int(soc_em_id))
+            if soc_em is None:
+                return
+            generer_attestations_par_cheque_pdf(
+                out_path, soc_em, self.dossier, langue=langue,
+                gerant_nom=gerant.strip(), gerant_cin=cin_g.strip(),
+            )
+            styled_info(self, "Attestations générées ✅", f"PDF multi-pages enregistré :\n{out_path}")
+            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(out_path)))
+        except Exception as e:
+            styled_critical(self, "Erreur PDF", str(e))
+        finally:
+            session.close()
+
 
 class RecouvrementDialogQt(QDialog):
     """Fenêtre principale du module Recouvrement & Contentieux."""
@@ -1745,7 +1784,23 @@ class RecouvrementDialogQt(QDialog):
         btn_cfg.setStyleSheet(btn_style(COLORS.get("secondary", "#64748B")))
         btn_cfg.clicked.connect(self._open_parametres)
 
-        for b_p3 in (btn_dash, btn_inv, btn_rem, btn_ctrlk, btn_aud, btn_xlsx, btn_cfg):
+        btn_appels = QPushButton("📞 File d'appels")
+        btn_appels.setStyleSheet(btn_style("#EA580C"))
+        btn_appels.clicked.connect(self._open_file_appels)
+
+        btn_lot = QPushButton("📦 Actions lot")
+        btn_lot.setStyleSheet(btn_style("#4F46E5"))
+        btn_lot.clicked.connect(self._open_actions_lot)
+
+        btn_imp_x = QPushButton("📥 Import Excel")
+        btn_imp_x.setStyleSheet(btn_style("#0369A1"))
+        btn_imp_x.clicked.connect(self._import_excel_titres)
+
+        btn_rap_m = QPushButton("📑 Rapport PDF")
+        btn_rap_m.setStyleSheet(btn_style("#BE123C"))
+        btn_rap_m.clicked.connect(self._export_rapport_mensuel_pdf)
+
+        for b_p3 in (btn_dash, btn_appels, btn_lot, btn_inv, btn_rem, btn_ctrlk, btn_aud, btn_imp_x, btn_xlsx, btn_rap_m, btn_cfg):
             p3_row.addWidget(b_p3)
         p3_row.addStretch()
         vl.addLayout(p3_row)
@@ -2289,6 +2344,86 @@ class RecouvrementDialogQt(QDialog):
         dlg = _ParametresRecouvrementDialog(self, societe_id=self.societe_id)
         if dlg.exec() == QDialog.DialogCode.Accepted and dlg.saved:
             self._load_documents_for_selected()
+
+    @Slot()
+    def _open_file_appels(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        from recouvrement_p3_dialogs_qt import _FileAppelsDialog
+        dlg = _FileAppelsDialog(self, self.db_manager, self.societe_id)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.selected_dossier_id is not None:
+            self._apply_quick_filter("")
+            self._select_dossier_by_id(dlg.selected_dossier_id)
+
+    @Slot()
+    def _open_actions_lot(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        from recouvrement_p3_dialogs_qt import _ActionsParLotDialog
+        dlg = _ActionsParLotDialog(self, self.db_manager, self.societe_id, preview_cb=self._preview_pdf_a4)
+        dlg.exec()
+        if dlg.changed:
+            self._load_dossiers()
+
+    @Slot()
+    def _import_excel_titres(self):
+        from compat_bridge import require_write
+        if not require_write(self) or not self.societe_id or not self.db_manager:
+            return
+        xlsx_path, _ = QFileDialog.getOpenFileName(
+            self, "Importer un fichier Excel de chèques / traites impayés", "", "Excel (*.xlsx)"
+        )
+        if not xlsx_path:
+            return
+        session = self.db_manager.get_session()
+        if not session:
+            return
+        try:
+            from recouvrement_juridique import importer_titres_impayes_excel
+            res = importer_titres_impayes_excel(xlsx_path, self.societe_id, session)
+            session.commit()
+            self._load_dossiers()
+            msg = (
+                f"• Dossiers créés : {res['dossiers_crees']}\n"
+                f"• Titres importés : {res['titres_importes']}\n"
+                f"• Doublons ignorés : {res['doublons_ignores']}"
+            )
+            if res["erreurs"]:
+                msg += "\n\nAlertes :\n" + "\n".join(res["erreurs"][:5])
+            styled_info(self, "Import Excel Recouvrement ✅", msg)
+        except Exception as e:
+            session.rollback()
+            styled_critical(self, "Erreur Import Excel", str(e))
+        finally:
+            session.close()
+
+    @Slot()
+    def _export_rapport_mensuel_pdf(self):
+        if not self.societe_id or not self.db_manager:
+            return
+        out_path, _ = QFileDialog.getSaveFileName(
+            self, "Enregistrer le Rapport Mensuel & État Comptable PDF",
+            f"rapport_mensuel_recouvrement_{date.today().strftime('%Y%m')}.pdf", "PDF (*.pdf)",
+        )
+        if not out_path:
+            return
+        session = self.db_manager.get_session()
+        if not session:
+            return
+        try:
+            from models import DossierRecouvrement, Societe
+            from recouvrement_pdf_qt import generer_rapport_mensuel_recouvrement_pdf
+            soc: Any = session.get(Societe, self.societe_id)
+            dossiers = session.query(DossierRecouvrement).filter_by(societe_id=self.societe_id).all()
+            if soc is None:
+                return
+            generer_rapport_mensuel_recouvrement_pdf(out_path, soc, dossiers)
+            styled_info(self, "Rapport Mensuel PDF généré ✅", f"Enregistré :\n{out_path}")
+            QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(out_path)))
+        except Exception as e:
+            styled_critical(self, "Erreur Rapport PDF", str(e))
+        finally:
+            session.close()
 
     @Slot()
     def _open_email_dialog(self):

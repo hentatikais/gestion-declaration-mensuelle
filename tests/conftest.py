@@ -28,4 +28,10 @@ def qapp_session():
     if app is None:
         app = QApplication([])
     yield app
+    try:
+        for w in list(QApplication.topLevelWidgets()):
+            w.close()
+        app.processEvents()
+    except Exception:
+        pass
     gc.collect()

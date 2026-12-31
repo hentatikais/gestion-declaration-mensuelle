@@ -668,3 +668,82 @@ def test_ameliorations_sync_excel_params_et_mailto(rec_db, tmp_path):
         assert url.startswith("mailto:client@test.tn?subject=")
     finally:
         s.close()
+
+
+def test_parite_complete_cheques_impayes_v12(rec_db, tmp_path):
+    """Vérifie les 5 fonctionnalités de parité 100 % avec cheques_impayes v1.2 :
+    scoring priorité, import Excel massif anti-doublon, attestations par chèque (N pages),
+    bordereaux lot SRC/Irrécouvrables et rapport mensuel PDF."""
+    import json
+    import fitz
+    from openpyxl import Workbook
+    from recouvrement_juridique import (
+        calculer_score_priorite_dossier,
+        importer_titres_impayes_excel,
+    )
+    from recouvrement_pdf_qt import (
+        generer_attestations_par_cheque_pdf,
+        generer_bordereau_lot_pdf,
+        generer_rapport_mensuel_recouvrement_pdf,
+    )
+
+    s = rec_db.get_session()
+    try:
+        soc: Any = Societe(raison_sociale="CARTHAGE TECH SARL", identifiant_fiscal="1482953/A/M/000")
+        s.add(soc)
+        s.flush()
+
+        # 1. Import Excel massif (2 chèques + 1 traite + 1 doublon volontaire)
+        wb = Workbook()
+        ws = wb.active
+        assert ws is not None
+        ws.append(["Débiteur", "Nature", "N° Titre", "Banque", "Montant", "Date", "Motif", "Boîte", "Tél"])
+        ws.append(["STE IMPORT SARL", "Chèque", "4521", "BIAT", 8500.0, "2025-10-01", "Absence de provision", "BOITE-X", "98111222"])
+        ws.append(["STE IMPORT SARL", "Chèque", "4521", "BIAT", 8500.0, "2025-10-01", "Absence de provision", "BOITE-X", "98111222"])
+        ws.append(["STE IMPORT SARL", "Chèque", "9876", "BNA", 6000.0, "2025-11-01", "Provision insuffisante", "BOITE-X", "98111222"])
+        ws.append(["CLIENT TRAITE", "Traite", "TR-2025-99", "STB", 4200.0, "2025-12-01", "Impayée", "BOITE-Y", "98333444"])
+        xlsx_in = str(tmp_path / "import_titres.xlsx")
+        wb.save(xlsx_in)
+
+        res_imp = importer_titres_impayes_excel(xlsx_in, soc.id, s)
+        s.commit()
+        assert res_imp["dossiers_crees"] == 2
+        assert res_imp["titres_importes"] == 3
+        assert res_imp["doublons_ignores"] == 1
+
+        dossiers = s.query(DossierRecouvrement).filter_by(societe_id=soc.id).all()
+        dos_ch = next(d for d in dossiers if d.debiteur_nom == "STE IMPORT SARL")
+
+        # 2. Scoring priorité 0–100
+        sc = calculer_score_priorite_dossier(dos_ch, today=date(2026, 3, 15))
+        assert sc["score"] >= 50 and sc["niveau"] in ("HAUTE", "CRITIQUE")
+
+        # 3. 1 Attestation séparée par chèque (2 chèques -> 2 pages PDF + Gérant/CIN)
+        pdf_ind = str(tmp_path / "att_par_cheque.pdf")
+        generer_attestations_par_cheque_pdf(
+            pdf_ind, soc, dos_ch, langue="BILINGUE", gerant_nom="M. Kais Hentati", gerant_cin="04567890"
+        )
+        doc_ind = fitz.open(pdf_ind)
+        assert len(doc_ind) == 2
+        txt_ind = "\n".join(p.get_text() for p in doc_ind)
+        doc_ind.close()
+        assert "0004521" in txt_ind and "0009876" in txt_ind and "Kais Hentati" in txt_ind
+
+        # 4. Bordereaux par lot (SRC & Irrécouvrables)
+        pdf_src = str(tmp_path / "bordereau_src.pdf")
+        generer_bordereau_lot_pdf(pdf_src, soc, dossiers, type_bordereau="SRC", intervenant_nom="TUNISIE RECOUVREMENT")
+        txt_src = "\n".join(p.get_text() for p in fitz.open(pdf_src))
+        assert "REMISE GROUPÉE" in txt_src and "TUNISIE RECOUVREMENT" in txt_src
+
+        pdf_irr = str(tmp_path / "bordereau_irr.pdf")
+        generer_bordereau_lot_pdf(pdf_irr, soc, dossiers, type_bordereau="IRRECOUVRABLE")
+        txt_irr = "\n".join(p.get_text() for p in fitz.open(pdf_irr))
+        assert "CRÉANCES IRRÉCOUVRABLES" in txt_irr
+
+        # 5. Rapport mensuel PDF Recouvrement
+        pdf_rap = str(tmp_path / "rapport_mensuel.pdf")
+        generer_rapport_mensuel_recouvrement_pdf(pdf_rap, soc, dossiers, mois=3, annee=2026)
+        txt_rap = "\n".join(p.get_text() for p in fitz.open(pdf_rap))
+        assert "RAPPORT MENSUEL DE RECOUVREMENT — 03/2026" in txt_rap
+    finally:
+        s.close()

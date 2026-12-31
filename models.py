@@ -278,6 +278,9 @@ class Societe(Base):
     paie_regime_horaire    = Column(String(10), nullable=True)   # '48h' | '40h' | None (défaut global)
     paie_mode_calendrier   = Column(String(20), nullable=True)   # 'ouvrables' | 'ouvres' | 'forfait_26' | 'forfait_22' | 'calendaire' | None
     paie_irpp_cumulatif    = Column(Boolean, nullable=True)      # True | False | None (défaut global)
+    pct_acompte_min_production = Column(Float, nullable=False, default=30.0)  # % acompte min avant lancement OF (0 = désactivé)
+    exiger_paiement_integral_livraison = Column(Boolean, nullable=False, default=True)  # Bloquer BL si non payé à 100% sauf double accord
+    facture_template_json = Column(Text, nullable=True)  # Configuration JSON du modèle de facture PDF (logo, couleur, style, RIB, pied de page)
     date_creation = Column(DateTime, default=datetime.now)
     is_active = Column(Boolean, default=True)
     
@@ -1382,6 +1385,7 @@ class Tiers(Base):
     is_client      = Column(Boolean, default=False, nullable=True)
     is_salarie     = Column(Boolean, default=False, nullable=True)
     is_bailleur    = Column(Boolean, default=False, nullable=True)
+    commercial_id  = Column(Integer, ForeignKey('commerciaux.id', ondelete='SET NULL'), nullable=True, index=True)
     nom = Column(String(200), nullable=False)
     cin = Column(String(20), nullable=True)
     identifiant_fiscal = Column(String(50), nullable=True)
@@ -2427,3 +2431,825 @@ class DocumentRecouvrement(Base):
     created_at = Column(DateTime, default=datetime.now)
 
     dossier = relationship("DossierRecouvrement", back_populates="documents")
+
+
+class CompteComptable(Base):
+    """Compte du Plan Comptable SCE Tunisien (Classes 1 à 7) par société."""
+    __tablename__ = 'comptes_comptables'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'numero', name='uq_compte_societe_numero'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    numero = Column(String(20), nullable=False, index=True)
+    libelle = Column(String(200), nullable=False)
+    classe = Column(Integer, nullable=False, index=True)  # 1..7
+    # 'ACTIF' | 'PASSIF' | 'CAPITAUX' | 'CHARGE' | 'PRODUIT'
+    nature = Column(String(20), nullable=False, default='ACTIF')
+    actif = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class EcritureComptable(Base):
+    """Pièce / Écriture comptable dans un journal (ACH, VTE, BQ, CA, PAIE, OD, AN)."""
+    __tablename__ = 'ecritures_comptables'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    exercice = Column(Integer, nullable=False, index=True)
+    journal_code = Column(String(12), nullable=False, default='OD', index=True)
+    numero_piece = Column(String(60), nullable=True, index=True)
+    date_ecriture = Column(String(20), nullable=False, index=True)  # YYYY-MM-DD
+    libelle = Column(String(300), nullable=False)
+    # 'MANUEL' | 'FACTURE_VENTE' | 'FACTURE_ACHAT' | 'PAIE' | 'AMORTISSEMENT' | 'REGLEMENT'
+    source_type = Column(String(30), nullable=False, default='MANUEL', index=True)
+    source_id = Column(Integer, nullable=True, index=True)
+    statut = Column(String(20), nullable=False, default='VALIDE')  # 'BROUILLON' | 'VALIDE'
+    created_at = Column(DateTime, default=datetime.now)
+
+    lignes = relationship(
+        "LigneEcritureComptable",
+        back_populates="ecriture",
+        cascade="all, delete-orphan",
+        order_by="LigneEcritureComptable.id",
+    )
+
+
+class LigneEcritureComptable(Base):
+    """Ligne Débit / Crédit d'une écriture comptable (avec support lettrage Grand Livre)."""
+    __tablename__ = 'lignes_ecritures_comptables'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    ecriture_id = Column(Integer, ForeignKey('ecritures_comptables.id', ondelete='CASCADE'), nullable=False, index=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    compte_numero = Column(String(20), nullable=False, index=True)
+    compte_libelle = Column(String(200), nullable=True)
+    tiers_nom = Column(String(200), nullable=True)
+    libelle = Column(String(300), nullable=True)
+    debit = Column(Float, nullable=False, default=0.0)
+    credit = Column(Float, nullable=False, default=0.0)
+    lettrage = Column(String(20), nullable=True, index=True)
+
+    ecriture = relationship("EcritureComptable", back_populates="lignes")
+
+
+class ClotureComptable(Base):
+    """Trace et verrouille la clôture comptable d'un exercice (génération des À-Nouveaux N+1)."""
+    __tablename__ = 'clotures_comptables'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'exercice', name='uq_cloture_societe_exercice'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    exercice = Column(Integer, nullable=False, index=True)
+    date_cloture = Column(String(20), nullable=False)
+    resultat_net = Column(Float, nullable=False, default=0.0)
+    cloture_par = Column(String(120), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+# =============================================================================
+# PACK GESTION COMMERCIALE, STOCK & PRODUCTION (v2 — PME Tunisie)
+# =============================================================================
+
+class DepotStock(Base):
+    """Dépôt / Magasin / Atelier de stockage (multi-dépôts par société)."""
+    __tablename__ = 'depots_stock'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'code', name='uq_depot_societe_code'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    code = Column(String(30), nullable=False, index=True)
+    nom = Column(String(150), nullable=False)
+    type_depot = Column(String(30), nullable=False, default='MAGASIN')  # MAGASIN | ATELIER | ENTREPOT
+    adresse = Column(String(250), nullable=True)
+    est_defaut = Column(Boolean, nullable=False, default=False)
+    actif = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class FamilleArticle(Base):
+    """Famille (`parent_id=None`) ou Sous-Famille (`parent_id=famille.id`) d'articles avec config TVA/FODEC héritée."""
+    __tablename__ = 'familles_articles'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'code', name='uq_famille_article_soc_code'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    parent_id = Column(Integer, ForeignKey('familles_articles.id', ondelete='CASCADE'), nullable=True, index=True)
+    code = Column(String(40), nullable=False, index=True)
+    nom = Column(String(150), nullable=False)
+    description = Column(Text, nullable=True)
+    taux_tva_defaut = Column(Float, nullable=False, default=19.0)
+    soumis_fodec_defaut = Column(Boolean, nullable=False, default=False)
+    taux_fodec_defaut = Column(Float, nullable=False, default=1.0)
+    compte_achat_sce_defaut = Column(String(20), nullable=False, default='607000')
+    compte_vente_sce_defaut = Column(String(20), nullable=False, default='707000')
+    compte_stock_sce_defaut = Column(String(20), nullable=False, default='370000')
+    methode_valorisation_defaut = Column(String(12), nullable=False, default='CMUP')  # CMUP | FIFO | LIFO
+    couleur_pos = Column(String(16), nullable=True, default='#0284C7')
+    actif = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class Article(Base):
+    """Fiche Article / Produit / Service enrichie (Famille/Sous-Famille, Image, Description, Workflow)."""
+    __tablename__ = 'articles'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'reference', name='uq_article_societe_ref'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    famille_id = Column(Integer, ForeignKey('familles_articles.id', ondelete='SET NULL'), nullable=True, index=True)
+    sous_famille_id = Column(Integer, ForeignKey('familles_articles.id', ondelete='SET NULL'), nullable=True, index=True)
+    reference = Column(String(60), nullable=False, index=True)
+    code_barres = Column(String(60), nullable=True, index=True)
+    designation = Column(String(250), nullable=False)
+    description_detaillee = Column(Text, nullable=True)
+    image_path = Column(String(500), nullable=True)
+    marque = Column(String(100), nullable=True)
+    emplacement_depot = Column(String(80), nullable=True)
+    poids_kg = Column(Float, nullable=False, default=0.0)
+    conditionnement_colis = Column(Float, nullable=False, default=1.0)
+    garantie_mois = Column(Integer, nullable=False, default=0)
+    notes_internes = Column(Text, nullable=True)
+    categorie = Column(String(100), nullable=True, default='Général')
+    unite = Column(String(20), nullable=False, default='PCE')
+    # Workflow d'approvisionnement : 'ACHAT' (négoce/MP) | 'PRODUCTION' (fabriqué via BOM/OF) | 'SERVICE' (sans stock)
+    type_article = Column(String(20), nullable=False, default='ACHAT', index=True)
+    prix_achat_ht = Column(Float, nullable=False, default=0.0)
+    prix_vente_ht = Column(Float, nullable=False, default=0.0)
+    prix_vente_gros_ht = Column(Float, nullable=False, default=0.0)
+    taux_tva = Column(Float, nullable=False, default=19.0)
+    soumis_fodec = Column(Boolean, nullable=False, default=False)
+    taux_fodec = Column(Float, nullable=False, default=1.0)
+    compte_achat_sce = Column(String(20), nullable=False, default='607000')
+    compte_vente_sce = Column(String(20), nullable=False, default='707000')
+    compte_stock_sce = Column(String(20), nullable=False, default='370000')
+    stock_min = Column(Float, nullable=False, default=0.0)
+    stock_max = Column(Float, nullable=False, default=0.0)
+    cump = Column(Float, nullable=False, default=0.0)
+    methode_valorisation = Column(String(12), nullable=False, default='CMUP')  # CMUP | FIFO | LIFO
+    fournisseur_defaut_tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='SET NULL'), nullable=True)
+    delai_appro_jours = Column(Integer, nullable=False, default=0)
+    est_gere_par_lot = Column(Boolean, nullable=False, default=False)
+    actif = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class StockDepot(Base):
+    """Niveau de stock physique, réservé et CUMP par couple (Article, Dépôt)."""
+    __tablename__ = 'stocks_depots'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'article_id', 'depot_id', name='uq_stock_soc_art_dep'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    article_id = Column(Integer, ForeignKey('articles.id', ondelete='CASCADE'), nullable=False, index=True)
+    depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='CASCADE'), nullable=False, index=True)
+    stock_physique = Column(Float, nullable=False, default=0.0)
+    stock_reserve = Column(Float, nullable=False, default=0.0)
+    cump_depot = Column(Float, nullable=False, default=0.0)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    @property
+    def stock_disponible(self) -> float:
+        phys = float(getattr(self, "stock_physique", 0.0) or 0.0)
+        res = float(getattr(self, "stock_reserve", 0.0) or 0.0)
+        return round(phys - res, 4)
+
+
+class NomenclatureLigne(Base):
+    """Ligne de nomenclature / recette de fabrication (BOM multi-niveaux)."""
+    __tablename__ = 'nomenclatures_lignes'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'produit_fini_id', 'composant_id', name='uq_bom_pf_comp'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    produit_fini_id = Column(Integer, ForeignKey('articles.id', ondelete='CASCADE'), nullable=False, index=True)
+    composant_id = Column(Integer, ForeignKey('articles.id', ondelete='CASCADE'), nullable=False, index=True)
+    quantite_requise = Column(Float, nullable=False, default=1.0)
+    taux_perte_pct = Column(Float, nullable=False, default=0.0)
+    ordre = Column(Integer, nullable=False, default=1)
+
+
+class DocumentCommercial(Base):
+    """Document commercial unifié Vente/Achat (Devis, BC, BL/BR, Facture, Avoir) relié à la Déclaration DGI."""
+    __tablename__ = 'documents_commerciaux'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    sens = Column(String(12), nullable=False, default='VENTE', index=True)       # VENTE | ACHAT
+    type_doc = Column(String(16), nullable=False, default='DEVIS', index=True)   # DEVIS | BC | BL | BR | FACTURE | AVOIR
+    numero = Column(String(60), nullable=False, index=True)
+    date_doc = Column(String(20), nullable=False, index=True)                    # YYYY-MM-DD
+    date_validite = Column(String(20), nullable=True)
+    date_echeance = Column(String(20), nullable=True)
+    date_livraison_souhaitee = Column(String(20), nullable=True)
+    date_livraison_planifiee = Column(String(20), nullable=True)
+    date_livraison_effective = Column(String(20), nullable=True)
+    chauffeur_nom = Column(String(120), nullable=True)
+    camion_immatriculation = Column(String(60), nullable=True)
+    adresse_livraison = Column(String(300), nullable=True)
+    exercice = Column(Integer, nullable=False, index=True)
+    depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='SET NULL'), nullable=True)
+    commercial_id = Column(Integer, ForeignKey('commerciaux.id', ondelete='SET NULL'), nullable=True, index=True)
+    tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='SET NULL'), nullable=True, index=True)
+    tiers_nom = Column(String(200), nullable=False, default='')
+    tiers_mf = Column(String(60), nullable=True)
+    # BROUILLON | VALIDE | PARTIEL | TRANSFORME | ANNULE
+    statut = Column(String(20), nullable=False, default='BROUILLON', index=True)
+    source_doc_id = Column(Integer, ForeignKey('documents_commerciaux.id', ondelete='SET NULL'), nullable=True)
+    source_doc_ids_json = Column(Text, nullable=True)  # Pour facturation groupée Multi-BL / Multi-BR -> 1 Facture
+    stock_mouvemente = Column(Boolean, nullable=False, default=False)
+    type_avoir = Column(String(20), nullable=True)  # RETOUR_STOCK | FINANCIER
+    # Fiscalité Tunisie : LOCAL | EXPORT | SUSPENSION
+    regime_tva = Column(String(20), nullable=False, default='LOCAL')
+    num_autorisation_suspension = Column(String(80), nullable=True)
+    date_autorisation_suspension = Column(String(20), nullable=True)
+    date_expiration_suspension = Column(String(20), nullable=True)
+    suspension_tiers_id = Column(Integer, ForeignKey('suspensions_tiers.id', ondelete='SET NULL'), nullable=True, index=True)
+    suspend_tva = Column(Boolean, nullable=False, default=False)
+    suspend_fodec = Column(Boolean, nullable=False, default=False)
+    total_brut_ht = Column(Float, nullable=False, default=0.0)
+    total_remise = Column(Float, nullable=False, default=0.0)
+    total_ht = Column(Float, nullable=False, default=0.0)
+    total_fodec = Column(Float, nullable=False, default=0.0)
+    total_tva = Column(Float, nullable=False, default=0.0)
+    timbre = Column(Float, nullable=False, default=0.0)
+    total_ttc = Column(Float, nullable=False, default=0.0)
+    montant_rs = Column(Float, nullable=False, default=0.0)
+    net_a_payer = Column(Float, nullable=False, default=0.0)
+    montant_paye = Column(Float, nullable=False, default=0.0)
+    marge_estimee_ht = Column(Float, nullable=False, default=0.0)
+    notes = Column(Text, nullable=True)
+    # Ponts natifs vers le module Déclaration DGI
+    facture_vente_id = Column(Integer, ForeignKey('factures_vente.id', ondelete='SET NULL'), nullable=True, index=True)
+    facture_achat_id = Column(Integer, ForeignKey('factures_achat.id', ondelete='SET NULL'), nullable=True, index=True)
+    declaration_id = Column(Integer, ForeignKey('declarations_mensuelles.id', ondelete='SET NULL'), nullable=True, index=True)
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    lignes = relationship(
+        "LigneDocumentCommercial",
+        back_populates="document",
+        cascade="all, delete-orphan",
+        order_by="LigneDocumentCommercial.ordre, LigneDocumentCommercial.id",
+    )
+
+
+class LigneDocumentCommercial(Base):
+    """Ligne détaillée d'un document commercial (suivi commandé / livré / facturé + CUMP figé)."""
+    __tablename__ = 'lignes_documents_commerciaux'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    document_id = Column(Integer, ForeignKey('documents_commerciaux.id', ondelete='CASCADE'), nullable=False, index=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    ordre = Column(Integer, nullable=False, default=1)
+    article_id = Column(Integer, ForeignKey('articles.id', ondelete='SET NULL'), nullable=True, index=True)
+    reference = Column(String(60), nullable=True)
+    designation = Column(String(300), nullable=False)
+    unite = Column(String(20), nullable=False, default='PCE')
+    quantite = Column(Float, nullable=False, default=1.0)
+    quantite_livree = Column(Float, nullable=False, default=0.0)
+    quantite_facturee = Column(Float, nullable=False, default=0.0)
+    prix_unitaire_ht = Column(Float, nullable=False, default=0.0)
+    remise_pct = Column(Float, nullable=False, default=0.0)
+    taux_tva = Column(Float, nullable=False, default=19.0)
+    taux_fodec = Column(Float, nullable=False, default=0.0)
+    tva_non_deductible = Column(Boolean, nullable=False, default=False)
+    cout_cump_unitaire = Column(Float, nullable=False, default=0.0)
+    total_ht = Column(Float, nullable=False, default=0.0)
+    total_fodec = Column(Float, nullable=False, default=0.0)
+    total_tva = Column(Float, nullable=False, default=0.0)
+    total_ttc = Column(Float, nullable=False, default=0.0)
+    numero_lot = Column(String(60), nullable=True)
+    pieces_jointes_json = Column(Text, nullable=True)  # [{"nom": str, "chemin": str}]
+
+    document = relationship("DocumentCommercial", back_populates="lignes")
+
+
+class ReglementCommercial(Base):
+    """Règlement commercial (partiel, multi-moyens, groupé ou acompte) aligné DGI / TEJ / Trésorerie."""
+    __tablename__ = 'reglements_commerciaux'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    sens = Column(String(16), nullable=False, default='CLIENT', index=True)  # CLIENT | FOURNISSEUR
+    tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='SET NULL'), nullable=True, index=True)
+    tiers_nom = Column(String(200), nullable=True)
+    date_reglement = Column(String(20), nullable=False, index=True)
+    mode_paiement = Column(String(40), nullable=False, default='Virement')
+    reference = Column(String(80), nullable=True)
+    banque = Column(String(100), nullable=True)
+    date_echeance = Column(String(20), nullable=True)
+    montant_brut = Column(Float, nullable=False, default=0.0)
+    montant_rs = Column(Float, nullable=False, default=0.0)
+    montant_net = Column(Float, nullable=False, default=0.0)
+    est_acompte = Column(Boolean, nullable=False, default=False)
+    imputations_json = Column(Text, nullable=True)  # [{"document_id": int, "montant": float}]
+    moyen_paiement_id = Column(Integer, nullable=True)
+    retenue_detail_id = Column(Integer, ForeignKey('retenue_details.id', ondelete='SET NULL'), nullable=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class OrdreFabrication(Base):
+    """Ordre de Fabrication (OF) pour articles de type PRODUCTION avec coût de revient complet."""
+    __tablename__ = 'ordres_fabrication'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    numero = Column(String(60), nullable=False, index=True)
+    article_pf_id = Column(Integer, ForeignKey('articles.id', ondelete='CASCADE'), nullable=False, index=True)
+    depot_mp_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='SET NULL'), nullable=True)
+    depot_pf_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='SET NULL'), nullable=True)
+    quantite_prevue = Column(Float, nullable=False, default=1.0)
+    quantite_produite = Column(Float, nullable=False, default=0.0)
+    quantite_rebut = Column(Float, nullable=False, default=0.0)
+    date_lancement = Column(String(20), nullable=False, index=True)
+    date_prevue = Column(String(20), nullable=True)
+    date_cloture = Column(String(20), nullable=True)
+    # PLANIFIE | EN_ATTENTE_MP | EN_COURS | TERMINE | ANNULE
+    statut = Column(String(20), nullable=False, default='PLANIFIE', index=True)
+    document_vente_source_id = Column(Integer, ForeignKey('documents_commerciaux.id', ondelete='SET NULL'), nullable=True)
+    cout_matieres = Column(Float, nullable=False, default=0.0)
+    heures_mo = Column(Float, nullable=False, default=0.0)
+    taux_horaire_mo = Column(Float, nullable=False, default=0.0)
+    frais_atelier = Column(Float, nullable=False, default=0.0)
+    cout_total = Column(Float, nullable=False, default=0.0)
+    cout_unitaire_revient = Column(Float, nullable=False, default=0.0)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+    lignes = relationship(
+        "LigneOrdreFabrication",
+        back_populates="ordre_fabrication",
+        cascade="all, delete-orphan",
+        order_by="LigneOrdreFabrication.id",
+    )
+
+
+class LigneOrdreFabrication(Base):
+    """Consommation matières premières / composants d'un Ordre de Fabrication."""
+    __tablename__ = 'lignes_ordres_fabrication'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    ordre_fabrication_id = Column(Integer, ForeignKey('ordres_fabrication.id', ondelete='CASCADE'), nullable=False, index=True)
+    article_mp_id = Column(Integer, ForeignKey('articles.id', ondelete='CASCADE'), nullable=False, index=True)
+    quantite_theorique = Column(Float, nullable=False, default=0.0)
+    quantite_consommee = Column(Float, nullable=False, default=0.0)
+    cout_unitaire_cump = Column(Float, nullable=False, default=0.0)
+    ecart_quantite = Column(Float, nullable=False, default=0.0)
+
+    ordre_fabrication = relationship("OrdreFabrication", back_populates="lignes")
+
+
+class MouvementStock(Base):
+    """Journal chronologique valorisé (CUMP) de tous les mouvements de stock."""
+    __tablename__ = 'mouvements_stock'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='CASCADE'), nullable=False, index=True)
+    article_id = Column(Integer, ForeignKey('articles.id', ondelete='CASCADE'), nullable=False, index=True)
+    date_mvt = Column(String(20), nullable=False, index=True)
+    # ENTREE_ACHAT | SORTIE_VENTE | AVOIR_CLIENT | AVOIR_FOURNISSEUR | SORTIE_PROD_MP | ENTREE_PROD_PF | TRANSFERT_SORTIE | TRANSFERT_ENTREE | INVENTAIRE
+    type_mvt = Column(String(30), nullable=False, index=True)
+    quantite = Column(Float, nullable=False, default=0.0)  # Signée (+ entrée / - sortie)
+    cout_unitaire = Column(Float, nullable=False, default=0.0)
+    valeur_totale = Column(Float, nullable=False, default=0.0)
+    stock_apres = Column(Float, nullable=False, default=0.0)
+    cump_apres = Column(Float, nullable=False, default=0.0)
+    numero_lot = Column(String(60), nullable=True)
+    date_peremption = Column(String(20), nullable=True)
+    document_id = Column(Integer, ForeignKey('documents_commerciaux.id', ondelete='SET NULL'), nullable=True, index=True)
+    ordre_fabrication_id = Column(Integer, ForeignKey('ordres_fabrication.id', ondelete='SET NULL'), nullable=True, index=True)
+    commentaire = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class CoucheStock(Base):
+    """Couche d'entrée de stock pour valorisation exacte FIFO (PEPS) et LIFO (DEPS) par dépôt."""
+    __tablename__ = 'couches_stock'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='CASCADE'), nullable=False, index=True)
+    article_id = Column(Integer, ForeignKey('articles.id', ondelete='CASCADE'), nullable=False, index=True)
+    date_entree = Column(String(20), nullable=False, index=True)
+    quantite_initiale = Column(Float, nullable=False, default=0.0)
+    quantite_restante = Column(Float, nullable=False, default=0.0)
+    cout_unitaire = Column(Float, nullable=False, default=0.0)
+    numero_lot = Column(String(60), nullable=True)
+    date_peremption = Column(String(20), nullable=True)
+    mouvement_entree_id = Column(Integer, ForeignKey('mouvements_stock.id', ondelete='SET NULL'), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class BonTransfert(Base):
+    """Bon de Transfert Inter-Magasins multi-articles (Brouillon -> Expédié / En transit -> Réceptionné)."""
+    __tablename__ = 'bons_transfert'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'numero', name='uq_bon_transfert_soc_num'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    numero = Column(String(60), nullable=False, index=True)  # ex. BT-2026-00001
+    exercice = Column(Integer, nullable=False, index=True)
+    date_transfert = Column(String(20), nullable=False, index=True)
+    date_expedition = Column(String(20), nullable=True)
+    date_reception = Column(String(20), nullable=True)
+    depot_source_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='CASCADE'), nullable=False, index=True)
+    depot_dest_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='CASCADE'), nullable=False, index=True)
+    # BROUILLON | EXPEDIE | RECEPTIONNE | ANNULE
+    statut = Column(String(20), nullable=False, default='BROUILLON', index=True)
+    transporteur = Column(String(150), nullable=True)
+    immatriculation = Column(String(60), nullable=True)
+    expediteur = Column(String(120), nullable=True)
+    receptionnaire = Column(String(120), nullable=True)
+    motif = Column(String(250), nullable=True)
+    notes = Column(Text, nullable=True)
+    valeur_totale = Column(Float, nullable=False, default=0.0)
+    created_at = Column(DateTime, default=datetime.now)
+
+    lignes = relationship(
+        "LigneBonTransfert",
+        back_populates="bon",
+        cascade="all, delete-orphan",
+        order_by="LigneBonTransfert.ordre",
+    )
+
+
+class LigneBonTransfert(Base):
+    """Ligne d'article d'un Bon de Transfert Inter-Magasins."""
+    __tablename__ = 'lignes_bons_transfert'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    bon_transfert_id = Column(Integer, ForeignKey('bons_transfert.id', ondelete='CASCADE'), nullable=False, index=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    ordre = Column(Integer, nullable=False, default=1)
+    article_id = Column(Integer, ForeignKey('articles.id', ondelete='CASCADE'), nullable=False, index=True)
+    reference = Column(String(60), nullable=True)
+    designation = Column(String(250), nullable=False)
+    unite = Column(String(20), nullable=False, default='PCE')
+    quantite_demandee = Column(Float, nullable=False, default=0.0)
+    quantite_expediee = Column(Float, nullable=False, default=0.0)
+    quantite_recue = Column(Float, nullable=False, default=0.0)
+    cout_unitaire = Column(Float, nullable=False, default=0.0)
+    valeur_totale = Column(Float, nullable=False, default=0.0)
+    numero_lot = Column(String(60), nullable=True)
+    commentaire = Column(String(250), nullable=True)
+
+    bon = relationship("BonTransfert", back_populates="lignes")
+
+
+class SuspensionTiers(Base):
+    """Attestation / Autorisation de Suspension de TVA et/ou FODEC d'un Tiers (DGI Tunisie) avec gestion de validité et pièce jointe."""
+    __tablename__ = 'suspensions_tiers'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='CASCADE'), nullable=False, index=True)
+    numero_autorisation = Column(String(100), nullable=False, index=True)
+    # GENERALE (annuelle) | PONCTUELLE (bon de commande visé) | EXPORT
+    type_exoneration = Column(String(30), nullable=False, default='GENERALE')
+    date_delivrance = Column(String(20), nullable=False)
+    date_debut = Column(String(20), nullable=False)
+    date_expiration = Column(String(20), nullable=False, index=True)
+    suspend_tva = Column(Boolean, nullable=False, default=True)
+    suspend_fodec = Column(Boolean, nullable=False, default=True)
+    plafond_ht = Column(Float, nullable=True)
+    bureau_controle = Column(String(150), nullable=True)
+    document_path = Column(String(500), nullable=True)
+    document_nom = Column(String(200), nullable=True)
+    actif = Column(Boolean, nullable=False, default=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class DemandeModificationBC(Base):
+    """Demande d'autorisation du Commercial au Responsable Production pour modifier un BC ayant déjà des OF lancés."""
+    __tablename__ = 'demandes_modif_bc'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    bc_document_id = Column(Integer, ForeignKey('documents_commerciaux.id', ondelete='CASCADE'), nullable=False, index=True)
+    of_ids_json = Column(Text, nullable=True)
+    demandeur_nom = Column(String(120), nullable=False)
+    date_demande = Column(String(30), nullable=False)
+    motif_modification = Column(String(300), nullable=False)
+    detail_modification = Column(Text, nullable=True)
+    # EN_ATTENTE_PRODUCTION | AUTORISEE | REFUSEE | APPLIQUEE
+    statut = Column(String(30), nullable=False, default='EN_ATTENTE_PRODUCTION', index=True)
+    valide_par_production = Column(String(120), nullable=True)
+    date_decision = Column(String(30), nullable=True)
+    commentaire_production = Column(String(300), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class DemandeDerogationProduction(Base):
+    """Demande de dérogation pour lancer la production (OF) sans atteindre le % d'acompte requis.
+    Nécessite le DOUBLE ACCORD : Commercial + Direction Financière."""
+    __tablename__ = 'demandes_derogation_prod'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    bc_document_id = Column(Integer, ForeignKey('documents_commerciaux.id', ondelete='CASCADE'), nullable=False, index=True)
+    # LANCEMENT_PRODUCTION | LIVRAISON_AVANT_PAIEMENT
+    type_derogation = Column(String(32), nullable=False, default='LANCEMENT_PRODUCTION', index=True)
+    pct_requis = Column(Float, nullable=False, default=30.0)
+    pct_paye = Column(Float, nullable=False, default=0.0)
+    montant_ttc = Column(Float, nullable=False, default=0.0)
+    montant_paye = Column(Float, nullable=False, default=0.0)
+    demandeur_nom = Column(String(120), nullable=False)
+    date_demande = Column(String(30), nullable=False)
+    motif = Column(Text, nullable=False)
+    # Accord Commercial : EN_ATTENTE | ACCORDE | REFUSE
+    accord_commercial_statut = Column(String(20), nullable=False, default='EN_ATTENTE')
+    accord_commercial_par = Column(String(120), nullable=True)
+    accord_commercial_date = Column(String(30), nullable=True)
+    accord_commercial_note = Column(String(300), nullable=True)
+    # Accord Financier : EN_ATTENTE | ACCORDE | REFUSE
+    accord_financier_statut = Column(String(20), nullable=False, default='EN_ATTENTE')
+    accord_financier_par = Column(String(120), nullable=True)
+    accord_financier_date = Column(String(30), nullable=True)
+    accord_financier_note = Column(String(300), nullable=True)
+    # Statut global : EN_ATTENTE | APPROUVEE | REFUSEE
+    statut_global = Column(String(20), nullable=False, default='EN_ATTENTE', index=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class RemiseBanque(Base):
+    """Bordereau de Remise en Banque groupé (Chèques / Traites à l'encaissement ou à l'escompte) avec OD SCE."""
+    __tablename__ = 'remises_banque'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'numero', name='uq_remise_banque_soc_num'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    numero = Column(String(60), nullable=False, index=True)  # ex. RB-2026-00001
+    exercice = Column(Integer, nullable=False, index=True)
+    date_remise = Column(String(20), nullable=False, index=True)
+    date_valeur = Column(String(20), nullable=True)
+    # ENCAISSEMENT_CHEQUES | ENCAISSEMENT_TRAITES | ESCOMPTE_TRAITES
+    type_remise = Column(String(30), nullable=False, default='ENCAISSEMENT_CHEQUES', index=True)
+    banque_nom = Column(String(150), nullable=False, default='')
+    rib_compte = Column(String(60), nullable=True)
+    compte_banque_sce = Column(String(20), nullable=False, default='532000')
+    # BROUILLON | DEPOSEE | ENCAISSEE | REJETEE_PARTIELLE
+    statut = Column(String(24), nullable=False, default='BROUILLON', index=True)
+    montant_brut = Column(Float, nullable=False, default=0.0)
+    frais_bancaires = Column(Float, nullable=False, default=0.0)
+    agios_escompte = Column(Float, nullable=False, default=0.0)
+    tva_frais = Column(Float, nullable=False, default=0.0)
+    montant_net = Column(Float, nullable=False, default=0.0)
+    ecriture_depot_id = Column(Integer, nullable=True)
+    ecriture_encaissement_id = Column(Integer, nullable=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+    lignes = relationship(
+        "LigneRemiseBanque",
+        back_populates="remise",
+        cascade="all, delete-orphan",
+        order_by="LigneRemiseBanque.ordre",
+    )
+
+
+class LigneRemiseBanque(Base):
+    """Effet individuel (Chèque ou Traite) inclus dans un Bordereau de Remise en Banque."""
+    __tablename__ = 'lignes_remises_banque'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    remise_id = Column(Integer, ForeignKey('remises_banque.id', ondelete='CASCADE'), nullable=False, index=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    ordre = Column(Integer, nullable=False, default=1)
+    reglement_commercial_id = Column(Integer, ForeignKey('reglements_commerciaux.id', ondelete='SET NULL'), nullable=True, index=True)
+    type_effet = Column(String(16), nullable=False, default='CHEQUE')  # CHEQUE | TRAITE
+    numero_effet = Column(String(80), nullable=False, default='')
+    banque_tiree = Column(String(120), nullable=True)
+    tireur_nom = Column(String(200), nullable=True)
+    date_echeance = Column(String(20), nullable=True)
+    montant = Column(Float, nullable=False, default=0.0)
+    # EN_PORTEFEUILLE | DEPOSE | ENCAISSE | IMPAYE | REGULARISE
+    statut_ligne = Column(String(24), nullable=False, default='EN_PORTEFEUILLE')
+    motif_rejet = Column(String(250), nullable=True)
+    frais_impaye = Column(Float, nullable=False, default=0.0)
+    dossier_recouvrement_id = Column(Integer, ForeignKey('dossiers_recouvrement.id', ondelete='SET NULL'), nullable=True, index=True)
+
+    remise = relationship("RemiseBanque", back_populates="lignes")
+
+
+class ListePrix(Base):
+    """Grille tarifaire / Liste de prix (Détail, Gros, VIP, Client, Magasin) avec paliers de quantité."""
+    __tablename__ = 'listes_prix'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'code', name='uq_liste_prix_soc_code'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    code = Column(String(40), nullable=False, index=True)
+    nom = Column(String(150), nullable=False)
+    type_tarif = Column(String(24), nullable=False, default='DETAIL')  # DETAIL | GROS | VIP | EXPORT | CLIENT
+    tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='SET NULL'), nullable=True, index=True)
+    depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='SET NULL'), nullable=True, index=True)
+    priorite = Column(Integer, nullable=False, default=10)
+    date_debut = Column(String(20), nullable=True)
+    date_fin = Column(String(20), nullable=True)
+    remise_globale_pct = Column(Float, nullable=False, default=0.0)
+    actif = Column(Boolean, nullable=False, default=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+    lignes = relationship("LigneListePrix", back_populates="liste", cascade="all, delete-orphan")
+
+
+class LigneListePrix(Base):
+    """Règle tarifaire d'une Liste de Prix (par Article ou Famille, avec quantité minimale pour tarif dégressif)."""
+    __tablename__ = 'lignes_listes_prix'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    liste_prix_id = Column(Integer, ForeignKey('listes_prix.id', ondelete='CASCADE'), nullable=False, index=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    article_id = Column(Integer, ForeignKey('articles.id', ondelete='CASCADE'), nullable=True, index=True)
+    famille_id = Column(Integer, ForeignKey('familles_articles.id', ondelete='CASCADE'), nullable=True, index=True)
+    quantite_min = Column(Float, nullable=False, default=1.0)
+    prix_unitaire_ht = Column(Float, nullable=True)
+    remise_pct = Column(Float, nullable=False, default=0.0)
+
+    liste = relationship("ListePrix", back_populates="lignes")
+
+
+class PromotionCommerciale(Base):
+    """Promotion / Solde temporaire (période Du/Au, Article/Famille/Catalogue, Magasin, Remise % / Montant / Prix fixe)."""
+    __tablename__ = 'promotions_commerciales'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    code = Column(String(40), nullable=False, index=True)
+    nom = Column(String(180), nullable=False)
+    date_debut = Column(String(20), nullable=False, index=True)
+    date_fin = Column(String(20), nullable=False, index=True)
+    depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='SET NULL'), nullable=True, index=True)
+    tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='SET NULL'), nullable=True, index=True)
+    article_id = Column(Integer, ForeignKey('articles.id', ondelete='CASCADE'), nullable=True, index=True)
+    famille_id = Column(Integer, ForeignKey('familles_articles.id', ondelete='CASCADE'), nullable=True, index=True)
+    quantite_min = Column(Float, nullable=False, default=1.0)
+    # REMISE_PCT | REMISE_MONTANT | PRIX_FIXE
+    type_promo = Column(String(20), nullable=False, default='REMISE_PCT')
+    valeur = Column(Float, nullable=False, default=0.0)
+    cumulable = Column(Boolean, nullable=False, default=False)
+    priorite = Column(Integer, nullable=False, default=10)
+    actif = Column(Boolean, nullable=False, default=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class SoucheNumerotation(Base):
+    """Souche / Préfixe de numérotation configurable par Société, Magasin/Dépôt, Caisse POS et Nature de document."""
+    __tablename__ = 'souches_numerotation'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    # DEVIS_V | BC_V | BL | FACTURE_V | AVOIR_V | DEVIS_A | BC_A | BR | FACTURE_A | AVOIR_A | TICKET_POS | BON_TRANSFERT | OF | REMISE_BANQUE
+    nature_document = Column(String(30), nullable=False, index=True)
+    depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='SET NULL'), nullable=True, index=True)
+    caisse_id = Column(Integer, ForeignKey('caisses_postes.id', ondelete='SET NULL'), nullable=True, index=True)
+    prefixe = Column(String(40), nullable=False)
+    separateur = Column(String(5), nullable=False, default='-')
+    inclure_exercice = Column(Boolean, nullable=False, default=True)
+    inclure_mois = Column(Boolean, nullable=False, default=False)
+    longueur_seq = Column(Integer, nullable=False, default=5)
+    compteur_depart = Column(Integer, nullable=False, default=1)
+    actif = Column(Boolean, nullable=False, default=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class CommercialVendeur(Base):
+    """Commercial / Représentant rattaché aux ventes avec objectif et règles de commissionnement."""
+    __tablename__ = 'commerciaux'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'code', name='uq_commercial_soc_code'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    code = Column(String(40), nullable=False, index=True)
+    nom = Column(String(180), nullable=False)
+    telephone = Column(String(60), nullable=True)
+    email = Column(String(120), nullable=True)
+    tiers_id = Column(Integer, ForeignKey('tiers.id', ondelete='SET NULL'), nullable=True)
+    depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='SET NULL'), nullable=True)
+    taux_commission_defaut = Column(Float, nullable=False, default=0.0)
+    # CA_HT | CA_TTC | MARGE_HT
+    base_calcul = Column(String(20), nullable=False, default='CA_HT')
+    # FACTURE_VALIDEE | FACTURE_ENCAISSEE
+    declenchement = Column(String(24), nullable=False, default='FACTURE_VALIDEE')
+    objectif_mensuel_ht = Column(Float, nullable=False, default=0.0)
+    actif = Column(Boolean, nullable=False, default=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class RegleCommission(Base):
+    """Règle de commission (Pourcentage, Fixe par unité ou Fixe par ligne) par Commercial, Famille ou Article."""
+    __tablename__ = 'regles_commissions'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    commercial_id = Column(Integer, ForeignKey('commerciaux.id', ondelete='CASCADE'), nullable=True, index=True)
+    famille_id = Column(Integer, ForeignKey('familles_articles.id', ondelete='CASCADE'), nullable=True, index=True)
+    article_id = Column(Integer, ForeignKey('articles.id', ondelete='CASCADE'), nullable=True, index=True)
+    # POURCENTAGE | FIXE_UNITE | FIXE_LIGNE
+    type_commission = Column(String(20), nullable=False, default='POURCENTAGE')
+    valeur = Column(Float, nullable=False, default=0.0)
+    actif = Column(Boolean, nullable=False, default=True)
+    notes = Column(Text, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class CaissePoste(Base):
+    """Caisse physique d'un magasin/dépôt : 1 Caisse Principale du Dépôt + N Caisses de vente (POS)."""
+    __tablename__ = 'caisses_postes'
+    __table_args__ = (
+        UniqueConstraint('societe_id', 'code', name='uq_caisse_societe_code'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='CASCADE'), nullable=False, index=True)
+    code = Column(String(40), nullable=False, index=True)
+    nom = Column(String(150), nullable=False)
+    est_caisse_principale = Column(Boolean, nullable=False, default=False)
+    solde_especes = Column(Float, nullable=False, default=0.0)
+    actif = Column(Boolean, nullable=False, default=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class SessionCaisse(Base):
+    """Session de caisse (Ouverture -> Clôture Caissier -> Validation obligatoire Direction Financière)."""
+    __tablename__ = 'sessions_caisse'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='CASCADE'), nullable=False, index=True)
+    caisse_id = Column(Integer, ForeignKey('caisses_postes.id', ondelete='CASCADE'), nullable=False, index=True)
+    session_uuid = Column(String(64), nullable=True, unique=True, index=True)
+    caissier = Column(String(120), nullable=True)
+    date_ouverture = Column(String(30), nullable=False)
+    date_cloture_caissier = Column(String(30), nullable=True)
+    fond_caisse_initial = Column(Float, nullable=False, default=0.0)
+    total_ventes_especes = Column(Float, nullable=False, default=0.0)
+    total_ventes_carte = Column(Float, nullable=False, default=0.0)
+    total_ventes_cheque = Column(Float, nullable=False, default=0.0)
+    total_entrees = Column(Float, nullable=False, default=0.0)
+    total_sorties = Column(Float, nullable=False, default=0.0)
+    solde_theorique_especes = Column(Float, nullable=False, default=0.0)
+    montant_compte_especes = Column(Float, nullable=False, default=0.0)
+    ecart_caisse = Column(Float, nullable=False, default=0.0)
+    # Destination du versement de la recette à la clôture :
+    # 'CAISSE_PRINCIPALE_DEPOT' | 'BANQUE_DIRECTE'
+    destination_versement = Column(String(32), nullable=False, default='CAISSE_PRINCIPALE_DEPOT')
+    montant_verse = Column(Float, nullable=False, default=0.0)
+    banque_nom = Column(String(100), nullable=True)
+    reference_bordereau = Column(String(80), nullable=True)
+    # Workflow strict : 'OUVERTE' | 'EN_ATTENTE_VALIDATION_DF' | 'CLOTUREE_VALIDEE' | 'REJETEE_DF'
+    statut = Column(String(32), nullable=False, default='OUVERTE', index=True)
+    valide_par_df = Column(String(120), nullable=True)
+    date_validation_df = Column(String(30), nullable=True)
+    motif_validation_df = Column(String(300), nullable=True)
+    ecriture_comptable_id = Column(Integer, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class MouvementCaisse(Base):
+    """Mouvement de liquidité d'une caisse ou caisse principale de dépôt."""
+    __tablename__ = 'mouvements_caisse'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    societe_id = Column(Integer, ForeignKey('societes.id', ondelete='CASCADE'), nullable=False, index=True)
+    depot_id = Column(Integer, ForeignKey('depots_stock.id', ondelete='CASCADE'), nullable=False, index=True)
+    caisse_id = Column(Integer, ForeignKey('caisses_postes.id', ondelete='CASCADE'), nullable=False, index=True)
+    session_caisse_id = Column(Integer, ForeignKey('sessions_caisse.id', ondelete='SET NULL'), nullable=True, index=True)
+    date_mvt = Column(String(30), nullable=False, index=True)
+    # 'FOND_OUVERTURE' | 'VENTE_ESPECES' | 'ENTREE' | 'SORTIE_DEPENSE' | 'VERSEMENT_VERS_CP' | 'RECEPTION_DEPUIS_POS' | 'VERSEMENT_BANQUE'
+    type_mvt = Column(String(32), nullable=False, index=True)
+    montant = Column(Float, nullable=False, default=0.0)  # Signé (+ entrée / - sortie)
+    libelle = Column(String(250), nullable=False)
+    reference = Column(String(80), nullable=True)
+    utilisateur = Column(String(120), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)

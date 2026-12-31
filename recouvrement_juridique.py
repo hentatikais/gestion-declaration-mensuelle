@@ -1767,3 +1767,251 @@ def build_mailto_url(destinataire_email: str, objet: str, corps: str) -> str:
     from urllib.parse import quote
     to_addr = (destinataire_email or "").strip()
     return f"mailto:{quote(to_addr, safe='@.,;+')}?subject={quote(objet or '')}&body={quote(corps or '')}"
+
+
+# =============================================================================
+#  PARITÉ COMPLÈTE CHEQUES_IMPAYES v1.2 — SCORING PRIORITÉ & IMPORT EXCEL MASSIF
+# =============================================================================
+
+def calculer_score_priorite_dossier(
+    dossier: Any,
+    cheques: Optional[list[dict[str, Any]]] = None,
+    traites: Optional[list[dict[str, Any]]] = None,
+    echeancier: Optional[list[dict[str, Any]]] = None,
+    today: Optional[date] = None,
+) -> dict[str, Any]:
+    """Calcule un score de priorité de relance (0–100) pour trier la file d'appels :
+      • Montant restant dû (jusqu'à 30 pts)
+      • Ancienneté de l'impayé (jusqu'à 25 pts)
+      • Voie pénale Loi 2024-41 (> 5 000 DT) ou préavis BCT 7 j expiré (+15 pts)
+      • Rupture d'accord amiable (+20 pts)
+      • Prescription imminente (< 30 j) ou dépassée (+15 pts)
+    """
+    ref_today = today or date.today()
+    statut = str(getattr(dossier, "statut", None) or "AMIABLE").upper()
+    reste = round(float(getattr(dossier, "reste_a_recouvrer", 0.0) or 0.0), 3)
+    if statut in ("RECOUVRE", "IRRECOUVRABLE") or reste <= 0.005:
+        return {
+            "score": 0,
+            "niveau": "SOLDE",
+            "facteurs": ["Dossier clôturé / soldé"],
+            "jours_impaye": 0,
+        }
+
+    ch_list = cheques if cheques is not None else _safe_json_loads(getattr(dossier, "cheques_impayes_json", None), [])
+    tr_list = traites if traites is not None else _safe_json_loads(getattr(dossier, "traites_impayees_json", None), [])
+    ech_list = echeancier if echeancier is not None else _safe_json_loads(getattr(dossier, "echeancier_json", None), [])
+
+    score = 0
+    facteurs: list[str] = []
+
+    # 1. Montant restant dû (0–30 pts)
+    if reste >= 20000.0:
+        score += 30
+        facteurs.append("Enjeu élevé (≥ 20 000 DT)")
+    elif reste >= 10000.0:
+        score += 24
+        facteurs.append("Enjeu important (≥ 10 000 DT)")
+    elif reste >= 5000.0:
+        score += 18
+        facteurs.append("Seuil > 5 000 DT")
+    elif reste >= 1500.0:
+        score += 12
+    else:
+        score += 6
+
+    # 2. Ancienneté (0–25 pts)
+    d_ouv = _to_date(getattr(dossier, "date_ouverture", None)) or ref_today
+    jours = max(0, (ref_today - d_ouv).days)
+    if jours >= 90:
+        score += 25
+        facteurs.append(f"Retard critique ({jours} j)")
+    elif jours >= 45:
+        score += 18
+        facteurs.append(f"Retard élevé ({jours} j)")
+    elif jours >= 15:
+        score += 12
+    elif jours >= 3:
+        score += 6
+
+    # 3. Rupture d'accord (+20 pts)
+    rup = detecter_rupture_accord(ech_list, today=ref_today)
+    if rup["en_rupture"]:
+        score += 20
+        facteurs.append(f"Rupture d'accord ({rup['nb_en_retard']} éch.)")
+
+    # 4. Voie pénale Loi 2024-41 / Préavis BCT expiré / Prescription (< 30 j)
+    penal_bonus = False
+    bct_bonus = False
+    presc_bonus = False
+    for ch in ch_list:
+        mnt_c = float(ch.get("montant") or 0.0)
+        if mnt_c > SEUIL_PENAL_LOI_2024_41:
+            penal_bonus = True
+        cls = classify_motif_rejet(ch.get("motif_rejet"))
+        if cls["requires_cnp"]:
+            bct = calculer_preavis_bct_7j(ch.get("date_presentation"), bool(ch.get("cnp_obtenu")), today=ref_today)
+            if bct["alerte_cnp_a_reclamer"]:
+                bct_bonus = True
+        pr = calculer_prescriptions("CHEQUE", ch.get("date_presentation") or ch.get("date_emission"), today=ref_today)
+        if pr["alerte_imminente"] or pr["est_prescrit_court"]:
+            presc_bonus = True
+    for tr in tr_list:
+        pr = calculer_prescriptions("TRAITE", tr.get("date_echeance"), today=ref_today)
+        if pr["alerte_imminente"] or pr["est_prescrit_court"]:
+            presc_bonus = True
+
+    if penal_bonus:
+        score += 10
+        facteurs.append("Voie pénale Loi 2024-41")
+    if bct_bonus:
+        score += 10
+        facteurs.append("CNP à réclamer (BCT 7 j)")
+    if presc_bonus:
+        score += 15
+        facteurs.append("Prescription imminente / critique")
+
+    score = min(100, score)
+    niveau = "CRITIQUE" if score >= 75 else ("HAUTE" if score >= 50 else ("MOYENNE" if score >= 25 else "BASSE"))
+    return {
+        "score": score,
+        "niveau": niveau,
+        "facteurs": facteurs or ["Suivi standard"],
+        "jours_impaye": jours,
+    }
+
+
+def importer_titres_impayes_excel(
+    xlsx_path: str,
+    societe_id: int,
+    session: Any,
+) -> dict[str, Any]:
+    """Importe en masse un fichier Excel (.xlsx) de chèques / traites impayés et boîtes d'archive
+    dans `DossierRecouvrement` (regroupés par débiteur, avec contrôle anti-doublon strict)."""
+    import json
+    from openpyxl import load_workbook
+    from models import DossierRecouvrement
+
+    wb = load_workbook(xlsx_path, data_only=True)
+    ws = wb.active
+    if ws is None:
+        return {"dossiers_crees": 0, "titres_importes": 0, "doublons_ignores": 0, "erreurs": ["Feuille Excel vide"]}
+
+    rows = list(ws.iter_rows(values_only=True))
+    if len(rows) < 2:
+        return {"dossiers_crees": 0, "titres_importes": 0, "doublons_ignores": 0, "erreurs": ["Aucune ligne de données"]}
+
+    # Détection souple des en-têtes
+    headers = [_norm_key_text(c) for c in rows[0]]
+
+    def _find_col(*keywords: str) -> Optional[int]:
+        for idx, h in enumerate(headers):
+            if any(kw in h for kw in keywords):
+                return idx
+        return None
+
+    c_deb = _find_col("debiteur", "débiteur", "client", "tireur", "nom", "raison")
+    c_num = _find_col("numero", "numéro", "n°", "cheque", "chèque", "traite", "effet")
+    c_type = _find_col("nature", "type")
+    c_bq = _find_col("banque", "bank", "etablissement")
+    c_mnt = _find_col("montant", "ttc", "solde", "somme")
+    c_dt = _find_col("date", "echeance", "échéance", "presentation", "émission", "emission")
+    c_mot = _find_col("motif", "rejet", "observation")
+    c_boite = _find_col("boite", "boîte", "archive", "emplacement")
+    c_tel = _find_col("tel", "tél", "gsm", "mobile", "phone")
+
+    if c_deb is None or c_mnt is None:
+        return {
+            "dossiers_crees": 0, "titres_importes": 0, "doublons_ignores": 0,
+            "erreurs": ["Colonnes obligatoires introuvables : au moins 'Débiteur' (ou 'Client') et 'Montant'."],
+        }
+
+    existants: list[Any] = session.query(DossierRecouvrement).filter_by(societe_id=societe_id).all()
+    by_deb: dict[str, Any] = {_norm_key_text(d.debiteur_nom): d for d in existants if d.debiteur_nom}
+
+    dossiers_crees = 0
+    titres_importes = 0
+    doublons_ignores = 0
+    erreurs: list[str] = []
+    next_seq = len(existants) + 1
+
+    for r_idx, row in enumerate(rows[1:], 2):
+        try:
+            deb = str(row[c_deb] or "").strip()
+            if not deb:
+                continue
+            raw_m = row[c_mnt]
+            if raw_m is None or str(raw_m).strip() == "":
+                continue
+            mnt = round(abs(float(str(raw_m).replace(" ", "").replace(",", "."))), 3)
+            if mnt <= 0.0:
+                continue
+
+            raw_num = str(row[c_num] or "").strip() if c_num is not None else f"IMP-{r_idx}"
+            raw_type = _norm_key_text(row[c_type]) if c_type is not None else ""
+            is_traite = "traite" in raw_type or "lettre" in raw_type or "effet" in raw_type or raw_num.upper().startswith("TR")
+            t_type = "TRAITE" if is_traite else "CHEQUE"
+            num_norm = raw_num if is_traite else (normaliser_numero_cheque(raw_num) or raw_num)
+            bq = str(row[c_bq] or "").strip() if c_bq is not None else ""
+            dt_val = _to_date(row[c_dt]) if c_dt is not None else None
+            dt_iso = dt_val.isoformat() if dt_val else date.today().isoformat()
+            motif = str(row[c_mot] or "").strip() if c_mot is not None else ("Défaut de paiement" if is_traite else "Provision insuffisante")
+            boite = str(row[c_boite] or "").strip() if c_boite is not None else ""
+            tel = str(row[c_tel] or "").strip() if c_tel is not None else ""
+
+            # Contrôle anti-doublon strict
+            if verifier_doublon_titre(existants, num_norm, bq, deb, type_titre=t_type):
+                doublons_ignores += 1
+                continue
+
+            deb_k = _norm_key_text(deb)
+            dos: Any = by_deb.get(deb_k)
+            if dos is None:
+                ref_new = f"REC-{date.today().year}-{next_seq:03d}"
+                next_seq += 1
+                dos = DossierRecouvrement(
+                    societe_id=societe_id,
+                    reference=ref_new,
+                    date_ouverture=dt_iso,
+                    debiteur_nom=deb,
+                    debiteur_telephone=tel or None,
+                    montant_principal=0.0,
+                    statut="AMIABLE",
+                    suivi_physique_json=json.dumps({"boite_archive": boite, "emplacement": ""}, ensure_ascii=False) if boite else None,
+                )
+                session.add(dos)
+                session.flush()
+                by_deb[deb_k] = dos
+                existants.append(dos)
+                dossiers_crees += 1
+
+            if is_traite:
+                tr_l = _safe_json_loads(dos.traites_impayees_json, [])
+                tr_l.append({
+                    "numero": num_norm, "banque": bq, "date_echeance": dt_iso,
+                    "montant": mnt, "motif_rejet": motif, "boite_archive": boite,
+                })
+                dos.traites_impayees_json = json.dumps(tr_l, ensure_ascii=False)
+            else:
+                ch_l = _safe_json_loads(dos.cheques_impayes_json, [])
+                cls = classify_motif_rejet(motif)
+                ch_l.append({
+                    "numero": num_norm, "banque": bq, "date_emission": dt_iso,
+                    "date_presentation": dt_iso, "montant": mnt,
+                    "motif_rejet": motif, "categorie_rejet": cls["categorie"],
+                    "statut_cheque": "IMPAYE", "cnp_obtenu": False, "boite_archive": boite,
+                })
+                dos.cheques_impayes_json = json.dumps(ch_l, ensure_ascii=False)
+
+            dos.montant_principal = round(float(dos.montant_principal or 0.0) + mnt, 3)
+            titres_importes += 1
+        except Exception as e:
+            erreurs.append(f"Ligne {r_idx}: {e}")
+
+    wb.close()
+    return {
+        "dossiers_crees": dossiers_crees,
+        "titres_importes": titres_importes,
+        "doublons_ignores": doublons_ignores,
+        "erreurs": erreurs,
+    }

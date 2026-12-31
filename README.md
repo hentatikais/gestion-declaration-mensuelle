@@ -1,10 +1,27 @@
-# 📋 GestionDéclarations v1.0.0-rc.6 (Édition Qt)
+# 🏢 GestionERP Tunisie v1.9.0-beta.1 (Édition Qt)
 
-> **Solution complète de gestion des déclarations fiscales mensuelles, facturation, paie, TEJ et impression des moyens de paiement pour les entreprises et cabinets comptables en Tunisie.**
+> **Suite ERP complète conforme à la réglementation tunisienne : Fiscalité DGI, Comptabilité Générale (SCE), Gestion Commerciale, Stock & Production, Caisse Tactile (POS) hors-ligne, Paie & RH, Moyens de paiement et Recouvrement.** *(Anciennement GestionDéclarations — identifiant technique `GestionDeclarations` conservé pour la compatibilité des bases et mises à jour Velopack.)*
 
 ---
 
 ## ✨ Fonctionnalités principales
+
+### 🛒 Pack Gestion Commerciale, Stock & Production
+- **Cycle complet Achat & Vente** : `Devis → Bon de Commande (BC) → Bon de Livraison / Réception (BL/BR) → Facture → Avoir` + **Bon de Retour Client (`BRV-`)** sur BL validé avant facturation (réintégration stock + libération du reliquat BC). Immuabilité absolue des factures validées/déclarées et pont automatique **DGI & Comptabilité SCE**.
+- **Règlements & Traçabilité** : propagation bidirectionnelle des acomptes/règlements `BC ↔ BL/BR ↔ Facture ↔ DGI` (y compris multi-BL), fenêtre **💰 Détail Paiements** depuis chaque document, et **Bordereaux de Remise en Banque** (chèques/traites, encaissement & escompte, OD SCE et liaison bidirectionnelle **Recouvrement**).
+- **Stock multi-magasins & Valorisation** : Familles & sous-familles avec héritage TVA, fiche article enrichie (image, marque, description), stock **Réel / Réservé / En commande / En transit / Virtuel** par magasin et global, valorisation **CMUP / FIFO / LIFO**, **Kardex PDF**, **Bons de Transfert inter-magasins**, **Pièces jointes par ligne d'article + Scan WIA multi-pages PDF**.
+- **Production (BOM / OF) & Contrôles industriels** : lancement direct d'OF depuis un BC validé (+ Fiche Atelier PDF), **synchronisation automatique BC → OF** après modification, workflow d'autorisation **Commercial → Responsable Production** (avec protection du reliquat non livré sur BC `PARTIEL`), et **blocage lancement production** (< 30 % payé) & **livraison BL** (< 100 % payé) sauf **Double Visa Commercial + Direction Financière** (+ PDF officiel).
+- **Tarifs, Commerciaux, Suspensions & Modèle de Facture** : Listes de prix (paliers quantité, VIP) & Promotions, Souches/préfixes par Magasin/Caisse/Nature, Commerciaux & Commissions, Suspensions TVA/FODEC avec contrôle de validité, recherche/création directe de Client depuis le document commercial, et **Éditeur de Modèle de Facture PDF** (Logo, couleur, styles Moderne/Classique/Compact, pleine page A4, récapitulatif TVA par taux, tableau du détail des règlements, RIB, filigrane).
+
+### 🖥️ Caisse Tactile (POS) Hors-Ligne & Liquidité Multi-Magasins
+- **Caisse Tactile plein écran (`--pos`)** pour PC distants avec cache SQLite local offline-first, synchronisation automatique idempotente, ticket 80 mm et Rapport Z.
+- **Liquidité multi-magasins / multi-caisses** : versement des caisses POS vers la **Caisse Principale du dépôt** ou la Banque, avec **validation obligatoire de la Direction Financière** pour clôturer chaque recette.
+
+### 📚 Comptabilité Générale (SCE Tunisie — NCT 01)
+- Plan comptable SCE tunisien, journaux auxiliaires, génération automatique des OD (Achats, Ventes, Règlements, RS/TEJ, Paie, Amortissements, Remises en Banque), brouillard, extourne, lettrage/délettrage, **Journal Général**, **Grand Livre**, **Balance 6 colonnes**, **Bilan SCE (Actif / Passif)**, clôture d'exercice & à-nouveaux, exports PDF & Excel 4 feuilles.
+
+### ⚖️ Module Recouvrement & Contentieux (Tunisie — Loi n° 2024-41)
+- Suivi des créances, chèques impayés (CNP/ANR, préavis BCT 7 j, prescriptions), traites impayées (Protêt, Injonction), workflow guidé 6 étapes, intérêts légaux BCT, échéanciers, relances FR/AR, remises huissier/avocat et Balance âgée Excel.
 
 ### 🏛️ Déclarations fiscales mensuelles (DGI Tunisie)
 - **TVA** : déductions (locaux, importations, immobilisations, frais généraux), régularisations, reports de crédit et ventilation automatique depuis les factures.
@@ -35,8 +52,9 @@
   - **Amen Bank - Ordre de virement (4 bénéficiaires)** + éditeur visuel avec ajout rapide de lignes de bénéficiaires et scan/OCR (plafond & péremption chéquier).
 - **Import complet de l'ancien `cheque_printer.db`** (banques, comptes sans doublons rattachés aux dossiers, modèles, échelonnements et historique).
 
-### 🔒 Sécurité, Multilingue, Retours & Mises à jour
-- **Multi-utilisateurs & Journal des transactions** : permissions granulaires par rôle et par dossier, **journal d'audit des transactions utilisateurs** (transactions personnelles par défaut ou vue globale selon droit accordé), sauvegardes `.gdbackup`.
+### 🔒 Sécurité, RBAC, Interfaces par Module & Mises à jour
+- **4 Profils RBAC métier & Multi-utilisateurs** : **Commercial**, **Responsable Production**, **Direction Financière / Financier**, **Comptable / Saisie** (+ Admin / Invité) avec séparation stricte des tâches (visas Production, visas Direction Financière, accès par dossier et par module dès l'écran de connexion), journal d'audit des transactions, sauvegardes `.gdbackup` couvrant 100 % des 71 tables métier.
+- **Interfaces dédiées par module (`--hub`, `--pos`, `--module=commercial|comptabilite|paie|recouvrement|tresorerie|fiscalite`)** en plus de l'interface globale unifiée.
 - **Multilingue & PDF Arabe** : Français, العربية (RTL automatique), English — thème clair / sombre, **prise en charge complète des caractères arabes** dans tous les exports PDF (contrats, retenues, bulletins, déclarations).
 - **Base de données** : PostgreSQL embarqué (`pgserver`, mode monoposte ou client/serveur réseau) ou SQLite local.
 - **Mises à jour automatiques Velopack** via GitHub Releases (`Aide → 🔄 Vérifier les mises à jour…`).
@@ -71,8 +89,8 @@ python build_all_versions.py --full-only
 ### Publication automatique sur GitHub Actions
 Pousser un tag SemVer `vX.Y.Z` déclenche automatiquement le workflow [release-velopack.yml](.github/workflows/release-velopack.yml) :
 ```powershell
-git tag -a v1.0.0-rc.6 -m "GestionDeclarations v1.0.0-rc.6"
-git push origin main v1.0.0-rc.6
+git tag -a v1.9.0-beta.1 -m "GestionERP Tunisie v1.9.0-beta.1"
+git push origin main v1.9.0-beta.1
 ```
 
 ---

@@ -24,6 +24,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
     HRFlowable,
+    PageBreak,
     Paragraph,
     SimpleDocTemplate,
     Spacer,
@@ -1448,6 +1449,269 @@ def generer_bordereau_remise_caisse_pdf(
     story.append(HRFlowable(width="100%", thickness=0.4, color=BORDER))
     story.append(Paragraph(
         f"GestionDéclarations — Bordereau Remise en Caisse · Édité le {today_str}",
+        st["small"],
+    ))
+    doc.build(story)
+    return output_path
+
+
+def generer_attestations_par_cheque_pdf(
+    output_path: str,
+    societe: Any,
+    dossier: Any,
+    langue: str = "BILINGUE",
+    gerant_nom: str = "",
+    gerant_cin: str = "",
+) -> str:
+    """Génère un PDF A4 multi-pages avec 1 attestation de paiement séparée par chèque/traite (FR / AR / Bilingue),
+    incluant le nom et CIN du gérant si renseignés."""
+    import json as _json_ch
+    from recouvrement_juridique import montant_en_lettres_ar
+
+    st = _build_styles()
+    doc = SimpleDocTemplate(
+        output_path, pagesize=A4,
+        leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=16 * mm,
+    )
+    lang = (langue or "BILINGUE").strip().upper()
+    today_str = date.today().strftime("%d/%m/%Y")
+    soc_nom = str(getattr(societe, "raison_sociale", None) or "la Société")
+    soc_mf = str(getattr(societe, "identifiant_fiscal", None) or "—")
+    deb_nom = str(getattr(dossier, "debiteur_nom", None) or "")
+    deb_mf = str(getattr(dossier, "debiteur_mf", None) or "—")
+    ref_dos = str(getattr(dossier, "reference", None) or "")
+
+    titres: list[dict[str, Any]] = []
+    for raw_field, nature in (("cheques_impayes_json", "Chèque"), ("traites_impayees_json", "Traite")):
+        try:
+            items = _json_ch.loads(getattr(dossier, raw_field, None) or "[]")
+        except Exception:
+            items = []
+        for it in items:
+            titres.append({
+                "nature": nature,
+                "numero": str(it.get("numero") or "—"),
+                "banque": str(it.get("banque") or "—"),
+                "montant": round(float(it.get("montant") or 0.0), 3),
+            })
+    if not titres:
+        titres.append({
+            "nature": "Dossier",
+            "numero": ref_dos or "—",
+            "banque": "—",
+            "montant": round(float(getattr(dossier, "montant_recouvre", 0.0) or getattr(dossier, "montant_principal", 0.0) or 0.0), 3),
+        })
+
+    gerant_fr = f", représentée par son gérant <b>{_esc(gerant_nom)}</b>" + (f" (CIN : {_esc(gerant_cin)})" if gerant_cin else "") if gerant_nom else ""
+    gerant_ar = f"، ممثلة في شخص وكيلها {gerant_nom}" + (f" (ب.ت.و: {gerant_cin})" if gerant_cin else "") if gerant_nom else ""
+
+    story: list[Any] = []
+    for idx_t, t in enumerate(titres):
+        if idx_t > 0:
+            story.append(PageBreak())
+        mnt = float(t["montant"])
+        l_fr = _montant_en_lettres_fr(mnt)
+        l_ar = montant_en_lettres_ar(mnt)
+        story.append(_header_parties_block(st, societe, "BÉNÉFICIAIRE", [
+            deb_nom, f"MF / CIN : {deb_mf}", f"Dossier : {ref_dos}",
+        ]))
+        story.append(Spacer(1, 5 * mm))
+
+        if lang in ("FR", "BILINGUE"):
+            story.append(Paragraph(f"Tunis, le {today_str}  —  Attestation {idx_t + 1}/{len(titres)}", st["right"]))
+            story.append(Paragraph("ATTESTATION DE PAIEMENT INDIVIDUELLE", st["title"]))
+            story.append(HRFlowable(width="100%", thickness=1.0, color=NAVY))
+            story.append(Spacer(1, 3 * mm))
+            story.append(Paragraph(
+                f"Nous soussignés, <b>{_esc(soc_nom)}</b> (MF : {_esc(soc_mf)}){gerant_fr}, attestons avoir reçu de "
+                f"<b>{_esc(deb_nom)}</b> (MF / CIN : {_esc(deb_mf)}) le règlement intégral du titre suivant : "
+                f"<b>{_esc(t['nature'])} n° {_esc(t['numero'])}</b> tiré sur <b>{_esc(t['banque'])}</b>, "
+                f"d'un montant de <b>{_fmt_dt(mnt)}</b> (<i>{_esc(l_fr)}</i>).",
+                st["body"],
+            ))
+            story.append(Paragraph("La présente attestation est délivrée à l'intéressé(e) pour servir et valoir ce que de droit.", st["body"]))
+
+        if lang == "BILINGUE":
+            story.append(Spacer(1, 5 * mm))
+            story.append(HRFlowable(width="100%", thickness=0.6, color=BORDER))
+            story.append(Spacer(1, 4 * mm))
+
+        if lang in ("AR", "BILINGUE"):
+            story.append(Paragraph(_esc(_ar("شهادة خلاص فردية")), st["ar_title"]))
+            story.append(Paragraph(_esc(_ar(f"تونس في {today_str}  —  سند {idx_t + 1}/{len(titres)}")), st["ar_sub"]))
+            story.append(HRFlowable(width="100%", thickness=1.0, color=NAVY))
+            story.append(Spacer(1, 3 * mm))
+            ar_t = (
+                f"نشهد نحن الممضون أسفله، شركة {soc_nom} (المعرف الجبائي: {soc_mf}){gerant_ar}، "
+                f"أننا تسلمنا من السيد(ة) / شركة {deb_nom} (المعرف / ب.ت.و: {deb_mf}) "
+                f"الخلاص الكامل للسند عدد {t['numero']} المسحوب على {t['banque']} بمبلغ {_fmt_dt(mnt)}، أي بلسان القلم:"
+            )
+            story.append(Paragraph(_esc(_ar(ar_t)), st["ar_body"]))
+            story.append(Paragraph(_esc(_ar(l_ar)), st["ar_bold"]))
+            story.append(Paragraph(_esc(_ar("سلمت هذه الشهادة للمعني بالأمر للإدلاء بها لدى من يهمه الأمر.")), st["ar_body"]))
+
+        story.append(Spacer(1, 10 * mm))
+        story.append(Paragraph("<b>Cachet & Signature de la Société</b>", st["right"]))
+
+    doc.build(story)
+    return output_path
+
+
+def generer_bordereau_lot_pdf(
+    output_path: str,
+    societe: Any,
+    dossiers: list[Any],
+    type_bordereau: str = "SRC",
+    intervenant_nom: str = "",
+) -> str:
+    """Génère un bordereau A4 groupé (Remise en lot à une SRC OU PV de Créances Irrécouvrables)."""
+    st = _build_styles()
+    doc = SimpleDocTemplate(
+        output_path, pagesize=A4,
+        leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=16 * mm,
+    )
+    today_str = date.today().strftime("%d/%m/%Y")
+    is_irr = (type_bordereau or "SRC").strip().upper() == "IRRECOUVRABLE"
+    title_txt = "BORDEREAU / PV DE CRÉANCES IRRÉCOUVRABLES" if is_irr else "BORDEREAU DE REMISE GROUPÉE EN SOCIÉTÉ DE RECOUVREMENT (SRC)"
+    right_title = "DIRECTION / COMPTABILITÉ" if is_irr else "SOCIÉTÉ DE RECOUVREMENT (SRC)"
+
+    story: list[Any] = [
+        _header_parties_block(st, societe, right_title, [
+            intervenant_nom or ("Passage en perte / Provision" if is_irr else "Société de recouvrement mandatée"),
+            f"Date d'édition : {today_str}",
+            f"Nombre de dossiers : {len(dossiers)}",
+        ]),
+        Spacer(1, 5 * mm),
+        Paragraph(title_txt, st["title"]),
+        HRFlowable(width="100%", thickness=1.0, color=NAVY),
+        Spacer(1, 4 * mm),
+    ]
+
+    rows: list[list[Any]] = [[
+        Paragraph("Référence", st["th"]),
+        Paragraph("Débiteur", st["th"]),
+        Paragraph("Ouverture", st["th"]),
+        Paragraph("Principal", st["th"]),
+        Paragraph("Recouvré", st["th"]),
+        Paragraph("Reste dû", st["th"]),
+    ]]
+    tot_pr = tot_rec = tot_res = 0.0
+    for d in dossiers:
+        pr = round(float(getattr(d, "montant_principal", 0.0) or 0.0), 3)
+        rec = round(float(getattr(d, "montant_recouvre", 0.0) or 0.0), 3)
+        res = round(float(getattr(d, "reste_a_recouvrer", 0.0) or 0.0), 3)
+        tot_pr += pr
+        tot_rec += rec
+        tot_res += res
+        rows.append([
+            Paragraph(_esc(getattr(d, "reference", "")), st["td"]),
+            Paragraph(_esc(getattr(d, "debiteur_nom", "")), st["td"]),
+            Paragraph(_fmt_date_fr(getattr(d, "date_ouverture", None)), st["td"]),
+            Paragraph(_fmt_dt(pr), st["td_r"]),
+            Paragraph(_fmt_dt(rec), st["td_r"]),
+            Paragraph(f"<b>{_fmt_dt(res)}</b>", st["td_r"]),
+        ])
+    rows.append([
+        Paragraph(f"<b>TOTAL ({len(dossiers)} dossier(s))</b>", st["bold"]), "", "",
+        Paragraph(f"<b>{_fmt_dt(tot_pr)}</b>", st["td_r"]),
+        Paragraph(f"<b>{_fmt_dt(tot_rec)}</b>", st["td_r"]),
+        Paragraph(f"<b>{_fmt_dt(tot_res)}</b>", st["td_r"]),
+    ])
+    tbl = Table(rows, colWidths=[26 * mm, 52 * mm, 22 * mm, 24 * mm, 24 * mm, 26 * mm])
+    tbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+        ("GRID", (0, 0), (-1, -1), 0.4, BORDER),
+        ("BACKGROUND", (0, -1), (-1, -1), LIGHT_BG),
+        ("SPAN", (0, -1), (2, -1)),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.append(tbl)
+    story.append(Spacer(1, 4 * mm))
+    story.append(Paragraph(
+        f"Arrêté le présent bordereau à la somme nette de : <b>{_esc(_montant_en_lettres_fr(tot_res))}</b>.",
+        st["body"],
+    ))
+    story.append(Spacer(1, 10 * mm))
+    story.append(Table(
+        [[
+            Paragraph("<b>Cachet & Signature Société</b><br/><br/><br/>", st["left"]),
+            Paragraph("<b>Accusé de réception / Visa</b><br/><br/><br/>", st["right"]),
+        ]],
+        colWidths=[87 * mm, 87 * mm],
+    ))
+    doc.build(story)
+    return output_path
+
+
+def generer_rapport_mensuel_recouvrement_pdf(
+    output_path: str,
+    societe: Any,
+    dossiers: list[Any],
+    mois: Optional[int] = None,
+    annee: Optional[int] = None,
+) -> str:
+    """Génère le Rapport Mensuel & État Comptable de Recouvrement A4."""
+    from recouvrement_juridique import calculer_dashboard_recouvrement
+
+    st = _build_styles()
+    doc = SimpleDocTemplate(
+        output_path, pagesize=A4,
+        leftMargin=18 * mm, rightMargin=18 * mm, topMargin=16 * mm, bottomMargin=16 * mm,
+    )
+    today = date.today()
+    m_lbl = f"{mois or today.month:02d}/{annee or today.year}"
+    dash = calculer_dashboard_recouvrement(dossiers)
+
+    story: list[Any] = [
+        _header_parties_block(st, societe, "RAPPORT MENSUEL & ÉTAT COMPTABLE", [
+            f"Période : {m_lbl}",
+            f"Édité le : {today.strftime('%d/%m/%Y')}",
+            f"Dossiers : {dash['nb_total']} (Actifs : {dash['nb_actifs']} · Soldés : {dash['nb_soldes']})",
+        ]),
+        Spacer(1, 5 * mm),
+        Paragraph(f"RAPPORT MENSUEL DE RECOUVREMENT — {m_lbl}", st["title"]),
+        Paragraph("Synthèse comptable : Encours Interne / SRC / Judiciaire, Taux de recouvrement & Encaissements 6 mois", st["subtitle"]),
+        HRFlowable(width="100%", thickness=1.0, color=NAVY),
+        Spacer(1, 4 * mm),
+    ]
+
+    kpi_rows = [
+        [Paragraph("Indicateur", st["th"]), Paragraph("Montant / Valeur", st["th"])],
+        [Paragraph("Total créances gérées (Principal + Intérêts + Frais)", st["td"]), Paragraph(_fmt_dt(dash["total_du"]), st["td_r"])],
+        [Paragraph("Total recouvré cumulé", st["td"]), Paragraph(_fmt_dt(dash["total_recouvre"]), st["td_r"])],
+        [Paragraph("Taux global de recouvrement", st["td"]), Paragraph(f"<b>{dash['taux_recouvrement_pct']:.1f} %</b>", st["td_r"])],
+        [Paragraph("Encours gestion interne", st["td"]), Paragraph(_fmt_dt(dash["encours_interne"]), st["td_r"])],
+        [Paragraph("Encours confié SRC", st["td"]), Paragraph(_fmt_dt(dash["encours_src"]), st["td_r"])],
+        [Paragraph("Encours Judiciaire (Huissier / Maître)", st["td"]), Paragraph(_fmt_dt(dash["encours_judiciaire"]), st["td_r"])],
+        [Paragraph("<b>SOLDE RESTANT À RECOUVRER</b>", st["bold"]), Paragraph(f"<b>{_fmt_dt(dash['reste_total'])}</b>", st["td_r"])],
+    ]
+    ktbl = Table(kpi_rows, colWidths=[124 * mm, 50 * mm])
+    ktbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+        ("GRID", (0, 0), (-1, -1), 0.4, BORDER),
+        ("BACKGROUND", (0, -1), (-1, -1), LIGHT_BG),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+    ]))
+    story.append(ktbl)
+    story.append(Spacer(1, 4 * mm))
+
+    story.append(Paragraph("Évolution des encaissements (6 derniers mois)", st["h2"]))
+    m_rows: list[list[Any]] = [[Paragraph("Mois", st["th"]), Paragraph("Encaissements (DT)", st["th"])]]
+    for item in dash["encaissements_6_mois"]:
+        m_rows.append([Paragraph(_esc(item["label"]), st["td"]), Paragraph(_fmt_dt(item["montant"]), st["td_r"])])
+    mtbl = Table(m_rows, colWidths=[87 * mm, 87 * mm])
+    mtbl.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), NAVY),
+        ("GRID", (0, 0), (-1, -1), 0.4, BORDER),
+        ("TOPPADDING", (0, 0), (-1, -1), 3.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 3.5),
+    ]))
+    story.append(mtbl)
+    story.append(Spacer(1, 6 * mm))
+    story.append(Paragraph(
+        f"GestionDéclarations — Rapport Mensuel Recouvrement · Édité le {datetime.now().strftime('%d/%m/%Y à %H:%M')}",
         st["small"],
     ))
     doc.build(story)

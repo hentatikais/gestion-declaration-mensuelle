@@ -1595,3 +1595,268 @@ class _GlobalCommandPaletteDialog(QDialog):
         if r >= 0 and r in self._row_actions:
             self.selected_action = self._row_actions[r]
             self.accept()
+
+
+class _FileAppelsDialog(QDialog):
+    """File d'appels & relances prioritaires triée par score automatique (0–100)."""
+
+    def __init__(self, parent, db_manager, societe_id: int):
+        super().__init__(parent)
+        self.db_manager = db_manager
+        self.societe_id = societe_id
+        self.selected_dossier_id: Optional[int] = None
+        self._row_ids: dict[int, int] = {}
+
+        self.setWindowTitle("📞 File d'appels prioritaires (Scoring automatique 0–100)")
+        self.setModal(True)
+        self.resize(960, 560)
+        self._build_ui()
+        self._load()
+        auto_fit_dialog(self)
+
+    def _build_ui(self):
+        vl = QVBoxLayout(self)
+        vl.setSpacing(8)
+        vl.setContentsMargins(12, 12, 12, 12)
+
+        vl.addWidget(QLabel(
+            "Dossiers actifs classés automatiquement par ordre de priorité "
+            "(montant, ancienneté, voie pénale Loi 2024-41, préavis BCT 7 j, rupture d'accord, prescription) :"
+        ))
+        self._tbl = QTableWidget(0, 7)
+        self._tbl.setHorizontalHeaderLabels([
+            "Score", "Priorité", "Référence", "Débiteur", "Téléphone", "Reste dû", "Facteurs clés",
+        ])
+        self._tbl.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self._tbl.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self._tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._tbl.verticalHeader().setVisible(False)
+        self._tbl.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.Stretch)
+        apply_table_theme(self._tbl)
+        self._tbl.doubleClicked.connect(self._select_and_close)
+        vl.addWidget(self._tbl, 1)
+
+        row = QHBoxLayout()
+        row.addStretch()
+        btn_go = QPushButton("🎯 Sélectionner ce dossier pour relancer")
+        btn_go.setStyleSheet(btn_style(COLORS["primary"]))
+        btn_go.clicked.connect(self._select_and_close)
+        btn_c = QPushButton("Fermer")
+        btn_c.setStyleSheet(btn_style(COLORS.get("secondary", "#64748B")))
+        btn_c.clicked.connect(self.reject)
+        row.addWidget(btn_c)
+        row.addWidget(btn_go)
+        vl.addLayout(row)
+
+    def _load(self):
+        from recouvrement_juridique import calculer_score_priorite_dossier
+        session = self.db_manager.get_session() if self.db_manager else None
+        if not session:
+            return
+        try:
+            from models import DossierRecouvrement
+            dossiers: list[Any] = session.query(DossierRecouvrement).filter_by(societe_id=self.societe_id).all()
+            scored = []
+            for d in dossiers:
+                sc = calculer_score_priorite_dossier(d)
+                if sc["score"] > 0:
+                    scored.append((sc["score"], sc, d))
+            scored.sort(key=lambda x: x[0], reverse=True)
+
+            self._tbl.setRowCount(0)
+            self._row_ids.clear()
+            for score_val, sc, d in scored:
+                r = self._tbl.rowCount()
+                self._tbl.insertRow(r)
+                self._row_ids[r] = int(d.id)
+                niv = str(sc["niveau"])
+                col = "#DC2626" if niv == "CRITIQUE" else ("#D97706" if niv == "HAUTE" else "#2563EB")
+                vals = [
+                    f"{score_val}/100", niv, str(d.reference or ""), str(d.debiteur_nom or ""),
+                    str(d.debiteur_telephone or "—"), _fmt_dt(d.reste_a_recouvrer),
+                    " · ".join(sc["facteurs"]),
+                ]
+                for c, v in enumerate(vals):
+                    it = QTableWidgetItem(v)
+                    if c in (0, 1):
+                        it.setForeground(QColor(col))
+                        it.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                    elif c == 5:
+                        it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                    self._tbl.setItem(r, c, it)
+        finally:
+            session.close()
+
+    def _select_and_close(self):
+        r = self._tbl.currentRow()
+        if r >= 0 and r in self._row_ids:
+            self.selected_dossier_id = self._row_ids[r]
+            self.accept()
+
+
+class _ActionsParLotDialog(QDialog):
+    """Actions par lot multi-dossiers : remise groupée SRC + Bordereau PDF, passage Irrécouvrable + PV PDF."""
+
+    def __init__(self, parent, db_manager, societe_id: int, preview_cb=None):
+        super().__init__(parent)
+        self.db_manager = db_manager
+        self.societe_id = societe_id
+        self._preview_cb = preview_cb
+        self.changed = False
+        self._row_ids: dict[int, int] = {}
+
+        self.setWindowTitle("📦 Actions par lot (Remise groupée SRC · Irrécouvrables · Bordereaux PDF)")
+        self.setModal(True)
+        self.resize(960, 600)
+        self._build_ui()
+        self._load()
+        auto_fit_dialog(self)
+
+    def _build_ui(self):
+        vl = QVBoxLayout(self)
+        vl.setSpacing(8)
+        vl.setContentsMargins(12, 12, 12, 12)
+
+        top = QHBoxLayout()
+        self._ed_src_nom = QLineEdit()
+        self._ed_src_nom.setPlaceholderText("Nom de la Société de Recouvrement (SRC) pour remise groupée…")
+        btn_all = QPushButton("☑️ Tout cocher")
+        btn_all.setStyleSheet(btn_style(COLORS.get("secondary", "#64748B")))
+        btn_all.clicked.connect(lambda: self._set_all_checks(True))
+        btn_none = QPushButton("☐ Tout décocher")
+        btn_none.setStyleSheet(btn_style(COLORS.get("secondary", "#64748B")))
+        btn_none.clicked.connect(lambda: self._set_all_checks(False))
+        top.addWidget(QLabel("SRC cible :"))
+        top.addWidget(self._ed_src_nom, 1)
+        top.addWidget(btn_all)
+        top.addWidget(btn_none)
+        vl.addLayout(top)
+
+        self._tbl = QTableWidget(0, 6)
+        self._tbl.setHorizontalHeaderLabels(["✓", "Référence", "Débiteur", "Statut actuel", "Intervenant", "Reste dû"])
+        self._tbl.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self._tbl.verticalHeader().setVisible(False)
+        self._tbl.horizontalHeader().setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        self._tbl.setColumnWidth(0, 38)
+        apply_table_theme(self._tbl)
+        vl.addWidget(self._tbl, 1)
+
+        btns = QHBoxLayout()
+        btn_src = QPushButton("🤝 Remettre en lot à la SRC + Bordereau PDF")
+        btn_src.setStyleSheet(btn_style(COLORS["primary"]))
+        btn_src.clicked.connect(lambda: self._apply_batch("SRC"))
+
+        btn_irr = QPushButton("📉 Passer en Irrécouvrable + PV PDF")
+        btn_irr.setStyleSheet(btn_style(COLORS["danger"]))
+        btn_irr.clicked.connect(lambda: self._apply_batch("IRRECOUVRABLE"))
+
+        btn_c = QPushButton("Fermer")
+        btn_c.setStyleSheet(btn_style(COLORS.get("secondary", "#64748B")))
+        btn_c.clicked.connect(self.accept)
+
+        btns.addWidget(btn_src)
+        btns.addWidget(btn_irr)
+        btns.addStretch()
+        btns.addWidget(btn_c)
+        vl.addLayout(btns)
+
+    def _load(self):
+        session = self.db_manager.get_session() if self.db_manager else None
+        if not session:
+            return
+        try:
+            from models import DossierRecouvrement
+            dossiers: list[Any] = (
+                session.query(DossierRecouvrement)
+                .filter_by(societe_id=self.societe_id)
+                .order_by(DossierRecouvrement.id.desc())
+                .all()
+            )
+            self._tbl.setRowCount(0)
+            self._row_ids.clear()
+            for d in dossiers:
+                if str(d.statut or "").upper() == "RECOUVRE":
+                    continue
+                r = self._tbl.rowCount()
+                self._tbl.insertRow(r)
+                self._row_ids[r] = int(d.id)
+                chk = QTableWidgetItem("")
+                chk.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+                chk.setCheckState(Qt.CheckState.Unchecked)
+                self._tbl.setItem(r, 0, chk)
+                for c, v in enumerate([
+                    str(d.reference or ""), str(d.debiteur_nom or ""),
+                    STATUT_LABELS.get(str(d.statut or "AMIABLE"), str(d.statut or "")),
+                    str(d.intervenant_nom or "Interne"), _fmt_dt(d.reste_a_recouvrer),
+                ], 1):
+                    it = QTableWidgetItem(v)
+                    if c == 5:
+                        it.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+                    self._tbl.setItem(r, c, it)
+        finally:
+            session.close()
+
+    def _set_all_checks(self, checked: bool):
+        st = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        for r in range(self._tbl.rowCount()):
+            it = self._tbl.item(r, 0)
+            if it is not None:
+                it.setCheckState(st)
+
+    def _apply_batch(self, mode: str):
+        from compat_bridge import require_write
+        if not require_write(self):
+            return
+        sel_ids = [
+            self._row_ids[r]
+            for r in range(self._tbl.rowCount())
+            if (it := self._tbl.item(r, 0)) is not None and it.checkState() == Qt.CheckState.Checked
+        ]
+        if not sel_ids:
+            styled_warning(self, "Sélection requise", "Cochez au moins un dossier.")
+            return
+        src_nom = self._ed_src_nom.text().strip()
+        out_path, _ = QFileDialog.getSaveFileName(
+            self, "Enregistrer le bordereau groupé PDF",
+            f"bordereau_{mode.lower()}_{date.today().strftime('%Y%m%d')}.pdf", "PDF (*.pdf)",
+        )
+        if not out_path:
+            return
+        session = self.db_manager.get_session() if self.db_manager else None
+        if not session:
+            return
+        try:
+            from models import DossierRecouvrement, Societe
+            from recouvrement_pdf_qt import generer_bordereau_lot_pdf
+            soc: Any = session.get(Societe, self.societe_id)
+            dossiers_sel: list[Any] = (
+                session.query(DossierRecouvrement)
+                .filter(DossierRecouvrement.societe_id == self.societe_id, DossierRecouvrement.id.in_(sel_ids))
+                .all()
+            )
+            for d in dossiers_sel:
+                if mode == "SRC":
+                    d.statut = "RECOUVREMENT_EXTERNE"
+                    d.type_intervenant = "SOCIETE_RECOUVREMENT"
+                    if src_nom:
+                        d.intervenant_nom = src_nom
+                else:
+                    d.statut = "IRRECOUVRABLE"
+                d.date_derniere_action = date.today().isoformat()
+                aud = _safe_json(getattr(d, "audit_log_json", None), [])
+                d.audit_log_json = json.dumps(
+                    append_audit_entry(aud, f"LOT_{mode}", f"Traitement par lot ({len(dossiers_sel)} dossiers)"),
+                    ensure_ascii=False,
+                )
+            session.commit()
+            if soc is not None:
+                generer_bordereau_lot_pdf(out_path, soc, dossiers_sel, type_bordereau=mode, intervenant_nom=src_nom)
+                QDesktopServices.openUrl(QUrl.fromLocalFile(os.path.abspath(out_path)))
+            self.changed = True
+            styled_info(self, "Traitement par lot terminé ✅", f"{len(dossiers_sel)} dossier(s) mis à jour et bordereau PDF généré.")
+            self._load()
+        except Exception as e:
+            session.rollback()
+            styled_critical(self, "Erreur traitement par lot", str(e))
+        finally:
+            session.close()

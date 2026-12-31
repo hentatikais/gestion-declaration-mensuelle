@@ -1157,6 +1157,16 @@ class TiersSearchDialogQt(QDialog):
         self._btn_factures.clicked.connect(self._show_selected_tiers_factures)
         self._btn_factures.setEnabled(False)
 
+        self._btn_suspensions = QPushButton(tr("🛡️ Suspensions TVA/FODEC"))
+        self._btn_suspensions.setToolTip("Gérer les attestations d'exonération / suspension de TVA et FODEC du tiers sélectionné")
+        self._btn_suspensions.clicked.connect(self._open_selected_tiers_suspensions)
+        self._btn_suspensions.setEnabled(False)
+
+        self._btn_doc_comm = QPushButton(tr("🛒 Document Commercial"))
+        self._btn_doc_comm.setToolTip("Créer directement un Devis, BC, BL/BR ou Facture pour le tiers sélectionné")
+        self._btn_doc_comm.clicked.connect(self._create_doc_comm_for_selected_tiers)
+        self._btn_doc_comm.setEnabled(False)
+
         self._btn_sans_tiers = QPushButton(tr("⚠️ Factures sans tiers"))
         self._btn_sans_tiers.setToolTip("Afficher la liste des factures dont le tiers n'est pas encore enregistré (Remarque 11)")
         self._btn_sans_tiers.clicked.connect(self._open_factures_sans_tiers)
@@ -1182,6 +1192,8 @@ class TiersSearchDialogQt(QDialog):
         btn_bar_tools = QHBoxLayout()
         btn_bar_tools.setSpacing(6)
         btn_bar_tools.addWidget(self._btn_factures)
+        btn_bar_tools.addWidget(self._btn_suspensions)
+        btn_bar_tools.addWidget(self._btn_doc_comm)
         btn_bar_tools.addWidget(self._btn_merge)
         btn_bar_tools.addWidget(self._btn_auto_merge)
         btn_bar_tools.addWidget(self._btn_repair_cin)
@@ -1364,7 +1376,7 @@ class TiersSearchDialogQt(QDialog):
             }}
         """
         for tb in (
-            "_btn_factures", "_btn_merge", "_btn_auto_merge", "_btn_repair_cin",
+            "_btn_factures", "_btn_suspensions", "_btn_doc_comm", "_btn_merge", "_btn_auto_merge", "_btn_repair_cin",
             "_btn_sans_tiers", "_btn_export", "_btn_import_tej", "_btn_reindex",
         ):
             btn_w = getattr(self, tb, None)
@@ -1754,6 +1766,10 @@ class TiersSearchDialogQt(QDialog):
             self._btn_delete.setEnabled(n == 1)
         if hasattr(self, '_btn_factures'):
             self._btn_factures.setEnabled(n == 1)
+        if hasattr(self, '_btn_suspensions'):
+            self._btn_suspensions.setEnabled(n == 1)
+        if hasattr(self, '_btn_doc_comm'):
+            self._btn_doc_comm.setEnabled(n == 1)
         if hasattr(self, '_btn_merge'):
             self._btn_merge.setEnabled(n == 2)
         if hasattr(self, '_btn_sel'):
@@ -1783,6 +1799,51 @@ class TiersSearchDialogQt(QDialog):
                 all_tiers_ids=all_ids, current_index=row
             )
             dlg.exec()
+
+    def _resolve_active_societe_id_for_tiers(self) -> Optional[int]:
+        soc_id = self._dossier_combo.currentData() if hasattr(self, "_dossier_combo") else self.societe_id
+        if soc_id is not None:
+            return int(soc_id)
+        if self.societe_id is not None:
+            return self.societe_id
+        try:
+            from models import Societe
+            with self._db_session() as session:
+                s0 = session.query(Societe).order_by(Societe.id.asc()).first()
+                return int(s0.id) if s0 is not None else None
+        except Exception:
+            return None
+
+    @Slot()
+    def _open_selected_tiers_suspensions(self):
+        row = self._table.currentRow()
+        if row < 0:
+            return
+        it0 = self._table.item(row, 0)
+        it1 = self._table.item(row, 1)
+        tiers_id = it0.data(Qt.ItemDataRole.UserRole) if it0 is not None else None
+        nom = it1.text() if it1 is not None else ""
+        soc_id = self._resolve_active_societe_id_for_tiers()
+        if not tiers_id or not soc_id:
+            styled_warning(self, "Société requise", "Sélectionnez d'abord une société/dossier et un tiers.")
+            return
+        from commercial_dialog_qt import SuspensionsTiersDialogQt
+        dlg = SuspensionsTiersDialogQt(self, self.db_manager, soc_id, int(tiers_id), tiers_nom=nom)
+        dlg.exec()
+
+    @Slot()
+    def _create_doc_comm_for_selected_tiers(self):
+        row = self._table.currentRow()
+        if row < 0:
+            return
+        it0 = self._table.item(row, 0)
+        tiers_id = it0.data(Qt.ItemDataRole.UserRole) if it0 is not None else None
+        soc_id = self._resolve_active_societe_id_for_tiers()
+        if not tiers_id or not soc_id:
+            styled_warning(self, "Société requise", "Sélectionnez d'abord une société/dossier et un tiers.")
+            return
+        from commercial_dialog_qt import ouvrir_nouveau_document_commercial_pour_tiers
+        ouvrir_nouveau_document_commercial_pour_tiers(self, self.db_manager, soc_id, int(tiers_id))
 
     @Slot()
     def _export_tiers(self):
@@ -3024,15 +3085,62 @@ class TiersCreateDialogQt(QDialog):
         self._btn_delete.clicked.connect(self._delete_current_tiers)
         self._btn_delete.setVisible(self.is_editing and bool(self.tiers_id))
 
+        self._btn_suspensions_card = QPushButton("🛡️ Suspensions TVA/FODEC")
+        self._btn_suspensions_card.setToolTip("Gérer les attestations de suspension TVA / FODEC, leur validité et leurs documents scannés")
+        self._btn_suspensions_card.clicked.connect(self._open_tiers_suspensions_card)
+        self._btn_suspensions_card.setVisible(self.is_editing and bool(self.tiers_id))
+
+        self._btn_new_doc_card = QPushButton("🛒 Nouveau Document")
+        self._btn_new_doc_card.setToolTip("Créer un document commercial (Devis, BC, BL/BR, Facture) directement pour ce tiers")
+        self._btn_new_doc_card.clicked.connect(self._create_doc_comm_from_card)
+        self._btn_new_doc_card.setVisible(self.is_editing and bool(self.tiers_id))
+
         self._btn_ok = QPushButton("💾 Enregistrer" if self.is_editing else "💾 Créer")
         self._btn_ok.clicked.connect(self._save)
         self._btn_cancel = QPushButton("Annuler")
         self._btn_cancel.clicked.connect(self.reject)
         bar.addWidget(self._btn_delete)
+        bar.addWidget(self._btn_suspensions_card)
+        bar.addWidget(self._btn_new_doc_card)
         bar.addStretch()
         bar.addWidget(self._btn_ok)
         bar.addWidget(self._btn_cancel)
         vl.addLayout(bar)
+
+    def _resolve_card_societe_id(self) -> Optional[int]:
+        if self.societe_id is not None:
+            return self.societe_id
+        try:
+            from models import Societe
+            with self._db_session() as session:
+                s0 = session.query(Societe).order_by(Societe.id.asc()).first()
+                return int(s0.id) if s0 is not None else None
+        except Exception:
+            return None
+
+    @Slot()
+    def _open_tiers_suspensions_card(self):
+        if not self.tiers_id:
+            return
+        soc_id = self._resolve_card_societe_id()
+        if not soc_id:
+            styled_warning(self, "Société requise", "Aucune société active trouvée pour enregistrer une attestation.")
+            return
+        nom = self._fields["nom"].text().strip() if "nom" in getattr(self, "_fields", {}) else ""
+        from commercial_dialog_qt import SuspensionsTiersDialogQt
+        dlg = SuspensionsTiersDialogQt(self, self.db_manager, soc_id, int(self.tiers_id), tiers_nom=nom)
+        dlg.exec()
+
+    @Slot()
+    def _create_doc_comm_from_card(self):
+        if not self.tiers_id:
+            return
+        soc_id = self._resolve_card_societe_id()
+        if not soc_id:
+            styled_warning(self, "Société requise", "Aucune société active trouvée pour créer un document commercial.")
+            return
+        from commercial_dialog_qt import ouvrir_nouveau_document_commercial_pour_tiers
+        ouvrir_nouveau_document_commercial_pour_tiers(self, self.db_manager, soc_id, int(self.tiers_id))
 
     def _on_tab_changed(self, _index: int = 0) -> None:
         from PySide6.QtCore import QTimer

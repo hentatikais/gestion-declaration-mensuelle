@@ -1397,7 +1397,7 @@ class VenteFactureDialogQt(BaseDialogQt):
                     if hasattr(f, key):
                         setattr(f, key, val)
                 if hasattr(f, 'ventes_suspens'):
-                    f.ventes_suspens = 0.0
+                    setattr(f, 'ventes_suspens', 0.0)
                 # Resynchroniser TimbreFiscal si déjà présent pour éviter un timbre figé
                 session.flush()
                 from models import TimbreFiscal

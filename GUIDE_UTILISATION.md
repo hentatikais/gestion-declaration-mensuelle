@@ -1,7 +1,7 @@
-# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionDéclarations v1.0.0-rc.6 (Édition Qt)
+# 📖 Guide d'Utilisation Complet & Manuel de Référence — GestionERP Tunisie v1.9.0-beta.1 (Édition Qt)
 
-> **Public cible :** Comptables, responsables financiers, cabinets d'expertise comptable et gérants d'entreprises en Tunisie.  
-> **Périmètre :** Déclarations mensuelles DGI (TVA, Retenues à la source, TFP, FOPROLOS, TCL, Droit de consommation, Autres taxes CA, Timbre fiscal), Facturation Achats/Ventes, Règlements, Contrats de location, Plateforme TEJ (XML / Import / Rapprochement), Fichier Tiers multi-rôles, Paie (CNSS · IRPP · CSS), IRPP / IS & Acomptes provisionnels, Pilotage annuel et Exports comptables.
+> **Public cible :** Directions générales, commerciaux, responsables production, directions financières, comptables et cabinets d'expertise comptable en Tunisie.  
+> **Périmètre :** Suite ERP complète — **Gestion Commerciale, Stock & Production** (Devis, BC, BL/BR, Retours, Factures, Avoirs, CMUP/FIFO/LIFO, BOM/OF, Tarifs, Commissions, Remises en Banque), **Caisse Tactile (POS) Hors-Ligne & Liquidité Multi-Magasins**, **Comptabilité Générale (SCE Tunisie)**, **Déclarations Mensuelles DGI & TEJ**, **Paie & RH (CNSS · IRPP · CSS)**, **Moyens de paiement**, **Contrats de location** et **Recouvrement & Contentieux (Loi n° 2024-41)**. *(Anciennement GestionDéclarations.)*
 
 ---
 
@@ -23,7 +23,8 @@
 14. [Workflow Mensuel Type (Check-list Comptable)](#14-workflow-mensuel-type-check-list-comptable)
 15. [Raccourcis Clavier & Paramètres](#15-raccourcis-clavier--paramètres)
 16. [FAQ & Dépannage Avancé](#16-faq--dépannage-avancé)
-17. [Notes de Version (v1.0.0-rc.6 & Historique)](#17-notes-de-version-v100-rc6--historique)
+17. [Notes de Version (v1.9.0-beta.1 & Historique)](#17-notes-de-version-v190-beta1--historique)
+18. [Gestion Commerciale, Stock, Production, POS Tactile & Comptabilité SCE (Nouveautés v1.9.0-beta.1)](#18-gestion-commerciale-stock-production-pos-tactile--comptabilité-sce-nouveautés-v190-beta1)
 
 ---
 
@@ -504,7 +505,7 @@ Accessibles depuis le menu **Déclaration** :
 
 ---
 
-## 17. Notes de Version (v1.0.0-rc.6 & Historique)
+## 17. Notes de Version (v1.9.0-beta.1 & Historique)
 
 ### 17.0 Version 1.0.0-rc.6 (Release Candidate 6 — Module Recouvrement & Contentieux Complet, Palette Ctrl+K & UX)
 * **Module Recouvrement & Contentieux (Trésorerie → ⚖️ Recouvrement & Contentieux…)** :
@@ -512,6 +513,13 @@ Accessibles depuis le menu **Déclaration** :
   * **Workflow guidé cliquable (6 étapes)** (`Impayé → Relance → MDM → Amiable / SRC → Judiciaire → Réglé`), **intérêts légaux BCT (8 %/an)** titre par titre avec décompte complet, **multi-paiements & remises** avec annulation titre par titre, synchronisation automatique avec les factures de vente et `CpDocument`, **échéanciers structurés** avec détection automatique de **rupture d'accord**, **relances WhatsApp / SMS / E-mail (FR / AR / Bilingue)** et **15 modèles PDF A4 officiels** (dont Quittance et **Attestations de paiement FR / AR `شهادة خلاص` / Bilingue** multi-sociétés avec aperçu A4 natif).
   * **Pilotage, Inventaire physique & Qualité** : Tableau de bord KPI cliquable (Interne vs SRC vs Judiciaire + graphique encaissements 6 mois), **inventaire physique par boîte** (pointage 7 chiffres, correction 1 clic, **PV d'inventaire A4**), sorties/retours pour signature certificat (alerte ≥ 3 j), **remises en caisse** avec validation agent & bordereau PDF, **export Excel Balance âgée** (4 feuilles), paramètres configurables par société, anti-doublon strict `(N° titre + Banque + Débiteur)` et **audit de cohérence en 1 clic** avec journal dédié.
 * **Productivité globale & Ergonomie** : **Palette globale rapide `Ctrl+K`** (Factures, Tiers, Salariés, Loyers, Recouvrement), badge proactif d'alertes Recouvrement dans la barre d'état principale, effacement automatique de `0,000` à la saisie dans les champs numériques (`MoneySpinBox`), compatibilité `pypdf 7.0.0` et **380+ tests automatisés verts**.
+
+### 17.0 Version 1.9.0-beta.1 (Bêta 1 — Suite GestionERP Tunisie complète)
+* **Nouveau nom officiel : `GestionERP Tunisie`** (l'identifiant technique `GestionDeclarations` est préservé pour la compatibilité transparente des bases `%APPDATA%\GestionDeclarations` et des mises à jour Velopack).
+* **Pack Gestion Commerciale, Stock & Production** : cycle intégral Achat & Vente (`Devis → BC → BL/BR → Facture → Avoir` + **Bon de Retour Client `BRV-`**), immuabilité des factures validées/déclarées, pont DGI & Comptabilité SCE, règlements bidirectionnels `BC ↔ BL/BR ↔ Facture` + fenêtre **💰 Détail Paiements**, recherche & création directe de Client/Fournisseur depuis le document, suspensions TVA/FODEC avec contrôle d'expiration, pièces jointes par ligne d'article + **Scan Windows WIA multi-pages PDF**, valorisation **CMUP / FIFO / LIFO**, **Kardex PDF**, **Bons de Transfert inter-magasins**, **Listes de Prix & Promotions**, **Souches de numérotation**, **Commerciaux & Commissions**, et **Bordereaux de Remise en Banque** liés au **Recouvrement**.
+* **Contrôles Industriels & 4 Rôles RBAC métier** : profils dédiés **Commercial**, **Responsable Production**, **Direction Financière / Financier** et **Comptable / Saisie** ; lancement OF depuis BC + synchronisation auto BC → OF ; demande d'autorisation **Commercial → Responsable Production** pour modifier un BC avec OF (protection du reliquat non livré sur BC `PARTIEL`) ; blocage du lancement production (< 30 % payé) et de la livraison BL (< 100 % payé) sauf **Double Visa Commercial + Direction Financière** (+ PDF).
+* **Modèle de Facture PDF personnalisable** (*Administration → 🎨 Modèle de Facture*) : styles *Moderne / Classique / Compact*, logo, couleur, pleine page A4, récapitulatif TVA par taux (19 % / 13 % / 7 % / 0 %), tableau du détail des règlements effectués + reste à payer, RIB, conditions de paiement, pied de page légal et filigrane automatique.
+* **Caisse Tactile (POS) Hors-Ligne, Liquidité Multi-Magasins & Comptabilité Générale SCE** : caisse POS autonome SQLite avec synchro auto, circuit Caisses POS → Caisse Principale → Validation Direction Financière, Comptabilité SCE complète (OD auto, lettrage, Journal, Grand Livre, Balance 6 colonnes, Bilan NCT 01, clôture) et accès par module dès la connexion (`--hub`, `--pos`, `--module=…`). **418+ tests automatisés verts.**
 
 ### 17.1 Version 1.0.0-rc.5 (Release Candidate 5 — Audit intégral des logiques métier : 47 correctifs)
 * **Fiscalité mensuelle & Facturation** : conservation des bases d'avoirs achat importés en négatif, séparation `ventes_suspens`/`ventes_export` et synchronisation automatique du Timbre Fiscal et du Classeur1, TCL Export à `0,1 %` dans `calculate_total()`, plafond d'avance TFP basé sur **N-1** (Décret 2009-292), proratisation FODEC multi-taux et bornage `>= 0`, validation autorisant la TVA négative en cas d'avoirs majoritaires.
@@ -559,3 +567,25 @@ Accessibles depuis le menu **Déclaration** :
 * **Impression Chèques, Traites (IORT — NT 112.23) & Ordres de Virement** avec affectation FIFO aux factures ouvertes et gestion des Banques & Comptes par dossier.
 * **Module Paie conforme Code du Travail (Art. 143/144/145)** : régimes 48h / 40h, clôture séquentielle, Livre de Paie & Fiches de Paie PDF, IRPP cumulatif annuel et import Excel PolyPaye.
 * **Mises à jour automatiques Velopack** (*Aide → Vérifier les mises à jour…*) et support complet de l'arabe dans les PDF.
+
+---
+
+## 18. Gestion Commerciale, Stock, Production, POS Tactile & Comptabilité SCE (Nouveautés v1.9.0-beta.1)
+
+### 18.1 Accès par module dès la connexion & 4 Rôles RBAC métier
+Dès l'écran de connexion, l'utilisateur peut choisir son interface cible (**Application complète**, **Gestion Commerciale**, **Caisse Tactile POS**, **Comptabilité SCE**, **Paie & RH**, **Recouvrement**, **Trésorerie**, **Fiscalité**) sous réserve de ses droits RBAC :
+* **Commercial** : Ventes, Clients, Tarifs, soumission de demandes de modification BC et **Visa Commercial** sur les dérogations.
+* **Responsable Production** : Production, BOM, OF et **autorisation/refus des demandes de modification BC** avec OF actif.
+* **Direction Financière / Financier** : Trésorerie, Recouvrement, Remises en Banque, **validation obligatoire des clôtures de caisse & versements Banque**, paramétrage des seuils d'acompte/livraison et **Visa Financier** sur les dérogations.
+* **Comptable / Saisie** : Fiscalité DGI, TEJ, Comptabilité Générale SCE, Paie & États financiers.
+
+### 18.2 Organisation de l'interface Gestion Commerciale
+* **Panneau latéral (flux quotidiens)** : *Tableau de bord & Besoins*, *Ventes*, *Achats*, *Transferts Magasins*, *Production & OF* (avec badge de notifications), *Règlements & Échéances*, *Remises en Banque*, *Caisses & Validation DF*.
+* **Barre de menus supérieure** : *Articles & Stocks* (catalogue, familles, dépôts, mouvements, inventaire), *Tarifs & Promotions* (listes de prix, promotions), *Administration* (**Commerciaux & Commissions**, **Souches & Préfixes de numérotation**, **🎨 Modèle de Facture PDF**).
+
+### 18.3 Règles de contrôle Production, Livraison & Retours
+* **Lancement OF depuis un BC** : bloqué si le `% payé` sur le BC est inférieur au seuil configuré (30 % par défaut), sauf **Double Visa Commercial + Direction Financière** (*🔓 Dérogation Prod./Liv.*).
+* **Livraison (validation BL Vente)** : bloquée si le paiement n'atteint pas **100 %**, sauf **Double Visa Commercial + Direction Financière**.
+* **Modification d'un BC ayant des OF actifs** : nécessite l'autorisation du **Responsable Production** ; sur un BC partiellement livré (`PARTIEL`), seul le **reliquat non livré** est modifiable et les OF liés se synchronisent automatiquement à la re-validation.
+* **Correction d'un BL déjà validé** : un BL validé ne peut jamais être supprimé ; utilisez **➡️ Transformer → RETOUR** (*Bon de Retour Client `BRV-`*) pour réintégrer le stock, déduire les quantités retournées de la future facture et libérer le reliquat du BC.
+* **Pièces jointes & Scan WIA** : depuis chaque ligne d'article ou attestation de suspension, cliquez sur **🖨️ Scanner un document** pour numériser une ou plusieurs pages en PDF A4 directement depuis un scanner Windows.
